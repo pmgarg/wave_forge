@@ -687,8 +687,16 @@ class ProposalStore:
         return proposal
 
     # -- apply ---------------------------------------------------------------
-    def apply(self, proposal_id: str, approved_by: str, accept_new_errors: bool = False) -> dict:
-        """Apply a pending proposal. The caller is responsible for having obtained human approval."""
+    def apply(self, proposal_id: str, approved_by: str, accept_new_errors: bool = False, *,
+              approval_source: str | None = None) -> dict:
+        """Apply a pending proposal.
+
+        ``approval_source`` names the front end in which a person approved ("cli" or "studio"); it is set by
+        that front end, not by whoever asked for the change. ``approved_by`` is the name kept for the record.
+        """
+        if approval_source not in ("cli", "studio"):
+            raise OpError("not_permitted", "a proposal is applied only from the command line (`wf agent apply MODEL ID "
+                                           "--approve`) or the Studio, where a person approves it")
         if not isinstance(approved_by, str) or not approved_by.strip():
             raise OpError("not_permitted", "approved_by must name the person who approved the change")
         proposal = self.load(proposal_id)
@@ -743,8 +751,10 @@ class ProposalStore:
             raise OpError("conflict", f"unknown proposal kind '{proposal.get('kind')}'")
         proposal["status"] = "applied"
         proposal["approved_by"] = approved_by.strip()[:200]
+        proposal["approval_source"] = approval_source
         self.save(proposal)
         return {"id": proposal_id, "status": "applied", "approved_by": proposal["approved_by"],
+                "approval_source": approval_source,
                 "backup": self.project.relative(backup) if backup else None, **summary}
 
 

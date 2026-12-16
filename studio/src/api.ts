@@ -1,8 +1,8 @@
 // Thin client of the local service. All validation and all legality rules live behind
 // these calls; nothing here (or anywhere in the UI) re-implements them.
 import type {
-  FileContent, FileEntry, GenerateResponse, JobResponse, Layout, Model, SaveResponse, Session, TransportsResponse,
-  Diagnostic,
+  AgentStatus, AssistantReply, ChecksResponse, Diagnostic, FileContent, FileEntry, GenerateResponse, JobResponse, Layout, Model,
+  OutputState, Proposal, ProposalSummary, SaveResponse, Session, Template, TransportsResponse,
 } from "./types";
 
 let token = "";
@@ -60,6 +60,26 @@ export const api = {
   build: (deployment: string, strict: boolean) => call<JobResponse>("POST", "/api/build", { deployment, strict }),
   run: (deployment: string, durationMs: number | null) =>
     call<JobResponse>("POST", "/api/run", durationMs === null ? { deployment } : { deployment, duration_ms: durationMs }),
+  test: (deployment: string, strict: boolean) => call<JobResponse>("POST", "/api/test", { deployment, strict }),
+  outputState: (deployment: string) => call<OutputState>("GET", `/api/output?deployment=${encodeURIComponent(deployment)}`),
+  templates: () => call<{ templates: Template[]; errors: { file: string; message: string }[] }>("GET", "/api/templates"),
+  newModel: (template: string, name?: string) =>
+    call<{ created: boolean; model_path?: string; message?: string; diagnostics: Diagnostic[] }>("POST", "/api/new", { template, name }),
+  suggestTemplate: (description: string) =>
+    call<{ method: string; template: string | null; matched: string[]; ranking: { template: string; title: string; score: number; matched: string[] }[] }>(
+      "POST", "/api/templates/suggest", { description }),
+  agentSwitch: (enabled: boolean) => call<AgentStatus>("POST", "/api/agent/switch", { enabled }),
+  agentChecks: (deployment: string) => call<ChecksResponse>("POST", "/api/agent/checks", { deployment }),
+  agentExplain: (ruleId: string) => call<{ rule_id: string; found: boolean; text: string; fields: Record<string, string> }>("POST", "/api/agent/explain", { rule_id: ruleId }),
+  agentPropose: (action: string, args: Record<string, unknown>) => call<{ proposal: Proposal }>("POST", "/api/agent/propose", { action, args }),
+  agentProposals: () => call<{ proposals: ProposalSummary[]; audit: Record<string, unknown>[] }>("POST", "/api/agent/proposals", {}),
+  agentProposal: (id: string) => call<{ proposal: Proposal }>("POST", "/api/agent/proposal", { id }),
+  agentApply: (id: string) => call<{ applied: boolean; message?: string; model_sha256?: string | null }>("POST", "/api/agent/apply", { id, approved: true }),
+  agentDiscard: (id: string) => call<{ discarded: boolean }>("POST", "/api/agent/discard", { id }),
+  agentAsk: (question: string, deployment: string) => call<AssistantReply>("POST", "/api/agent/ask", { question, deployment }),
+  agentDraft: (description: string, name: string) =>
+    call<{ created: boolean; model_path?: string; message?: string; diagnostics: Diagnostic[]; notes?: string[]; usage?: Record<string, number> }>(
+      "POST", "/api/agent/draft", { description, name }),
   tree: (root?: string) => call<{ files: FileEntry[]; truncated: boolean }>("GET", "/api/tree" + (root ? `?root=${encodeURIComponent(root)}` : "")),
   file: (path: string) => call<FileContent>("GET", `/api/file?path=${encodeURIComponent(path)}`),
 };

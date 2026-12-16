@@ -124,9 +124,14 @@ def cmd_manifest(args) -> int:
 
 @_guarded
 def cmd_tools(args) -> int:
-    kernel = _kernel(args, allow_apply=args.allow_apply)
+    kernel = _kernel(args)
+    listed = kernel.list_tools()
+    if args.all:
+        # Documentation only: the apply and job tools are listed, not made callable.
+        from wf.agent import tools as kernel_tools
+        listed = sorted(kernel_tools.all_tools(), key=lambda t: t.name)
     rows = [{"name": t.name, "effect": t.effect, "description": t.description, "input_schema": t.input_schema,
-             "output_schema": t.output_schema} for t in kernel.list_tools()]
+             "output_schema": t.output_schema} for t in listed]
     if args.json:
         _print_json(rows)
     else:
@@ -142,7 +147,15 @@ def cmd_call(args) -> int:
     except ValueError as exc:
         print(f"error: the arguments are not valid JSON: {exc}", file=sys.stderr)
         return 2
-    kernel = _kernel(args, allow_apply=args.allow_apply)
+    if args.tool == "apply_proposal":
+        print(f"error: proposals are applied with `wf agent apply {args.model} ID --approve`, after reviewing "
+              f"`wf agent show {args.model} ID`", file=sys.stderr)
+        return 2
+    if args.approve:
+        # A person at the command line approves this one call: needed for the job tools generate, build and run.
+        kernel = _kernel(args, allow_apply=True, approval_source="cli")
+    else:
+        kernel = _kernel(args)        # read, compute and propose only
     _print_json(kernel.call(args.tool, arguments))
     return 0
 
@@ -196,7 +209,8 @@ def cmd_apply(args) -> int:
             approved_by = getpass.getuser()
         except (KeyError, OSError):
             approved_by = "unknown-user"
-    kernel = _kernel(args, allow_apply=True)
+    # The only place on the command line where a kernel that can apply is built: after --approve.
+    kernel = _kernel(args, allow_apply=True, approval_source="cli")
     call_args = {"id": args.id, "approved_by": approved_by}
     if args.accept_new_errors:
         call_args["accept_new_errors"] = True
@@ -204,7 +218,8 @@ def cmd_apply(args) -> int:
     if args.json:
         _print_json(result)
     else:
-        print(f"applied {result['id']} to {result['target']} (approved by {result['approved_by']}); "
+        print(f"applied {result['id']} to {result['target']} (approved by {result['approved_by']} "
+              f"on the command line); "
               f"backup: {result.get('backup') or 'none'}")
     return 0
 
@@ -326,13 +341,15 @@ def register(subparsers) -> None:
     p.set_defaults(func=cmd_manifest)
 
     p = model_command("tools", "list the kernel tools with their effect class", cmd_tools)
-    p.add_argument("--allow-apply", action="store_true", help="include the apply and job tools")
+    p.add_argument("--all", action="store_true",
+                   help="also list the apply and job tools (never offered to an MCP client or the assistant)")
     p.add_argument("--json", action="store_true")
 
     p = model_command("call", "call one kernel tool with JSON arguments and print the JSON result", cmd_call)
     p.add_argument("tool")
     p.add_argument("arguments", nargs="?", help="JSON object (default {})")
-    p.add_argument("--allow-apply", action="store_true", help="make the apply and job tools callable")
+    p.add_argument("--approve", action="store_true",
+                   help="confirm this one call; required for the job tools generate, build and run")
 
     p = model_command("proposals", "list stored proposals", cmd_proposals)
     p.add_argument("--json", action="store_true")

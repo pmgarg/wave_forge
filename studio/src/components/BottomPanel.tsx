@@ -4,6 +4,8 @@ import { useStudio } from "../studio";
 import type { OutputEntry } from "../studio";
 import { deploymentOfPath, resolvePath } from "../paths";
 import type { PathTarget } from "../paths";
+import { CodePanel } from "./CodePanel";
+import { AssistantPanel, ChecksPanel, ProposalsPanel } from "./AgentPanels";
 import type { Diagnostic, FileContent, FileEntry } from "../types";
 
 const SEVERITY_LABEL = { error: "error", warning: "warning", info: "note" } as const;
@@ -162,6 +164,45 @@ function ReportView({ report }: { report: unknown }) {
   );
 }
 
+/** `wf test --json`: the verdict, the component-test table, then the system run. */
+function TestReportView({ report }: { report: unknown }) {
+  if (!isObject(report)) return null;
+  const component = isObject(report.component_tests) ? report.component_tests : {};
+  const tests = isObject(component.tests) ? Object.entries(component.tests).filter(([, v]) => isObject(v)) as [string, Json][] : [];
+  const system = isObject(report.system) ? report.system : {};
+  const acceptance = isObject(system.acceptance) ? Object.entries(system.acceptance) : [];
+  const notes = [...(Array.isArray(report.notes) ? report.notes : []), ...(Array.isArray(component.notes) ? component.notes : [])].filter((n): n is string => typeof n === "string");
+  return (
+    <div className="report" data-testid="test-report">
+      <div className="report-top">
+        <span className={`badge ${report.verdict === "PASS" ? "sev-ok" : "sev-error"}`} data-testid="test-verdict">{String(report.verdict ?? "?")}</span>
+        <span><span className="muted">component tests</span> <span className="mono">{String(component.passed ?? 0)} passed, {String(component.failed ?? 0)} failed</span></span>
+        {acceptance.map(([k, v]) => <span key={k}><span className="muted">{k.replace(/_/g, " ")}</span> <span className={"mono" + (v === true ? " ok-text" : " problem")}>{v === true ? "yes" : "no"}</span></span>)}
+        <span><span className="muted">heap violations</span> <span className="mono">{String(report.heap_violations ?? 0)}</span></span>
+      </div>
+      {tests.length > 0 ? (
+        <table className="table report-table" data-testid="component-tests">
+          <caption>Component tests</caption>
+          <thead><tr><th>test</th><th>result</th><th className="num">checks</th><th className="num">time</th><th>detail</th></tr></thead>
+          <tbody>
+            {tests.map(([name, t]) => (
+              <tr key={name}>
+                <td className="mono">{name}</td>
+                <td><span className={`badge ${t.status === "passed" ? "sev-ok" : "sev-error"}`}>{String(t.status ?? "?")}</span></td>
+                <td className="num mono">{String(t.checks ?? t.assertions ?? "")}</td>
+                <td className="num mono">{typeof t.duration_s === "number" ? `${t.duration_s} s` : typeof t.time_s === "number" ? `${t.time_s} s` : ""}</td>
+                <td>{String(t.message ?? t.detail ?? t.output_tail ?? "").slice(0, 240)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : <div className="muted">No component tests ran.</div>}
+      {notes.length > 0 ? <ul className="out-lines">{notes.map((n, i) => <li key={i}>{n}</li>)}</ul> : null}
+      {isObject(system.run) ? <ReportView report={system.run} /> : null}
+    </div>
+  );
+}
+
 function FileLinks({ label, base, files }: { label: string; base: string; files: string[] }) {
   const studio = useStudio();
   if (files.length === 0) return null;
@@ -224,7 +265,8 @@ function OutputEntryView({ entry }: { entry: OutputEntry }) {
         <div className="out-detail">
           {entry.result.message ? <div className={entry.result.available ? "problem" : "muted"}>{entry.result.message}</div> : null}
           {entry.result.command ? <div className="mono muted">$ {entry.result.command}</div> : null}
-          {entry.result.report !== undefined ? <ReportView report={entry.result.report} /> : null}
+          {entry.result.report !== undefined && entry.job === "test" ? <TestReportView report={entry.result.report} /> : null}
+          {entry.result.report !== undefined && entry.job !== "test" ? <ReportView report={entry.result.report} /> : null}
           {entry.result.stderr_tail ? <details open={entry.status === "fail"}><summary>stderr{entry.result.stderr_truncated ? " (tail)" : ""}</summary><pre className="log">{entry.result.stderr_tail}</pre></details> : null}
           {entry.result.stdout_tail ? <details open={entry.status === "fail" && !entry.result.stderr_tail}><summary>stdout{entry.result.stdout_truncated ? " (tail)" : ""}</summary><pre className="log">{entry.result.stdout_tail}</pre></details> : null}
         </div>
@@ -322,7 +364,7 @@ function JsonTab() {
 
 export function BottomPanel() {
   const studio = useStudio();
-  const { diagnostics, bottomTab, output } = studio;
+  const { diagnostics, bottomTab, output, agent } = studio;
   const counts = useMemo(() => ({
     error: diagnostics.filter((d) => d.severity === "error").length,
     warning: diagnostics.filter((d) => d.severity === "warning").length,
@@ -342,10 +384,17 @@ export function BottomPanel() {
           <span className={"count sev-info" + (counts.info ? "" : " zero")} data-testid="count-notes" title="notes">{counts.info}</span>
         </>)}
         {tab("output", <>Output{output.length ? <span className="count zero">{output.length}</span> : null}</>)}
+        {tab("code", "Code")}
         {tab("files", "Files")}
         {tab("json", "Model JSON")}
+        <span className="tab-sep" aria-hidden="true" />
+        {tab("checks", <>Checks{agent.enabled ? null : <span className="tab-off">off</span>}</>)}
+        {tab("proposals", "Proposals")}
+        {tab("assistant", "Assistant")}
       </div>
-      {bottomTab === "diagnostics" ? <DiagnosticsTab /> : bottomTab === "output" ? <OutputTab /> : bottomTab === "files" ? <FilesTab /> : <JsonTab />}
+      {bottomTab === "diagnostics" ? <DiagnosticsTab /> : bottomTab === "output" ? <OutputTab /> : bottomTab === "code" ? <CodePanel />
+        : bottomTab === "files" ? <FilesTab /> : bottomTab === "json" ? <JsonTab />
+        : bottomTab === "checks" ? <ChecksPanel /> : bottomTab === "proposals" ? <ProposalsPanel /> : <AssistantPanel />}
     </section>
   );
 }

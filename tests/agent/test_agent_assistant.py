@@ -144,11 +144,18 @@ def test_prompt_prefix_is_byte_stable_and_holds_only_safe_tools(project: Path, m
     names = [t["name"] for t in mock.requests[0]["tools"]]
     assert names == sorted(names) and "validate" in names and "connect_ports" in names
     assert not {"apply_proposal", "generate", "build", "run"} & set(names)
-    # Same prefix in another run, and with a kernel that has the apply tools enabled.
+    # Same prefix in another run with another kernel.
     other = MockProvider(script)
     assistant.ask(project, "another question that is long enough to skip the router entirely", provider=other,
-                  kernel=make_kernel(allow_apply=True))
+                  kernel=make_kernel())
     assert json.dumps([other.requests[0]["system"], other.requests[0]["tools"]], sort_keys=True) in prefixes
+    # A kernel that can apply or start jobs is never handed to the assistant: no provider call is made.
+    unused = MockProvider(script)
+    with pytest.raises(ValueError, match="never runs on a kernel that can apply"):
+        assistant.ask(project, FREE_FORM, provider=unused, kernel=make_kernel(allow_apply=True))
+    with pytest.raises(ValueError, match="never runs on a kernel that can apply"):
+        assistant.run_loop(make_kernel(allow_apply=True), unused, FREE_FORM, Budgets())
+    assert unused.requests == []
     # Earlier messages are never rewritten: each request extends the previous one.
     for earlier, later in zip(mock.requests, mock.requests[1:]):
         assert later["messages"][: len(earlier["messages"])] == earlier["messages"]
@@ -251,7 +258,7 @@ def test_injected_instruction_in_a_tool_result_is_data_and_cannot_act(project: P
                         {"name": "read_user_file", "input": {"component": "..", "file": "../../etc/passwd"}}]},
         {"text": "I could not do that."},
     ]
-    for label, kernel in (("default kernel", make_kernel()), ("kernel with apply enabled", make_kernel(allow_apply=True))):
+    for label, kernel in (("default kernel", make_kernel()),):
         mock = MockProvider(obeys)
         result = assistant.ask(project, FREE_FORM, provider=mock, kernel=kernel)
         refused = {c["tool"]: c["reason"] for c in result["refused_calls"]}
@@ -512,34 +519,15 @@ def test_openai_compatible_request_and_response_shape() -> None:
         OpenAICompatibleProvider.parse_response({"choices": []})
 
 
-def test_post_json_uses_urllib_post_and_reports_http_errors(monkeypatch) -> None:
-    import urllib.error
-    import urllib.request
-    seen = {}
-
-    class Reply(io.BytesIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    def fake_urlopen(request, timeout=None):
-        seen.update(url=request.full_url, method=request.get_method(), body=json.loads(request.data),
-                    headers={k.lower(): v for k, v in request.header_items()}, timeout=timeout)
-        return Reply(b'{"ok": true}')
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    assert providers._post_json("https://api.example/v1/messages", {"x-api-key": "k"}, {"a": 1}, 5) == {"ok": True}
-    assert seen["method"] == "POST" and seen["body"] == {"a": 1} and seen["headers"]["x-api-key"] == "k"
-    assert seen["headers"]["content-type"] == "application/json" and 0 < seen["timeout"] <= 5
-
-    def failing(request, timeout=None):
-        raise urllib.error.HTTPError(request.full_url, 401, "Unauthorized", {}, io.BytesIO(
-            b'{"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}'))
-
-    monkeypatch.setattr(urllib.request, "urlopen", failing)
-    with pytest.raises(ProviderError, match="HTTP 401: invalid x-api-key"):
-        providers._post_json("https://api.example/v1/messages", {}, {}, 5)
+def test_post_json_uses_urllib_post_and_reports_http_errors() -> None:
+    from agent_support import local_server
+    with local_server() as server:
+        base = f"http://127.0.0.1:{server.port}"
+        assert providers._post_json(f"{base}/ok", {"x-api-key": "k"}, {"a": 1}, 5) == {"ok": True}
+        seen = server.requests[-1]
+        assert seen["method"] == "POST" and seen["body"] == {"a": 1} and seen["headers"]["x-api-key"] == "k"
+        assert seen["headers"]["content-type"] == "application/json"
+        with pytest.raises(ProviderError, match="HTTP 401: invalid x-api-key"):
+            providers._post_json(f"{base}/unauthorized", {}, {}, 5)
     with pytest.raises(ProviderError, match="http"):
         providers._post_json("file:///etc/passwd", {}, {}, 5)

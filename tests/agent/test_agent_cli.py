@@ -138,8 +138,11 @@ def test_propose_show_and_apply_need_explicit_approval(project: Path, capsys) ->
     assert cli.main(["agent", "tools", model]) == 0
     listing = capsys.readouterr().out
     assert "connect_ports" in listing and "apply_proposal" not in listing
-    assert cli.main(["agent", "tools", model, "--allow-apply"]) == 0
+    assert cli.main(["agent", "tools", model, "--all"]) == 0             # listed for documentation only
     assert "apply_proposal" in capsys.readouterr().out
+    with pytest.raises(SystemExit):                                       # the old switch is gone
+        cli.main(["agent", "call", model, "validate", "{}", "--allow-apply"])
+    capsys.readouterr()
 
     assert cli.main(["agent", "call", model, "set_connection_qos", '{"connection_id": "c_app_mac", "queue_depth": 128}']) == 0
     pid = json.loads(capsys.readouterr().out)["id"]
@@ -152,12 +155,18 @@ def test_propose_show_and_apply_need_explicit_approval(project: Path, capsys) ->
     before = project.read_bytes()
     assert cli.main(["agent", "apply", model, pid]) == 2                       # no --approve
     assert "--approve" in capsys.readouterr().err
-    assert cli.main(["agent", "call", model, "apply_proposal", json.dumps({"id": pid, "approved_by": "x"})]) == 2
+    for extra in ([], ["--approve"]):                                          # `call` is never a way to apply
+        assert cli.main(["agent", "call", model, "apply_proposal", json.dumps({"id": pid, "approved_by": "x"}), *extra]) == 2
+        assert "wf agent apply" in capsys.readouterr().err
+    assert cli.main(["agent", "call", model, "generate", '{"deployment": "host_linux"}']) == 2    # a job needs --approve
     assert "unknown_tool" in capsys.readouterr().err
-    assert project.read_bytes() == before
+    assert project.read_bytes() == before and not (project.parent / "out").exists()
 
     assert cli.main(["agent", "apply", model, pid, "--approve", "--by", "Reviewer"]) == 0
-    assert "approved by Reviewer" in capsys.readouterr().out
+    assert "approved by Reviewer on the command line" in capsys.readouterr().out
+    audit = [json.loads(line) for line in (project.parent / ".wf" / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
+    applied = [r for r in audit if r["tool"] == "apply_proposal" and r["ok"]]
+    assert len(applied) == 1 and applied[0]["approval_source"] == "cli" and applied[0]["approved_by"] == "Reviewer"
     assert conn_of(load(project), "c_app_mac")["queue_depth"] == 128
     assert cli.main(["agent", "apply", model, pid, "--approve"]) == 2          # already applied
     assert cli.main(["agent", "show", model, "p00000000dead"]) == 2

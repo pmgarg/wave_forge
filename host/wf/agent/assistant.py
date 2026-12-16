@@ -11,6 +11,7 @@ import copy
 import json
 import os
 import re
+import sys
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -21,7 +22,7 @@ from . import checks
 from .catalogue import Catalogue, default_library_dirs
 from .project import pretty_json, validate_model_obj
 from .proposals import Editor, OpError
-from .providers import Provider, ProviderError, provider_from_env
+from .providers import Provider, ProviderError, provider_from_env, share_source_from_env
 from .tools import SAFE_EFFECTS, ToolKernel
 
 MAX_QUESTION_BYTES = 4000
@@ -305,10 +306,56 @@ def wrap_tool_result(tool_name: str, ok: bool, payload, max_bytes: int | None = 
             f"{data}\n</wf_tool_result>\n{DATA_NOTE}")
 
 
-def tool_definitions(kernel: ToolKernel) -> list[dict]:
-    """The read, compute and propose tools in a deterministic order (part of the cached prefix)."""
+# Tools whose results carry the text of user-owned source files.
+SOURCE_TOOLS = ("read_user_file", "propose_user_patch")
+_ANNOUNCED: set[tuple[str, str]] = set()
+
+
+def tool_definitions(kernel: ToolKernel, share_source: bool = True) -> list[dict]:
+    """The read, compute and propose tools in a deterministic order (part of the cached prefix).
+
+    With ``share_source`` false the tools that return user source text are left out.
+    """
     return [{"name": t.name, "description": t.description, "input_schema": t.input_schema}
-            for t in sorted(kernel.list_tools(SAFE_EFFECTS), key=lambda t: t.name)]
+            for t in sorted(kernel.list_tools(SAFE_EFFECTS), key=lambda t: t.name)
+            if share_source or t.name not in SOURCE_TOOLS]
+
+
+def source_allowed(provider: Provider, env: dict | None = None) -> bool:
+    """User source may go to a local (loopback) provider always, to a hosted one only on request."""
+    return (not provider.hosted) or share_source_from_env(env)
+
+
+def announce_egress(provider: Provider, share_source: bool, drafting: bool = False) -> None:
+    """One line on stderr the first time a hosted provider is used in this process (per host and mode)."""
+    key = (provider.host, "draft" if drafting else "share" if share_source else "no-share")
+    if not provider.hosted or key in _ANNOUNCED:
+        return
+    _ANNOUNCED.add(key)
+    if drafting:
+        text = (f"assistant: sending the description and catalogue entries to {provider.host}; "
+                "user source files are not sent")
+    elif share_source:
+        text = (f"assistant: sending model slices and tool results to {provider.host}; "
+                "user source files are sent only when the model calls read_user_file")
+    else:
+        text = (f"assistant: sending model slices and tool results to {provider.host}; "
+                "user source files are not sent (WF_AGENT_SHARE_SOURCE is off)")
+    print(text, file=sys.stderr)
+
+
+def _source_refusal(kernel: ToolKernel, name, args) -> str | None:
+    """Why a call would hand user source text to a hosted provider, or None."""
+    if name in SOURCE_TOOLS:
+        return f"'{name}' is not available: user source files are not shared with a hosted provider"
+    if name == "proposal_get" and isinstance(args, dict):
+        try:
+            kind = kernel.proposals.load(args.get("id")).get("kind")
+        except (OpError, OSError, ValueError):
+            return None            # the kernel reports the real problem
+        if kind == "user_patch":
+            return "that proposal holds user source text, which is not shared with a hosted provider"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -374,9 +421,15 @@ _STOP_TEXT = {
 
 
 def run_loop(kernel: ToolKernel, provider: Provider, question: str, budgets: Budgets,
-             deployment: str | None = None) -> dict:
+             deployment: str | None = None, share_source: bool | None = None) -> dict:
     """Run the bounded tool-use loop. The model may call read, compute and propose tools only."""
-    tools = tool_definitions(kernel)
+    if kernel.allow_apply:
+        raise ValueError("the assistant never runs on a kernel that can apply proposals or start jobs")
+    if share_source is None:
+        share_source = source_allowed(provider)
+    share_source = bool(share_source) or not provider.hosted
+    tools = tool_definitions(kernel, share_source)
+    announce_egress(provider, share_source)
     allowed = {t["name"] for t in tools}
     meter = _Meter(budgets)
     question = question.encode("utf-8")[:MAX_QUESTION_BYTES].decode("utf-8", errors="ignore")
@@ -421,9 +474,11 @@ def run_loop(kernel: ToolKernel, provider: Provider, question: str, budgets: Bud
             elif step_bytes < 1024:
                 payload, ok = {"error": {"code": "limit", "message": "the tool-result byte budget of this step is "
                                          "used up; call the tool again in the next step"}}, False
+            elif not share_source and _source_refusal(kernel, name, args):
+                payload, ok = {"error": {"code": "not_permitted", "message": _source_refusal(kernel, name, args)}}, False
             else:
                 # Every call goes through the kernel, which validates, bounds and audits it. The effects filter
-                # makes apply and job tools unreachable from here even on a kernel that has them enabled.
+                # keeps apply and job tools unreachable from here whatever the kernel was built with.
                 # The kernel cap is set a little below the remaining budget because escaping can add bytes.
                 out = kernel.call_safe(name, args, caller="assistant", max_bytes=max(1024, step_bytes * 9 // 10),
                                        effects=SAFE_EFFECTS)
@@ -454,6 +509,7 @@ def run_loop(kernel: ToolKernel, provider: Provider, question: str, budgets: Bud
         answer = f"{answer}\n\n{note}" if answer else note
     answer = answer.encode("utf-8")[:MAX_ANSWER_BYTES].decode("utf-8", errors="ignore")
     return {"mode": "assistant", "provider": provider.name, "model": provider.model, "answer": answer,
+            "provider_host": provider.host, "hosted": provider.hosted, "share_source": share_source,
             "stopped_reason": stopped, "tool_calls": tool_calls, "refused_calls": refused,
             "pending_proposals": proposals, "usage": meter.usage(), "budgets": budgets.to_dict(),
             **({"error": error} if error else {})}
@@ -471,6 +527,8 @@ def ask(model_path: str | Path, question: str, deployment: str | None = None, *,
     if kernel is None:
         # Never allow_apply: the assistant has no path to an apply or job tool.
         kernel = ToolKernel(model_path, caller="assistant", allow_unpinned=allow_unpinned)
+    elif kernel.allow_apply:
+        raise ValueError("the assistant never runs on a kernel that can apply proposals or start jobs")
     intent = route(question)
     if intent is not None:
         out = run_intent(kernel, intent, deployment)
@@ -491,7 +549,8 @@ def ask(model_path: str | Path, question: str, deployment: str | None = None, *,
                                {"tool": validation["tool"], "ok": validation["ok"]}],
                 "refused_calls": [], "pending_proposals": [],
                 "usage": {"steps": 0, "input_tokens": 0, "output_tokens": 0}}
-    return run_loop(kernel, provider, question, budgets or Budgets.from_env(env), deployment)
+    return run_loop(kernel, provider, question, budgets or Budgets.from_env(env), deployment,
+                    share_source=source_allowed(provider, env))
 
 
 # ---------------------------------------------------------------------------
@@ -686,6 +745,7 @@ def draft(description: str, out_path: str | Path, *, provider: Provider | None =
                          "Nothing was written.")
     budgets = budgets or Budgets.from_env(env)
     meter = _Meter(budgets)
+    announce_egress(provider, False, drafting=True)
     description = description.encode("utf-8")[:MAX_DESCRIPTION_BYTES].decode("utf-8", errors="ignore")
     cat = build_catalogue(catalogue_paths, pack_dirs, include_library)
     listing = catalogue_listing(cat)
@@ -786,6 +846,6 @@ def rule_tables() -> dict:
     return {"checks": checks.rule_table(), "compiler": checks.COMPILER_RULES}
 
 
-__all__ = ["Budgets", "route", "run_intent", "run_loop", "ask", "draft", "expand_draft", "build_catalogue",
+__all__ = ["SOURCE_TOOLS", "source_allowed", "announce_egress", "Budgets", "route", "run_intent", "run_loop", "ask", "draft", "expand_draft", "build_catalogue",
            "wrap_tool_result", "tool_definitions", "DraftError", "SYSTEM_PROMPT", "DRAFT_SCHEMA", "SELECT_SCHEMA",
            "rule_tables"]

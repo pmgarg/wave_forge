@@ -43,7 +43,10 @@ export interface Model {
   deployments: Deployment[];
 }
 
-export interface Layout { version: number; nodes: Record<string, { x: number; y: number }> }
+export type Positions = Record<string, { x: number; y: number }>;
+export type LayoutMode = "free" | "lanes";
+/** Sidecar file. `nodes` are free-layout positions; `lane_nodes` hold x and the offset inside the domain lane. */
+export interface Layout { version: number; nodes: Positions; lane_nodes?: Positions; mode?: LayoutMode }
 
 export interface Diagnostic { rule_id: string; severity: "error" | "warning" | "info"; path: string; message: string; hint: string }
 
@@ -65,7 +68,8 @@ export interface Session {
   model_path: string; model_name: string; model: Model | null; model_sha256: string | null;
   diagnostics: Diagnostic[]; layout: Layout; layout_path: string; packs: PackSummary[];
   library: LibraryEntry[]; library_errors: { file: string; message: string }[];
-  backends: string[]; known_backends: string[]; capabilities: { build: boolean; run: boolean };
+  backends: string[]; known_backends: string[]; capabilities: { build: boolean; run: boolean; test: boolean };
+  missing?: boolean; agent: AgentStatus;
   warnings: { code: string; message: string; paths?: string[] }[]; tool_version: string; token: string;
 }
 
@@ -98,6 +102,42 @@ export interface JobResponse {
   available: boolean; message?: string; exit_code?: number | null; timed_out?: boolean; duration_s?: number;
   stdout_tail?: string; stderr_tail?: string; stdout_truncated?: boolean; stderr_truncated?: boolean;
   command?: string; deployment?: string; report?: unknown;
+}
+
+export interface Template {
+  id: string; file: string; title: string; description: string;
+  thumbnail: { domains: TargetKind[]; chain: string[] }; keywords: string[];
+  counts: { components: number; instances: number; connections: number; deployments: number };
+  deployments: { id: string; board: string }[]; model: Model;
+}
+export interface OutputState {
+  deployment: string; out: string; user_dir: string; generated: boolean; stale: boolean; built: boolean;
+}
+
+/** One connection's counters in a run report (merged over both sides of the link). */
+export interface ConnectionCounters { sent?: number; delivered?: number; full?: number; dropped?: number; deadline_miss?: number; errors?: number }
+export interface RunSummary {
+  ok: boolean;
+  instances: Record<string, { component?: string; state?: string; properties?: Record<string, number | boolean> }>;
+  connections: Record<string, ConnectionCounters>;
+}
+
+export interface AgentStatus { enabled: boolean; provider: string | null; model: string | null }
+export interface Finding {
+  rule_id: string; severity: "error" | "warning" | "info"; subject: string; message: string; evidence?: string; suggestion?: string;
+  fix?: { label: string; action: string; args: Record<string, unknown> } | null;
+}
+export interface ChecksResponse {
+  deployment: string; findings: Finding[]; counts: Record<string, number>; notes: string[]; compiler: { error: number; warning: number; info: number };
+}
+export interface ProposalSummary { id: string; status: string; kind?: string; summary?: string; created?: string; caller?: string; stale?: boolean; new_errors?: number }
+export interface Proposal extends ProposalSummary {
+  diff: string; operations?: { op: string; args: Record<string, unknown>; notes?: string[] }[];
+  diagnostics_before?: Diagnostic[]; diagnostics_after?: Diagnostic[]; new_error_list?: Diagnostic[];
+}
+export interface AssistantReply {
+  answer: string; mode: string; provider: string | null; note?: string; proposals: string[];
+  usage?: Record<string, number>; budgets?: Record<string, number>; stopped?: string | null;
 }
 export interface FileEntry { path: string; size: number }
 export interface FileContent { path: string; size: number; truncated: boolean; binary: boolean; content: string }

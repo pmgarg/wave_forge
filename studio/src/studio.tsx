@@ -5,8 +5,8 @@ import type { ReactNode } from "react";
 import { api, ApiFailure } from "./api";
 import { packOf } from "./modelOps";
 import type {
-  Deployment, Diagnostic, GenerateResponse, JobResponse, Layout, Model, PackSummary, Selection, Session,
-  TransportsResponse,
+  AgentStatus, Deployment, Diagnostic, GenerateResponse, JobResponse, Layout, LayoutMode, Model, OutputState, PackSummary, Positions,
+  RunSummary, Selection, Session, TransportsResponse,
 } from "./types";
 
 const HISTORY_LIMIT = 200;
@@ -39,11 +39,15 @@ function historyReducer(state: History, action: HistoryAction): History {
 export type OutputEntry =
   | { id: number; time: string; kind: "note"; status: "ok" | "fail" | "info"; title: string; lines?: string[] }
   | { id: number; time: string; kind: "generate"; status: "ok" | "fail"; title: string; result: GenerateResponse }
-  | { id: number; time: string; kind: "job"; status: "ok" | "fail" | "info"; title: string; job: "build" | "run"; result: JobResponse };
+  | { id: number; time: string; kind: "job"; status: "ok" | "fail" | "info"; title: string; job: JobKind; result: JobResponse };
 // Distributive Omit so each variant keeps its own fields.
 type NewEntry = OutputEntry extends infer E ? (E extends OutputEntry ? Omit<E, "id" | "time"> : never) : never;
 
-export type BottomTab = "diagnostics" | "output" | "files" | "json";
+export type JobKind = "build" | "run" | "test";
+export type Step = "generate" | "build" | "test" | "run";
+export type StepRecord = { ok: boolean; model: Model };
+export interface Toast { id: number; kind: "info" | "warn"; text: string; actionLabel?: string; action?: () => void }
+export type BottomTab = "diagnostics" | "output" | "code" | "files" | "json" | "checks" | "proposals" | "assistant";
 export type InspectorTab = "selection" | "deployment";
 export type LeftTab = "components" | "types";
 
@@ -78,8 +82,25 @@ export interface Studio {
   redo: () => void;
   select: (selection: Selection) => void;
   setDeploymentId: (id: string) => void;
-  setNodePositions: (positions: Record<string, { x: number; y: number }>) => void;
-  adoptPositions: (positions: Record<string, { x: number; y: number }>) => void;
+  layoutMode: LayoutMode;
+  setLayoutMode: (mode: LayoutMode) => void;
+  /** Store positions for the current layout mode (written to the sidecar). */
+  setNodePositions: (positions: Positions, replace?: boolean) => void;
+  adoptPositions: (positions: Positions) => void;
+  results: RunSummary | null;
+  steps: Partial<Record<Step, StepRecord>>;
+  outputState: OutputState | null;
+  toasts: Toast[];
+  toast: (text: string, options?: { kind?: "info" | "warn"; actionLabel?: string; action?: () => void }) => void;
+  dismissToast: (id: number) => void;
+  gallery: boolean;
+  setGallery: (open: boolean) => void;
+  agent: AgentStatus;
+  setAgentEnabled: (enabled: boolean) => Promise<void>;
+  /** Take the model that another tool wrote to the file (an applied proposal) as one undoable step. */
+  adoptDiskModel: (title: string) => Promise<boolean>;
+  test: (strict: boolean) => Promise<boolean>;
+  runAll: (strict: boolean, durationMs: number | null) => Promise<void>;
   renameLayoutNode: (oldId: string, newId: string) => void;
   setBottomTab: (tab: BottomTab) => void;
   setInspectorTab: (tab: InspectorTab) => void;
@@ -89,9 +110,9 @@ export interface Studio {
   note: (status: "ok" | "fail" | "info", title: string, lines?: string[]) => void;
   save: () => Promise<boolean>;
   validateNow: () => Promise<void>;
-  generate: (force?: boolean) => Promise<void>;
-  build: (strict: boolean) => Promise<void>;
-  run: (durationMs: number | null) => Promise<void>;
+  generate: (force?: boolean) => Promise<boolean>;
+  build: (strict: boolean) => Promise<boolean>;
+  run: (durationMs: number | null) => Promise<boolean>;
   autoBind: (deploymentIds?: string[], onlyConnections?: string[], amend?: boolean) => Promise<void>;
   reload: () => Promise<void>;
 }
@@ -102,6 +123,22 @@ export function useStudio(): Studio {
   const studio = useContext(StudioContext);
   if (!studio) throw new Error("useStudio outside StudioProvider");
   return studio;
+}
+
+const NO_STEPS: Partial<Record<Step, StepRecord>> = {};
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The merged per-instance and per-connection results of `wf run --json` (also found inside a `wf test` report). */
+export function runSummaryOf(report: unknown): RunSummary | null {
+  if (!isObj(report)) return null;
+  const run = isObj(report.system) && isObj(report.system.run) ? report.system.run : report;
+  const summary = run.summary;
+  if (!isObj(summary) || !isObj(summary.instances) || !isObj(summary.connections)) return null;
+  return { ok: run.ok === true, instances: summary.instances as RunSummary["instances"], connections: summary.connections as RunSummary["connections"] };
+}
+
+function testBuildOk(report: unknown): boolean {
+  return isObj(report) && isObj(report.build) && report.build.exit_code === 0;
 }
 
 const clock = () => new Date().toLocaleTimeString([], { hour12: false });
@@ -139,6 +176,13 @@ export function StudioProvider({ session: initialSession, children }: { session:
   const [openFile, setOpenFile] = useState<string | null>(null);
   const [filesVersion, setFilesVersion] = useState(0);
   const entryId = useRef(0);
+  const [runRecord, setRunRecord] = useState<{ model: Model; deploymentId: string; summary: RunSummary } | null>(null);
+  const [stepRecords, setStepRecords] = useState<Record<string, Partial<Record<Step, StepRecord>>>>({});
+  const [outputState, setOutputState] = useState<OutputState | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [gallery, setGallery] = useState(false);
+  const [agent, setAgent] = useState<AgentStatus>(initialSession.agent ?? { enabled: false, provider: null, model: null });
+  const toastId = useRef(0);
 
   const deployment = model.deployments.find((d) => d.id === rawDeploymentId) ?? model.deployments[0];
   const deploymentId = deployment?.id ?? "";
@@ -183,23 +227,40 @@ export function StudioProvider({ session: initialSession, children }: { session:
       api.saveLayout(layoutRef.current).catch(() => undefined);
     }, 600);
   }, []);
-  const setNodePositions = useCallback((positions: Record<string, { x: number; y: number }>) => {
-    setLayout((prev) => ({ version: 1, nodes: { ...prev.nodes, ...positions } }));
+  const layoutMode: LayoutMode = layout.mode ?? "free";
+  const keyOf = (prev: Layout) => ((prev.mode ?? "free") === "lanes" ? "lane_nodes" : "nodes") as "lane_nodes" | "nodes";
+  const setNodePositions = useCallback((positions: Positions, replace = false) => {
+    setLayout((prev) => ({ ...prev, [keyOf(prev)]: replace ? positions : { ...(prev[keyOf(prev)] ?? {}), ...positions } }));
     scheduleLayoutSave();
   }, [scheduleLayoutSave]);
   /** Remember automatic positions for this session without writing the sidecar. */
-  const adoptPositions = useCallback((positions: Record<string, { x: number; y: number }>) => {
-    setLayout((prev) => ({ version: 1, nodes: { ...positions, ...prev.nodes } }));
+  const adoptPositions = useCallback((positions: Positions) => {
+    setLayout((prev) => ({ ...prev, [keyOf(prev)]: { ...positions, ...(prev[keyOf(prev)] ?? {}) } }));
   }, []);
+  const setLayoutMode = useCallback((mode: LayoutMode) => {
+    setLayout((prev) => ({ ...prev, mode }));
+    scheduleLayoutSave();
+  }, [scheduleLayoutSave]);
   const renameLayoutNode = useCallback((oldId: string, newId: string) => {
     setLayout((prev) => {
-      if (!prev.nodes[oldId]) return prev;
-      const nodes = { ...prev.nodes, [newId]: prev.nodes[oldId] };
-      delete nodes[oldId];
-      return { version: 1, nodes };
+      const move = (map: Positions | undefined) => {
+        if (!map?.[oldId]) return map;
+        const next = { ...map, [newId]: map[oldId] };
+        delete next[oldId];
+        return next;
+      };
+      return { ...prev, nodes: move(prev.nodes) ?? {}, lane_nodes: move(prev.lane_nodes) };
     });
     scheduleLayoutSave();
   }, [scheduleLayoutSave]);
+
+  const dismissToast = useCallback((id: number) => setToasts((prev) => prev.filter((t) => t.id !== id)), []);
+  const toast = useCallback((text: string, options?: { kind?: "info" | "warn"; actionLabel?: string; action?: () => void }) => {
+    toastId.current += 1;
+    const id = toastId.current;
+    setToasts((prev) => [...prev.slice(-2), { id, kind: options?.kind ?? "info", text, actionLabel: options?.actionLabel, action: options?.action }]);
+    window.setTimeout(() => dismissToast(id), options?.action ? 12000 : 4500);
+  }, [dismissToast]);
 
   // --- live validation (debounced; the service runs the real compiler) -------------------
   const validationSeq = useRef(0);
@@ -260,6 +321,23 @@ export function StudioProvider({ session: initialSession, children }: { session:
     return () => window.clearInterval(timer);
   }, []);
 
+  // --- what is on disk for the selected deployment (generated? stale?) -------------------
+  useEffect(() => {
+    if (!deploymentId) {
+      setOutputState(null);
+      return undefined;
+    }
+    let live = true;
+    api.outputState(deploymentId).then((state) => live && setOutputState(state)).catch(() => live && setOutputState(null));
+    return () => { live = false; };
+  }, [deploymentId, filesVersion, baseSha]);
+
+  const record = useCallback((step: Step, ok: boolean) => {
+    const dep = deploymentIdRef.current;
+    const at = modelRef.current;
+    setStepRecords((prev) => ({ ...prev, [dep]: { ...(prev[dep] ?? {}), [step]: { ok, model: at } } }));
+  }, []);
+
   const begin = (what: string) => {
     if (busyRef.current) return false;
     busyRef.current = what;
@@ -313,12 +391,13 @@ export function StudioProvider({ session: initialSession, children }: { session:
     setBottomTab("diagnostics");
   }, [runValidation]);
 
-  const generate = useCallback(async (force = false) => {
-    if (!begin("Generating")) return;
-    setBottomTab("output");
+  const generate = useCallback(async (force = false, quiet = false) => {
+    if (!begin("Generating")) return false;
+    if (!quiet) setBottomTab("output");
     try {
-      if (JSON.stringify(modelRef.current) !== savedJsonRef.current && !(await saveInner())) return;
+      if (JSON.stringify(modelRef.current) !== savedJsonRef.current && !(await saveInner())) return false;
       const result = await api.generate(deploymentIdRef.current, force);
+      record("generate", result.ok);
       const summary = result.summary;
       push({
         kind: "generate", status: result.ok ? "ok" : "fail", result,
@@ -327,17 +406,21 @@ export function StudioProvider({ session: initialSession, children }: { session:
           : `Generate ${result.deployment ?? ""}: ${result.message ?? "failed"}`,
       });
       setFilesVersion((v) => v + 1);
+      return result.ok;
     } catch (err) {
       push({ kind: "note", status: "fail", title: `Generate failed: ${failureText(err)}` });
+      return false;
     } finally {
       end();
     }
-  }, [saveInner, push]);
+  }, [saveInner, push, record]);
 
-  const job = useCallback(async (kind: "build" | "run", start: () => Promise<JobResponse>) => {
-    const label = kind === "build" ? "Build" : "Run";
-    if (!begin(kind === "build" ? "Building" : "Running")) return;
-    setBottomTab("output");
+  const job = useCallback(async (kind: JobKind, start: () => Promise<JobResponse>, quiet = false): Promise<boolean> => {
+    const label = kind === "build" ? "Build" : kind === "test" ? "Test" : "Run";
+    if (!begin(kind === "build" ? "Building" : kind === "test" ? "Testing" : "Running")) return false;
+    if (!quiet) setBottomTab("output");
+    const at = modelRef.current;
+    const dep = deploymentIdRef.current;
     try {
       const result = await start();
       let status: "ok" | "fail" | "info" = "fail";
@@ -354,15 +437,56 @@ export function StudioProvider({ session: initialSession, children }: { session:
         title += `exit code ${result.exit_code}` + (result.timed_out ? " (timed out)" : "");
       }
       push({ kind: "job", status, title, job: kind, result });
+      if (result.available) record(kind, status === "ok");
+      if (kind === "test" && result.available && result.exit_code !== null && result.exit_code !== undefined) record("build", testBuildOk(result.report));
+      const summary = kind === "build" ? null : runSummaryOf(result.report);
+      if (summary) setRunRecord({ model: at, deploymentId: dep, summary });
       setFilesVersion((v) => v + 1);
+      return status === "ok";
     } catch (err) {
       push({ kind: "note", status: "fail", title: `${label} failed: ${failureText(err)}` });
+      return false;
     } finally {
       end();
     }
-  }, [push]);
+  }, [push, record]);
   const build = useCallback((strict: boolean) => job("build", () => api.build(deploymentIdRef.current, strict)), [job]);
   const run = useCallback((durationMs: number | null) => job("run", () => api.run(deploymentIdRef.current, durationMs)), [job]);
+  const test = useCallback((strict: boolean) => job("test", () => api.test(deploymentIdRef.current, strict)), [job]);
+  /** Generate, build, test and run in order; stops at the first step that fails. */
+  const runAll = useCallback(async (strict: boolean, durationMs: number | null) => {
+    setBottomTab("output");
+    if (!(await generate(false, true))) return;
+    if (!(await job("build", () => api.build(deploymentIdRef.current, strict), true))) return;
+    if (session.capabilities.test && !(await job("test", () => api.test(deploymentIdRef.current, strict), true))) return;
+    await job("run", () => api.run(deploymentIdRef.current, durationMs), true);
+  }, [generate, job, session.capabilities.test]);
+
+  const setAgentEnabled = useCallback(async (enabled: boolean) => {
+    try {
+      setAgent(await api.agentSwitch(enabled));
+    } catch (err) {
+      push({ kind: "note", status: "fail", title: `Agent layer: ${failureText(err)}` });
+    }
+  }, [push]);
+
+  const adoptDiskModel = useCallback(async (title: string) => {
+    try {
+      const next = await api.session();
+      if (!next.model) return false;
+      modelRef.current = next.model;
+      dispatch({ type: "commit", model: next.model, amend: false });
+      setSavedJson(JSON.stringify(next.model));
+      setBaseSha(next.model_sha256);
+      baseShaRef.current = next.model_sha256;
+      setExternalChange(false);
+      push({ kind: "note", status: "ok", title });
+      return true;
+    } catch (err) {
+      push({ kind: "note", status: "fail", title: `Reload failed: ${failureText(err)}` });
+      return false;
+    }
+  }, [push]);
 
   const savedJsonRef = useRef(savedJson);
   savedJsonRef.current = savedJson;
@@ -418,6 +542,8 @@ export function StudioProvider({ session: initialSession, children }: { session:
       setBaseSha(next.model_sha256);
       baseShaRef.current = next.model_sha256;
       setLayout(next.layout);
+      setStepRecords({});
+      setRunRecord(null);
       setExternalChange(false);
       push({ kind: "note", status: "info", title: `Reloaded ${next.model_name} from disk` });
     } catch (err) {
@@ -425,7 +551,11 @@ export function StudioProvider({ session: initialSession, children }: { session:
     }
   }, [push]);
 
+  const results = runRecord && runRecord.model === model && runRecord.deploymentId === deploymentId ? runRecord.summary : null;
+  const steps = stepRecords[deploymentId] ?? NO_STEPS;
   const studio: Studio = {
+    layoutMode, setLayoutMode, results, steps, outputState, toasts, toast, dismissToast, gallery, setGallery,
+    agent, setAgentEnabled, adoptDiskModel, test, runAll,
     session, model, layout, selection, deployment, deploymentId, pack, dirty, readOnlyReason,
     canUndo: history.past.length > 0, canRedo: history.future.length > 0,
     diagnostics, diagnosticsModel, validating, serviceError, transports, output, busy, externalChange,

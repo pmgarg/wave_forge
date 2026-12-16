@@ -65,29 +65,47 @@ def test_in_process_round_trip_default_exposure(kernel, project: Path) -> None:
     assert callers == {"mcp"}
 
 
-def test_read_only_and_allow_apply_exposure(make_kernel, project: Path) -> None:
+def test_read_only_exposure_and_no_apply_or_job_tool_whatever_the_kernel(make_kernel, project: Path) -> None:
+    from wf.agent.tools import ToolKernel
+
     async def names(k):
         async with Client(mcp_server.build_server(k)) as client:
             return {t.name: t for t in (await client.list_tools()).tools}
 
     read_only = run(names, make_kernel(read_only=True))
     assert "validate" in read_only and "connect_ports" not in read_only and "apply_proposal" not in read_only
-    full = run(names, make_kernel(allow_apply=True))
-    assert {"apply_proposal", "generate", "build", "run"} <= set(full)
-    assert full["apply_proposal"].annotations.destructive_hint is True
-    assert full["apply_proposal"].annotations.read_only_hint is False
+    default = run(names, make_kernel())
+    assert "connect_ports" in default and not {"apply_proposal", "generate", "build", "run"} & set(default)
+    assert all(t.meta["wf/effect"] in ("read", "compute", "propose") for t in default.values())
 
-    async def approve_and_apply():
-        async with Client(mcp_server.build_server(make_kernel(allow_apply=True))) as client:
+    # A kernel that can apply is refused by the server, for both approval sources.
+    for source in ("cli", "studio"):
+        with pytest.raises(ValueError, match="never serves a kernel that can apply"):
+            mcp_server.build_server(make_kernel(allow_apply=True, approval_source=source))
+
+    # Second barrier: even if such a kernel were smuggled past that check, listing and calling filter by effect.
+    smuggled = make_kernel(allow_apply=True)
+    assert "apply_proposal" in smuggled.tools
+    hidden = ToolKernel.__new__(ToolKernel)
+    hidden.__dict__.update(smuggled.__dict__)
+    hidden.allow_apply, hidden.approval_source = False, None
+    before = project.read_bytes()
+
+    async def try_everything():
+        async with Client(mcp_server.build_server(hidden)) as client:
+            listed = {t.name for t in (await client.list_tools()).tools}
             p = await client.call_tool("set_connection_qos", {"connection_id": "c_app_mac", "queue_depth": 128})
-            unapproved = await client.call_tool("apply_proposal", {"id": p.structured_content["id"]})
-            applied = await client.call_tool("apply_proposal", {"id": p.structured_content["id"], "approved_by": "Reviewer"})
-            return unapproved, applied
+            pid = p.structured_content["id"]
+            calls = [await client.call_tool("apply_proposal", {"id": pid, "approved_by": "Reviewer"}),
+                     await client.call_tool("generate", {"deployment": "host_linux"}),
+                     await client.call_tool("build", {"deployment": "host_linux"}),
+                     await client.call_tool("run", {"deployment": "host_linux"})]
+            return listed, calls
 
-    unapproved, applied = run(approve_and_apply)
-    assert error_of(unapproved)["code"] == "invalid_input"
-    assert applied.is_error is False and applied.structured_content["status"] == "applied"
-    assert '"queue_depth": 128' in project.read_text(encoding="utf-8")
+    listed, calls = run(try_everything)
+    assert not {"apply_proposal", "generate", "build", "run"} & listed
+    assert [error_of(c)["code"] for c in calls] == ["not_permitted"] * 4
+    assert project.read_bytes() == before and not (project.parent / "out").exists()
 
 
 def test_resources_expose_model_and_rule_tables(kernel, project: Path) -> None:
@@ -132,10 +150,19 @@ def test_stdio_subprocess_round_trip(project: Path, library: Path) -> None:
     assert '"c_extra"' not in project.read_text(encoding="utf-8")
 
 
-def test_wf_mcp_refuses_conflicting_flags_and_missing_model(tmp_path: Path, project: Path, capsys) -> None:
+def test_wf_mcp_rejects_allow_apply_and_missing_model(tmp_path: Path, project: Path, capsys) -> None:
     from wf import cli
-    assert cli.main(["mcp", str(project), "--allow-apply", "--read-only"]) == 2
-    assert cli.main(["mcp", str(tmp_path / "absent.json")]) == 2
+    assert cli.main(["mcp", str(project), "--allow-apply"]) == 2
     out = capsys.readouterr()
     assert out.out == "", "nothing but protocol may go to stdout"
-    assert "mutually exclusive" in out.err and "not found" in out.err
+    assert "no longer accepts --allow-apply" in out.err
+    assert "wf agent apply MODEL ID --approve" in out.err and "Studio" in out.err
+    assert cli.main(["mcp", str(project), "--allow-apply", "--read-only"]) == 2
+    assert "no longer accepts --allow-apply" in capsys.readouterr().err
+    assert cli.main(["mcp", str(tmp_path / "absent.json")]) == 2
+    out = capsys.readouterr()
+    assert out.out == "" and "not found" in out.err
+    # The removed option is not advertised.
+    with pytest.raises(SystemExit):
+        cli.main(["mcp", "--help"])
+    assert "--allow-apply" not in capsys.readouterr().out

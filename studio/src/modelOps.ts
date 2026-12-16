@@ -2,7 +2,8 @@
 // these. They keep references consistent (rename and delete cascades) and choose defaults;
 // they do not judge whether the result is valid: that is the service's job.
 import type {
-  Component, Connection, Deployment, Instance, LibraryEntry, Model, PackSummary, Placement, Port, Scalar, TargetKind,
+  Component, Connection, Deployment, Implementation, Instance, LibraryEntry, Model, PackSummary, Placement, Port, Positions, Scalar,
+  TargetKind,
 } from "./types";
 
 export const INT_RANGES: Record<string, [number, number]> = {
@@ -124,13 +125,24 @@ export function addConnection(model: Model, from: string, to: string): string {
   return id;
 }
 
-/** What the canvas lets the user draw; the service still validates the result. */
-export function canConnect(model: Model, from: string, to: string): boolean {
+/** Why the canvas does not draw a link from a uses port to a provides port, or null when it may. */
+export function connectProblem(model: Model, from: string, to: string): string | null {
   const a = portOf(model, from);
   const b = portOf(model, to);
-  if (!a || !b || a.direction !== "uses" || b.direction !== "provides") return false;
-  if (a.interface !== b.interface) return false;
-  return !model.assembly.connections.some((c) => c.from === from);
+  if (!a || !b) return "one end is not a port";
+  if (a.direction !== "uses" || b.direction !== "provides") {
+    return a.direction === b.direction
+      ? `both ports are '${a.direction}' ports; a link goes from a uses port to a provides port`
+      : "a link goes from a uses port (right side) to a provides port (left side)";
+  }
+  if (a.interface !== b.interface) return `interfaces differ: ${from} uses ${a.interface}, ${to} provides ${b.interface}`;
+  if (model.assembly.connections.some((c) => c.from === from)) return `${from} is already connected; a uses port has one link`;
+  return null;
+}
+
+/** What the canvas lets the user draw; the service still validates the result. */
+export function canConnect(model: Model, from: string, to: string): boolean {
+  return connectProblem(model, from, to) === null;
 }
 
 export function renameMessage(model: Model, oldId: string, newId: string): void {
@@ -272,6 +284,210 @@ export function autoLayout(instances: Instance[], connections: Connection[], kno
     const row = perRank.get(r) ?? 0;
     perRank.set(r, row + 1);
     positions[id] = { x: 40 + r * 360, y: 60 + row * 270 };
+  }
+  return positions;
+}
+
+// --- fast architecture editing -----------------------------------------------------------
+
+/**
+ * Add an implementation for a target kind the component does not have yet. Software kinds copy
+ * contexts, timers and handlers from an existing software implementation; FPGA gets an sv entry.
+ */
+export function addImplementation(comp: Component, kind: TargetKind): Implementation {
+  const ids = comp.implementations.map((i) => i.id);
+  if (kind === "fpga") {
+    const impl: Implementation = { id: uniqueId("fpga_sv", ids), target_kind: "fpga", language: "sv", memory_profile: "STATIC_ONLY" };
+    comp.implementations.push(impl);
+    return impl;
+  }
+  const donor = comp.implementations.find((i) => i.target_kind !== "fpga");
+  const provides = comp.ports.filter((p) => p.direction === "provides");
+  const impl: Implementation = donor
+    ? { ...structuredClone(donor), id: uniqueId(`${kind}_${donor.language === "cpp" ? "cpp" : "c"}`, ids), target_kind: kind }
+    : {
+      id: uniqueId(`${kind}_c`, ids), target_kind: kind, language: "c", memory_profile: "NO_HEAP",
+      contexts: [{ id: "main", priority: kind === "rtos" ? 5 : 40, stack_bytes: kind === "rtos" ? 4096 : 65536 }],
+      timers: [], handlers: provides.map((p) => ({ port: p.id, context: "main" })),
+    };
+  if (donor && donor.target_kind !== kind) {
+    // Stack sizes and priorities follow the usual scale of the target (small stacks and 1..7 on the RTOS).
+    for (const ctx of impl.contexts ?? []) {
+      ctx.stack_bytes = kind === "rtos" ? Math.min(ctx.stack_bytes, 8192) : Math.max(ctx.stack_bytes, 65536);
+      ctx.priority = kind === "rtos" ? Math.max(1, Math.min(7, Math.round(ctx.priority / 10))) : Math.min(90, ctx.priority * 10);
+      delete ctx.affinity;
+    }
+    if (impl.memory_profile === "MANAGED" || (kind === "rtos" && impl.memory_profile === "INIT_ONLY")) impl.memory_profile = "NO_HEAP";
+  }
+  comp.implementations.push(impl);
+  return impl;
+}
+
+/** Put an instance on a domain of one deployment. Returns the target kind when the component has no implementation for it. */
+export function placeOnDomain(model: Model, depId: string, instanceId: string, domainId: string, packs: PackSummary[]): { ok: boolean; missing?: TargetKind } {
+  const dep = model.deployments.find((d) => d.id === depId);
+  const domain = packOf(packs, dep)?.domains?.find((d) => d.id === domainId);
+  const comp = componentOf(model, instanceId);
+  if (!dep || !domain || !comp) return { ok: false };
+  const current = dep.placements.find((p) => p.instance === instanceId);
+  const keep = current && comp.implementations.find((i) => i.id === current.implementation && i.target_kind === domain.kind);
+  const impl = keep ?? comp.implementations.find((i) => i.target_kind === domain.kind);
+  if (!impl) return { ok: false, missing: domain.kind };
+  if (current) {
+    if (current.domain !== domainId) delete current.process;
+    current.domain = domainId;
+    current.implementation = impl.id;
+  } else {
+    dep.placements.push({ instance: instanceId, domain: domainId, implementation: impl.id });
+  }
+  return { ok: true };
+}
+
+export interface Clip { instances: Instance[]; connections: Connection[]; placements: Record<string, Placement[]>; bindings: Record<string, { connection: string; transport: string }[]> }
+
+/** The selected instances with the links among them, as a value that can be pasted later. */
+export function copyInstances(model: Model, ids: string[]): Clip {
+  const set = new Set(ids);
+  const connections = model.assembly.connections.filter((c) => set.has(endpoint(c.from)[0]) && set.has(endpoint(c.to)[0]));
+  const conns = new Set(connections.map((c) => c.id));
+  return structuredClone({
+    instances: model.assembly.instances.filter((i) => set.has(i.id)),
+    connections,
+    placements: Object.fromEntries(model.deployments.map((d) => [d.id, d.placements.filter((p) => set.has(p.instance))])),
+    bindings: Object.fromEntries(model.deployments.map((d) => [d.id, d.bindings.filter((b) => conns.has(b.connection)).map((b) => ({ connection: b.connection, transport: b.transport }))])),
+  });
+}
+
+/** Paste a clip: new instance and connection ids, same components, placements and transports. Returns old id -> new id. */
+export function pasteInstances(model: Model, clip: Clip, packs: PackSummary[]): Record<string, string> {
+  const renamed: Record<string, string> = {};
+  for (const inst of clip.instances) {
+    const comp = model.components.find((c) => c.id === inst.component);
+    if (!comp) continue;
+    const id = uniqueId(inst.id.replace(/_\d+$/, ""), model.assembly.instances.map((i) => i.id));
+    renamed[inst.id] = id;
+    model.assembly.instances.push({ ...structuredClone(inst), id });
+    for (const dep of model.deployments) {
+      const original = clip.placements[dep.id]?.find((p) => p.instance === inst.id);
+      const domain = packOf(packs, dep)?.domains?.find((d) => d.id === original?.domain);
+      const valid = original && domain && comp.implementations.some((i) => i.id === original.implementation && i.target_kind === domain.kind);
+      const placement = valid ? { ...original, instance: id } : defaultPlacement(comp, packOf(packs, dep), id);
+      if (placement) dep.placements.push(placement);
+    }
+  }
+  for (const conn of clip.connections) {
+    const [a, ap] = endpoint(conn.from);
+    const [b, bp] = endpoint(conn.to);
+    if (!renamed[a] || !renamed[b]) continue;
+    const id = uniqueId(`c_${renamed[a]}_${renamed[b]}`, model.assembly.connections.map((c) => c.id));
+    model.assembly.connections.push({ ...structuredClone(conn), id, from: `${renamed[a]}.${ap}`, to: `${renamed[b]}.${bp}` });
+    for (const dep of model.deployments) {
+      const binding = clip.bindings[dep.id]?.find((x) => x.connection === conn.id);
+      if (binding) dep.bindings.push({ connection: id, transport: binding.transport });
+    }
+  }
+  return renamed;
+}
+
+/**
+ * Merge another model (a template) into this one: definitions are added when absent, instances and
+ * connections get fresh ids, and each instance is placed by default in every deployment of this model.
+ */
+export function insertModel(model: Model, other: Model, packs: PackSummary[]): { instances: Record<string, string>; connections: string[]; conflicts: string[] } {
+  const conflicts: string[] = [];
+  for (const comp of other.components) {
+    const entry: LibraryEntry = {
+      file: "", title: comp.id, summary: "", tags: [], component: comp,
+      messages: other.messages, interfaces: other.interfaces.filter((i) => comp.ports.some((p) => p.interface === i.id)),
+    };
+    entry.messages = other.messages.filter((m) => entry.interfaces.some((i) => i.message === m.id));
+    conflicts.push(...mergeLibrary(model, entry).conflicts);
+  }
+  const clip: Clip = { instances: other.assembly.instances, connections: other.assembly.connections, placements: {}, bindings: {} };
+  const before = new Set(model.assembly.connections.map((c) => c.id));
+  const instances = pasteInstances(model, clip, packs);
+  return { instances, connections: model.assembly.connections.filter((c) => !before.has(c.id)).map((c) => c.id), conflicts: [...new Set(conflicts)] };
+}
+
+export interface PortChoice { source: "model" | "library"; componentId: string; kind: Component["kind"]; portId: string; targets: TargetKind[] }
+
+/** Components (in the model or the library) that have a port able to take the other end of a link from `port`. */
+export function compatibleComponents(model: Model, library: LibraryEntry[], port: Port): PortChoice[] {
+  const wanted = port.direction === "uses" ? "provides" : "uses";
+  const choices: PortChoice[] = [];
+  const scan = (comp: Component, source: "model" | "library") => {
+    for (const other of comp.ports) {
+      if (other.direction === wanted && other.interface === port.interface) {
+        choices.push({ source, componentId: comp.id, kind: comp.kind, portId: other.id, targets: [...new Set(comp.implementations.map((i) => i.target_kind))] });
+      }
+    }
+  };
+  for (const comp of model.components) scan(comp, "model");
+  for (const entry of library) if (!model.components.some((c) => c.id === entry.component.id)) scan(entry.component, "library");
+  return choices;
+}
+
+export const LANE_HEIGHT = 270;
+export const LANE_TOP = 0;
+export const LANE_PAD = 46;
+export const NODE_PITCH_X = 360;
+
+/** Left-to-right ranks by link direction (back edges do not push anything right). */
+export function ranksOf(instances: Instance[], connections: Connection[]): Map<string, number> {
+  const ids = instances.map((i) => i.id);
+  const out = new Map<string, string[]>();
+  for (const conn of connections) {
+    const a = endpoint(conn.from)[0];
+    const b = endpoint(conn.to)[0];
+    if (a !== b) out.set(a, [...(out.get(a) ?? []), b]);
+  }
+  const rank = new Map<string, number>();
+  const visiting = new Set<string>();
+  const visit = (id: string, depth: number) => {
+    if (visiting.has(id) || (rank.get(id) ?? -1) >= depth) return;
+    rank.set(id, depth);
+    visiting.add(id);
+    for (const next of out.get(id) ?? []) if (ids.includes(next)) visit(next, depth + 1);
+    visiting.delete(id);
+  };
+  const hasInput = new Set(connections.map((c) => endpoint(c.to)[0]));
+  for (const id of ids) if (!hasInput.has(id)) visit(id, 0);
+  for (const id of ids) if (!rank.has(id)) visit(id, 0);
+  return rank;
+}
+
+/** Layered layout of every node (the Auto-layout button); `heights` lets tall nodes take more room. */
+export function layeredLayout(instances: Instance[], connections: Connection[], heights: Record<string, number> = {}): Positions {
+  const rank = ranksOf(instances, connections);
+  const nextY = new Map<number, number>();
+  const positions: Positions = {};
+  for (const inst of instances) {
+    const r = rank.get(inst.id) ?? 0;
+    const y = nextY.get(r) ?? 60;
+    positions[inst.id] = { x: 40 + r * NODE_PITCH_X, y };
+    nextY.set(r, y + Math.max(heights[inst.id] ?? 0, 150) + 110);
+  }
+  return positions;
+}
+
+/**
+ * Lane layout: x by rank, and a slot inside the lane of the domain the instance is placed on.
+ * Positions hold x and the vertical offset inside the lane, so a placement change moves the node.
+ */
+export function laneLayout(instances: Instance[], connections: Connection[], laneOf: (id: string) => string, known: Positions): Positions {
+  const rank = ranksOf(instances, connections);
+  const taken = new Map<string, number>();
+  const positions: Positions = {};
+  for (const inst of instances) {
+    if (known[inst.id]) {
+      positions[inst.id] = known[inst.id];
+      continue;
+    }
+    const r = rank.get(inst.id) ?? 0;
+    const key = `${laneOf(inst.id)}|${r}`;
+    const n = taken.get(key) ?? 0;
+    taken.set(key, n + 1);
+    positions[inst.id] = { x: 150 + r * NODE_PITCH_X + n * 28, y: LANE_PAD + n * 22 };
   }
   return positions;
 }

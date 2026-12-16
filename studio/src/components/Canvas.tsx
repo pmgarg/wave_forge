@@ -1,41 +1,90 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { DragEvent } from "react";
+import type { DragEvent, MouseEvent as ReactMouseEvent } from "react";
 import {
-  Background, BackgroundVariant, Controls, MarkerType, Panel, ReactFlow, applyEdgeChanges, applyNodeChanges, useReactFlow,
+  Background, BackgroundVariant, Controls, MarkerType, MiniMap, Panel, ReactFlow, applyEdgeChanges, applyNodeChanges, useReactFlow,
 } from "@xyflow/react";
-import type { Connection as FlowConnection, EdgeChange, NodeChange, OnSelectionChangeParams } from "@xyflow/react";
+import type { Connection as FlowConnection, EdgeChange, FinalConnectionState, NodeChange, OnSelectionChangeParams } from "@xyflow/react";
 import { useStudio } from "../studio";
-import { addConnection, addInstance, autoLayout, canConnect, endpoint, mergeLibrary, messageOfConnection, removeConnection, removeInstance } from "../modelOps";
-import { CLASS_COLOURS, ConnectionEdge } from "./ConnectionEdge";
-import type { ConnectionFlowEdge } from "./ConnectionEdge";
-import { InstanceNode } from "./InstanceNode";
-import type { InstanceFlowNode } from "./InstanceNode";
+import type { Studio } from "../studio";
+import {
+  LANE_HEIGHT, LANE_PAD, addConnection, addImplementation, addInstance, autoLayout, canConnect, compatibleComponents, componentOf,
+  connectProblem, copyInstances, endpoint, laneLayout, layeredLayout, mergeLibrary, messageOfConnection, pasteInstances, placeOnDomain,
+  portOf, removeConnection, removeInstance,
+} from "../modelOps";
+import type { Clip, PortChoice } from "../modelOps";
+import { CLASS_DASH, ConnectionEdge, KIND_COLOURS, KIND_TEXT, KIND_WIDTH } from "./ConnectionEdge";
+import type { ConnectionFlowEdge, LinkKind } from "./ConnectionEdge";
+import { InstanceNode, KIND_LABEL, LaneNode } from "./InstanceNode";
+import type { InstanceFlowNode, LaneFlowNode, StudioNode } from "./InstanceNode";
 import { resolvePath } from "../paths";
-import type { LinkClass } from "../types";
+import type { LinkClass, PackDomain, Port, Positions, TargetKind } from "../types";
 
 export const DRAG_MIME = "application/x-waveforge-component";
-const nodeTypes = { instance: InstanceNode };
+const nodeTypes = { instance: InstanceNode, lane: LaneNode };
 const edgeTypes = { connection: ConnectionEdge };
 const DELETE_KEYS = ["Backspace", "Delete"];
+const NODE_WIDTH = 236;
+const LANE_LEFT = 150;
+
+interface Lane { id: string; kind: TargetKind | "none"; os: string }
+interface MenuItem { label: string; hint?: string; danger?: boolean; disabled?: boolean; action: () => void }
+interface MenuState { x: number; y: number; title?: string; items: MenuItem[] }
+interface QuickState { x: number; y: number; flow: { x: number; y: number }; instance: string; port: Port; choices: PortChoice[] }
+
+const isInstance = (node: StudioNode): node is InstanceFlowNode => node.type === "instance";
+const isText = (target: EventTarget | null) => target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+  || target instanceof HTMLSelectElement || (target instanceof HTMLElement && target.isContentEditable);
 
 export function Canvas() {
   const studio = useStudio();
-  const { model, layout, deployment, pack, selection, transports, diagnostics, diagnosticsModel } = studio;
-  const flow = useReactFlow();
+  const { model, layout, layoutMode, deployment, deploymentId, pack, selection, transports, diagnostics, diagnosticsModel, results } = studio;
+  const packs = studio.session.packs;
+  const flow = useReactFlow<StudioNode, ConnectionFlowEdge>();
   const wrapper = useRef<HTMLDivElement>(null);
-  const [nodes, setNodes] = useState<InstanceFlowNode[]>([]);
+  const [nodes, setNodes] = useState<StudioNode[]>([]);
   const [edges, setEdges] = useState<ConnectionFlowEdge[]>([]);
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const [snap, setSnap] = useState(true);
+  const [minimap, setMinimap] = useState(true);
+  const [help, setHelp] = useState(false);
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const [quick, setQuick] = useState<QuickState | null>(null);
+  const clip = useRef<{ clip: Clip; positions: Positions; pastes: number } | null>(null);
 
-  const positions = useMemo(
-    () => autoLayout(model.assembly.instances, model.assembly.connections, layout.nodes),
-    [model.assembly.instances, model.assembly.connections, layout.nodes],
-  );
+  // --- lanes: one per domain of the board, plus one for instances that are not placed ----
+  const placementOf = useCallback((id: string) => deployment?.placements.find((p) => p.instance === id), [deployment]);
+  const unplaced = deployment ? model.assembly.instances.filter((i) => !placementOf(i.id)).length : 0;
+  const lanes: Lane[] = useMemo(() => {
+    const list: Lane[] = (pack?.domains ?? []).map((d: PackDomain) => ({ id: d.id, kind: d.kind, os: d.os }));
+    if (unplaced > 0 || list.length === 0) list.push({ id: "", kind: "none", os: "" });
+    return list;
+  }, [pack, unplaced]);
+  const laneIndex = useCallback((id: string) => {
+    const domain = placementOf(id)?.domain ?? "";
+    const index = lanes.findIndex((lane) => lane.id === domain);
+    return index < 0 ? lanes.length - 1 : index;
+  }, [lanes, placementOf]);
+
+  // --- positions. Free mode stores absolute positions; lane mode stores x and the offset inside the lane.
+  const stored: Positions = useMemo(() => {
+    if (layoutMode === "lanes") {
+      return laneLayout(model.assembly.instances, model.assembly.connections, (id) => placementOf(id)?.domain ?? "", layout.lane_nodes ?? {});
+    }
+    return autoLayout(model.assembly.instances, model.assembly.connections, layout.nodes);
+  }, [layoutMode, model.assembly.instances, model.assembly.connections, layout.nodes, layout.lane_nodes, placementOf]);
+  const positions: Positions = useMemo(() => {
+    if (layoutMode !== "lanes") return stored;
+    return Object.fromEntries(Object.entries(stored).map(([id, p]) => [id, { x: p.x, y: laneIndex(id) * LANE_HEIGHT + p.y }]));
+  }, [layoutMode, stored, laneIndex]);
   // An automatic position is computed once per node and then kept, so that later edits
   // (a deleted connection, say) never move the picture around.
   useEffect(() => {
-    const missing = model.assembly.instances.filter((i) => !layout.nodes[i.id]);
-    if (missing.length > 0) studio.adoptPositions(Object.fromEntries(missing.map((i) => [i.id, positions[i.id]])));
-  }, [model.assembly.instances, layout.nodes, positions, studio.adoptPositions]);
+    const known = layoutMode === "lanes" ? layout.lane_nodes ?? {} : layout.nodes;
+    const missing = model.assembly.instances.filter((i) => !known[i.id]);
+    if (missing.length > 0) studio.adoptPositions(Object.fromEntries(missing.map((i) => [i.id, stored[i.id]])));
+  }, [model.assembly.instances, layout.nodes, layout.lane_nodes, layoutMode, stored, studio.adoptPositions]);
+
   const errorInstances = useMemo(() => {
     const ids = new Set<string>();
     for (const diag of diagnostics) {
@@ -52,32 +101,54 @@ export function Canvas() {
     setNodes((previous) => {
       const old = new Map(previous.map((n) => [n.id, n]));
       const domains = new Map((pack?.domains ?? []).map((d) => [d.id, d]));
-      return model.assembly.instances.map((instance) => {
+      const instances: StudioNode[] = model.assembly.instances.map((instance) => {
         const before = old.get(instance.id);
-        const placement = deployment?.placements.find((p) => p.instance === instance.id);
+        const placement = placementOf(instance.id);
         const domain = placement ? domains.get(placement.domain) : undefined;
+        const component = model.components.find((c) => c.id === instance.component);
         const connected = model.assembly.connections.flatMap((c) =>
           [c.from, c.to].filter((ref) => endpoint(ref)[0] === instance.id).map((ref) => endpoint(ref)[1]));
+        const portMessages: Record<string, string> = {};
+        for (const port of component?.ports ?? []) {
+          const message = model.interfaces.find((i) => i.id === port.interface)?.message;
+          if (message) portMessages[port.id] = message;
+        }
         const node: InstanceFlowNode = {
-          ...(before ?? {}),
+          ...((before && isInstance(before) ? before : {}) as Partial<InstanceFlowNode>),
           id: instance.id,
           type: "instance",
+          zIndex: 2,
           position: before?.dragging ? before.position : positions[instance.id],
           data: {
-            instance,
-            component: model.components.find((c) => c.id === instance.component),
+            instance, component,
             domainId: placement?.domain ?? null,
             domainKind: domain?.kind ?? null,
             implementation: placement?.implementation ?? null,
             process: placement?.process ?? null,
-            connected,
+            connected, portMessages,
             hasError: errorInstances.has(instance.id),
+            results: results?.instances[instance.id] ?? null,
           },
         };
         return node;
       });
+      if (layoutMode !== "lanes") return instances;
+      const right = Math.max(1500, ...Object.values(positions).map((p) => p.x + NODE_WIDTH + 320));
+      const bands: LaneFlowNode[] = lanes.map((lane, index) => ({
+        id: `lane:${lane.id || "none"}`,
+        type: "lane",
+        position: { x: 0, y: index * LANE_HEIGHT },
+        draggable: false, selectable: false, focusable: false, deletable: false, connectable: false,
+        zIndex: -1,
+        style: { pointerEvents: "none" as const },
+        data: {
+          domainId: lane.id, kind: lane.kind, os: lane.os, width: right,
+          count: model.assembly.instances.filter((i) => (placementOf(i.id)?.domain ?? "") === lane.id).length,
+        },
+      }));
+      return [...bands, ...instances];
     });
-  }, [model, deployment, pack, positions, errorInstances]);
+  }, [model, pack, positions, errorInstances, layoutMode, lanes, placementOf, results]);
 
   useEffect(() => {
     setEdges((previous) => {
@@ -86,41 +157,47 @@ export function Canvas() {
       model.assembly.connections.forEach((conn, order) => {
         const [source, sourceHandle] = endpoint(conn.from);
         const [target, targetHandle] = endpoint(conn.to);
-        const resolves = (inst: string, port: string, direction: string) => {
-          const instance = model.assembly.instances.find((i) => i.id === inst);
-          const comp = instance && model.components.find((c) => c.id === instance.component);
-          return !!comp?.ports.some((p) => p.id === port && p.direction === direction);
-        };
+        const resolves = (inst: string, port: string, direction: string) =>
+          !!componentOf(model, inst)?.ports.some((p) => p.id === port && p.direction === direction);
         if (!resolves(source, sourceHandle, "uses") || !resolves(target, targetHandle, "provides")) return;
         const binding = deployment?.bindings.find((b) => b.connection === conn.id);
         const info = transports?.deployment === deployment?.id ? transports?.connections[conn.id] : undefined;
         const chosen = info?.transports.find((t) => t.id === binding?.transport);
         const problem = binding && info ? (chosen ? (chosen.legal ? null : chosen.reason) : info.selected_reason ?? null) : null;
         const linkClass: LinkClass = conn.class;
+        const scope = info?.link?.scope ?? null;
+        let linkKind: LinkKind = "unbound";
+        if (binding) {
+          if (binding.transport.startsWith("axi")) linkKind = "axi";
+          else if (scope ? scope === "intra_process" : ["local_queue", "direct"].includes(binding.transport)) linkKind = "local";
+          else linkKind = "ipc";
+        }
         result.push({
           ...(old.get(conn.id) ?? {}),
           id: conn.id,
           type: "connection",
           source, sourceHandle, target, targetHandle,
-          markerEnd: { type: MarkerType.ArrowClosed, color: CLASS_COLOURS[linkClass], width: 16, height: 16 },
+          zIndex: 1,
+          markerEnd: { type: MarkerType.ArrowClosed, color: KIND_COLOURS[linkKind], width: 16, height: 16 },
           data: {
-            linkClass,
+            linkClass, linkKind, scope,
             message: messageOfConnection(model, conn) ?? "",
             transport: binding?.transport ?? null,
             transportProblem: problem,
             order,
+            counters: results?.connections[conn.id] ?? null,
           },
         });
       });
       return result;
     });
-  }, [model, deployment, transports]);
+  }, [model, deployment, transports, results]);
 
   // A selection made elsewhere (diagnostics, inspector) is mirrored onto the canvas.
   useEffect(() => {
     if (!selection) return;
     setNodes((previous) => {
-      const wanted = (n: InstanceFlowNode) => selection.kind === "instance" && n.id === selection.id;
+      const wanted = (n: StudioNode) => selection.kind === "instance" && n.id === selection.id;
       if (selection.kind === "instance" && previous.some((n) => wanted(n) && n.selected)) return previous;
       return previous.map((n) => (!!n.selected === wanted(n) ? n : { ...n, selected: wanted(n) }));
     });
@@ -131,25 +208,88 @@ export function Canvas() {
     });
   }, [selection]);
 
-  const onNodesChange = useCallback((changes: NodeChange<InstanceFlowNode>[]) => {
+  const onNodesChange = useCallback((changes: NodeChange<StudioNode>[]) => {
     setNodes((previous) => applyNodeChanges(changes.filter((c) => c.type !== "remove"), previous));
   }, []);
   const onEdgesChange = useCallback((changes: EdgeChange<ConnectionFlowEdge>[]) => {
     setEdges((previous) => applyEdgeChanges(changes.filter((c) => c.type !== "remove"), previous));
   }, []);
   const onSelectionChange = useCallback(({ nodes: selectedNodes, edges: selectedEdges }: OnSelectionChangeParams) => {
-    if (selectedNodes.length > 0) studio.select({ kind: "instance", id: selectedNodes[0].id });
+    const picked = selectedNodes.filter((n) => n.type === "instance");
+    if (picked.length > 0) studio.select({ kind: "instance", id: picked[0].id });
     else if (selectedEdges.length > 0) studio.select({ kind: "connection", id: selectedEdges[0].id });
     else studio.select(null);
   }, [studio.select]);
 
-  const onNodeDragStop = useCallback((_event: unknown, _node: InstanceFlowNode, dragged: InstanceFlowNode[]) => {
-    const moved: Record<string, { x: number; y: number }> = {};
-    for (const node of dragged) moved[node.id] = { x: node.position.x, y: node.position.y };
-    // Freeze every automatic position as well, so one move does not re-flow the rest.
-    studio.setNodePositions({ ...positions, ...moved });
-  }, [positions, studio.setNodePositions]);
+  // --- placement by lane -----------------------------------------------------------------
+  const touching = useCallback((ids: string[]) => model.assembly.connections
+    .filter((c) => ids.includes(endpoint(c.from)[0]) || ids.includes(endpoint(c.to)[0])).map((c) => c.id), [model.assembly.connections]);
 
+  /** Place instances on a domain of the selected deployment and rebind the links that touch them. */
+  const moveToDomain = useCallback((ids: string[], domainId: string, amend = false) => {
+    if (!deploymentId || !domainId) return;
+    const missing: { component: string; kind: TargetKind; instances: string[] }[] = [];
+    const changed = studio.edit((draft) => {
+      for (const id of ids) {
+        const outcome = placeOnDomain(draft, deploymentId, id, domainId, packs);
+        const comp = componentOf(draft, id);
+        if (outcome.missing && comp) {
+          const entry = missing.find((m) => m.component === comp.id);
+          if (entry) entry.instances.push(id); else missing.push({ component: comp.id, kind: outcome.missing, instances: [id] });
+        }
+      }
+    }, { amend });
+    if (changed) void studio.autoBind([deploymentId], touching(ids), true);
+    for (const gap of missing) {
+      studio.toast(`${gap.component} has no ${gap.kind} implementation, so ${gap.instances.join(", ")} cannot run on ${domainId}.`, {
+        kind: "warn",
+        actionLabel: `Add ${gap.kind} implementation`,
+        action: () => {
+          const done = studio.edit((draft) => {
+            const comp = draft.components.find((c) => c.id === gap.component);
+            if (!comp) return;
+            if (!comp.implementations.some((i) => i.target_kind === gap.kind)) addImplementation(comp, gap.kind);
+            for (const id of gap.instances) placeOnDomain(draft, deploymentId, id, domainId, packs);
+          });
+          if (done) void studio.autoBind([deploymentId], touching(gap.instances), true);
+        },
+      });
+    }
+  }, [deploymentId, packs, studio.edit, studio.autoBind, studio.toast, touching]);
+
+  /** Store canvas positions for nodes; in lane mode the lane under a node also decides its domain. */
+  const storePositions = useCallback((moved: Positions, heights: Record<string, number> = {}, amend = false) => {
+    if (layoutMode !== "lanes") {
+      // Freeze every automatic position as well, so one move does not re-flow the rest.
+      studio.setNodePositions({ ...stored, ...moved });
+      return;
+    }
+    const next: Positions = { ...stored };
+    const byDomain = new Map<string, string[]>();
+    for (const [id, pos] of Object.entries(moved)) {
+      const height = heights[id] ?? 150;
+      const index = Math.max(0, Math.min(lanes.length - 1, Math.floor((pos.y + height / 2) / LANE_HEIGHT)));
+      const offset = Math.max(34, Math.min(Math.max(34, LANE_HEIGHT - height - 14), pos.y - index * LANE_HEIGHT));
+      next[id] = { x: Math.max(LANE_LEFT, pos.x), y: offset };
+      const lane = lanes[index];
+      if (lane.id && lane.id !== (placementOf(id)?.domain ?? "")) byDomain.set(lane.id, [...(byDomain.get(lane.id) ?? []), id]);
+    }
+    studio.setNodePositions(next);
+    for (const [domainId, ids] of byDomain) moveToDomain(ids, domainId, amend);
+  }, [layoutMode, stored, lanes, placementOf, moveToDomain, studio.setNodePositions]);
+
+  const onNodeDragStop = useCallback((_event: unknown, _node: StudioNode, dragged: StudioNode[]) => {
+    const moved: Positions = {};
+    const heights: Record<string, number> = {};
+    for (const node of dragged) {
+      if (!isInstance(node)) continue;
+      moved[node.id] = { x: node.position.x, y: node.position.y };
+      heights[node.id] = node.measured?.height ?? 150;
+    }
+    storePositions(moved, heights);
+  }, [storePositions]);
+
+  // --- connecting ------------------------------------------------------------------------
   const isValidConnection = useCallback((candidate: FlowConnection | ConnectionFlowEdge) => {
     if (!candidate.source || !candidate.target || !candidate.sourceHandle || !candidate.targetHandle) return false;
     return canConnect(model, `${candidate.source}.${candidate.sourceHandle}`, `${candidate.target}.${candidate.targetHandle}`);
@@ -169,13 +309,75 @@ export function Canvas() {
     }
   }, [studio.edit, studio.select, studio.autoBind]);
 
-  const onDelete = useCallback(({ nodes: goneNodes, edges: goneEdges }: { nodes: InstanceFlowNode[]; edges: ConnectionFlowEdge[] }) => {
+  const localPoint = useCallback((clientX: number, clientY: number) => {
+    const box = wrapper.current?.getBoundingClientRect();
+    return { x: clientX - (box?.left ?? 0), y: clientY - (box?.top ?? 0) };
+  }, []);
+
+  /** A link dragged onto nothing offers matching components; onto a port that cannot take it, the reason. */
+  const onConnectEnd = useCallback((event: MouseEvent | TouchEvent, state: FinalConnectionState) => {
+    if (state.isValid || !state.fromHandle?.id || !state.fromNode) return;
+    const origin = `${state.fromNode.id}.${state.fromHandle.id}`;
+    const port = portOf(model, origin);
+    if (!port) return;
+    if (state.toHandle?.id && state.toNode) {
+      const other = `${state.toNode.id}.${state.toHandle.id}`;
+      const reason = port.direction === "uses" ? connectProblem(model, origin, other) : connectProblem(model, other, origin);
+      if (reason) studio.toast(`Cannot connect: ${reason}.`, { kind: "warn" });
+      return;
+    }
+    const point = "changedTouches" in event ? event.changedTouches[0] : event;
+    const target = event.target as HTMLElement | null;
+    if (!target?.classList.contains("react-flow__pane")) return;
+    if (port.direction === "uses" && model.assembly.connections.some((c) => c.from === origin)) {
+      studio.toast(`Cannot connect: ${origin} is already connected; a uses port has one link.`, { kind: "warn" });
+      return;
+    }
+    const choices = compatibleComponents(model, studio.session.library, port);
+    if (choices.length === 0) {
+      studio.toast(`No component in the model or the library has a ${port.direction === "uses" ? "provides" : "uses"} port for ${port.interface}.`, { kind: "warn" });
+      return;
+    }
+    const local = localPoint(point.clientX, point.clientY);
+    setMenu(null);
+    setQuick({ ...local, flow: flow.screenToFlowPosition({ x: point.clientX, y: point.clientY }), instance: state.fromNode.id, port, choices });
+  }, [model, studio.session.library, studio.toast, flow, localPoint]);
+
+  const quickCreate = useCallback((choice: PortChoice) => {
+    if (!quick) return;
+    let created = "";
+    let link = "";
+    studio.edit((draft) => {
+      if (choice.source === "library") {
+        const entry = studio.session.library.find((e) => e.component.id === choice.componentId);
+        if (!entry) return;
+        mergeLibrary(draft, entry);
+      }
+      created = addInstance(draft, choice.componentId, packs);
+      // Start on the domain of the block it is wired to, when the new component can run there.
+      const origin = draft.deployments.find((d) => d.id === deploymentId)?.placements.find((p) => p.instance === quick.instance);
+      if (origin && layoutMode !== "lanes") placeOnDomain(draft, deploymentId, created, origin.domain, packs);
+      const mine = `${created}.${choice.portId}`;
+      const theirs = `${quick.instance}.${quick.port.id}`;
+      const [from, to] = quick.port.direction === "uses" ? [theirs, mine] : [mine, theirs];
+      if (canConnect(draft, from, to)) link = addConnection(draft, from, to);
+    });
+    setQuick(null);
+    if (!created) return;
+    const spot = { x: Math.round(quick.flow.x - (quick.port.direction === "uses" ? 0 : NODE_WIDTH)), y: Math.round(quick.flow.y - 70) };
+    storePositions({ [created]: spot }, {}, true);
+    studio.select({ kind: "instance", id: created });
+    void studio.autoBind(undefined, link ? [link] : [], true);
+  }, [quick, studio, packs, deploymentId, layoutMode, storePositions]);
+
+  const onDelete = useCallback(({ nodes: goneNodes, edges: goneEdges }: { nodes: StudioNode[]; edges: ConnectionFlowEdge[] }) => {
     studio.edit((draft) => {
       for (const edge of goneEdges) removeConnection(draft, edge.id);
-      for (const node of goneNodes) removeInstance(draft, node.id);
+      for (const node of goneNodes) if (isInstance(node)) removeInstance(draft, node.id);
     });
   }, [studio.edit]);
 
+  // --- palette drop ----------------------------------------------------------------------
   const onDragOver = useCallback((event: DragEvent) => {
     if (event.dataTransfer.types.includes(DRAG_MIME)) {
       event.preventDefault();
@@ -188,32 +390,191 @@ export function Canvas() {
     event.preventDefault();
     const payload = JSON.parse(raw) as { source: "model" | "library"; id: string };
     const position = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
-    dropComponent(studio, payload, { x: Math.round(position.x - 110), y: Math.round(position.y - 30) }, positions);
-  }, [flow, studio, positions]);
+    const created = createInstance(studio, payload);
+    if (created) storePositions({ [created]: { x: Math.round(position.x - 110), y: Math.round(position.y - 30) } }, {}, true);
+  }, [flow, studio, storePositions]);
 
+  // --- fit, auto-layout ------------------------------------------------------------------
+  const fit = useCallback(() => {
+    const current = flow.getNodes();
+    if (current.length === 0) return;
+    const bounds = flow.getNodesBounds(current);
+    // Leave room for the return links that run around and below the nodes.
+    void flow.fitBounds({ x: bounds.x - 48, y: bounds.y - 28, width: bounds.width + 96, height: bounds.height + 150 }, { padding: 0.02, duration: 200 });
+  }, [flow]);
+  const fitSoon = useCallback(() => window.setTimeout(fit, 120), [fit]);
   const fitted = useRef(false);
   useEffect(() => {
-    if (fitted.current || nodes.length === 0 || !nodes.every((n) => n.measured?.width)) return;
+    if (fitted.current || nodes.length === 0 || !nodes.filter(isInstance).every((n) => n.measured?.width)) return;
     fitted.current = true;
-    // Fit the nodes plus the room that return links need around and below them.
     const bounds = flow.getNodesBounds(nodes);
     void flow.fitBounds({ x: bounds.x - 48, y: bounds.y - 28, width: bounds.width + 96, height: bounds.height + 150 }, { padding: 0.02 });
   }, [nodes, flow]);
 
-  const classesInUse = useMemo(() => new Set(model.assembly.connections.map((c) => c.class)), [model.assembly.connections]);
-  const unplaced = deployment ? model.assembly.instances.filter((i) => !deployment.placements.some((p) => p.instance === i.id)).length : 0;
+  const autoArrange = useCallback(() => {
+    if (layoutMode === "lanes") {
+      studio.setNodePositions({}, true);       // lane mode: recompute rank and slot from the model
+    } else {
+      const heights = Object.fromEntries(nodesRef.current.filter(isInstance).map((n) => [n.id, n.measured?.height ?? 150]));
+      studio.setNodePositions(layeredLayout(model.assembly.instances, model.assembly.connections, heights), true);
+    }
+    fitSoon();
+  }, [layoutMode, model.assembly.instances, model.assembly.connections, studio.setNodePositions, fitSoon]);
+  const switchMode = useCallback((mode: "free" | "lanes") => {
+    if (mode === layoutMode) return;
+    studio.setLayoutMode(mode);
+    fitSoon();
+  }, [layoutMode, studio.setLayoutMode, fitSoon]);
+
+  // --- clipboard, duplicate, select all --------------------------------------------------
+  const selectedIds = useCallback(() => nodesRef.current.filter((n) => isInstance(n) && n.selected).map((n) => n.id), []);
+  const copy = useCallback((ids: string[]) => {
+    if (ids.length === 0) return false;
+    clip.current = { clip: copyInstances(model, ids), positions: Object.fromEntries(ids.map((id) => [id, positions[id]])), pastes: 0 };
+    return true;
+  }, [model, positions]);
+  const paste = useCallback(() => {
+    const held = clip.current;
+    if (!held) return;
+    let renamed: Record<string, string> = {};
+    const changed = studio.edit((draft) => { renamed = pasteInstances(draft, held.clip, packs); });
+    if (!changed) return;
+    held.pastes += 1;
+    const moved: Positions = {};
+    for (const [oldId, newId] of Object.entries(renamed)) {
+      const base = held.positions[oldId] ?? { x: 60, y: 60 };
+      moved[newId] = { x: base.x + 40 * held.pastes, y: base.y + (layoutMode === "lanes" ? 0 : 40 * held.pastes) };
+    }
+    if (layoutMode === "lanes") {
+      const next: Positions = { ...stored };
+      for (const [oldId, newId] of Object.entries(renamed)) next[newId] = { x: (stored[oldId]?.x ?? LANE_LEFT) + 40 * held.pastes, y: (stored[oldId]?.y ?? LANE_PAD) + 18 * held.pastes };
+      studio.setNodePositions(next);
+    } else {
+      studio.setNodePositions({ ...stored, ...moved });
+    }
+    const fresh = new Set(Object.values(renamed));
+    setNodes((previous) => previous.map((n) => ({ ...n, selected: fresh.has(n.id) })));
+    studio.toast(`Pasted ${fresh.size} instance${fresh.size === 1 ? "" : "s"}.`);
+  }, [studio, packs, layoutMode, stored]);
+  const duplicate = useCallback((ids: string[]) => {
+    if (copy(ids)) paste();
+  }, [copy, paste]);
+  const removeIds = useCallback((ids: string[]) => {
+    studio.edit((draft) => { for (const id of ids) removeInstance(draft, id); });
+  }, [studio.edit]);
+  const selectAll = useCallback(() => setNodes((previous) => previous.map((n) => (isInstance(n) ? { ...n, selected: true } : n))), []);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMenu(null);
+        setQuick(null);
+        setHelp(false);
+        return;
+      }
+      if (isText(event.target) || document.querySelector(".modal-backdrop")) return;
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+      if (mod && key === "d") {
+        event.preventDefault();
+        duplicate(selectedIds());
+      } else if (mod && key === "c") {
+        if (!window.getSelection()?.toString() && copy(selectedIds())) studio.toast("Copied. Paste with Ctrl+V.");
+      } else if (mod && key === "v") {
+        if (clip.current) paste();
+      } else if (mod && key === "a") {
+        event.preventDefault();
+        selectAll();
+      } else if (!mod && !event.altKey && event.key === "?") {
+        setHelp((open) => !open);
+      } else if (!mod && !event.altKey && key === "l") {
+        switchMode(layoutMode === "lanes" ? "free" : "lanes");
+      } else if (!mod && !event.altKey && key === "f") {
+        fit();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [duplicate, copy, paste, selectAll, selectedIds, switchMode, layoutMode, fit, studio.toast]);
+
+  // --- context menus ---------------------------------------------------------------------
+  const openMenu = (event: ReactMouseEvent | MouseEvent, title: string | undefined, items: MenuItem[]) => {
+    event.preventDefault();
+    setQuick(null);
+    setMenu({ ...localPoint(event.clientX, event.clientY), title, items });
+  };
+  const onNodeContextMenu = (event: ReactMouseEvent, node: StudioNode) => {
+    if (!isInstance(node)) return;
+    const picked = selectedIds();
+    const ids = picked.includes(node.id) ? picked : [node.id];
+    const what = ids.length === 1 ? node.id : `${ids.length} instances`;
+    const current = placementOf(node.id)?.domain;
+    openMenu(event, what, [
+      { label: "Duplicate", hint: "Ctrl+D", action: () => duplicate(ids) },
+      { label: "Copy", hint: "Ctrl+C", action: () => { copy(ids); } },
+      ...(pack?.domains ?? []).map((d) => ({
+        label: `Run on ${d.id} (${KIND_LABEL[d.kind]})`, disabled: ids.length === 1 && d.id === current, action: () => moveToDomain(ids, d.id),
+      })),
+      { label: "Edit component definition", disabled: ids.length !== 1, action: () => studio.setComponentDialog({ id: node.data.instance.component }) },
+      { label: "Show code", disabled: ids.length !== 1, action: () => { studio.select({ kind: "instance", id: node.id }); studio.setBottomTab("code"); } },
+      { label: "Delete", hint: "Del", danger: true, action: () => removeIds(ids) },
+    ]);
+  };
+  const onEdgeContextMenu = (event: ReactMouseEvent, edge: ConnectionFlowEdge) => {
+    const info = transports?.deployment === deployment?.id ? transports?.connections[edge.id] : undefined;
+    const legal = (info?.transports ?? []).filter((t) => t.legal && !t.selected);
+    openMenu(event, edge.id, [
+      { label: "Open in inspector", action: () => { studio.select({ kind: "connection", id: edge.id }); studio.setInspectorTab("selection"); } },
+      ...legal.map((t) => ({
+        label: `Use ${t.id}`, hint: t.qualification,
+        action: () => { studio.edit((draft) => {
+          const dep = draft.deployments.find((d) => d.id === deploymentId);
+          const binding = dep?.bindings.find((b) => b.connection === edge.id);
+          if (binding) { binding.transport = t.id; delete binding.config; } else dep?.bindings.push({ connection: edge.id, transport: t.id });
+        }); },
+      })),
+      { label: "Delete", hint: "Del", danger: true, action: () => { studio.edit((draft) => removeConnection(draft, edge.id)); } },
+    ]);
+  };
+  const onPaneContextMenu = (event: ReactMouseEvent | MouseEvent) => {
+    openMenu(event, undefined, [
+      { label: "Paste", hint: "Ctrl+V", disabled: !clip.current, action: paste },
+      { label: "Select all", hint: "Ctrl+A", action: selectAll },
+      { label: "Auto-layout", action: autoArrange },
+      { label: "Fit view", hint: "F", action: fit },
+      { label: layoutMode === "lanes" ? "Free layout" : "Domain lanes", hint: "L", action: () => switchMode(layoutMode === "lanes" ? "free" : "lanes") },
+      { label: "Insert template…", action: () => studio.setGallery(true) },
+    ]);
+  };
+  const closePopups = useCallback(() => {
+    setMenu(null);
+    setQuick(null);
+  }, []);
+
+  const kindsInUse = useMemo(() => new Set(edges.map((e) => e.data?.linkKind)), [edges]);
+  const clampMenu = (x: number, y: number, rows: number) => {
+    const box = wrapper.current?.getBoundingClientRect();
+    return { left: Math.max(4, Math.min(x, (box?.width ?? 800) - 250)), top: Math.max(4, Math.min(y, (box?.height ?? 600) - rows * 28 - 44)) };
+  };
 
   return (
     <div className="canvas-wrap">
-      <div className="legend" data-testid="legend">
-        <span className="legend-title">
-          {deployment ? <>Domains on <span className="mono">{deployment.board}</span></> : "No deployment"}
-        </span>
+      <div className="canvas-bar" data-testid="legend">
+        <div className="seg" role="group" aria-label="layout mode">
+          <button type="button" className={"seg-btn" + (layoutMode === "free" ? " on" : "")} onClick={() => switchMode("free")} data-testid="layout-free" title="Free layout: put blocks anywhere">Free</button>
+          <button type="button" className={"seg-btn" + (layoutMode === "lanes" ? " on" : "")} onClick={() => switchMode("lanes")} data-testid="layout-lanes" title="Domain lanes: one lane per domain; drag a block into a lane to place it there (L)">Lanes</button>
+        </div>
+        <button type="button" className="bar-btn" onClick={autoArrange} data-testid="auto-layout" title="Arrange every block left to right by link direction">Auto-layout</button>
+        <button type="button" className={"bar-btn toggle" + (snap ? " on" : "")} onClick={() => setSnap((v) => !v)} data-testid="toggle-snap" title="Snap blocks to a 20 px grid" aria-pressed={snap}>Snap</button>
+        <button type="button" className={"bar-btn toggle" + (minimap ? " on" : "")} onClick={() => setMinimap((v) => !v)} data-testid="toggle-minimap" title="Show the overview map" aria-pressed={minimap}>Map</button>
+        <button type="button" className="bar-btn" onClick={fit} data-testid="fit-view" title="Fit everything into view (F)">Fit</button>
+        <span className="legend-sep" />
+        <span className="legend-title mono" title="Board of the selected deployment">{deployment ? deployment.board : "no deployment"}</span>
         {(pack?.domains ?? []).map((domain) => (
-          <span className="legend-row" key={domain.id} data-testid={`legend-domain-${domain.id}`}>
+          <span className="legend-row" key={domain.id} data-testid={`legend-domain-${domain.id}`} title={`${domain.id}: ${domain.kind}${domain.os && domain.os !== "none" ? `, ${domain.os}` : ""}`}>
             <span className={`swatch domain-${domain.kind}`} />
             <span className="mono">{domain.id}</span>
-            <span className="legend-note">{domain.kind}{domain.os && domain.os !== "none" && domain.os !== domain.kind ? ` · ${domain.os}` : ""}</span>
+            <span className="legend-note">{KIND_LABEL[domain.kind]}</span>
           </span>
         ))}
         {unplaced > 0 ? (
@@ -221,18 +582,19 @@ export function Canvas() {
         ) : null}
         {deployment && !pack ? <span className="legend-note">board pack '{deployment.board}' is not available</span> : null}
         <span className="legend-sep" />
-        <span className="legend-title">Links</span>
-        {(["data", "control", "event"] as LinkClass[]).map((linkClass) => (
-          <span className={"legend-row" + (classesInUse.has(linkClass) ? "" : " unused")} key={linkClass}>
-            <svg width="24" height="8" aria-hidden="true">
-              <line x1="0" y1="4" x2="24" y2="4" stroke={CLASS_COLOURS[linkClass]} strokeWidth="2" strokeDasharray={linkClass === "event" ? "6 4" : undefined} />
+        {(["local", "ipc", "axi"] as LinkKind[]).map((kind) => (
+          <span className={"legend-row" + (kindsInUse.has(kind) ? "" : " unused")} key={kind} title={KIND_TEXT[kind]}>
+            <svg width="22" height="10" aria-hidden="true">
+              <line x1="0" y1="5" x2="22" y2="5" stroke={KIND_COLOURS[kind]} strokeWidth={KIND_WIDTH[kind]} />
             </svg>
-            <span className="legend-note">{linkClass}</span>
+            <span className="legend-note">{kind === "local" ? "in-process" : kind === "ipc" ? "inter-domain" : "AXI"}</span>
           </span>
         ))}
+        <span className="bar-spacer" />
+        <button type="button" className={"bar-btn round" + (help ? " on" : "")} onClick={() => setHelp((v) => !v)} data-testid="shortcut-help" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
       </div>
-      <div className="canvas" ref={wrapper} onDragOver={onDragOver} onDrop={onDrop} data-testid="canvas">
-        <ReactFlow
+      <div className={`canvas mode-${layoutMode}`} ref={wrapper} onDragOver={onDragOver} onDrop={onDrop} data-testid="canvas" data-layout={layoutMode}>
+        <ReactFlow<StudioNode, ConnectionFlowEdge>
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
@@ -242,33 +604,103 @@ export function Canvas() {
           onSelectionChange={onSelectionChange}
           onNodeDragStop={onNodeDragStop}
           onConnect={onConnect}
+          onConnectEnd={onConnectEnd}
           onDelete={onDelete}
+          onNodeContextMenu={onNodeContextMenu}
+          onEdgeContextMenu={onEdgeContextMenu}
+          onPaneContextMenu={onPaneContextMenu}
+          onPaneClick={closePopups}
+          onMoveStart={closePopups}
+          onNodeDragStart={closePopups}
           isValidConnection={isValidConnection}
           deleteKeyCode={DELETE_KEYS}
-          minZoom={0.3}
+          snapToGrid={snap}
+          snapGrid={[20, 20]}
+          minZoom={0.25}
           maxZoom={1.5}
           connectionRadius={24}
+          elevateNodesOnSelect={false}
           nodesFocusable
           edgesFocusable
         >
           <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#cbd5e1" />
           <Controls showInteractive={false} position="bottom-right" />
+          {minimap ? (
+            <MiniMap<StudioNode>
+              position="bottom-left" pannable zoomable style={{ width: 150, height: 96 }}
+              nodeColor={(node) => (node.type === "lane" ? "transparent" : ({ linux: "#7cc4ee", rtos: "#f3b660", fpga: "#74c69d" } as Record<string, string>)[String(node.data.domainKind)] ?? "#b9c1cc")}
+              nodeStrokeWidth={0} maskColor="rgba(244,245,247,0.7)"
+            />
+          ) : null}
           {model.assembly.instances.length === 0 ? (
-            <Panel position="top-center"><div className="canvas-hint">Drag a component from the palette to create an instance.</div></Panel>
+            <Panel position="top-center">
+              <div className="canvas-hint" data-testid="canvas-empty">
+                <strong>Start the architecture.</strong> Drag a component from the palette onto the canvas, or
+                <button type="button" className="link-btn" onClick={() => studio.setGallery(true)}>insert a template</button>.
+                Then drag from a port dot onto empty canvas to add a matching block.
+              </div>
+            </Panel>
           ) : null}
         </ReactFlow>
+        {menu ? (
+          <div className="ctx-menu" style={clampMenu(menu.x, menu.y, menu.items.length)} data-testid="context-menu" role="menu">
+            {menu.title ? <div className="ctx-title mono">{menu.title}</div> : null}
+            {menu.items.map((item) => (
+              <button type="button" role="menuitem" key={item.label} className={"ctx-item" + (item.danger ? " danger" : "")} disabled={item.disabled}
+                onClick={() => { setMenu(null); item.action(); }}>
+                <span>{item.label}</span>{item.hint ? <span className="ctx-hint">{item.hint}</span> : null}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {quick ? (
+          <div className="ctx-menu quick" style={clampMenu(quick.x, quick.y, quick.choices.length + 1)} data-testid="quick-connect" role="menu">
+            <div className="ctx-title">
+              {quick.port.direction === "uses" ? "Send" : "Receive"} <span className="mono">{quick.port.interface}</span> {quick.port.direction === "uses" ? "to a new" : "from a new"}…
+            </div>
+            {quick.choices.map((choice) => (
+              <button type="button" role="menuitem" key={`${choice.source}:${choice.componentId}.${choice.portId}`} className="ctx-item"
+                onClick={() => quickCreate(choice)} data-testid={`quick-${choice.componentId}-${choice.portId}`}>
+                <span><span className="mono">{choice.componentId}</span><span className="ctx-port mono">.{choice.portId}</span></span>
+                <span className="ctx-hint">{choice.source === "library" ? "library · " : ""}{choice.targets.join(", ")}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {help ? (
+          <div className="help-pop" data-testid="help-popover" role="dialog" aria-label="Keyboard shortcuts">
+            <div className="help-title">Shortcuts and gestures<button type="button" className="link-btn" onClick={() => setHelp(false)}>Close</button></div>
+            <dl>
+              <dt>Drag from palette</dt><dd>create an instance (in lane mode: on the lane's domain)</dd>
+              <dt>Drag port to port</dt><dd>connect; the transport is chosen from the board's legal ones</dd>
+              <dt>Drag port to empty canvas</dt><dd>pick a matching component: instance, placement and link in one step</dd>
+              <dt>Drag block into a lane</dt><dd>run it on that domain; links are rebound</dd>
+              <dt>Shift + drag</dt><dd>box selection</dd>
+              <dt>Ctrl+D / Ctrl+C / Ctrl+V</dt><dd>duplicate / copy / paste the selected blocks</dd>
+              <dt>Del or Backspace</dt><dd>delete the selection</dd>
+              <dt>Ctrl+Z / Ctrl+Shift+Z</dt><dd>undo / redo</dd>
+              <dt>Ctrl+S</dt><dd>save the model file</dd>
+              <dt>Ctrl+A, F, L, ?</dt><dd>select all, fit view, toggle lanes, this help</dd>
+              <dt>Right-click</dt><dd>menu for a block, a link or the canvas</dd>
+            </dl>
+          </div>
+        ) : null}
+        <div className="toasts" aria-live="polite">
+          {studio.toasts.map((t) => (
+            <div key={t.id} className={`toast toast-${t.kind}`} data-testid="toast" role="status">
+              <span>{t.text}</span>
+              {t.action ? <button type="button" className="btn btn-small" data-testid="toast-action" onClick={() => { studio.dismissToast(t.id); t.action?.(); }}>{t.actionLabel}</button> : null}
+              <button type="button" className="icon-btn plain" aria-label="Dismiss" onClick={() => studio.dismissToast(t.id)}>×</button>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );
 }
 
-/** Create an instance of a model or library component at a canvas position (one transaction). */
-export function dropComponent(
-  studio: ReturnType<typeof useStudio>,
-  payload: { source: "model" | "library"; id: string },
-  position: { x: number; y: number } | null,
-  currentPositions: Record<string, { x: number; y: number }>,
-): void {
+/** Create an instance of a model or library component (one transaction). Returns its id, or "" when nothing was created. */
+export function createInstance(studio: Studio, payload: { source: "model" | "library"; id: string }): string {
   let created = "";
   let conflicts: string[] = [];
   studio.edit((draft) => {
@@ -284,13 +716,18 @@ export function dropComponent(
     }
     created = addInstance(draft, componentId, studio.session.packs);
   });
-  if (!created) return;
-  const taken = Object.values(currentPositions);
-  let spot = position ?? { x: 60, y: 60 };
-  if (!position) {
-    while (taken.some((p) => Math.abs(p.x - spot.x) < 40 && Math.abs(p.y - spot.y) < 40)) spot = { x: spot.x + 48, y: spot.y + 48 };
-  }
-  studio.setNodePositions({ ...currentPositions, [created]: spot });
+  if (!created) return "";
   studio.select({ kind: "instance", id: created });
   if (conflicts.length > 0) studio.note("info", `Inserted ${payload.id} from the library with existing definitions`, conflicts);
+  return created;
+}
+
+/** Palette double-click: create an instance at a free spot of the current layout. */
+export function dropComponent(studio: Studio, payload: { source: "model" | "library"; id: string }): void {
+  const created = createInstance(studio, payload);
+  if (!created || studio.layoutMode === "lanes") return;      // lane mode computes a slot in the instance's lane
+  const taken = Object.values(studio.layout.nodes);
+  let spot = { x: 60, y: 60 };
+  while (taken.some((p) => Math.abs(p.x - spot.x) < 40 && Math.abs(p.y - spot.y) < 40)) spot = { x: spot.x + 48, y: spot.y + 48 };
+  studio.setNodePositions({ [created]: spot });
 }

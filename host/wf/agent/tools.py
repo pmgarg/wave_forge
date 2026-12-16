@@ -34,11 +34,12 @@ from jsonschema import Draft202012Validator
 from wf import compiler
 from wf.agent import checks
 from wf.agent.catalogue import Catalogue
-from wf.agent.project import (MAX_USER_FILE_BYTES, USER_FILE_SUFFIXES, PathRejected, Project, canonical_json, digest,
-                              sha256_bytes)
+from wf.agent.project import (MAX_USER_FILE_BYTES, STATE_DIR_NAME, USER_FILE_SUFFIXES, PathRejected, Project,
+                              canonical_json, digest, sha256_bytes)
 from wf.agent.proposals import MODEL_OPERATIONS, OpError, ProposalStore, evaluate_transports
 from wf.artifacts import GenerationConflict
-from wf.model import load_json
+from wf.diagnostics import Diagnostics
+from wf.model import load_json, validate_model_schema
 from wf.resolve import message_layout
 
 HARD_RESULT_CAP = 20 * 1024          # bytes of JSON per tool result
@@ -47,6 +48,7 @@ DEFAULT_TIMEOUT_S = 30
 MANIFEST_PATH = Path(__file__).with_name("tools.manifest.json")
 EFFECTS = ("read", "compute", "propose", "apply", "job")
 SAFE_EFFECTS = ("read", "compute", "propose")
+APPROVAL_SOURCES = ("cli", "studio")       # front ends where a person approves an apply or a job
 RESERVED_KEYS = ("total", "offset", "truncated", "next_offset", "truncated_fields")
 
 
@@ -236,11 +238,23 @@ def fit_result(result: dict, cap: int, page_field: str | None = None, offset: in
 # Manifest (tool-definition tampering guard)
 # ---------------------------------------------------------------------------
 
+PINNED_MODULES = ("tools.py", "proposals.py", "project.py", "catalogue.py")
+
+
+def module_digests() -> dict[str, str]:
+    """sha256 of the source of the modules that hold the tool handlers (line endings normalised)."""
+    here = Path(__file__).resolve().parent
+    return {name: hashlib.sha256((here / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            for name in PINNED_MODULES}
+
+
 def build_manifest() -> dict:
-    return {"manifest_version": 1,
-            "note": "Pinned sha256 of each tool's name, effect, description and schemas. "
-                    "Regenerate with `wf agent manifest --write` after a reviewed change.",
-            "tools": {name: {"effect": t.effect, "sha256": t.fingerprint()} for name, t in sorted(_REGISTRY.items())}}
+    return {"manifest_version": 2,
+            "note": "Pinned sha256 of each tool's definition (name, effect, description, input and output schema) "
+                    "and of the source files that hold the handlers. Regenerate with `wf agent manifest --write` "
+                    "after a reviewed change.",
+            "tools": {name: {"effect": t.effect, "sha256": t.fingerprint()} for name, t in sorted(_REGISTRY.items())},
+            "modules": module_digests()}
 
 
 def load_manifest(path: Path | None = None) -> dict | None:
@@ -257,7 +271,7 @@ def write_manifest(path: Path | None = None) -> Path:
 
 
 def verify_manifest(tools: list[Tool], manifest: dict | None) -> list[str]:
-    """Problems found; an empty list means every tool matches its pin."""
+    """Problems found; an empty list means every tool definition and handler module matches its pin."""
     if manifest is None:
         return ["tool manifest not found"]
     pinned = manifest.get("tools", {})
@@ -268,6 +282,13 @@ def verify_manifest(tools: list[Tool], manifest: dict | None) -> list[str]:
             problems.append(f"tool '{t.name}' is not in the manifest")
         elif entry.get("sha256") != t.fingerprint() or entry.get("effect") != t.effect:
             problems.append(f"tool '{t.name}' does not match its pinned definition")
+    pinned_modules = manifest.get("modules")
+    if not isinstance(pinned_modules, dict):
+        problems.append("the manifest does not pin the handler modules (written by an older version)")
+    else:
+        for name, value in module_digests().items():
+            if pinned_modules.get(name) != value:
+                problems.append(f"handler module '{name}' differs from its pinned source")
     return problems
 
 
@@ -280,9 +301,18 @@ class ToolKernel:
                  allow_unpinned: bool = False, user_dir: str | Path | None = None,
                  pack_dirs: list[Path] | None = None, library_dirs: list[Path] | None = None,
                  caller: str = "python", manifest_path: Path | None = None, cppcheck: str = "auto",
-                 max_result_bytes: int = HARD_RESULT_CAP) -> None:
+                 max_result_bytes: int = HARD_RESULT_CAP, approval_source: str | None = None) -> None:
+        """``allow_apply`` registers the apply and job tools. It is for front ends where a person gives the
+        go-ahead, and must come with ``approval_source`` naming that front end: "cli" (`wf agent apply
+        --approve`) or "studio" (a click in the Studio). The MCP server and the assistant never pass it."""
         if allow_apply and read_only:
             raise ValueError("allow_apply and read_only are mutually exclusive")
+        if allow_apply and approval_source not in APPROVAL_SOURCES:
+            raise ValueError("allow_apply needs approval_source='cli' or 'studio': apply and job tools are only "
+                             "for front ends where a person approves each action")
+        if approval_source is not None and not allow_apply:
+            raise ValueError("approval_source is only meaningful together with allow_apply")
+        self.approval_source = approval_source
         self.project = Project(model_path, user_dir, pack_dirs)
         self.library_dirs = library_dirs
         self.caller = caller
@@ -409,6 +439,8 @@ class ToolKernel:
             record["error_code"] = error.code
         if result is not None and result.get("truncated"):
             record["truncated"] = True
+        if effect in ("apply", "job"):
+            record["approval_source"] = self.approval_source
         if effect in ("propose", "apply") and result is not None and "id" in result:
             record["proposal"] = result["id"]
             if "approved_by" in result:
@@ -704,27 +736,56 @@ def _diff_section(old: dict, new: dict, describe) -> dict:
     return {"added": added, "removed": removed, "changed": changed}
 
 
+def _delta(keys: tuple):
+    """Describe a changed element by the names of its changed keys and the before/after of a few type-like keys."""
+    def describe(a: dict, b: dict) -> dict:
+        out: dict = {"changed_keys": sorted(k for k in set(a) | set(b) if canonical_json(a.get(k)) != canonical_json(b.get(k)))}
+        for key in keys:
+            if a.get(key) != b.get(key) and all(isinstance(x.get(key), (str, int, bool, type(None))) for x in (a, b)):
+                out[key] = [a.get(key), b.get(key)]
+        return out
+    return describe
+
+
 @tool("interface_diff", "compute",
-      "Compare the messages, interfaces and component ports/properties of this model with another model file inside "
-      "the project directory, and say which differences break the wire format or the generated component API.",
+      "Compare the messages, interfaces and component ports/properties of this model with another WaveForge model "
+      "file inside the project directory (not under .wf/ or out/), and say which differences break the wire format "
+      "or the generated component API. Reports ids added, removed and changed with the changed field names and "
+      "types; it does not return the other file's content.",
       _in({"other_model_path": {"type": "string", "minLength": 1, "maxLength": 300,
-                                "description": "Path of the other model, relative to the project directory."}},
+                                "description": "Path of the other model file, relative to the project directory."}},
           ("other_model_path",)),
       _out({"other": {"type": "string"}, "messages": {"type": "object"}, "interfaces": {"type": "object"},
             "components": {"type": "object"}, "breaking": {"type": "array", "items": {"type": "string"}},
             "identical": {"type": "boolean"}}, ("messages", "interfaces", "components", "breaking", "identical")))
 def _interface_diff(k: ToolKernel, args: dict, caller: str) -> dict:
-    path = k.project.project_path(args["other_model_path"])
-    if not path.is_file() or not path.name.endswith(".json"):
-        raise ToolError("not_found", f"no model file at {args['other_model_path']!r}")
+    relative = args["other_model_path"]
+    segments = relative.replace("\\", "/").split("/")
+    if segments[0] in (STATE_DIR_NAME, "out") or any(part.startswith(".") for part in segments):
+        raise ToolError("path_rejected", "only a model file of the project can be compared; files under .wf/, out/ "
+                                         "or a hidden directory are not served")
+    path = k.project.project_path(relative)
+    if not path.is_file() or path.is_symlink() or not path.name.endswith(".json"):
+        raise ToolError("not_found", f"no model file at {relative!r}")
     try:
         other = load_json(path)
     except (OSError, ValueError) as exc:
-        raise ToolError("invalid_model", f"cannot read the other model: {exc}") from exc
+        raise ToolError("invalid_model", f"cannot read the other model: {str(exc)[:200]}") from exc
     if not isinstance(other, dict):
-        raise ToolError("invalid_model", "the other model is not a JSON object")
+        raise ToolError("invalid_model", "the other file is not a WaveForge model")
+    schema_diags = Diagnostics()
+    validate_model_schema(other, schema_diags)
+    if schema_diags.has_errors:
+        # Say that it failed, not what the file holds: this tool only compares models.
+        n = sum(d["severity"] == "error" for d in schema_diags.to_list())
+        raise ToolError("invalid_model", f"{relative!r} is not a valid WaveForge model ({n} schema error(s)); "
+                                         "it was not compared")
     mine = k.model()
     breaking: list[str] = []
+    field_delta = _delta(("type", "max_bytes", "max_items", "element"))
+    port_delta = _delta(("direction", "interface", "optional"))
+    prop_delta = _delta(("type", "access"))
+    impl_delta = _delta(("target_kind", "language", "memory_profile"))
 
     def msg_change(a: dict, b: dict) -> dict:
         try:
@@ -734,26 +795,30 @@ def _interface_diff(k: ToolKernel, args: dict, caller: str) -> dict:
             wire, sizes = True, [None, None]
         if wire:
             breaking.append(f"message {a['id']}: wire layout or version differs (type hash changes)")
-        fields = _diff_section(_by_id(a.get("fields")), _by_id(b.get("fields")), lambda x, y: {"from": x, "to": y})
+        fields_a, fields_b = _by_id(a.get("fields")), _by_id(b.get("fields"))
+        fields = _diff_section(fields_a, fields_b, field_delta)
+        fields["order_changed"] = [f for f in fields_a if f in fields_b] != [f for f in fields_b if f in fields_a]
         return {"wire_breaking": wire, "max_wire_bytes": sizes, "version": [a.get("version"), b.get("version")],
                 "fields": fields}
 
     def iface_change(a: dict, b: dict) -> dict:
         if a.get("message") != b.get("message") or a.get("style") != b.get("style"):
             breaking.append(f"interface {a['id']}: message or style differs")
-        return {"message": [a.get("message"), b.get("message")], "version": [a.get("version"), b.get("version")]}
+        return {"message": [a.get("message"), b.get("message")], "style": [a.get("style"), b.get("style")],
+                "version": [a.get("version"), b.get("version")]}
 
     def comp_change(a: dict, b: dict) -> dict:
-        ports = _diff_section(_by_id(a.get("ports")), _by_id(b.get("ports")), lambda x, y: {"from": x, "to": y})
-        props = _diff_section(_by_id(a.get("properties")), _by_id(b.get("properties")), lambda x, y: {"from": x, "to": y})
-        impls = _diff_section(_by_id(a.get("implementations")), _by_id(b.get("implementations")), lambda x, y: {})
-        if ports["removed"] or ports["changed"] or props["removed"] or \
-                any(c["from"].get("type") != c["to"].get("type") for c in props["changed"]):
+        ports = _diff_section(_by_id(a.get("ports")), _by_id(b.get("ports")), port_delta)
+        props = _diff_section(_by_id(a.get("properties")), _by_id(b.get("properties")), prop_delta)
+        impls = _diff_section(_by_id(a.get("implementations")), _by_id(b.get("implementations")), impl_delta)
+        api_keys = {"direction", "interface", "optional"}
+        if ports["removed"] or any(api_keys & set(c["changed_keys"]) for c in ports["changed"]) or props["removed"] \
+                or any("type" in c["changed_keys"] for c in props["changed"]):
             breaking.append(f"component {a['id']}: ports or properties removed or changed (generated API changes)")
         return {"ports": ports, "properties": props, "implementations": impls}
 
     result = {
-        "other": args["other_model_path"],
+        "other": relative,
         "messages": _diff_section(_by_id(mine.get("messages")), _by_id(other.get("messages")), msg_change),
         "interfaces": _diff_section(_by_id(mine.get("interfaces")), _by_id(other.get("interfaces")), iface_change),
         "components": _diff_section(_by_id(mine.get("components")), _by_id(other.get("components")), comp_change),
@@ -909,8 +974,9 @@ def _propose_user_patch(k: ToolKernel, args: dict, caller: str) -> dict:
 # ---------------------------------------------------------------------------
 
 @tool("apply_proposal", "apply",
-      "Apply a pending proposal after a person has approved it. Refuses a stale proposal (the model or file changed "
-      "since), re-validates with the compiler, writes atomically and keeps a backup under .wf/backups.",
+      "Apply a pending proposal after a person has approved it in the command line or the Studio. Refuses a stale "
+      "proposal (the model or file changed since), re-validates with the compiler, writes atomically and keeps a "
+      "backup under .wf/backups. Never available to an MCP client or to the assistant.",
       _in({"id": PROPOSAL_ID,
            "approved_by": {"type": "string", "minLength": 1, "maxLength": 200,
                            "description": "Name of the person who reviewed and approved the change."},
@@ -918,10 +984,14 @@ def _propose_user_patch(k: ToolKernel, args: dict, caller: str) -> dict:
                                  "description": "Apply even though the result has compiler errors the model did not have."}},
           ("id", "approved_by")),
       _out({"id": PROPOSAL_ID, "status": {"const": "applied"}, "approved_by": {"type": "string"},
+            "approval_source": {"enum": list(APPROVAL_SOURCES)},
             "target": {"type": "string"}, "backup": {"type": ["string", "null"]}, "new_errors": DIAG_LIST},
            ("id", "status", "approved_by", "target")))
 def _apply_proposal(k: ToolKernel, args: dict, caller: str) -> dict:
-    return k.proposals.apply(args["id"], args["approved_by"], args.get("accept_new_errors", False))
+    if k.approval_source not in APPROVAL_SOURCES:
+        raise ToolError("not_permitted", "this front end cannot approve a proposal")
+    return k.proposals.apply(args["id"], args["approved_by"], args.get("accept_new_errors", False),
+                             approval_source=k.approval_source)
 
 
 _JOB_OUT = _out({"available": {"type": "boolean"}, "ok": {"type": "boolean"}, "reason": {"type": "string"},
@@ -986,6 +1056,8 @@ def _wf_cli(k: ToolKernel, command: str, deployment: str, extra: list[str], time
     result = {"available": True, "ok": proc.returncode == 0, "exit_code": proc.returncode,
               "stdout_tail": stdout[-4000:], "stderr_tail": proc.stderr.decode("utf-8", errors="replace")[-4000:],
               "out_dir": k.project.relative(out_dir)}
+    if proc.returncode == 3:
+        result["reason"] = "a tool chain or capability this deployment needs is missing on this machine"
     if command == "run":
         try:
             result["report"] = json.loads(stdout)
@@ -1021,4 +1093,4 @@ def all_tools() -> list[Tool]:
 
 __all__ = ["ToolKernel", "ToolError", "ManifestError", "Tool", "all_tools", "fit_result", "build_manifest",
            "load_manifest", "write_manifest", "verify_manifest", "HARD_RESULT_CAP", "MANIFEST_PATH", "SAFE_EFFECTS",
-           "USER_FILE_SUFFIXES"]
+           "APPROVAL_SOURCES", "PINNED_MODULES", "module_digests", "USER_FILE_SUFFIXES"]

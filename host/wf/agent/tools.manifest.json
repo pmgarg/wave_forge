@@ -1,6 +1,12 @@
 {
-  "manifest_version": 1,
-  "note": "Pinned sha256 of each tool's name, effect, description and schemas. Regenerate with `wf agent manifest --write` after a reviewed change.",
+  "manifest_version": 2,
+  "modules": {
+    "catalogue.py": "f1adf0c8fb6b09cfe6a5aeebf99ae3ca0e8fd924cb0203c1559310a0131fffe5",
+    "project.py": "fc69e10473b7de9ded2b2b99ea4009704abdf99f93f6560cf42b6e48e4e9be00",
+    "proposals.py": "bc43872f21340a298011fca1a5a5c0ca9ad377163de54dca345f415ad2ffad87",
+    "tools.py": "78b141bab56a89d3acf87dd52ac129b2c81fa500d22b6e9fa5034903030cc649"
+  },
+  "note": "Pinned sha256 of each tool's definition (name, effect, description, input and output schema) and of the source files that hold the handlers. Regenerate with `wf agent manifest --write` after a reviewed change.",
   "tools": {
     "add_component_from_library": {
       "effect": "propose",
@@ -16,7 +22,7 @@
     },
     "apply_proposal": {
       "effect": "apply",
-      "sha256": "73192e35d61534f05abe52544c77d40a69ade966a60fdc675cf581b81bb77603"
+      "sha256": "22c038844cc73fc236f2b47a8357d4b23f90421c461652af79c80ba2843e84fc"
     },
     "bind_transport": {
       "effect": "propose",
@@ -52,7 +58,7 @@
     },
     "interface_diff": {
       "effect": "compute",
-      "sha256": "ca34b346469e8646bbdaa0c0376907a3cbd6a87b5bdbfe77888f58290ae16212"
+      "sha256": "0a72d2d98868db6d9e7bbe2d3d01546b439361d7c6cde3da1a5a29f0403a1cbd"
     },
     "list_transports": {
       "effect": "compute",

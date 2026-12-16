@@ -40,3 +40,71 @@ def rule_ids(findings) -> list[str]:
 
 def by_rule(findings, rule_id: str) -> list:
     return [f for f in findings if (f.rule_id if hasattr(f, "rule_id") else f["rule_id"]) == rule_id]
+
+
+class _LocalServer:
+    """A loopback HTTP server for provider tests: records what it receives, never leaves the machine."""
+
+    def __init__(self) -> None:
+        import http.server
+        import threading
+        outer = self
+        self.requests: list[dict] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args) -> None:     # keep the test output quiet
+                pass
+
+            def _answer(self, code: int, payload: dict, headers: dict | None = None) -> None:
+                data = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                for key, value in (headers or {}).items():
+                    self.send_header(key, value)
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _handle(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                try:
+                    body = json.loads(raw) if raw else None
+                except ValueError:
+                    body = raw.decode("utf-8", errors="replace")
+                outer.requests.append({"method": self.command, "path": self.path, "body": body,
+                                       "headers": {k.lower(): v for k, v in self.headers.items()}})
+                if self.path.startswith("/redirect/"):
+                    code = int(self.path.split("/")[2])
+                    self._answer(code, {"moved": True}, {"Location": f"http://127.0.0.1:{outer.port}/target"})
+                elif self.path == "/unauthorized":
+                    self._answer(401, {"type": "error", "error": {"type": "authentication_error",
+                                                                  "message": "invalid x-api-key"}})
+                elif self.path in outer.replies:
+                    self._answer(200, outer.replies[self.path])
+                else:
+                    self._answer(200, {"ok": True})
+
+            do_POST = _handle
+            do_GET = _handle
+
+        self.replies: dict[str, dict] = {}
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self._server.server_address[1]
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def paths(self) -> list[str]:
+        return [r["path"] for r in self.requests]
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
+
+
+def local_server() -> _LocalServer:
+    return _LocalServer()

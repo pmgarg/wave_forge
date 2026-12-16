@@ -19,7 +19,7 @@ REF = repo_root() / "examples" / "ref_waveform" / "model.json"
 AGENT_ENV = ("WF_AGENT_PROVIDER", "WF_AGENT_MODEL", "WF_AGENT_BASE_URL", "WF_AGENT_EFFORT", "WF_AGENT_FALLBACKS",
              "WF_AGENT_MOCK_SCRIPT", "WF_AGENT_MAX_STEPS", "WF_AGENT_MAX_INPUT_TOKENS", "WF_AGENT_MAX_OUTPUT_TOKENS",
              "WF_AGENT_STEP_OUTPUT_TOKENS", "WF_AGENT_WALL_TIME_S", "WF_AGENT_MAX_TOOL_RESULT_BYTES",
-             "WF_AGENT_MAX_TOOL_CALLS", "WF_AGENT_REPAIR_ROUNDS", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+             "WF_AGENT_MAX_TOOL_CALLS", "WF_AGENT_REPAIR_ROUNDS", "WF_AGENT_SHARE_SOURCE", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
              "ANTHROPIC_BASE_URL", "OPENAI_API_KEY")
 
 
@@ -76,6 +76,11 @@ def make_kernel(project: Path, library: Path):
     def factory(**kwargs):
         kwargs.setdefault("library_dirs", [library])
         kwargs.setdefault("cppcheck", "off")
+        if kwargs.get("allow_apply"):
+            # What the command line passes after --approve; tests that check the rule pass approval_source=None.
+            kwargs.setdefault("approval_source", "cli")
+        elif kwargs.get("approval_source", "") is None:
+            del kwargs["approval_source"]
         return ToolKernel(project, **kwargs)
     return factory
 

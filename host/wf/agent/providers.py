@@ -11,6 +11,11 @@ Configuration (environment):
   WF_AGENT_EFFORT     anthropic output effort: low | medium | high | xhigh | max | off (default medium)
   WF_AGENT_FALLBACKS  anthropic server-side refusal fallback: auto | on | off (default auto)
   WF_AGENT_MOCK_SCRIPT  path of a JSON list of scripted steps for the mock provider
+  WF_AGENT_SHARE_SOURCE  on | off (default off): whether a hosted provider may be given user source files
+
+A base URL must be https://, or http:// on a loopback host (localhost, 127.0.0.0/8, ::1) for a
+local server. Redirects are never followed, so a key or a request body is never forwarded to
+another host.
   Keys come from the provider's usual variable: ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), OPENAI_API_KEY.
 
 The Anthropic and OpenAI-compatible providers have NOT been exercised against a live endpoint
@@ -21,10 +26,12 @@ request builders and response parsers.
 from __future__ import annotations
 
 import copy
+import ipaddress
 import json
 import os
 import time
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit       # parsing only; the HTTP client is imported lazily in _post_json
 
 ANTHROPIC_VERSION = "2026-10-21"
 ANTHROPIC_DEFAULT_MODEL = "claude-opus-5-5"
@@ -50,11 +57,50 @@ class LLMResponse:
     assistant_message: dict = field(default_factory=dict)   # provider-native, appended to history unchanged
 
 
+def is_loopback_host(host: str | None) -> bool:
+    """True for localhost, 127.0.0.0/8 and ::1. Names are not resolved: only literals count."""
+    if not host:
+        return False
+    host = host.strip("[]").rstrip(".").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def check_base_url(url: str, variable: str = "WF_AGENT_BASE_URL") -> tuple[str, bool]:
+    """Validate a provider base URL; returns (host, is_loopback).
+
+    https:// is accepted for any host. http:// is accepted only for a loopback host (a local
+    model server); anything else would send the key and the request in clear text.
+    """
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port      # raises ValueError on a malformed port
+    except ValueError as exc:
+        raise ProviderError(f"{variable} is not a valid URL: {exc}") from None
+    if parts.scheme not in ("http", "https") or not host:
+        raise ProviderError(f"{variable} must be an https:// URL (or http:// on localhost for a local server)")
+    if parts.username or parts.password:
+        raise ProviderError(f"{variable} must not contain credentials; use the provider's key variable")
+    loopback = is_loopback_host(host)
+    if parts.scheme == "http" and not loopback:
+        raise ProviderError(f"{variable} uses http:// with the non-loopback host '{host}': refused, because the key "
+                            "and the request would travel in clear text. Use https://, or http:// only for "
+                            "localhost, 127.0.0.0/8 or ::1")
+    return host, loopback
+
+
 class Provider:
     """Common interface. Conversation history is kept in the provider's own message format."""
 
     name = "base"
     model = ""
+    host = ""             # host the requests go to ("" for the mock)
+    hosted = False        # True when requests leave this machine (the base URL is not loopback)
 
     def user_message(self, text: str) -> dict:
         return {"role": "user", "content": [{"type": "text", "text": text}]}
@@ -78,8 +124,16 @@ def _post_json(url: str, headers: dict, body: dict, timeout_s: float, retries: i
     import urllib.error
     import urllib.request
 
-    if not url.lower().startswith(("https://", "http://")):
-        raise ProviderError("the provider base URL must start with http:// or https://")
+    _, loopback = check_base_url(url)
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        """A 3xx answer becomes an error: the key and the body are never re-sent to another URL."""
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    # A request to a local server never goes through a proxy taken from the environment.
+    opener = urllib.request.build_opener(NoRedirect, *([urllib.request.ProxyHandler({})] if loopback else []))
     data = json.dumps(body).encode("utf-8")
     deadline = time.monotonic() + max(1.0, timeout_s)
     attempt = 0
@@ -87,7 +141,7 @@ def _post_json(url: str, headers: dict, body: dict, timeout_s: float, retries: i
         request = urllib.request.Request(url, data=data, method="POST",
                                          headers={"Content-Type": "application/json", **headers})
         try:
-            with urllib.request.urlopen(request, timeout=max(1.0, deadline - time.monotonic())) as response:  # noqa: S310
+            with opener.open(request, timeout=max(1.0, deadline - time.monotonic())) as response:
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise ProviderError("the provider response is larger than 4 MiB")
@@ -96,6 +150,9 @@ def _post_json(url: str, headers: dict, body: dict, timeout_s: float, retries: i
                 raise ProviderError("the provider returned something other than a JSON object")
             return parsed
         except urllib.error.HTTPError as exc:
+            if 300 <= exc.code < 400:
+                raise ProviderError(f"provider answered with a redirect (HTTP {exc.code}); redirects are not followed. "
+                                    "Set WF_AGENT_BASE_URL to the final address") from None
             detail = ""
             try:
                 payload = json.loads(exc.read(65536).decode("utf-8", errors="replace"))
@@ -136,6 +193,8 @@ class AnthropicProvider(Provider):
         if not (api_key or auth_token):
             raise ProviderError("no Anthropic credential: set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN)")
         self.base_url = (base_url or ANTHROPIC_DEFAULT_BASE).rstrip("/")
+        self.host, loopback = check_base_url(self.base_url, "WF_AGENT_BASE_URL (or ANTHROPIC_BASE_URL)")
+        self.hosted = not loopback
         self.effort = None if effort in (None, "", "off", "none") else effort
         if fallbacks not in ("auto", "on", "off"):
             raise ProviderError("WF_AGENT_FALLBACKS must be auto, on or off")
@@ -229,6 +288,8 @@ class OpenAICompatibleProvider(Provider):
             raise ProviderError("WF_AGENT_MODEL is required for openai_compatible")
         self.model = model
         self.base_url = base_url.rstrip("/")
+        self.host, loopback = check_base_url(self.base_url)
+        self.hosted = not loopback
         self.api_key = api_key
         self._transport = transport or _post_json
 
@@ -315,6 +376,17 @@ class MockProvider(Provider):
                            assistant_message={"role": "assistant", "content": content})
 
 
+def share_source_from_env(env: dict | None = None) -> bool:
+    """Whether a hosted provider may be given user source files (WF_AGENT_SHARE_SOURCE, default off)."""
+    env = os.environ if env is None else env
+    value = (env.get("WF_AGENT_SHARE_SOURCE") or "off").strip().lower()
+    if value in ("on", "1", "true", "yes"):
+        return True
+    if value in ("off", "0", "false", "no", ""):
+        return False
+    raise ProviderError("WF_AGENT_SHARE_SOURCE must be on or off")
+
+
 def provider_from_env(env: dict | None = None) -> Provider | None:
     """The configured provider, or None when the assistant is off. Opens no connection."""
     env = os.environ if env is None else env
@@ -344,4 +416,4 @@ def provider_from_env(env: dict | None = None) -> Provider | None:
 
 
 __all__ = ["Provider", "ProviderError", "LLMResponse", "AnthropicProvider", "OpenAICompatibleProvider",
-           "MockProvider", "provider_from_env", "ANTHROPIC_DEFAULT_MODEL", "ANTHROPIC_VERSION"]
+           "MockProvider", "provider_from_env", "share_source_from_env", "check_base_url", "is_loopback_host", "ANTHROPIC_DEFAULT_MODEL", "ANTHROPIC_VERSION"]

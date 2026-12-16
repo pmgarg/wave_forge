@@ -766,6 +766,9 @@ def test_wf_studio_command_serves_until_interrupted(workdir):
     missing = subprocess.run([sys.executable, "-m", "wf", "studio", str(workdir / "absent.txt"), "--no-browser", "--port", "0"],
                              capture_output=True, text=True, check=False, timeout=30)
     assert missing.returncode == 2 and "not found" in missing.stderr
+    remote = subprocess.run([sys.executable, "-m", "wf", "studio", str(workdir / "model.json"), "--no-browser", "--port", "0",
+                             "--host", "0.0.0.0"], capture_output=True, text=True, check=False, timeout=30)
+    assert remote.returncode == 2 and "--i-understand-remote" in remote.stderr and "session token" in remote.stderr
     folder = subprocess.run([sys.executable, "-m", "wf", "studio", str(workdir), "--no-browser", "--port", "0"],
                             capture_output=True, text=True, check=False, timeout=30)
     assert folder.returncode == 2 and "not a model file" in folder.stderr

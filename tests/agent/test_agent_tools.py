@@ -542,7 +542,7 @@ def test_symlinked_user_directory_and_model_are_refused(project: Path, tmp_path:
     outside = tmp_path / "elsewhere"
     outside.mkdir()
     (project.parent / "user").symlink_to(outside)
-    k = ToolKernel(project, allow_apply=True, library_dirs=[library])
+    k = ToolKernel(project, allow_apply=True, approval_source="cli", library_dirs=[library])
     new_file = "--- /dev/null\n+++ b/x\n@@ -0,0 +1,1 @@\n+int injected;\n"
     with pytest.raises(ToolError) as err:
         k.call("propose_user_patch", {"component": "MacScheduler", "file": "a.c", "unified_diff": new_file})

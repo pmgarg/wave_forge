@@ -1,18 +1,29 @@
 import { memo } from "react";
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, useInternalNode } from "@xyflow/react";
 import type { Edge, EdgeProps } from "@xyflow/react";
-import type { LinkClass } from "../types";
+import type { ConnectionCounters, LinkClass } from "../types";
+
+/** How a link is carried in the selected deployment: inside one process, between processes or domains, or over AXI to the FPGA. */
+export type LinkKind = "local" | "ipc" | "axi" | "unbound";
 
 export interface ConnectionEdgeData extends Record<string, unknown> {
   linkClass: LinkClass;
+  linkKind: LinkKind;
   message: string;
   transport: string | null;
   transportProblem: string | null;
+  scope: string | null;
   order: number;
+  counters: ConnectionCounters | null;
 }
 export type ConnectionFlowEdge = Edge<ConnectionEdgeData, "connection">;
 
-export const CLASS_COLOURS: Record<LinkClass, string> = { data: "#334155", control: "#be185d", event: "#15803d" };
+export const KIND_COLOURS: Record<LinkKind, string> = { local: "#475569", ipc: "#1d4ed8", axi: "#15803d", unbound: "#b42318" };
+export const KIND_WIDTH: Record<LinkKind, number> = { local: 1.6, ipc: 2.4, axi: 3.2, unbound: 1.6 };
+export const KIND_TEXT: Record<LinkKind, string> = {
+  local: "in-process link", ipc: "link between processes or domains", axi: "AXI link to the FPGA", unbound: "no transport bound",
+};
+export const CLASS_DASH: Record<LinkClass, string | undefined> = { data: undefined, control: "9 3 2 3", event: "5 4" };
 
 /**
  * A link that points backwards (its target is left of its source) is routed under both
@@ -37,7 +48,10 @@ function ConnectionEdgeView(props: EdgeProps<ConnectionFlowEdge>) {
   const sourceNode = useInternalNode(source);
   const targetNode = useInternalNode(target);
   const linkClass = data?.linkClass ?? "data";
-  const colour = CLASS_COLOURS[linkClass];
+  const linkKind = data?.linkKind ?? "local";
+  const counters = data?.counters ?? null;
+  const lost = (counters?.dropped ?? 0) > 0;
+  const colour = lost ? "#b42318" : KIND_COLOURS[linkKind];
   let path: string;
   let labelX: number;
   let labelY: number;
@@ -48,32 +62,43 @@ function ConnectionEdgeView(props: EdgeProps<ConnectionFlowEdge>) {
   } else {
     [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition });
   }
+  const width = KIND_WIDTH[linkKind] + (selected ? 1 : 0);
   return (
     <>
+      {linkKind === "axi" ? <path d={path} fill="none" stroke="#bbf7d0" strokeWidth={width + 4} strokeLinecap="round" className="edge-halo" /> : null}
       <BaseEdge
         id={id}
         path={path}
         markerEnd={markerEnd}
         interactionWidth={18}
-        style={{ stroke: colour, strokeWidth: selected ? 2.6 : 1.6, strokeDasharray: linkClass === "event" ? "6 4" : undefined }}
+        style={{ stroke: colour, strokeWidth: width, strokeDasharray: CLASS_DASH[linkClass] }}
       />
       <EdgeLabelRenderer>
         <div
-          className={`edge-label class-${linkClass}` + (selected ? " selected" : "")}
+          className={`edge-label class-${linkClass} kind-${linkKind}` + (selected ? " selected" : "") + (lost ? " lost" : "")}
           style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
           data-testid={`edge-label-${id}`}
+          data-link-kind={linkKind}
+          title={`${id}: ${KIND_TEXT[linkKind]}${data?.scope ? ` (${data.scope.replace(/_/g, " ")})` : ""}`}
         >
           <span className="edge-line">
             <span className="edge-msg">{data?.message || "?"}</span>
             <span className="edge-class">{linkClass}</span>
           </span>
           {data?.transport ? (
-            <span className={"edge-transport" + (data.transportProblem ? " problem" : "")} title={data.transportProblem ?? "transport in the selected deployment"}>
+            <span className={`edge-transport tr-${linkKind}` + (data.transportProblem ? " problem" : "")} title={data.transportProblem ?? `transport in the selected deployment: ${KIND_TEXT[linkKind]}`}>
               {data.transport}
             </span>
           ) : (
             <span className="edge-transport problem" title="no transport binding in the selected deployment">unbound</span>
           )}
+          {counters ? (
+            <span className="edge-counters" data-testid={`edge-counters-${id}`} title="Counters of the last run: sent / delivered, then dropped and deadline misses">
+              <span>{counters.sent ?? 0} → {counters.delivered ?? 0}</span>
+              <span className={lost ? "bad" : ""}>drop {counters.dropped ?? 0}</span>
+              <span className={(counters.deadline_miss ?? 0) > 0 ? "bad" : ""}>miss {counters.deadline_miss ?? 0}</span>
+            </span>
+          ) : null}
         </div>
       </EdgeLabelRenderer>
     </>
