@@ -200,7 +200,10 @@ The owner decided on 16 December 2026 that SCA 4.1 is the first standard and IRS
 - **Test authority.** The authority that matters first is JTEL. Whether a non-US company can obtain JTEL testing was not found in the research, so confirm it early. Until an assessment exists the product stays an "SCA-targeting generator", as the baseline already says.
 - **Core Framework supplier.** With SCA first, the dependency on an external SCA 4.1 Core Framework (change 3) becomes the earliest commercial risk. Open that conversation, or decide on an own Lightweight-profile runtime, during stage 0.
 
+## Later decisions
+
+The owner then decided to move SCA to the front of the roadmap, to make boards addable, and to focus on Linux, RTOS and FPGA interfaces. Those decisions, the revised roadmap and the resulting changes to the baseline are in `WaveForge revised architecture and roadmap.md` in this folder. Where that document and the roadmap advice in change 5 above differ, that document wins.
+
 ## Decisions still open
 
-- **Is SCA the product or one backend, and when does it arrive?** The baseline positions WaveForge as a general heterogeneous-system tool for civilian SDR and telecom teams, with SCA at gate D after the FPGA work. Your brief described an SCA waveform framework. Choosing SCA before IRSA does not settle whether the SCA backend moves earlier in the roadmap.
-- **Which board?** The baseline leaves it open (D01). Everything in changes 4, 6 and 7 assumes a Zynq UltraScale+ MPSoC class device.
+- **Which boards first?** The baseline leaves it open (D01). Everything in changes 4, 6 and 7 assumes a Zynq UltraScale+ MPSoC class device.
