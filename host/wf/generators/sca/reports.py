@@ -453,15 +453,18 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
         "",
         "Each item is a place where the official DTD or IDL may differ from what is written here.",
         "",
-        "1. Every descriptor declares a `DOCTYPE` with the public identifier `-//JTRS//DTD SCA V4.1 <kind>//EN` "
-        "and the DTD file name of a third-party copy of the SCA 4.1 DTDs. Identifier, file name and structure "
-        f"are {DRAFT_LABEL}. The DTD files are not shipped here.",
+        "1. Every descriptor starts with `<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>` and a "
+        "`DOCTYPE` with a SYSTEM identifier that is the 4.1 DTD file name (`<root>.4.1.dtd`), the form of the example "
+        "in SCA 4.1 Appendix D-1 D-1.1 (SCA502); no public identifier, as the official text defines none. The DTD "
+        "files are not shipped here.",
         "2. SPD: `author` is a generator note and `softpkg/@version` is the model version unless the model "
         "records an author or a version for the component.",
         "3. SPD: `usesdevice` with the descriptor-only matching property `wf.instance` is how an application "
         "component names a device instance it is connected to; a core framework may expect real allocation "
         "properties there.",
-        "4. SCD: `componenttype` uses `resource`, `device` and `service`; `componentrepid` is a "
+        "4. SCD: `componenttype` uses the `CF::ComponentEnumType` names of Appendix D-1 D-1.9.1.2 "
+        f"(`{COMPONENT_TYPE['application']}`, `{COMPONENT_TYPE['device']}`, `{COMPONENT_TYPE['service']}`); "
+        "`componentrepid` is a "
         f"WaveForge-defined repository id (see `idl/{view.model}.components.idl`).",
         "5. SCD: the model's `event` connection class has no `porttype`; it is written as `control`.",
         "6. PRF: a query-only property is written as `mode=\"readonly\"` with `kindtype=\"configure\"`. The "
@@ -927,6 +930,112 @@ def platform(view: View) -> Artifact:
 
 
 # ---------------------------------------------------------------------------- traceability
+# Official SCA 4.1 requirement ids (SCAnnn) per interface, operation or descriptor, taken from the
+# numbered requirements of the SCA 4.1 specification (section 3.1.3) and Appendix D-1, and cross-checked
+# with Appendix F Attachment 1 (conformance mapping). Only ids and the section are recorded here, no
+# requirement text. The section of each group is given in the comment.
+OFFICIAL_TAGS: dict[str, tuple[str, ...]] = {
+    "CF::ComponentIdentifier::identifier": ("SCA6",),                                 # 3.1.3.2.1.1
+    "CF::PortAccessor::connectUsesPorts": ("SCA7", "SCA519", "SCA8"),                 # 3.1.3.2.1.2.5.1
+    "CF::PortAccessor::disconnectPorts": ("SCA10", "SCA11", "SCA12"),                 # 3.1.3.2.1.2.5.2
+    "CF::PortAccessor::getProvidesPorts": ("SCA13", "SCA14"),                         # 3.1.3.2.1.2.5.3
+    "CF::LifeCycle::initialize": ("SCA15",),                                          # 3.1.3.2.1.3.5.1
+    "CF::LifeCycle::releaseObject": ("SCA16", "SCA17", "SCA18"),                      # 3.1.3.2.1.3.5.2
+    "CF::LifeCycle": ("SCA15", "SCA16", "SCA17", "SCA18"),                            # 3.1.3.2.1.3
+    "CF::TestableInterface::runTest": ("SCA19", "SCA21", "SCA23", "SCA24", "SCA25"),  # 3.1.3.2.1.4.5.1
+    "CF::TestableInterface": ("SCA19", "SCA21", "SCA23", "SCA24", "SCA25"),
+    "CF::PropertySet::configure": ("SCA26", "SCA27", "SCA28"),                        # 3.1.3.2.1.5.5.1
+    "CF::PropertySet::query": ("SCA29", "SCA30", "SCA31"),                            # 3.1.3.2.1.5.5.2
+    "CF::PropertySet": ("SCA26", "SCA27", "SCA28", "SCA29", "SCA30", "SCA31"),
+    "CF::ControllableInterface::started": ("SCA32",),                                 # 3.1.3.2.1.6.4.1
+    "CF::ControllableInterface::start": ("SCA33", "SCA34"),                           # 3.1.3.2.1.6.5.1
+    "CF::ControllableInterface::stop": ("SCA36", "SCA37"),                            # 3.1.3.2.1.6.5.2
+    "CF::ControllableInterface": ("SCA32", "SCA33", "SCA34", "SCA36", "SCA37"),
+    "CF::ApplicationManager": ("SCA41", "SCA42", "SCA43", "SCA44", "SCA45", "SCA46", "SCA47", "SCA49",
+                               "SCA50", "SCA51", "SCA53", "SCA55", "SCA523", "SCA58", "SCA59"),  # 3.1.3.3.1.1
+    "CF::ApplicationFactory": ("SCA65", "SCA69", "SCA70", "SCA74", "SCA75", "SCA84", "SCA91", "SCA102",
+                               "SCA103"),                                             # 3.1.3.3.1.3 (subset)
+    "CF::DomainManager": ("SCA109", "SCA110", "SCA435", "SCA111", "SCA112"),          # 3.1.3.3.1.4
+    "CF::ComponentRegistry::registerComponent": ("SCA131", "SCA132", "SCA133"),       # 3.1.3.3.1.6.5.1
+    "CF::DeviceManager": ("SCA215", "SCA216", "SCA217", "SCA218"),                    # 3.1.3.3.2.4.3 (subset)
+    "CF::AdministratableInterface::adminState": ("SCA243", "SCA244"),                 # 3.1.3.4.1.1.4.1
+    "CF::CapacityManagement::usageState": ("SCA248",),                                # 3.1.3.4.1.2.4.1
+    "CF::CapacityManagement::allocateCapacity": ("SCA250", "SCA251", "SCA252", "SCA253", "SCA254", "SCA255"),
+    "CF::CapacityManagement::deallocateCapacity": ("SCA257", "SCA258", "SCA259", "SCA261"),  # 3.1.3.4.1.2.5
+    "CF::DeviceAttributes::operationalState": ("SCA263",),                            # 3.1.3.4.1.3.4.1
+    "CF::LoadableInterface": ("SCA268", "SCA269", "SCA271", "SCA272", "SCA273", "SCA274", "SCA276"),  # 3.1.3.4.1.5
+    "CF::ExecutableInterface": ("SCA279", "SCA280", "SCA282", "SCA284", "SCA285", "SCA286", "SCA287",
+                                "SCA288", "SCA289", "SCA291"),                        # 3.1.3.4.1.6
+    "SCA core framework": ("SCA82",),                                                 # 3.1.3.2.2.2.3
+    "SCA application environment profile": ("SCA173", "SCA451"),                      # 3.1.3.2.2.1.4; 3.1.1
+    "SCA transfer mechanism": ("SCA452", "SCA457"),                                   # 3.1.2; 3.1.3.2.2.1.4
+    "SCA log service": ("SCA453", "SCA420", "SCA421", "SCA423"),                      # 3.1.2.1; 3.1.3.1.2.1.3
+    "SCA event service": ("SCA454", "SCA424"),                                        # 3.1.2.2.1; 3.1.3.1.2.1.3
+    "SCA 4.1 Appendix C": ("SCA463",),                                                # 3.1.3.6
+    # Appendix D-1: file extension of each descriptor (SCA494 to SCA500, SCA503, SCA504), the XML
+    # declaration and DOCTYPE of every XML file (SCA502); spec 3.1.3.6 (SCA463), SPD per component (SCA169).
+    "SPD": ("SCA503", "SCA502", "SCA169"), "SCD": ("SCA495", "SCA502"), "PRF": ("SCA494", "SCA502"),
+    "SAD": ("SCA496", "SCA502"), "DCD": ("SCA497", "SCA502"), "DMD": ("SCA498", "SCA502"),
+    "PDD": ("SCA499", "SCA502"), "ADD": ("SCA500", "SCA502"), "DPD": ("SCA504", "SCA502"),
+}
+# WaveForge tests that exercise a capability family (evidence for status EXERCISED). A test that
+# exercises a row is not an assessment against the requirement text.
+_EVIDENCE_ADAPTERS = ("tests/sca/test_sca_integration.py::test_adapters_walk_the_real_showcase_components_on_linux; "
+                      "tests/sca/test_sca_integration.py::test_generic_adapters_remote_connection_refused_lifecycle_and_capacity_rollback; "
+                      "tests/sca_corba/test_sca_corba_orb.py::test_per_component_scenario_drives_each_component_object")
+TRACE_EVIDENCE = {
+    "property_configure_query": _EVIDENCE_ADAPTERS + "; tests/sca_corba/test_sca_corba_orb.py::test_negative_requests_raise_the_cf_exceptions_at_the_client",
+    "testable_interface": _EVIDENCE_ADAPTERS,
+    "port_connection": _EVIDENCE_ADAPTERS,
+    "lifecycle": _EVIDENCE_ADAPTERS,
+    "lifecycle_initialize_release": _EVIDENCE_ADAPTERS + "; tests/sca_framework/test_fw_demo.py::test_ref_complete_sequence",
+    "start_stop_control": _EVIDENCE_ADAPTERS + "; tests/sca_framework/test_fw_demo.py::test_ref_complete_sequence",
+    "device_management": "tests/sca/test_sca_integration.py::test_generic_adapters_remote_connection_refused_lifecycle_and_capacity_rollback; "
+                         "tests/sca_corba/test_sca_corba_orb.py::test_showcase_string_struct_sequence_and_device_capacity_through_corba",
+    "component_identification": "tests/sca/test_sca_integration.py::test_adapters_walk_the_real_showcase_components_on_linux; "
+                                "tests/sca/test_sca_descriptors.py::test_every_instance_is_placed_exactly_once_in_the_right_descriptor",
+    "application_management": "tests/sca_framework/test_fw_demo.py::test_ref_complete_sequence",
+    "descriptors": "tests/sca/test_sca_descriptors.py::test_descriptors_validate_against_the_sca_4_1_dtd_copy; "
+                   "tests/sca/test_sca_descriptors.py::test_every_xml_file_is_well_formed_with_root_doctype_and_draft_label; "
+                   "tests/sca_framework/test_fw_descriptors.py::test_valid_against_the_sca_4_1_dtd_files",
+}
+
+
+def official_tags(ref: str) -> str:
+    """The official requirement ids of an interface / operation / descriptor reference, `;`-separated."""
+    tags: list[str] = []
+    iface = ""
+    for part in ref.split(";"):
+        key = part.split("(")[0].strip()
+        if key.startswith("CF::") and key.count("::") >= 2:
+            iface = key.rsplit("::", 1)[0]
+        elif iface and key and "::" not in key and key[0].islower():
+            key = f"{iface}::{key}"           # "allocateCapacity; deallocateCapacity"
+        found = OFFICIAL_TAGS.get(key) or OFFICIAL_TAGS.get(key.split(" ")[0])
+        if found is None and key.startswith("SCA "):
+            found = next((v for k, v in OFFICIAL_TAGS.items() if key.startswith(k)), None)
+        for tag in found or ():
+            if tag not in tags:
+                tags.append(tag)
+    return ";".join(tags)
+
+
+def _status(family: str, realised: str, responsibility: str, tags: str) -> tuple[str, str]:
+    """(status, evidence) of a row. EXERCISED only where a WaveForge test exercises the row."""
+    if responsibility == "external_core_framework":
+        return "NOT_ASSESSED", "needs an external core framework or operating environment; not realised by this output"
+    if realised.startswith("none") or "not supported" in realised or "not realised" in realised:
+        return "NOT_ASSESSED", "not realised by this output"
+    if responsibility == "user":
+        return "NOT_ASSESSED", "depends on user code or a user action"
+    if not tags:
+        return "NOT_ASSESSED", "no official requirement id mapped to this row"
+    evidence = TRACE_EVIDENCE.get(family)
+    if evidence is None:
+        return "NOT_ASSESSED", "no WaveForge test exercises this row"
+    return "EXERCISED", evidence
+
+
 def trace_rows(view: View) -> list[list[str]]:
     ir = view.ir
     model = view.model
@@ -945,7 +1054,9 @@ def trace_rows(view: View) -> list[list[str]]:
     rows: list[list[str]] = []
 
     def add(family, capability, ref, applies, realised, responsibility):
-        rows.append([family, capability, ref, applies, realised, responsibility, "", "UNDETERMINED", "NOT_RUN", ""])
+        tags = official_tags(ref)
+        status, evidence = _status(family, realised, responsibility, tags)
+        rows.append([family, capability, ref, applies, realised, responsibility, tags, "UNDETERMINED", status, evidence])
 
     # -- per component ------------------------------------------------------
     for comp in ir["components"]:

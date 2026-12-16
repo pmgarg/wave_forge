@@ -1,8 +1,8 @@
 """A very small deterministic XML writer (standard library only).
 
 Attributes are written in the order they are given, children in the order they are added,
-two-space indentation, LF line ends, UTF-8. No DOCTYPE is written: the descriptors have not
-been validated against the official DTDs, so they do not claim one.
+two-space indentation, LF line ends, UTF-8. The first two lines are the XML declaration
+(with `standalone="no"`) and the DOCTYPE, as SCA 4.1 Appendix D-1 SCA502 asks.
 """
 from __future__ import annotations
 
@@ -63,9 +63,14 @@ class Element:
         return [f"{pad}<{head}/>"]
 
 
+# SCA 4.1 Appendix D-1, D-1.1 (SCA502): the XML declaration states the version and whether the
+# document is standalone.
+XML_DECLARATION = '<?xml version="1.0" encoding="UTF-8" standalone="no"?>'
+
+
 def document(root: Element, header_comments: list[str], doctype: str | None = None) -> str:
     """The XML text. `doctype` is the complete DOCTYPE declaration, written before the comments."""
-    lines = ['<?xml version="1.0" encoding="UTF-8"?>']
+    lines = [XML_DECLARATION]
     if doctype:
         lines.append(doctype)
     for text in header_comments:

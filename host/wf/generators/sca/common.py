@@ -78,7 +78,11 @@ CF_DEVICE_DECLARED = (
 )
 DRAFT_LABEL = "draft, unverified against the official files"
 
-COMPONENT_TYPE = {"application": "resource", "device": "device", "service": "service"}
+# SCD componenttype: names of CF::ComponentEnumType, as SCA 4.1 Appendix D-1 section D-1.9.1.2
+# lists them (MANAGEABLE_APPLICATION_COMPONENT is in the enumeration and in D-1.9; the generated
+# adapters realise the manageable form). Same values as COMPONENT_TYPE in the C++ adapters.
+COMPONENT_TYPE = {"application": "MANAGEABLE_APPLICATION_COMPONENT", "device": "DEVICE_COMPONENT",
+                  "service": "MANAGEABLE_SERVICE_COMPONENT"}
 OS_NAMES = {"linux": "Linux", "freertos": "FreeRTOS", "zephyr": "Zephyr"}
 LANGUAGE_NAMES = {"c": "C", "cpp": "C++"}
 # Connection class -> SCD porttype. The descriptor knows data, control, responses and test;
