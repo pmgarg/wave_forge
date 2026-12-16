@@ -513,6 +513,62 @@ def _connections(view: View, parent: Element, doc: str) -> None:
 
 
 # ---------------------------------------------------------------------------- SAD
+# WP-A: SAD componentfactoryref (SCA 4.1 D-1.10; ApplicationComponentFactoryComponent, 3.1.3.2.2.4).
+# The framework facade has one static application component factory per software process that
+# hosts application components (framework/model.py, FwView.component_factories). It is placed in
+# the SAD as a component of its own (framework/ComponentFactory.spd.xml), and every application
+# instance of that process names it with componentfactoryref.
+FACTORY_FILE_ID = "spd.framework.ComponentFactory"   # two dots: cannot collide with _file_id
+
+
+def component_factory_processes(view: View) -> list[tuple[dict, list[dict]]]:
+    """(process, application instances it hosts) for each process that gets a component factory."""
+    out = []
+    for proc in view.ir["processes"]:
+        if proc["kind"] == "fpga":
+            continue
+        hosted = [i for i in view.sad_instances if i["process"] == proc["id"] and not view.is_fpga(i)]
+        if hosted:
+            out.append((proc, hosted))
+    return out
+
+
+def _component_factories(view: View, root: Element, part: Element) -> None:
+    from wf.generators.sca.framework.model import COMPONENT_FACTORY_SPD, component_factory_id  # no import cycle
+    factories = component_factory_processes(view)
+    if not factories:
+        return
+    files = next(c for c in root.children if isinstance(c, Element) and c.tag == "componentfiles")
+    files.add("componentfile", [("id", FACTORY_FILE_ID), ("type", "SPD")]).add(
+        "localfile", [("name", COMPONENT_FACTORY_SPD)])
+    instantiations = {}
+    for placement in _walk(part, "componentplacement"):
+        for ci in placement.children:
+            if isinstance(ci, Element) and ci.tag == "componentinstantiation":
+                instantiations[dict(ci.attrs).get("id")] = ci
+    groups = {dict(g.attrs).get("name"): g for g in part.children if isinstance(g, Element) and g.tag == "hostcollocation"}
+    for proc, hosted in factories:
+        ident = component_factory_id(proc["id"])
+        parent = groups.get(f"{view.board}_{proc['domain']}", part)
+        node = parent.add("componentplacement")
+        node.comment(f"Static application component factory of process {proc['id']} (framework facade): "
+                     "createComponent hands out the components linked into that process; nothing is loaded.")
+        node.add("componentfileref", [("refid", FACTORY_FILE_ID)])
+        node.add("componentinstantiation", [("id", ident), ("processcollocation", proc["id"])])
+        for inst in hosted:
+            ci = instantiations.get(view.instance_uuid(inst["id"]))
+            if ci is not None:
+                ci.add("componentfactoryref", [("refid", ident)])
+
+
+def _walk(node: Element, tag: str):
+    for child in node.children:
+        if isinstance(child, Element):
+            if child.tag == tag:
+                yield child
+            yield from _walk(child, tag)
+
+
 def sad(view: View) -> Artifact | None:
     if not view.has_sad:
         return None
@@ -562,7 +618,10 @@ def dcd(view: View, domain: str) -> Artifact:
     profile = view.standard.get("profile")
     if profile in ("lightweight", "medium", "full"):
         attrs.append(("oe_profile", profile))
-    attrs += [("devicemgr_deployment_data", "false"), ("platformcomponentfactorydeployment", "false")]
+    # WP-A (gap row 32): the facade's DeviceManager realises CF::DeploymentAttributes
+    # (deployedComponents), so DeviceMgrDeploymentData is "true" when the facade is generated.
+    attrs += [("devicemgr_deployment_data", "true" if has_framework(view) else "false"),
+              ("platformcomponentfactorydeployment", "false")]
     root = Element("deviceconfiguration", attrs)
     root.add("description", text=(
         f"Platform components of model {view.model}, deployment {view.deployment}, on CPU domain {domain} "

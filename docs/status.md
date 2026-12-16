@@ -125,7 +125,7 @@ cppcheck, `lxml`, the FreeRTOS checkout). On a machine without those tools the s
 while testing less. `lxml` is declared as a test dependency in `pyproject.toml`. There is no CI
 configuration in the repository.
 
-The requirements matrix `baseline/WaveForge-v0.2/verification/rtm.csv` was filled at 18:27 UTC (updated at 19:22 UTC)
+The requirements matrix `baseline/WaveForge-v0.2/verification/rtm.csv` was filled at 18:27 UTC and updated at 19:40 UTC
 from these runs: 121 requirements, 83 PASS, 26 PARTIAL, 5 BLOCKED (they need hardware, an
 external core framework or the official SCA requirement list), 7 FAIL (not implemented and
 deferred to a later gate, for example bare metal, IRSA and the isolated tool runner). A row is
