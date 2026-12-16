@@ -3,13 +3,13 @@
 // - Single clock, synchronous active-low reset.
 // - First-word fall-through: m_data is valid whenever m_valid is high.
 // - Two read architectures (review 05, F-13), the same interface and level/full/empty rules:
-//     REG_READ = 0  the memory is read combinationally (m_data straight from the array): maps
-//                   to distributed (LUT) RAM; a word written in cycle t is offered in t+1.
-//     REG_READ = 1  the memory is read through a register (synchronous read with enable, the
-//                   form block RAM needs) into an output stage: a word written in cycle t is
-//                   offered in t+2; back-to-back reads still run at one word per cycle.
-//   By default REG_READ is 1 from REG_READ_MIN_DEPTH (128) words on, 0 below; set either
-//   parameter to choose. DEPTH must be a power of two, at least 2.
+//     REG_READ = 0   the memory is read combinationally (m_data straight from the array): maps
+//                    to distributed (LUT) RAM; a word written in cycle t is offered in t+1.
+//     REG_READ = 1   the memory is read through a register (synchronous read with enable, the
+//                    form block RAM needs) into an output stage: a word written in cycle t is
+//                    offered in t+2; back-to-back reads still run at one word per cycle.
+//     REG_READ = -1  (default) automatic: registered from AUTO_REG_READ_DEPTH (128) words on.
+//   DEPTH must be a power of two, at least 2.
 // - No combinational path between the two sides: s_ready depends only on the fill level
 //   registers and rst_n, m_valid likewise.
 // - While rst_n is low, s_ready and m_valid are low: no word is written or offered during
@@ -22,9 +22,10 @@
 module wf_sync_fifo #(
     parameter  int unsigned WIDTH  = 8,
     parameter  int unsigned DEPTH  = 16,
-    parameter  int unsigned REG_READ_MIN_DEPTH = 128,                  // automatic choice, see above
-    parameter  bit          REG_READ = (DEPTH >= REG_READ_MIN_DEPTH),  // 1: registered (block RAM) read
-    localparam int unsigned ADDR_W = $clog2(DEPTH)
+    parameter  int          REG_READ = -1,     // -1 automatic, 0 combinational, 1 registered read
+    localparam int unsigned ADDR_W = $clog2(DEPTH),
+    localparam int unsigned AUTO_REG_READ_DEPTH = 128,
+    localparam bit          USE_REG_READ = (REG_READ < 0) ? (DEPTH >= AUTO_REG_READ_DEPTH) : (REG_READ != 0)
 ) (
     input  wire logic              clk,
     input  wire logic              rst_n,
@@ -76,7 +77,7 @@ module wf_sync_fifo #(
         end
     end
 
-    if (!REG_READ) begin : g_comb_read
+    if (!USE_REG_READ) begin : g_comb_read
         // ---- combinational read: the oldest word is mem[rd_ptr]
         assign level   = wr_ptr_q - rd_ptr_q;
         assign m_valid = rst_n && (level != '0);
