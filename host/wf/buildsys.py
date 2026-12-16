@@ -4,8 +4,9 @@ Shared by `wf build`, `wf run` and `wf test`. Everything here works from what
 `wf generate` left in OUT: `wf-manifest.json` (user directory, model, deployment) and
 `gen/wf-ir.json` (the resolved IR the native backend saved), so no model file is needed.
 
-Exit codes follow the CLI: 0 ok, 1 a build product ran and failed, 3 a capability is
-missing (tool chain, simulator, generated FPGA model), 5 a tool failed.
+Exit codes follow the CLI: 0 ok, 1 a build product ran and failed, 2 a request that does
+not fit the model (a --set for a property that does not exist), 3 a capability is missing
+(tool chain, simulator, generated FPGA model), 5 a tool failed.
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from wf.paths import runtime_dir
 
 EXIT_OK = 0
 EXIT_FAILED = 1
+EXIT_USAGE = 2
 EXIT_MISSING = 3
 EXIT_TOOL = 5
 
@@ -451,12 +453,45 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
     }
 
 
+_OVERRIDE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)=(.+)$", re.S)
+
+
+def check_overrides(ir: dict, overrides: list[str] | None) -> None:
+    """Reject a --set that names nothing in the model before any process is started.
+
+    Every process gets every --set and ignores the ones for instances it does not host, so
+    a misspelt name would otherwise fail in one process while the others wait for it.
+    The value itself is parsed and range checked by the process that owns the instance.
+    """
+    instances = {i["id"]: i for i in ir["instances"]}
+    for spec in overrides or []:
+        m = _OVERRIDE.match(spec)
+        if not m:
+            raise BuildsysError(f"--set {spec}: expected <instance>.<property>=<value>", EXIT_USAGE)
+        iid, pid, _ = m.groups()
+        if iid not in instances:
+            raise BuildsysError(f"--set {spec}: no instance '{iid}' in deployment '{ir['deployment']}' "
+                                f"(instances: {', '.join(sorted(instances))})", EXIT_USAGE)
+        inst = instances[iid]
+        if inst.get("target_kind") == "fpga":
+            raise BuildsysError(f"--set {spec}: instance '{iid}' is an FPGA block; its properties are registers, "
+                                "not process arguments", EXIT_USAGE)
+        prop = next((q for q in inst["properties"] if q["id"] == pid), None)
+        if prop is None:
+            names = ", ".join(q["id"] for q in inst["properties"] if q["access"] == "readwrite")
+            raise BuildsysError(f"--set {spec}: instance '{iid}' has no property '{pid}' (read-write: {names})",
+                                EXIT_USAGE)
+        if prop["access"] != "readwrite":
+            raise BuildsysError(f"--set {spec}: property '{pid}' of '{iid}' is read-only", EXIT_USAGE)
+
+
 def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: list[str] | None = None,
         quiet: bool = True) -> tuple[int, dict]:
     """Launch every process of a host deployment and aggregate the WF_RESULT lines."""
     reason = host_runnable(o)
     if reason:
         raise BuildsysError(reason + "; `wf run` only runs host deployments", EXIT_MISSING)
+    check_overrides(o.ir, overrides)
     exes, missing = _find_executables(o)
     if missing:
         raise BuildsysError(f"no executable for process(es) {', '.join(missing)} in {o.build}; "
@@ -499,6 +534,8 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
                 break          # an application process finished: the run is over
             if all(c.poll() is not None for c in children.values()):
                 break
+            if any(c.poll() not in (None, 0) for c in children.values()):
+                break          # a process failed: the others would only wait for it
             if time.monotonic() >= deadline:
                 timed_out = True
                 break
@@ -730,14 +767,17 @@ def print_test(report: dict, stream=None) -> None:
         rows.append((f"build {unit['unit']}", unit["status"], unit["message"]))
     ctest = report.get("component_tests")
     if ctest is not None:
-        for name, t in sorted(ctest["tests"].items()):
-            res = t.get("result") or {}
-            detail = (f"{res.get('tests', '?')} tests, {res.get('checks', '?')} checks, "
-                      f"{res.get('failed', '?')} failed, heap violations {res.get('heap_violations', '?')}"
-                      if res else t.get("verdict", ""))
-            rows.append((f"component {name}", t["status"], detail))
         if not ctest["tests"]:
             rows.append(("component tests", "none", "; ".join(ctest["notes"]) or "no component tests in this build"))
+        else:
+            rows.append(("component tests", "passed" if not ctest["failed"] else "FAILED",
+                         f"{ctest['passed']} passed, {ctest['failed']} failed"))
+        for name, t in sorted(ctest["tests"].items()):
+            res = t.get("result") or {}
+            detail = (f"{res.get('tests', '?')} tests ({res.get('user_tests', 0)} yours), {res.get('checks', '?')} checks, "
+                      f"{res.get('failed', '?')} failed, heap violations {res.get('heap_violations', '?')}"
+                      if res else t.get("verdict", ""))
+            rows.append((f"  {name}", t["status"], detail))
     system = report.get("system")
     if system is not None:
         run_report = system["run"]
@@ -745,7 +785,7 @@ def print_test(report: dict, stream=None) -> None:
         status = ", ".join(f"{iid}.{k}={json.dumps(v)}"
                            for iid, inst in run_report["summary"]["instances"].items()
                            for k, v in (inst.get("properties") or {}).items())
-        rows.append(("system run", "passed" if system["ok"] else "failed",
+        rows.append(("system acceptance", "passed" if system["ok"] else "FAILED",
                      f"processes {'ok' if acc['processes_ok'] else 'FAILED'}, "
                      f"dropped {run_report['summary']['dropped']}, "
                      f"deadline misses {run_report['summary']['deadline_miss']} (host timing, informational), "

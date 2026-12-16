@@ -191,8 +191,10 @@ code 3 and writes nothing.
 | draft repair rounds | 2 | `WF_AGENT_REPAIR_ROUNDS` |
 
 Token counts are those the provider reports (cached input tokens included); when a provider
-reports none, a size-based estimate is used. The input budget is checked before each request with
-the same estimate, so the loop stops before sending a request that would exceed it.
+reports none, a size-based estimate is used. The input budget is checked before each request
+against the larger of that estimate and the size of the previous request, so the loop stops before
+sending a request that is expected to exceed it. The check is a projection: one request can
+overshoot by the amount the conversation grew in the last step.
 
 **Injection handling.** Tool results and file contents are sent as data inside
 `<wf_tool_result>` blocks, JSON-encoded with angle brackets escaped so content cannot close the

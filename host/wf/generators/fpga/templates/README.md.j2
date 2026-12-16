@@ -116,7 +116,21 @@ cross to a CPU domain, strips and adds the 24-byte frame header, and drives the 
 the AXI4-Stream ports. It follows the WaveForge process contract (`WF_RUN_ID`, `--duration-ms`,
 SIGTERM, one `WF_RESULT` line). It writes the instances' read-write property values into the
 registers at start-up, sets CONTROL.ENABLE, and reports the read-only properties at exit.
-The simulated clock is not related to wall-clock time.
+
+- Ring names: the endpoint of a connection is `<model id>.<connection id>`; the runtime appends
+  `WF_RUN_ID`. The sending side creates the ring. The start order of the processes does not matter.
+- Checks on the way in: frame length, `type_hash32`, `payload_len`. A frame that fails is counted
+  (`malformed`, `version_mismatch`), not driven into the FPGA, and makes the result `failed`.
+  A ring made with another queue depth or frame size is refused (`"link": "mismatch"`).
+- Backpressure: while the return ring is full the bridge holds TREADY low; nothing is dropped.
+- The simulated clock is not related to wall-clock time. When nothing is queued and no beat
+  moves, the process sleeps 100 to 500 microseconds between short bursts of clock cycles instead
+  of spinning. `deadline_miss` on such a connection therefore measures the scheduling of the host
+  (ring polling, a loaded machine), not anything about the FPGA design.
+- Linking: `wf_runtime` and `wf_platform_posix`, which supplies `main()`; the generated file only
+  defines `wf_main()`. In a strict build the allocator wrappers are linked as well, but this
+  process is a model of hardware and uses the C++ heap: its `heap_guard`/`heap_violations`
+  fields say nothing about the RTL.
 {% endif %}
 
 ## Limits of this version

@@ -321,6 +321,7 @@ class _Meter:
         self.started = time.monotonic()
         self.steps = 0
         self.input_tokens = 0
+        self.last_input = 0
         self.output_tokens = 0
         self.cache_read_input_tokens = 0
 
@@ -336,7 +337,8 @@ class _Meter:
             return "wall_time"
         if self.output_tokens >= b.max_output_tokens:
             return "output_budget"
-        if self.input_tokens + _estimate_tokens(system, tools, messages) > b.max_input_tokens:
+        # The next request costs at least what the last one did (the conversation only grows).
+        if self.input_tokens + max(_estimate_tokens(system, tools, messages), self.last_input) > b.max_input_tokens:
             return "input_budget"
         return None
 
@@ -348,7 +350,8 @@ class _Meter:
         response = provider.complete(system, tools, messages, max_tokens, json_schema=json_schema,
                                      timeout_s=max(1.0, self.remaining_time()))
         usage = response.usage or {}
-        self.input_tokens += int(usage.get("input_tokens") or estimate)
+        self.last_input = int(usage.get("input_tokens") or estimate)
+        self.input_tokens += self.last_input
         self.output_tokens += int(usage.get("output_tokens") or (len(response.text) // 3 + 1))
         self.cache_read_input_tokens += int(usage.get("cache_read_input_tokens") or 0)
         return response

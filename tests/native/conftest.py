@@ -30,9 +30,10 @@ def wf(*args, check: bool = False, timeout: float = 600, env: dict | None = None
     return proc
 
 
-def generate(model: Path, deployment: str, out: Path, user_dir: Path, *extra) -> subprocess.CompletedProcess:
+def generate(model: Path, deployment: str, out: Path, user_dir: Path, *extra,
+             backends: str = "native") -> subprocess.CompletedProcess:
     return wf("generate", model, "--deployment", deployment, "--out", out, "--user-dir", user_dir,
-              "--backends", "native", *extra, check=True)
+              "--backends", backends, *extra, check=True)
 
 
 def plan_ir(model: Path, deployment: str) -> dict:

@@ -43,6 +43,8 @@ void wf_sleep_us(uint64_t us)
 
 wf_status wf_runtime_init(void) { return WF_OK; }
 void wf_runtime_shutdown(void) {}
+bool wf_heap_guard_active(void) { return false; }
+uint64_t wf_heap_violations(void) { return 0u; }
 
 void wf_log(const char *fmt, ...)
 {

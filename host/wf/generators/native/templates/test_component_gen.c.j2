@@ -255,7 +255,9 @@ int wf_main(int argc, char **argv)
     {{ c.id }}_harness_run("properties", test_properties);
     {{ c.id }}_harness_run("handlers", test_handlers);
 #ifdef WF_HAVE_USER_TESTS
+    wf_test_user_section(true);
     {{ c.id }}_user_tests();
+    wf_test_user_section(false);
 #endif
     {{ c.id }}_harness_run("heap", test_heap);
     code = wf_test_finish(SUITE);

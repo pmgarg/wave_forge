@@ -20,6 +20,9 @@ bool wf_test_status(wf_status got, wf_status expected, const char *call, const c
 
 void wf_test_begin(const char *suite, const char *name);   /* prints "[ RUN  ] suite.name" */
 bool wf_test_end(void);                                      /* prints "[  OK  ]" or "[ FAIL ]" */
+/* Tests begun between user_section(true) and user_section(false) are counted as tests from
+ * the user directory ("user_tests" in the result line); the generated main() calls this. */
+void wf_test_user_section(bool active);
 /* Print the totals and one machine-readable WF_TEST_RESULT line; returns the exit code. */
 int wf_test_finish(const char *suite);
 

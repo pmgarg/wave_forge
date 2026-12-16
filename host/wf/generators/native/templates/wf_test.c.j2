@@ -8,6 +8,8 @@ static const char *g_suite = "";
 static const char *g_name = "";
 static uint32_t g_tests;
 static uint32_t g_tests_failed;
+static uint32_t g_user_tests;
+static bool g_user_section;
 static uint32_t g_checks;
 static uint32_t g_checks_failed;
 static uint32_t g_failed_in_test;
@@ -50,6 +52,9 @@ void wf_test_begin(const char *suite, const char *name)
     g_failed_in_test = 0;
     g_in_test = true;
     g_tests++;
+    if (g_user_section) {
+        g_user_tests++;
+    }
     wf_log("[ RUN  ] %s.%s", suite, name);
 }
 
@@ -68,18 +73,24 @@ bool wf_test_end(void)
     return ok;
 }
 
+void wf_test_user_section(bool active)
+{
+    g_user_section = active;
+}
+
 int wf_test_finish(const char *suite)
 {
     const uint64_t violations = wf_heap_violations();
     const bool ok = (g_tests_failed == 0u && g_checks_failed == 0u && violations == 0u);
 
-    wf_log("%s: %lu test(s), %lu failed; %lu check(s), %lu failed; heap guard %s, %lu violation(s)", suite,
-           (unsigned long)g_tests, (unsigned long)g_tests_failed, (unsigned long)g_checks,
+    wf_log("%s: %lu test(s) (%lu from the user directory), %lu failed; %lu check(s), %lu failed; "
+           "heap guard %s, %lu violation(s)", suite,
+           (unsigned long)g_tests, (unsigned long)g_user_tests, (unsigned long)g_tests_failed, (unsigned long)g_checks,
            (unsigned long)g_checks_failed, wf_heap_guard_active() ? "on" : "off", (unsigned long)violations);
-    wf_log("WF_TEST_RESULT {\"component\": \"%s\", \"status\": \"%s\", \"tests\": %lu, \"failed\": %lu, "
-           "\"checks\": %lu, \"checks_failed\": %lu, \"heap_guard\": %s, \"heap_violations\": %lu}",
-           suite, ok ? "ok" : "failed", (unsigned long)g_tests, (unsigned long)g_tests_failed,
-           (unsigned long)g_checks, (unsigned long)g_checks_failed, wf_heap_guard_active() ? "true" : "false",
-           (unsigned long)violations);
+    wf_log("WF_TEST_RESULT {\"component\": \"%s\", \"status\": \"%s\", \"tests\": %lu, \"user_tests\": %lu, "
+           "\"failed\": %lu, \"checks\": %lu, \"checks_failed\": %lu, \"heap_guard\": %s, \"heap_violations\": %lu}",
+           suite, ok ? "ok" : "failed", (unsigned long)g_tests, (unsigned long)g_user_tests,
+           (unsigned long)g_tests_failed, (unsigned long)g_checks, (unsigned long)g_checks_failed,
+           wf_heap_guard_active() ? "true" : "false", (unsigned long)violations);
     return ok ? 0 : 1;
 }

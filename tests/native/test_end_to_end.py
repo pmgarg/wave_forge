@@ -18,12 +18,13 @@ from conftest import (REF_MODEL, REF_USER, RELAY_MODEL, RELAY_USER, generate, ne
                       run_json, tree_digest, wf)
 
 
-def prepare(tmp: Path, model: Path, deployment: str, user_src: Path | None, strict: bool = True) -> tuple[Path, Path]:
+def prepare(tmp: Path, model: Path, deployment: str, user_src: Path | None, strict: bool = True,
+            backends: str = "native") -> tuple[Path, Path]:
     """Generate into tmp and build. Returns (output directory, user directory)."""
     out, user = tmp / deployment / "out", tmp / "user"
     if user_src is not None and not user.exists():
         shutil.copytree(user_src, user)
-    generate(model, deployment, out, user)
+    generate(model, deployment, out, user, backends=backends)
     proc = wf("build", out, *(["--strict"] if strict else []))
     assert proc.returncode == 0, f"wf build failed ({proc.returncode}):\n{proc.stdout[-3000:]}\n{proc.stderr[-6000:]}"
     return out, user
@@ -114,10 +115,25 @@ def test_host_linux_rejected_configuration_fails_the_run(ref_linux):
     assert result["heap_violations"] == 0
     assert props(report, "app")["pdus_ok"] == 0
 
-    code, report = run_json(ref_linux["out"], "--set", "app.pdus_ok=5")   # read-only property
-    assert code == 1 and report["processes"]["apu_main"]["result"]["failed_step"] == "overrides"
-    code, report = run_json(ref_linux["out"], "--set", "nobody.gain=1")
-    assert code == 1
+
+
+def test_override_that_names_nothing_is_refused_before_launch(ref_linux):
+    runs = set((ref_linux["out"] / "run").iterdir())
+    for spec, why in (("app.pdus_ok=5", "read-only"), ("nobody.gain=1", "no instance"), ("app.nosuch=1", "no property"),
+                      ("app.total_pdus", "expected"), ("=3", "expected")):
+        proc = wf("run", ref_linux["out"], "--set", spec)
+        assert proc.returncode == 2, f"--set {spec}: exit {proc.returncode}"
+        assert why in proc.stderr, proc.stderr
+    assert set((ref_linux["out"] / "run").iterdir()) == runs, "nothing may be launched for a bad --set"
+
+    # The process checks the same things itself when it is started by hand.
+    exe = ref_linux["out"] / "build" / "wf_apu_main"
+    import subprocess
+    for spec in ("app.pdus_ok=5", "app.nosuch=1", "app.total_pdus", "app.total_pdus=-1", "app.total_pdus=4294967296"):
+        proc = subprocess.run([str(exe), "--set", spec], capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 1, f"--set {spec} accepted by the process"
+        result = json.loads(proc.stdout.splitlines()[-1][len("WF_RESULT "):])
+        assert result["status"] == "failed" and result["failed_step"] in ("arguments", "overrides")
 
 
 def test_host_linux_incomplete_run_is_a_failure(ref_linux):
@@ -141,7 +157,7 @@ def test_wf_test_reports_component_tests_and_system_run(ref_linux):
         result = test["result"]
         assert result["failed"] == 0 and result["heap_violations"] == 0, name
         assert result["tests"] >= 6 and result["checks"] > 50, f"{name}: suspiciously few checks: {result}"
-        assert result["user_tests"] is True, f"{name}: the behavioural tests of the user directory did not run"
+        assert result["user_tests"] >= 3, f"{name}: the behavioural tests of the user directory did not run"
     assert report["system"]["ok"] is True
     assert report["system"]["acceptance"] == {"processes_ok": True, "no_drops": True, "no_heap_violations": True}
     assert props(report["system"]["run"], "app")["pdus_ok"] == 2000
@@ -150,8 +166,8 @@ def test_wf_test_reports_component_tests_and_system_run(ref_linux):
     table = wf("test", ref_linux["out"], "--strict")
     assert table.returncode == 0
     assert "WaveForge test summary: RefWaveform / host_linux (strict)" in table.stdout
-    for needle in ("component test_AppSource", "component test_MacScheduler", "component test_PhyLoopback",
-                   "system run", "heap violations", "RESULT: PASS"):
+    for needle in ("test_AppSource", "test_MacScheduler", "test_PhyLoopback", "3 passed, 0 failed",
+                   "system acceptance", "heap violations", "RESULT: PASS"):
         assert needle in table.stdout, table.stdout
 
 
@@ -276,22 +292,26 @@ def test_relay_overrides_reach_the_right_process(tmp_path):
     need_runtime()
     out, _ = prepare(tmp_path, RELAY_MODEL, "split", RELAY_USER)
     code, report = run_json(out, "--set", "src.count=50", "--set", "r2.delta=-4", "--set", "src.expect_delta=-3",
-                            "--set", "src.gain=-0.25", "--set", "src.big=18446744073709551615", "--set", "src.enabled=false")
+                            "--set", "src.gain=-0.25", "--set", "src.big=18446744073709551615", "--set", "src.shift=-32768")
     assert code == 0, json.dumps({p: r["problem"] for p, r in report["processes"].items()})
     assert_clean_run(report)
     src = props(report, "src")
-    assert (src["count"], src["ok"], src["gain"], src["big"], src["enabled"]) == (50, 50, -0.25, 2**64 - 1, False)
+    assert (src["count"], src["ok"], src["gain"], src["big"], src["shift"]) == (50, 50, -0.25, 2**64 - 1, -32768)
     assert props(report, "r2") == {"delta": -4, "forwarded": 50}
+
+    code, report = run_json(out, "--set", "src.enabled=false", "--set", "src.count=0")
+    assert code == 0 and props(report, "src")["enabled"] is False and props(report, "r1")["forwarded"] == 0
 
     # The chain now adds 1 + 3 while the source still expects 11: the application reports the mismatch.
     code, report = run_json(out, "--set", "r2.delta=3")
     assert code == 1 and report["ok"] is False
     assert report["processes"]["apu_main"]["result"]["failed_step"] == "stop"
     assert props(report, "src")["ok"] == 0
-    for value in ("src.level=256", "src.trim=-129", "src.count=abc", "src.count", "src.enabled=2"):
+    for value in ("src.level=256", "src.level=101", "src.trim=-129", "src.count=abc", "src.enabled=2", "src.gain=x"):
         code, report = run_json(out, "--set", value)
         assert code == 1, f"--set {value} must be rejected"
-        assert report["processes"]["apu_main"]["result"]["failed_step"] in ("arguments", "overrides")
+        assert report["processes"]["apu_main"]["result"]["failed_step"] == "overrides"
+        assert report["elapsed_s"] < 5, "a rejected value must end the run at once"
 
 
 def test_heap_guard_catches_allocation_in_a_handler(tmp_path):
@@ -393,15 +413,44 @@ def test_zcu102_is_cross_built_and_not_run(tmp_path):
 
 
 def test_host_full_without_fpga_model_is_reported(tmp_path):
-    """Only the native backend ran, so there is no Verilated PHY: build and run must say so."""
-    need_runtime()
+    """Only the native backend ran, so there is no Verilated PHY: build, run and test must say so."""
+    need_freertos()
     out, user = tmp_path / "out", tmp_path / "user"
     shutil.copytree(REF_USER, user)
     generate(REF_MODEL, "host_full", out, user)
     proc = wf("build", out, "--strict")
     text = proc.stdout + proc.stderr
-    assert proc.returncode in (3, 5), text
-    if proc.returncode == 3:
-        assert "pl_sim" in text and ("gen/fpga/sim" in text or "FreeRTOS" in text)
+    assert proc.returncode == 3, text
+    assert "pl_sim" in text and "gen/fpga/sim" in text
     run = wf("run", out)
-    assert run.returncode == 3 and "no executable" in run.stderr
+    assert run.returncode == 3 and "no executable" in run.stderr and "pl_sim" in run.stderr
+    test = wf("test", out, "--strict", "--json")
+    assert test.returncode == 3
+    report = json.loads(test.stdout)
+    assert report["system"] is None and report["verdict"].startswith("INCOMPLETE")
+    assert report["component_tests"]["failed"] == 0 and report["component_tests"]["passed"] == 2
+
+
+def test_host_full_three_processes(tmp_path):
+    """Linux application, FreeRTOS-simulator MAC and the Verilated PHY of the FPGA backend,
+    with the user code of the reference waveform unchanged."""
+    need_freertos()
+    need_tools("verilator", "g++")
+    user = tmp_path / "user"
+    shutil.copytree(REF_USER, user)
+    before = tree_digest(user)
+    out, _ = prepare(tmp_path, REF_MODEL, "host_full", None, backends="native,fpga")
+    assert tree_digest(user) == before
+    code, report = run_json(out, timeout=180)
+    assert code == 0, json.dumps({p: r["problem"] for p, r in report["processes"].items()})
+    assert set(report["processes"]) == {"apu_main", "rpu_main", "pl_sim"}
+    assert report["processes"]["pl_sim"]["execution"] == "verilated_process"
+    assert report["ok"] and report["summary"]["heap_violations"] == 0 and report["summary"]["dropped"] == 0
+    app = props(report, "app")
+    assert app["pdus_ok"] == app["total_pdus"] == 2000
+    assert report["summary"]["instances"]["phy"]["process"] == "pl_sim"
+    assert props(report, "phy")["loop_count"] == 2000
+    for cid, conn in report["summary"]["connections"].items():
+        assert conn["sent"] == conn["delivered"] == 2000, f"{cid}: {conn}"
+        assert conn["full"] == 0 and conn["dropped"] == 0
+    assert report["leftover_shm_removed"] == []
