@@ -29,7 +29,9 @@ module CF {
     };
     typedef sequence<DataType> Properties;
     typedef sequence<string> StringSequence;
-    typedef sequence<unsigned long> ULongSeq;
+    // As in SCA 4.1 Appendix C (CFPrimitiveTypes.idl, CFULongSeq.idl).
+    typedef unsigned long ULongType;
+    typedef sequence<CF::ULongType> ULongSeq;
 
     // POSIX-style error numbers carried by some exceptions.
     enum ErrorNumberType {

@@ -35,9 +35,13 @@ BLOCKS: list[tuple[str, str, str]] = [
         string msg;
     };"""),
     ("OctetSequence", "type", """
-    typedef sequence<octet> OctetSequence;"""),
+    // As in SCA 4.1 Appendix C (CFPrimitiveTypes.idl, CFOctetSeq.idl, CFCommonTypes.idl).
+    typedef octet OctetType;
+    typedef sequence<CF::OctetType> OctetSeq;
+    typedef CF::OctetSeq OctetSequence;"""),
     ("ULongSeq", "type", """
-    typedef sequence<unsigned long> ULongSeq;"""),
+    typedef unsigned long ULongType;
+    typedef sequence<CF::ULongType> ULongSeq;"""),
     ("PortAccessType", "type", """
     struct PortAccessType {
         string portName;

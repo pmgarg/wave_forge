@@ -2,10 +2,10 @@
 cross-referenced, consistent with the connection table of the IR, and valid against a copy
 of the SCA 4.1 DTDs when one is present.
 
-The DTD check uses WF_SCA_DTD_DIR when it is set (point it at the official DTDs) and otherwise
-a third-party copy outside the repository; it skips when neither is there. Passing it is not
-validation against the official files: the output stays "draft, unverified against the
-official files".
+The DTD check prefers the official DTD text (WF_SCA_OFFICIAL_DIR, or third_party/sca41-official/dtd
+made by third_party/import_sca41_official.sh), then WF_SCA_DTD_DIR or the third-party copy in
+third_party/sca41/dtd (see conftest.py); it skips when none is there. Passing it is not an
+assessment: the output stays "draft, unverified against the official files".
 """
 from __future__ import annotations
 
@@ -153,9 +153,9 @@ def test_every_xml_file_is_well_formed_with_root_doctype_and_draft_label(any_fil
         text = any_files[name]
         assert root.tag == ROOT_OF_SUFFIX[suffix_of(name)], name
         lines = text.splitlines()
-        assert lines[0] == '<?xml version="1.0" encoding="UTF-8"?>'
-        assert lines[1] == (f'<!DOCTYPE {root.tag} PUBLIC "-//JTRS//DTD SCA V4.1 {PUBLIC_KIND[root.tag]}//EN" '
-                            f'"{root.tag}.4.1.dtd">'), name
+        # SCA 4.1 Appendix D-1 D-1.1 (SCA502): XML declaration, then a DOCTYPE naming the DTD file.
+        assert lines[0] == '<?xml version="1.0" encoding="UTF-8" standalone="no"?>'
+        assert lines[1] == f'<!DOCTYPE {root.tag} SYSTEM "{root.tag}.4.1.dtd">', name
         assert text.count("<!DOCTYPE") == 1 and "<!ENTITY" not in text and "[" not in lines[1]
         assert DRAFT in text and "SCA 4.1-aligned" in text
 
@@ -258,8 +258,10 @@ def test_scd_lists_type_every_supported_interface_and_every_port_once(any_ir, an
     for comp in any_ir["components"]:
         root = parse(any_files[f"{comp['id']}.scd.xml"])
         assert root.find("corbaversion") is None
-        assert root.findtext("componenttype") == {"application": "resource", "device": "device",
-                                                  "service": "service"}[comp["kind"]]
+        # CF::ComponentEnumType names, SCA 4.1 Appendix D-1 D-1.9.1.2.
+        assert root.findtext("componenttype") == {"application": "MANAGEABLE_APPLICATION_COMPONENT",
+                                                  "device": "DEVICE_COMPONENT",
+                                                  "service": "MANAGEABLE_SERVICE_COMPONENT"}[comp["kind"]]
         sub = "Devices" if comp["kind"] == "device" else "Components"
         assert root.find("componentrepid").get("repid") == f"IDL:{any_ir['model_id']}/{sub}/{comp['id']}:1.0"
         supported = [s.get("repid") for s in root.findall("componentfeatures/supportsinterface")]
@@ -568,7 +570,7 @@ def test_platform_to_platform_connections_and_other_shapes(helpers):
     app_prf = parse(files["AppSource.prf.xml"])
     assert [t.get("id") for t in app_prf.findall("test")] == ["0", "1"] and app_prf.find("simple") is None
     assert parse(files["AppSource.spd.xml"]).find("propertyfile/localfile").get("name") == "AppSource.prf.xml"
-    assert parse(files["MacScheduler.scd.xml"]).findtext("componenttype") == "service"
+    assert parse(files["MacScheduler.scd.xml"]).findtext("componenttype") == "MANAGEABLE_SERVICE_COMPONENT"
     assert "MacScheduler.prf.xml" in files
 
     placed = placements(files)

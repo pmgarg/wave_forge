@@ -95,14 +95,13 @@ def test_well_formed_with_the_expected_root(case):
                                                         "framework/DeviceManager.spd.xml"} <= set(mine)
     for rel, text in mine.items():
         lines = text.splitlines()
-        assert lines[0] == '<?xml version="1.0" encoding="UTF-8"?>', rel
+        assert lines[0] == '<?xml version="1.0" encoding="UTF-8" standalone="no"?>', rel
         root = ET.fromstring(text)
         assert root.tag == root_name(rel), f"{rel}: root <{root.tag}>"
         # The DOCTYPE names the DTD file of this kind of descriptor, as the adapter layer's files do.
         dtd = next(name for suffix, name in SUFFIX_DTD.items() if rel.endswith(suffix))
         assert text.count("<!DOCTYPE") == 1, rel
-        assert re.fullmatch(rf'<!DOCTYPE {root.tag} (PUBLIC "-//JTRS//DTD SCA V4\.1 [A-Z]+//EN"|SYSTEM) "{re.escape(dtd)}">',
-                            lines[1]), f"{rel}: {lines[1]}"
+        assert lines[1] == f'<!DOCTYPE {root.tag} SYSTEM "{dtd}">', f"{rel}: {lines[1]}"
 
 
 def test_every_descriptor_carries_the_draft_label(case):

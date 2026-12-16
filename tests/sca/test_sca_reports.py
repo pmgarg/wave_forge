@@ -7,6 +7,7 @@ import json
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -26,6 +27,7 @@ FORBIDDEN = re.compile(r"compliant|conformant|certified", re.I)
 
 TRACE_COLUMNS = ["family", "capability", "sca_interface_or_descriptor", "applies_to", "realised_by",
                  "responsibility", "official_tag", "applicability", "status", "evidence"]
+REPO_TESTS = Path(__file__).resolve().parents[1]
 REQUIRED_FAMILIES = {"component_identification", "port_connection", "lifecycle_initialize_release",
                      "start_stop_control", "property_configure_query", "testable_interface", "descriptors",
                      "application_management", "core_framework_registration", "operating_environment",
@@ -57,7 +59,7 @@ def test_every_document_states_its_status(any_files):
     for name in ("README.md", "sca_mapping.md", "platform.md", "traceability.md"):
         text = files[name]
         assert "SCA 4.1-aligned output: draft, unverified against the official files." in text
-        assert "NOT validated against the official" in text
+        assert "NOT validated against the official requirement list" in text
         assert "Nothing in this directory is SCA compliant, conformant or certified." in text
         assert "SCA-compliant" not in text and "SCA compliance" not in text
     for name in ("README.md", "sca_mapping.md", "platform.md"):
@@ -156,7 +158,8 @@ def test_mapping_document_covers_model_and_instances(ir, files):
     assert "explicitly NOT a standardised SCA transfer mechanism" in text
     for needle in ("CF::LifeCycle::initialize", "CF::LifeCycle::releaseObject", "CF::ControllableInterface::start",
                    "CF::PropertySet::configure", "CF::TestableInterface::runTest", "connectinterface",
-                   "component type `resource`", "component type `device`", "component type `service`",
+                   "component type `MANAGEABLE_APPLICATION_COMPONENT`", "component type `DEVICE_COMPONENT`",
+                       "component type `MANAGEABLE_SERVICE_COMPONENT`",
                    "`simple` property", "`simplesequence` property", "`struct` property", "one operation",
                    "`i8` has no direct SCA simple type", "CF::CapacityManagement", "CF::ApplicationManager",
                    "deviceusedbythiscomponentref", "`processcollocation`"):
@@ -208,16 +211,28 @@ def test_traceability_csv_shape_and_coverage(ir, files, helpers):
     assert len({tuple(r) for r in rows[1:]}) == len(rows) - 1, "duplicate rows"
     assert REQUIRED_FAMILIES <= {r["family"] for r in body}
     comp_ids = {c["id"] for c in ir["components"]}
+    from wf.generators.sca.reports import OFFICIAL_TAGS
+    known_tags = {tag for tags in OFFICIAL_TAGS.values() for tag in tags}
+    tested = {m.group(1) for path in REPO_TESTS.glob("sca*/test_*.py")
+              for m in re.finditer(r"^def (test_\w+)", path.read_text(encoding="utf-8"), re.M)}
     for row in body:
-        assert row["official_tag"] == "", "official tags are never invented"
+        tags = row["official_tag"].split(";") if row["official_tag"] else []
+        assert all(re.fullmatch(r"SCA\d+", tag) and tag in known_tags for tag in tags), row["official_tag"]
+        assert len(tags) == len(set(tags))
         assert row["applicability"] == "UNDETERMINED"
-        assert row["status"] == "NOT_RUN"
-        assert row["evidence"] == ""
+        assert row["status"] in ("EXERCISED", "NOT_ASSESSED"), row["status"]
+        assert row["evidence"], "every status says why"
+        if row["status"] == "EXERCISED":
+            assert tags and row["responsibility"] != "external_core_framework"
+            for ref in row["evidence"].split("; "):
+                path, name = ref.split("::")
+                assert (REPO_TESTS.parent / path).is_file() and name in tested, ref
         assert row["responsibility"] in {"generated", "runtime", "user", "external_core_framework"}
         assert row["capability"] and row["sca_interface_or_descriptor"] and row["realised_by"]
         applies = row["applies_to"]
         assert applies in ("assembly", "none") or set(applies.split(";")) <= comp_ids, applies
-        assert not re.search(r"\b(SCA|AEP)\d+\b", ",".join(row.values())), "looks like an invented requirement tag"
+        others = {k: v for k, v in row.items() if k != "official_tag"}
+        assert not re.search(r"\b(SCA|AEP)\d+\b", ",".join(others.values())), "requirement ids only in official_tag"
 
     def has(family: str, responsibility: str, needle: str) -> bool:
         return any(r["family"] == family and r["responsibility"] == responsibility

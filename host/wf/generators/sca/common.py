@@ -92,10 +92,10 @@ PORT_TYPES = {"data": "data", "control": "control", "event": "control"}
 EXTERNAL_DEVICE_MANAGER_SPD = "EXTERNAL_core_framework_DeviceManager.spd.xml"
 EXTERNAL_DOMAIN_MANAGER_NAME = "EXTERNAL_core_framework/DomainManager"
 
-STATUS_LINE = ("SCA 4.1-aligned output: draft, unverified against the official files. The descriptor "
-               "structure and the IDL were compared with a third-party copy of the SCA 4.1 DTDs "
-               "(Appendix D-1) and IDL (Appendix C); they were NOT validated against the official "
-               "distribution or against the requirement list.")
+STATUS_LINE = ("SCA 4.1-aligned output: draft, unverified against the official files. The descriptors "
+               "validate against the DTD text of the official SCA 4.1 release (Appendix D-1) and the CF IDL "
+               "was compared with its Appendix C IDL, both as reconstructed from the release's PDF files; "
+               "the output was NOT validated against the official requirement list and has not been assessed.")
 
 
 IDL_KEYWORDS = {

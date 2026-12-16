@@ -16,13 +16,14 @@
 # n / m"), the running footer ("Distribution Statement A - ..."), the blank padding around them
 # and the form feeds, and remove the common left margin that -layout adds.
 # Checks: every DTD must parse (python3 lxml.etree.DTD if available, else xmllint --dtdvalid on a
-# trivial instance); every IDL file must have balanced braces. A declaration-by-declaration
+# trivial instance); every IDL file must have balanced braces. Note: the release's
+# CFSequenceTemplates.idl.pdf holds C++ text (a template class), not IDL; it is written as delivered. A declaration-by-declaration
 # comparison with the third-party copy in third_party/sca41/idl/CF is printed when it exists.
 # Requires: pdftotext (poppler-utils), python3.
 set -euo pipefail
 
 if [[ $# -lt 1 || "${1}" == "-h" || "${1}" == "--help" ]]; then
-    sed -n '2,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 2
 fi
 src="$(cd "$1" && pwd)"
@@ -131,8 +132,16 @@ if os.path.isdir(tp_idl):
     print("IDL declarations: official %d, third-party %d, in both %d" % (len(off), len(tp), len(both)))
     for k in sorted(set(off) - set(tp)):
         print("  only official   : %s %s (%s)" % (k[0], k[1], ",".join(sorted(off[k]))))
+    by_file = {}
     for k in sorted(set(tp) - set(off)):
-        print("  only third-party: %s %s (%s)" % (k[0], k[1], ",".join(sorted(tp[k]))))
+        for fn in tp[k]:
+            by_file.setdefault(fn, []).append(k[1])
+    for fn in sorted(by_file):
+        print("  only third-party: %d declaration(s) in %s" % (len(by_file[fn]), fn))
+    print("  files only in the official release: %s" % ", ".join(
+        sorted(set(f for f in os.listdir(os.path.join(dest, "idl")) if f.endswith(".idl")) - set(os.listdir(tp_idl)))))
+    print("  files only in the third-party copy: %s" % ", ".join(
+        sorted(set(os.listdir(tp_idl)) - set(os.listdir(os.path.join(dest, "idl"))))))
 PY
 
 stamp="${dest}/.wf-imported"

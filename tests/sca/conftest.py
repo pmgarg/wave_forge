@@ -27,12 +27,18 @@ REVIEW_MODELS = repo_root() / "docs" / "review" / "assets" / "01" / "models"
 DEPLOYMENTS = ("host_linux", "host_split", "host_full", "zcu102")
 SHOWCASE_DEPLOYMENTS = ("host_linux", "host_split")
 
-# A copy of the SCA 4.1 DTDs. WF_SCA_DTD_DIR names a directory with <name>.4.1.dtd files (the
-# official ones, when available). The default is the third-party copy (Geontech/sca-jtnc at
-# 9059fc2, not the official distribution) that third_party/fetch_sca41_reference.sh puts in the
-# git-ignored directory third_party/sca41/.
+# The SCA 4.1 DTDs to validate against, in this order of preference:
+# 1. WF_SCA_OFFICIAL_DIR: the official DTDs (the directory, or its parent holding dtd/);
+# 2. WF_SCA_DTD_DIR: any directory with <name>.4.1.dtd files, named explicitly;
+# 3. third_party/sca41-official/dtd: the official DTD text that third_party/import_sca41_official.sh
+#    reconstructs from the official release's PDFs (git-ignored, never committed);
+# 4. third_party/sca41/dtd: the third-party copy (Geontech/sca-jtnc at 9059fc2, not the official
+#    distribution) that third_party/fetch_sca41_reference.sh fetches (git-ignored).
+# The copy used is printed in the terminal summary of the test run.
+OFFICIAL_DTD_DIR = repo_root() / "third_party" / "sca41-official" / "dtd"
 THIRD_PARTY_DTD_DIR = repo_root() / "third_party" / "sca41" / "dtd"
-FETCH_HINT = "run third_party/fetch_sca41_reference.sh, or set WF_SCA_DTD_DIR"
+FETCH_HINT = ("run third_party/import_sca41_official.sh or third_party/fetch_sca41_reference.sh, "
+              "or set WF_SCA_OFFICIAL_DIR / WF_SCA_DTD_DIR")
 DTD_OF_ROOT = {"softpkg": "softpkg.4.1.dtd", "softwarecomponent": "softwarecomponent.4.1.dtd",
                "properties": "properties.4.1.dtd", "softwareassembly": "softwareassembly.4.1.dtd",
                "deviceconfiguration": "deviceconfiguration.4.1.dtd"}
@@ -79,11 +85,32 @@ def write_tree(files: dict[str, str], root: Path) -> Path:
     return root
 
 
+def dtd_source() -> tuple[Path | None, str]:
+    """(directory with the SCA 4.1 DTD files to validate against, which copy it is)."""
+    official = os.environ.get("WF_SCA_OFFICIAL_DIR")
+    candidates = []
+    if official:
+        candidates += [(Path(official) / "dtd", "official (WF_SCA_OFFICIAL_DIR)"),
+                       (Path(official), "official (WF_SCA_OFFICIAL_DIR)")]
+    if os.environ.get("WF_SCA_DTD_DIR"):
+        candidates.append((Path(os.environ["WF_SCA_DTD_DIR"]), "WF_SCA_DTD_DIR"))
+    candidates += [(OFFICIAL_DTD_DIR, "official (third_party/sca41-official, from the SCA 4.1 release PDFs)"),
+                   (THIRD_PARTY_DTD_DIR, "third-party copy (Geontech/sca-jtnc, not the official distribution)")]
+    for path, label in candidates:
+        if (path / DTD_OF_ROOT["softpkg"]).is_file():
+            return path, label
+    return None, "none"
+
+
 def dtd_dir() -> Path | None:
     """The directory with the SCA 4.1 DTD files to validate against, or None."""
-    given = os.environ.get("WF_SCA_DTD_DIR")
-    path = Path(given) if given else THIRD_PARTY_DTD_DIR
-    return path if (path / DTD_OF_ROOT["softpkg"]).is_file() else None
+    return dtd_source()[0]
+
+
+def pytest_terminal_summary(terminalreporter):
+    path, label = dtd_source()
+    terminalreporter.write_line(f"SCA 4.1 DTDs used by tests/sca: {label}"
+                                + (f" at {path}" if path else ""))
 
 
 def dtd_text(path: Path) -> str:

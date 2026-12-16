@@ -109,3 +109,25 @@ def test_placeholder_stands_for_an_interface_of_the_reference_copy(both):
     readme = (both["out"] / "gen" / "sca_corba" / "README.md").read_text()
     assert "checked against a third-party copy of the SCA 4.1 IDL (Geontech/sca-jtnc at 9059fc2); " \
            "not the official distribution" in readme
+
+
+# The official SCA 4.1 Appendix C IDL, reconstructed from the release's PDFs by
+# third_party/import_sca41_official.sh into the git-ignored third_party/sca41-official/idl.
+OFFICIAL = repo_root() / "third_party" / "sca41-official" / "idl"
+# Defined by WaveForge (and by the third-party copy's Component.idl / DeviceComponent.idl), not by
+# the official Appendix C IDL: the official components are UML components realising interfaces.
+NOT_IN_APPENDIX_C = ("CF::ResourceComponent", "CF::DeviceComponent", "CF::ExecutableDeviceComponent")
+
+
+def test_generated_cf_idl_matches_the_official_appendix_c_idl(both):
+    if not (OFFICIAL / "CF.idl").is_file():
+        pytest.skip("no official SCA 4.1 IDL: run third_party/import_sca41_official.sh <release dir>")
+    cmd = omniidl_command()
+    files = sorted(p for p in OFFICIAL.glob("*.idl") if "template <" not in p.read_text(errors="replace"))
+    official = signatures(cmd, OFFICIAL, files)
+    ours = {line for line in both["ours"] if not line.startswith("forward ")}
+    extra = {line for line in ours - official if declared_name(line) not in NOT_IN_APPENDIX_C}
+    print(f"generated CF declarations: {len(ours)}; in the official Appendix C IDL: {len(ours & official)}; "
+          f"WaveForge composites: {len(ours - official) - len(extra)}; other differences: {len(extra)}")
+    assert extra == set(), sorted(extra)
+    assert len(ours & official) > 40

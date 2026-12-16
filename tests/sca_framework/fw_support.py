@@ -120,11 +120,21 @@ def write_tree(files: dict[str, str], root: Path) -> Path:
 def dtd_dir() -> Path | None:
     """Directory with the SCA 4.1 DTD files (`*.4.1.dtd`), when one is available on this machine.
 
-    WF_SCA_DTD_DIR names it (the variable tests/sca uses; WF_SCA41_DTD_DIR is read too);
-    otherwise a clone of https://github.com/Geontech/sca-jtnc next to the repository is used.
+    WF_SCA_OFFICIAL_DIR names the official one, WF_SCA_DTD_DIR any (the variables tests/sca uses;
+    WF_SCA41_DTD_DIR is read too); otherwise the official DTD text in third_party/sca41-official/dtd,
+    the third-party copy in third_party/sca41/dtd, or a clone of Geontech/sca-jtnc next to the
+    repository is used, in that order.
     The files are not part of WaveForge.
     """
-    candidates = [Path(os.environ[name]) for name in ("WF_SCA_DTD_DIR", "WF_SCA41_DTD_DIR") if os.environ.get(name)]
+    candidates = []
+    if os.environ.get("WF_SCA_OFFICIAL_DIR"):
+        official = Path(os.environ["WF_SCA_OFFICIAL_DIR"])
+        candidates += [official / "dtd", official]
+    candidates += [Path(os.environ[name]) for name in ("WF_SCA_DTD_DIR", "WF_SCA41_DTD_DIR") if os.environ.get(name)]
+    # The official DTD text reconstructed by third_party/import_sca41_official.sh, then the
+    # third-party copy of third_party/fetch_sca41_reference.sh (both git-ignored).
+    candidates.append(REPO / "third_party" / "sca41-official" / "dtd")
+    candidates.append(REPO / "third_party" / "sca41" / "dtd")
     candidates.append(REPO.parent / "geontech" / "sca-jtnc" / "xml" / "dtd")
     candidates.append(REPO.parent / "sca-jtnc" / "xml" / "dtd")
     for path in candidates:

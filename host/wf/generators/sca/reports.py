@@ -50,9 +50,10 @@ def _status_block(view: View) -> list[str]:
         f"{NOT_CLAIMED} The output is SCA 4.1-aligned: it is shaped after SCA 4.1 so that an "
         "assessment can start from it, and no assessment has taken place.",
         "",
-        "- The official SCA 4.1 distribution (specification, Appendix D-1 DTDs, Appendix C IDL) and the "
-        "application requirements list were not available when this generator was written. Descriptors and "
-        f"IDL were compared with a third-party copy of the DTDs and IDL; they are {DRAFT_LABEL}.",
+        "- Descriptors were validated against the DTD text of the official SCA 4.1 release (Appendix D-1) and "
+        "the CF IDL was compared with its Appendix C IDL, as reconstructed from the release's PDF files by "
+        "`third_party/import_sca41_official.sh`; requirement ids in `traceability.csv` come from the "
+        f"specification. No assessment has taken place: the output is {DRAFT_LABEL}.",
         "- The transports between components are WaveForge native transports. They are not a "
         "standardised SCA transfer mechanism. The SCA interfaces are C++ classes that are called in-process; "
         "no ORB is involved in this directory.",
@@ -482,13 +483,15 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
                       if fw else
                       f"`devicemanagersoftpkg` (`{EXTERNAL_DEVICE_MANAGER_SPD}`) and `domainmanager` "
                       f"(`{EXTERNAL_DOMAIN_MANAGER_NAME}`) are placeholders for an external core framework."),
-        "9. `idl/CF_*.idl` are transcribed from a third-party copy of SCA 4.1 Appendix C and reduced to what "
-        "is implemented here: type names, exception members and operation signatures need checking against "
-        "the official IDL.",
+        "9. `idl/CF_*.idl` hold the part of SCA 4.1 Appendix C that is implemented here. Every declaration of "
+        "module CF in them has the shape of the official Appendix C IDL, except `CF::ResourceComponent`, "
+        "`CF::DeviceComponent` and `CF::ExecutableDeviceComponent`: these composite interfaces are WaveForge's "
+        "(a third-party copy defines them too); the official text defines those components in UML, not in IDL.",
         "10. The C++ classes are a WaveForge mapping of the IDL (status results, fixed-capacity sequences), "
         "not the CORBA C++ language mapping.",
         "",
-        "To validate the descriptors against a DTD directory, set `WF_SCA_DTD_DIR` to it and run "
+        "To validate the descriptors against the official DTDs, run `third_party/import_sca41_official.sh` "
+        "on the release (or set `WF_SCA_OFFICIAL_DIR`; `WF_SCA_DTD_DIR` names any other DTD directory) and run "
         "`python3 -m pytest tests/sca -q` in the WaveForge repository.",
     ]
     return _art("README.md", lines, f"model:{view.model}")
@@ -562,7 +565,7 @@ def coverage_rows(view: View) -> list[list[str]]:
         ["Core framework", "`ApplicationFactory`, `DomainManager`, `DeviceManager`, registries, file system",
          "Draft" if fw else "Not supported", fwk,
          "in-process facade, not a core framework product" if fw else "needs an external core framework"],
-        ["Descriptors", "SPD", "Draft", "`<Component>.spd.xml`", "DTD structure checked against a third-party copy only"],
+        ["Descriptors", "SPD", "Draft", "`<Component>.spd.xml`", "valid against the official Appendix D-1 DTD text"],
         ["Descriptors", "SCD", "Draft", "`<Component>.scd.xml`", "every supported interface is listed; `maxconnections` from the model"],
         ["Descriptors", "PRF: `simple` (incl. string), units, range, kinds, action", "Draft", "`<Component>.prf.xml`", ""],
         ["Descriptors", "PRF: `simplesequence`", "Draft", "`<Component>.prf.xml`", "sequence properties of scalar elements"],
@@ -995,6 +998,9 @@ TRACE_EVIDENCE = {
     "component_identification": "tests/sca/test_sca_integration.py::test_adapters_walk_the_real_showcase_components_on_linux; "
                                 "tests/sca/test_sca_descriptors.py::test_every_instance_is_placed_exactly_once_in_the_right_descriptor",
     "application_management": "tests/sca_framework/test_fw_demo.py::test_ref_complete_sequence",
+    # By reference rather than by family.
+    "SCA 4.1 Appendix C": "tests/sca_corba/test_sca_corba_reference_idl.py::test_generated_cf_idl_matches_the_official_appendix_c_idl; "
+                          "tests/sca/test_sca_code.py::test_all_generated_idl_compiles_with_omniidl",
     "descriptors": "tests/sca/test_sca_descriptors.py::test_descriptors_validate_against_the_sca_4_1_dtd_copy; "
                    "tests/sca/test_sca_descriptors.py::test_every_xml_file_is_well_formed_with_root_doctype_and_draft_label; "
                    "tests/sca_framework/test_fw_descriptors.py::test_valid_against_the_sca_4_1_dtd_files",
@@ -1020,7 +1026,7 @@ def official_tags(ref: str) -> str:
     return ";".join(tags)
 
 
-def _status(family: str, realised: str, responsibility: str, tags: str) -> tuple[str, str]:
+def _status(family: str, ref: str, realised: str, responsibility: str, tags: str) -> tuple[str, str]:
     """(status, evidence) of a row. EXERCISED only where a WaveForge test exercises the row."""
     if responsibility == "external_core_framework":
         return "NOT_ASSESSED", "needs an external core framework or operating environment; not realised by this output"
@@ -1030,7 +1036,7 @@ def _status(family: str, realised: str, responsibility: str, tags: str) -> tuple
         return "NOT_ASSESSED", "depends on user code or a user action"
     if not tags:
         return "NOT_ASSESSED", "no official requirement id mapped to this row"
-    evidence = TRACE_EVIDENCE.get(family)
+    evidence = TRACE_EVIDENCE.get(ref) or TRACE_EVIDENCE.get(family)
     if evidence is None:
         return "NOT_ASSESSED", "no WaveForge test exercises this row"
     return "EXERCISED", evidence
@@ -1055,7 +1061,7 @@ def trace_rows(view: View) -> list[list[str]]:
 
     def add(family, capability, ref, applies, realised, responsibility):
         tags = official_tags(ref)
-        status, evidence = _status(family, realised, responsibility, tags)
+        status, evidence = _status(family, ref, realised, responsibility, tags)
         rows.append([family, capability, ref, applies, realised, responsibility, tags, "UNDETERMINED", status, evidence])
 
     # -- per component ------------------------------------------------------
@@ -1161,9 +1167,11 @@ def trace_rows(view: View) -> list[list[str]]:
         f"gen/sca/idl/{model}.components.idl; {devices_idl}gen/sca/idl/CF_base.idl; gen/sca/idl/CF_device.idl",
         "generated")
     add("descriptors", "Descriptors validated against the official DTDs", "SPD; SCD; PRF; SAD; DCD", "assembly",
-        "tests/sca with WF_SCA_DTD_DIR set to the official DTD directory (so far only a third-party copy was used)", "user")
+        "tests/sca and tests/sca_framework, against the official DTD text when third_party/import_sca41_official.sh "
+        "has been run (WF_SCA_OFFICIAL_DIR), else against a third-party copy", "generated")
     add("descriptors", "Base interface IDL checked against the official IDL", "SCA 4.1 Appendix C", "assembly",
-        "gen/sca/idl/CF_base.idl, CF_device.idl and CF_application.idl are transcriptions and must be replaced or compared", "user")
+        "gen/sca/idl/CF_base.idl, CF_device.idl and CF_application.idl compared declaration by declaration with the "
+        "official Appendix C IDL (the composite interfaces are WaveForge's)", "generated")
     add("descriptors", "Deployment descriptors (platform deployment, application deployment, domain manager configuration, device package)",
         "PDD; ADD; DMD; DPD", "assembly",
         f"gen/sca/{view.board}_{view.deployment}.pdd.xml; gen/sca/{model}.add.xml; gen/sca/{model}.dmd.xml; "
@@ -1249,7 +1257,9 @@ def traceability(view: View) -> list[Artifact]:
         STATUS_LINE,
         "",
         f"`traceability.csv` has {len(rows)} rows. It is a starting point for a requirements-traceability "
-        "matrix, organised by capability family because the official requirement tags are not available here.",
+        "matrix, organised by capability family. `official_tag` names the SCA 4.1 requirement ids (SCAnnn) of the "
+        "specification and Appendix D-1 that the row's interface, operation or descriptor carries; the mapping is "
+        "WaveForge's reading and has not been reviewed.",
         "",
         "## Columns",
         "",
@@ -1261,10 +1271,12 @@ def traceability(view: View) -> list[Artifact]:
         ["`applies_to`", "Component ids separated by `;`, or `assembly`"],
         ["`realised_by`", "The generated file, user file or runtime function that realises it, or a statement that nothing does"],
         ["`responsibility`", "`generated`, `runtime`, `user` or `external_core_framework`"],
-        ["`official_tag`", "Empty. The official requirement tag goes here"],
+        ["`official_tag`", "SCA 4.1 requirement ids (`SCAnnn`, `;`-separated) of the section the reference belongs "
+         "to, as numbered in the specification and Appendix D-1 and listed in Appendix F Attachment 1; empty when none maps"],
         ["`applicability`", "`UNDETERMINED` until someone decides against the official list"],
-        ["`status`", "`NOT_RUN` until a test or inspection has been done"],
-        ["`evidence`", "Empty. Reference to the test log, review record or report"],
+        ["`status`", "`EXERCISED`: a WaveForge test named in `evidence` exercises the row (not an assessment against "
+         "the requirement text). `NOT_ASSESSED`: no such evidence; `evidence` says why"],
+        ["`evidence`", "Test names for `EXERCISED`, the reason for `NOT_ASSESSED`"],
     ])
     doc += [
         "",
@@ -1272,10 +1284,9 @@ def traceability(view: View) -> list[Artifact]:
         "",
         "1. Obtain the official SCA 4.1 application requirements list from the JTEL and the specification "
         "with its appendices.",
-        "2. For each official requirement that applies to an application or device component, find the row "
-        "of the matching capability and write the official tag into `official_tag`. Add rows for "
-        "requirements that have no row; do not force a requirement onto a row that does not match. "
-        "No tag number in this file was invented: the column is empty on purpose.",
+        "2. Check each `official_tag` against the requirement text: remove ids that do not apply to the row, add "
+        "rows for requirements that have no row; do not force a requirement onto a row that does not match. "
+        "No tag number in this file was invented: every id is one the official specification or Appendix D-1 numbers.",
         "3. Set `applicability` to the decision for this product and profile, with the reason in `evidence`.",
         "4. Run the test or inspection, set `status`, and reference the record in `evidence`.",
         "5. Rows whose responsibility is `external_core_framework` cannot be closed with this output alone. "
@@ -1286,8 +1297,9 @@ def traceability(view: View) -> list[Artifact]:
         "",
         "## What is claimed",
         "",
-        f"{NOT_CLAIMED} Every row starts as `UNDETERMINED` and `NOT_RUN`. Nothing is claimed until an "
-        "independent assessment has been carried out against the official requirements.",
+        f"{NOT_CLAIMED} Every row starts as `UNDETERMINED`; `EXERCISED` only says that a WaveForge test exercises "
+        "the row. Nothing is claimed until an independent assessment has been carried out against the official "
+        "requirements.",
     ]
     return [Artifact(path="gen/sca/traceability.csv", content=buf.getvalue(), backend=BACKEND,
                      origin=f"model:{view.model}"),
