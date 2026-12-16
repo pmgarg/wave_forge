@@ -11,8 +11,17 @@ only for FPGA parts, Node only to rebuild the studio.
 
 ```
 git clone <repository> wave_forge && cd wave_forge
-pip install -e .
+python3 -m venv .venv && . .venv/bin/activate      # optional, keeps the install separate
+pip install -e .                                   # add ".[test]" for the test suite, ".[agent]" for MCP
 wf --version
+```
+
+`wf` finds the runtime, schemas, board packs and templates in the checkout it was installed from,
+so an editable install (`-e`) needs nothing else. If you install a copy instead (no `-e`), or run
+`wf` from another checkout, point it at the checkout with `WF_HOME`:
+
+```
+export WF_HOME=/path/to/wave_forge
 ```
 
 For the simulated RTOS domain, fetch the FreeRTOS kernel once:
@@ -147,16 +156,78 @@ With `"standard": {"name": "sca", "version": "4.1", "profile": "lightweight"}` i
 | `components/<Component>/<Component>_sca.hpp/.cpp` | An adapter per component that implements LifeCycle, ControllableInterface, PropertySet, TestableInterface, PortAccessor and ComponentIdentifier on top of the generated component |
 | `sca_mapping.md`, `traceability.csv` | How the model maps to SCA, and a traceability matrix to fill for an assessment |
 
-This output is SCA-targeting. It has not been validated against the official SCA 4.1 DTDs or
-requirement list and is not a statement of compliance. `gen/sca/README.md` lists the known limits.
+This output is SCA 4.1-aligned. The descriptors are checked against a third-party copy of the SCA
+4.1 DTDs and CF IDL (fetched by `third_party/fetch_sca41_reference.sh`; it is not the official JTNC
+distribution), and nothing here is a statement of compliance. `gen/sca/README.md` lists the known
+limits.
+
+```
+third_party/fetch_sca41_reference.sh     # once; the SCA tests then validate every descriptor
+```
+
+### The SCA showcase
+
+`examples/sca_showcase` is a three-component waveform written to exercise the SCA features:
+`RadioDevice` (a device with allocation properties), `Modem` and `Controller`; the three interface
+styles `push`, `request_reply` and `operations`; and string, struct and sequence properties with
+kinds (configure, query, allocation, test, ...). It has two deployments, `host_linux` (one process)
+and `host_split` (two processes).
+
+```
+wf generate examples/sca_showcase/model.json --deployment host_linux --out out/showcase
+wf build out/showcase --strict
+wf test out/showcase --strict
+```
+
+### sca_demo: the SCA sequence in the running program
+
+For a deployment with one Linux process, `wf build` also builds `sca_demo` from
+`gen/sca/framework`. It links the SCA adapters into the same process as the waveform and drives it
+through the CF-style C++ interfaces: the device manager registers the devices, the domain manager
+installs the application, `ApplicationFactory::create`, configure, start, traffic with counters read
+through `query`, disconnect and reconnect of a connection, stop, `releaseObject`, uninstall.
+
+```
+out/showcase/build/sca/framework/sca_demo                 # every step, then SCA_DEMO_RESULT
+out/showcase/build/sca/framework/sca_demo --quiet         # steps only
+```
+
+The program exits 0 when every step passed. `gen/sca/framework/README.md` lists the options,
+including a failure path where `create()` rolls back.
+
+### Over CORBA
+
+The `sca_corba` backend (on by default) generates a server that exposes the same components as CORBA
+objects and a client that runs the life cycle over IIOP. It needs omniORB 4.3 (`omniidl`,
+`omniORB4`, `omniDynamic4`).
+
+```
+cmake -S out/showcase/gen/sca_corba -B out/showcase/build-corba -G Ninja \
+      -DWF_RUNTIME_DIR=$PWD/runtime -DWF_USER_DIR=$PWD/examples/sca_showcase/user -DWF_STRICT=ON
+cmake --build out/showcase/build-corba --target scashowcase_corba_server sca_corba_client
+
+out/showcase/build-corba/scashowcase_corba_server --ior-file /tmp/ScaShowcase.ior &     # waits
+out/showcase/build-corba/sca_corba_client --ior-file /tmp/ScaShowcase.ior --expect modem.frames_ok=400
+```
+
+The client prints one line per step and `RESULT ok`; it then ends the server, which prints its own
+`WF_RESULT` line. `gen/sca_corba/README.md` has the other scenarios and the naming-service variant.
 
 ## 7. Make your own waveform
 
 ### In the studio
 
+Start from an empty folder. Name a model file that does not exist yet:
+
 ```
-wf studio my_waveform/model.json
+mkdir my_waveform && cd my_waveform
+wf studio model.json
 ```
+
+The Studio opens the template gallery: a Linux + RTOS + FPGA radio, a Linux chain, a dual-link
+router, a Linux + FPGA accelerator and the SCA showcase. Pick one and the Studio writes `model.json`
+and, next to it, a `user/` directory with the logic of the template's components, so the first
+Generate, Build and Run work before you change anything. Then:
 
 1. Define messages and interfaces in the Types tab.
 2. Create components: kind, ports, properties, and an implementation per target kind with its
@@ -167,9 +238,25 @@ wf studio my_waveform/model.json
 
 ### By hand
 
-The model is one JSON file. Start from `examples/ref_waveform/model.json`; the schema is
-`schemas/model.schema.json`. Check it with `wf validate`. Each diagnostic has a rule id, the path
-of the element and a hint.
+The model is one JSON file. Start from `examples/ref_waveform/model.json` or a file of
+`library/templates/`; the schema is `schemas/model.schema.json`. Check it with `wf validate`, which
+checks every deployment unless you name one. Each diagnostic has a rule id, the path of the
+element and a hint.
+
+### Changing a model
+
+Change the model and run `wf generate` again into the same output directory. The generated tree is
+rewritten; files of components that no longer exist are removed. Your user directory is never
+overwritten:
+
+- A new component gets new user files from the templates.
+- A new port, timer or operation needs a new hook in an existing user file. `wf build` stops before
+  compiling and names each missing hook; the template text of the new hooks is written into the
+  generated tree, and the message says where, so you can copy it into your file.
+- A hook of a renamed or removed port or timer is reported as no longer called; delete it.
+- A call to a function the generated code no longer provides is reported as well.
+
+Run `wf validate` first: renaming a component or port also renames the generated functions.
 
 ## 8. Move parts to the RTOS and the FPGA
 
@@ -226,5 +313,23 @@ provider; it can propose changes but cannot apply them.
 | `wf pack ...` | Board packs |
 | `wf agent ...`, `wf mcp MODEL` | Analysers, assistant, MCP server |
 
-Exit codes: 0 success, 2 the model or pack has errors, 3 a tool or toolchain is missing, 4 a
-generated file was edited by hand, 5 internal error.
+### Exit codes
+
+Every `wf` command uses the same table.
+
+| Code | Meaning |
+|---|---|
+| 0 | ok |
+| 1 | the run or a test failed (a functional failure of the waveform) |
+| 2 | the model, a pack, an argument or the output directory is not usable |
+| 3 | incomplete: a tool, tool chain or capability is missing, or nothing could be judged |
+| 4 | a generated file was edited by hand |
+| 5 | internal error of WaveForge |
+| 6 | build failed: a compile or link error in user or generated code |
+| 130 / 143 | interrupted by Ctrl+C (SIGINT) / SIGTERM, after the processes were stopped |
+
+### Stopping a run
+
+Ctrl+C during `wf run` or `wf test` stops every process of the deployment in order (stop, then
+release), removes the shared-memory objects and exits with 130. A second Ctrl+C cuts the wait
+short: a process that has not finished its stop is then ended without clean-up.
