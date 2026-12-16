@@ -1101,7 +1101,12 @@
             ]
           }
         }
-      ]
+      ],
+      "library": {
+        "name": "transceiver",
+        "version": "1.2.0",
+        "hash": "sha256:7d78978bc045fce39346a0ed4cfeefd098ded78513f4898f43e53eaaac457a67"
+      }
     },
     {
       "id": "XcvrLoopbackApp",

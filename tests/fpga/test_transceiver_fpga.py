@@ -194,7 +194,7 @@ def test_differential_testbench_reaches_every_outcome(differential_tb):
         line = next(ln for ln in proc.stdout.splitlines() if ln.strip().startswith(name + ":"))
         hist[name] = {int(k): int(v) for k, v in (kv.split(":") for kv in line.split(":", 1)[1].split())}
     # every error code the C model reports (7, unsupported, it never reports)
-    assert all(hist["error codes"][c] > 0 for c in (1, 2, 3, 4, 6, 8, 9, 11)), hist["error codes"]
+    assert all(hist["error codes"][c] > 0 for c in (1, 2, 3, 4, 5, 6, 8, 9, 10, 11)), hist["error codes"]
     assert all(hist["event kinds"][k] > 0 for k in range(1, 11)), hist["event kinds"]
     # create: ok, bad parameter, late, overlap, silenced, no room, busy
     assert all(hist["create status (negated)"][st] > 0 for st in (0, 1, 2, 3, 4, 7, 8)), hist

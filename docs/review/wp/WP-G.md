@@ -1,4 +1,4 @@
-# WP-G: framework facilities over CORBA, and the DomainInstallation follow-up
+# WP-G: framework facilities and the core framework over CORBA, and the DomainInstallation follow-up
 
 Status: implemented and tested (see "Tests"). SCA 4.1-aligned; nothing here is assessed.
 Inputs: WP-A (row 37 observer hook), WP-B (events and log API), WP-E (file services), the
@@ -44,7 +44,7 @@ and `framework/src/{FileServices,framework_files}.cpp`), `Plan.has_framework` is
     File::IOException, InvalidFilePointer, UnknownFileSystemProperties, NonExistentMount, ...).
     `open`/`create` activate a `CF::File` servant that `close` deactivates. `getMounts` returns
     `/domain` with a `CF::FileSystem` object; `mount` accepts only that object (a remote file system
-    cannot be called from the static facade: `InvalidFileSystem`).
+    cannot be called from the static facade: `InvalidFileSystem`). Extended in 4.4.
   - `CF::EventChannelRegistry` over the runtime channels (`wf_event_connect_consumer` /
     `wf_event_disconnect_consumer`): nil object -> `InvalidObjectReference` (SCA137), unknown
     channel -> `InvalidEventChannelName` (SCA138, SCA141), same id again -> `AlreadyConnected`
@@ -173,7 +173,7 @@ in names are refused by the facade (`CF::InvalidFileName`).
 
 ### 4.5 Client `--scenario domain`
 
-`client/sca_corba_client_domain.inc` (50 steps against the reference waveform): resolve and narrow
+`client/sca_corba_client_domain.inc` (about 50 steps against the reference waveform): resolve and narrow
 the DomainManager, managers, deployedComponents, factories, applications; files (create + write in
 `/<label>`, read back through `DeviceManager.fileSys`, mount + unmount `/extra`, four refusals,
 remove); ODM_Channel through CosEventChannelAdmin; registry on the DomainManager; four refused
@@ -267,6 +267,41 @@ JacORB compiles `CF_framework.idl` instead of the placeholder.
 
 ## Tests
 
+Follow-up (section 4), run on 2026-12-16 after the last change:
+
+- `pytest tests/sca_corba -q` (21:40-21:48 UTC): **61 passed**. New or extended:
+  - `test_sca_corba_domain.py` (17): generation (domain files only with the application manager,
+    for all four reference deployments; WFDomain / CosEventChannelAdmin IDL; client property
+    table); strict build and run of `refwaveform_corba_domain` + `sca_corba_client --scenario
+    domain` (every step ok, 2000 PDUs, initConfiguration read back, WF_RESULT ok,
+    heap_violations 0, file system directory empty afterwards, reference file removed); SIGTERM
+    with a live application (stop, release, uninstall, shutdown by the server, heap 0); the
+    domain scenario against the application server (refused); `--expect` not reached (one failed
+    step, the rest still runs, the server ends ok); three bad `--set` values (client refuses, the
+    server stays up and ends ok on SIGTERM); unknown option, unusable `--fs-root`, `--naming`
+    without a naming service (exit 1, failed step, no reference file); omniNames naming context;
+    `host_split` with the RTOS-simulator process `wf_rpu_main --control` (two DeviceManagers,
+    `attachRemoteProcesses: ok`, 2000 PDUs, both processes WF_RESULT ok, heap_violations 0).
+  - `test_sca_corba_framework.py` (7): CosEventChannelAdmin compiled by omniidl with
+    `IDL:omg.org/CosEventChannelAdmin/...` ids, the channel servants, `destroy` refused, the
+    callback still allocation-free, no domain server without the facade.
+  - `test_sca_corba_orb.py`: the full scenario also checks the 10 CosEventChannelAdmin steps
+    (push through the channel, AlreadyConnected, nil consumer, push before connect / of a string /
+    after disconnect, destroy); the IOR names include `IDM_Channel`, `ODM_Channel`.
+  - `test_jacorb_interop.py`: the Java ODM consumer steps (connect, AlreadyConnected, the ADDED
+    event, disconnect; server: 1 pushed, 0 failed).
+  - `test_sca_corba_generate.py`: optional files, README needles of the new limits.
+- `pytest tests/sca_framework/test_fw_events.py tests/sca_framework/test_fw_install_events.py
+  tests/sca/test_sca_code.py tests/sca/test_sca_time_type.py tests/sca/test_sca_identifier_threads.py
+  tests/sca/test_sca_descriptors.py -q`: 224 passed, 2 failed:
+  `test_sca_descriptors.py::test_prf_declares_the_built_in_tests_of_each_software_component[sca_showcase-*]`
+  (PRF built-in tests; descriptor work of another package in progress, no WP-G file involved; an
+  earlier run of the same file failed on `platformcomponentfactorydeployment` instead, also not WP-G).
+- By hand: the same domain scenario against `host_split` before the test existed; compile of all
+  new C++ without warnings (`-Wall -Wextra`).
+
+Original WP-G:
+
 - `pytest tests/sca_corba -q` (20:36 UTC): **40 passed** (generation, omniidl of every IDL file,
   the reference-IDL checks, the strict build of `refwaveform_corba_server` + `sca_corba_client`
   with the full scenario incl. every framework step and `RESULT ok`, heap_violations 0, SIGTERM,
@@ -308,6 +343,23 @@ JacORB compiles `CF_framework.idl` instead of the placeholder.
   gate (`STOP_DRAIN_TIMEOUT_US`, a call stays in progress). The WP-G tests stop after the traffic.
 
 ## User-guide text (for docs/user-guide.md)
+
+Core framework over CORBA (SCA 4.1-aligned, optional). With the SCA framework facade, the CORBA
+backend also builds `<model>_corba_domain`: the process under the facade, served through the core
+framework interfaces. Its reference file (or naming context `<model>.domain`) holds
+`domainManager`, one `deviceManager:<label>` per DeviceManager, `fileManager`,
+`eventChannelRegistry`, `logConsumer`, `IDM_Channel` and `ODM_Channel`. From the DomainManager a
+client reads `managers`, `applicationFactories` and `applications`, calls
+`ApplicationFactory.create` (initConfiguration `<instance>.<property>` with the property's type)
+and drives the returned ApplicationManager (`start`, `stop`, `configure`, `query`,
+`releaseObject`); `installApplication` / `uninstallApplication` work on the one compiled-in
+assembly. Each DeviceManager's directory (`--fs-root`, default `sca_fs/<label>`) is mounted at
+`/<label>` and is also its `fileSys`. `IDM_Channel` / `ODM_Channel` are
+`CosEventChannelAdmin::EventChannel`s (push model). Calls are serialised; the domain server ends
+when the last DeviceManager is shut down. `sca_corba_client --scenario domain` shows every step.
+
+Earlier text (framework facilities in the application server):
+
 
 Framework facilities over CORBA (SCA 4.1-aligned, optional). When the SCA framework facade is
 generated, the CORBA server `<model>_corba_server` also publishes two objects next to

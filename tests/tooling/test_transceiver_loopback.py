@@ -11,7 +11,7 @@ import pytest
 
 from tooling_support import REPO, generate, need_freertos, need_runtime, wf
 
-from wf import compiler
+from wf import compiler, library
 
 EXAMPLE = REPO / "examples" / "transceiver_loopback"
 MODEL = EXAMPLE / "model.json"
@@ -26,7 +26,24 @@ def test_example_uses_the_library_definitions_unchanged():
     for key in ("messages", "interfaces"):
         assert {m["id"]: m for m in model[key]} == {m["id"]: m for m in fragment[key]}, key
     component = next(c for c in model["components"] if c["id"] == "Transceiver")
-    assert component == fragment["component"]
+    assert {k: v for k, v in component.items() if k != "library"} == fragment["component"]
+
+
+def test_example_records_its_library_origin_without_drift():
+    """The example's Transceiver carries the provenance record of the current library entry, and
+    `wf library check` reports it as tracked, current and unmodified (FIX-TOOLS n6)."""
+    fragment = json.loads(LIBRARY_ENTRY.read_text(encoding="utf-8"))
+    model = json.loads(MODEL.read_text(encoding="utf-8"))
+    component = next(c for c in model["components"] if c["id"] == "Transceiver")
+    assert component["library"] == library.entry_record("transceiver", fragment)
+    assert component["library"] == {"name": "transceiver", "version": fragment["version"], "hash": fragment["hash"]}
+    proc = wf("library", "check", MODEL, "--json")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    report = json.loads(proc.stdout)
+    assert report["drift"] is False and report["stale_library_entries"] == []
+    [row] = [r for r in report["components"] if r["component"] == "Transceiver"]
+    assert row["status"] == "current" and row["locally_modified"] is False
+    assert "Transceiver" not in report["untracked"]
 
 
 def test_example_ships_the_library_logic_unchanged():

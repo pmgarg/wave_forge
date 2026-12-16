@@ -98,6 +98,13 @@ pool size of the `pool` resource are not reused either. When an implementation h
 execution context its arena locks every request (`wf_osal_lock`); one container used from two
 contexts at once still needs your own synchronisation. In `on_configure(prop_index, next)`,
 `next.get_<property>()` is the candidate value.
+
+The tests of such a component are C++ too: `test_<Component>.cpp` (compiled with the same flags)
+defines `void <Component>_user_tests(void)` and uses the same C harness (`<Component>_harness.h`,
+`WF_TEST_CHECK`). `wf_gen::<Component>_arena_of(<Component>_harness_self())` returns the arena of
+the instance under test (null before initialize and after release), so a test can check
+`allocations()`, `in_use()` and `peak()` around a call. A `test_<Component>.c` next to a class
+implementation is not built; CMake warns about it.
 {% endif %}
 
 ## Processes
@@ -253,7 +260,7 @@ it comes from.
 2. Implement the hooks in `<Component>_<implementation>.c`. `gen/components/<Component>/<Component>.h`
    lists them, together with the API for the ports (`loan` / `commit` / `cancel` / `send`), the
    properties (`get_` / `set_`) and `request_stop`.
-3. Write tests in `test_<Component>.c` with the harness: inject a message on a provides port, fire a
+3. Write tests in `test_<Component>.c` (`.cpp` for a C++ class implementation) with the harness: inject a message on a provides port, fire a
    timer with a chosen time, read what the component sent on each uses port. No threads involved.
 4. `wf test OUT --strict`.
 
