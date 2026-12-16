@@ -3,9 +3,10 @@
 Updated 16 December 2026, 19:44 UTC. This page says what exists, what was run and the result.
 Every result below was run on the in-progress working tree on that day, not on a committed
 commit, while other agents were still editing it; the time is given where it matters. At 19:40
-UTC, with several packages being changed, `sca_demo` ran 45 of 45 steps (one more step from work
-in progress), and the `zcu102` compile check of the RTOS sources failed on runtime files that
-were being added (`wf_event.c`, `wf_logsvc.c`); the results below are from before those edits. The state that is presented is the tag
+UTC, with several packages being changed, the `zcu102` compile check of the RTOS sources failed on
+runtime files that were being added (`wf_event.c`, `wf_logsvc.c`); the results below are from
+before those edits. Work packages finished after 19:44 UTC are listed in "Added after 19:44 UTC",
+with the host runs made for this page between 22:55 and 23:05 UTC. The state that is presented is the tag
 `showcase-final`; its verification on a clean checkout is recorded in
 `docs/plan/freeze-verification.md`.
 
@@ -43,7 +44,7 @@ Run at 18:33 UTC (first at 18:00 UTC), deployment `host_linux`:
 | Check | Command | Result |
 |---|---|---|
 | Strict test | `wf test OUT --strict` | PASS. 3 component test programs (62 tests, 1259 checks, 0 failed); system run with `modem.frames_ok=400`, dropped 0, heap violations 0 |
-| SCA life cycle in the running program | `OUT/build/sca/framework/sca_demo --quiet` | 45 of 45 steps OK at 19:20 UTC (42 before `runTest(99)` was added per component); `SCA_DEMO_RESULT {"status": "ok", "steps": 45, "failed": 0, ...}`, heap violations 0 |
+| SCA life cycle in the running program | `OUT/build/sca/framework/sca_demo --quiet` | Rerun at 22:58 UTC on a fresh `wf generate` and `wf build` (no `--strict`): every step OK, `SCA_DEMO_RESULT {"status": "ok", "steps": 118, "failed": 0, ...}`, heap violations 0 with the heap guard not linked. The count grows as packages add steps (45 at 19:20 UTC) |
 | CORBA server and client | see below | client `RESULT ok` after 24 steps; server `WF_RESULT` with `"status": "ok"`, `"transfer": "corba"`, heap violations 0 |
 
 `sca_demo` is built by `wf build` from `gen/sca/framework`, as a separate executable next to
@@ -52,18 +53,22 @@ the process executables. It links the framework facade (`wf_sca::framework`: `Do
 adapters into one process with the real waveform components and user code. Run at 18:33 UTC
 on the showcase, `host_linux`:
 
-- 45 of 45 steps OK (rerun at 19:20 UTC), `SCA_DEMO_RESULT` status ok, heap violations 0.
+- Every step OK (see the table above for the latest run), `SCA_DEMO_RESULT` status ok, heap
+  violations 0.
 - The facade drives install, create, initialize, configure, start, run-time disconnect and
-  connect, stop, release and uninstall. It calls the runtime's application manager (`wf_app`)
-  directly for these.
+  connect, stop, release and uninstall. In the 22:58 UTC run, create, start, stop and
+  `releaseObject` went through the per-component adapters (`Resource::start` once on each
+  component in start order, `Resource::stop` in reverse order).
 - After create and configure, and before the application starts, the adapters bound in
   `apu_main_ScaAssembly` are called through the CF base classes: for each component
   `identifier`, `query` of all properties, `configure` with the current value (read back
   unchanged), `runTest(1)` (the generated self check declared in the PRF) and `runTest(99)`
   (`UNKNOWN_TEST`); for `modem` also `start`, `stop`, `start` (ControllableInterface)
-  and `disconnectPorts` / `connectUsesPorts` (PortAccessor). That stop and start is done before
-  the traffic starts, not under live traffic. The life-cycle operations of the adapter
-  `wf_sca::ApplicationManager` itself are not called (only `getComponents`).
+  and `disconnectPorts` / `connectUsesPorts` (PortAccessor). Since 19:44 UTC the demo also
+  makes a run-time connection to another provides port, runs the declared test of `ctl`, and
+  stops and starts `modem` through `ControllableInterface` while the traffic runs. The life-cycle
+  operations of the adapter `wf_sca::ApplicationManager` itself are not called (only
+  `getComponents`).
 - `nm -C sca_demo`: 246 `wf_sca`/`CF::` symbols, 71 of them `_Resource::` or
   `wf_sca::ApplicationManager`. `gen/sca/framework/README.md`, section "What sca_demo links and
   calls", describes this.
@@ -99,6 +104,33 @@ identifier, query, configure, start/stop of `modem`, three refused requests
 | Generated IDL | omniidl in the tests | Compiles for the reference waveform and the showcase |
 | FPGA backend: AXI4-Lite register block, AXI4-Stream ports, wrapper, top level, register headers, testbenches | `tests/fpga` | Generated RTL is lint-clean in Verilator. The Vivado script has never been run |
 | Board-pack SDK: list, show, validate, new, import, test | `tests/packs` | 26 of the 27 tests in `tests/packs/test_acceptance.py` use fake backends or a stubbed command line; the end-to-end test runs only with `WF_PACK_E2E=1` |
+
+### Added after 19:44 UTC
+
+These packages were finished later in the evening. Each has a status file in `docs/review/wp/`
+with its own test runs. The rows marked "run here" were run for this page between 22:55 and
+23:05 UTC on a fresh `wf generate` into a scratch directory; the others rely on the package's own
+runs and were not repeated. Everything below is host simulation or a cross-compile check; none of
+it has run on hardware.
+
+| Item | Evidence | Result |
+|---|---|---|
+| Bare-metal target kind (`BAREMETAL.md`) | Run here: `examples/ref_waveform/baremetal`, `wf test OUT --strict` on `host_baremetal` and `host_baremetal_full`; `wf build` of `zcu102_baremetal` | PASS for both host deployments: `app.pdus_ok=2000` of 2000, heap violations 0. `zcu102_baremetal`: the R5 sources compile with `arm-none-eabi-gcc -mcpu=cortex-r5` (compile check only, nothing linked or run) |
+| C++ components with `std::pmr` (`PMR.md`) | Run here: `examples/cpp_pmr_demo`, `wf test OUT --strict` on `host_split` (the C++ class on the FreeRTOS simulator) | PASS: `stats.processed=300`, heap violations 0. The `zcu102_r5` deployment is a cross-compile check |
+| Two CPU domains under one core framework (`WP-F.md`) | Run here: `examples/sca_showcase` `host_split`, `wf run OUT --sca --json`; `sca_split_demo` with `wf_rpu_main --control` | `wf run --sca` exit 0, report `ok`; `sca_split_demo` status ok, every step OK. The control link is two shared-memory rings on the host; no RPMsg |
+| Run-time connections and declared tests (`FIX-SCA.md`) | Run here: the `sca_demo` steps of the 22:58 UTC run | OK |
+| Core framework over CORBA (`WP-G.md`) | Run here: `scashowcase_corba_domain` and `sca_corba_client --scenario domain` (omniORB, `-DWF_STRICT=ON`) | client `RESULT ok`; server status ok, heap violations 0. Run for `host_linux` only |
+| FPGA transceiver, command mailbox, PL time (`FPGA-XCVR.md`) | Run here: `examples/transceiver_loopback` `host_fpga`, `wf build --strict` and `wf test OUT --strict` | PASS: `app.stamp_errors=0`, heap violations 0. Verilator only: not synthesised or timed |
+| 64-bit register atomicity, bus responses, FIFO read (`FIX-FPGA.md`) | Package tests (Verilator; block-RAM inference with Yosys) | Not repeated here. No Vivado synthesis or timing |
+| Schema migration and versioned library components (`FIX-TOOLS.md`) | Run here: `wf migrate` on `tests/compiler/fixtures/v01_loopback.model.json`; `wf library check` on the examples | `wf migrate` lists 31 changes and the result validates with 0 errors; `wf migrate --check` exits 1 on the old model. `wf library check`: 0 components with drift |
+| Peer liveness and stale-loan tags (`FIX-RT.md`) | Package tests (runtime ctest, ASan/UBSan, TSan) | Not repeated here |
+| Transceiver streams, field ranges, transceiver policies (`WINNF-XCVR2.md`); time service package 2 (`WINNF-TIME2.md`) | Package tests | Not repeated here. The UTC reference of the demos is the host clock |
+| Agent-layer approvals, audit log, isolated runner (`AGENT-SEC.md`) | Package tests | Not repeated here, except `wf agent audit verify` on an empty project (log intact) |
+| SCA platform deployment, channels, factoryparam (`SCA-REST.md`) | The `sca_demo` steps of the 22:58 UTC run | OK. Object references are in-process strings, not CORBA IORs |
+
+The requirements matrix below was filled before these packages were finished, so its rows for
+bare metal (WF-RUN-04), C++ memory resources (WF-MEM-06) and the isolated tool runner (WF-SEC-02)
+still read FAIL. It has not been re-filled for this page.
 
 ### Test runs
 
@@ -147,9 +179,11 @@ PASS only when the tests it names passed in these runs. `check_package.py` passe
   and `aep_non_compliant` on purpose. The core framework is an in-process facade with static
   tables, not a core framework product; deployment is static (all components of a process are
   one executable, the connections are those of the model). Per-component `stop` (review 05
-  S-01) and 64-bit PRF values (S-02) are fixed. Still open (S-03): no component factory in the
-  SAD, no device configuration descriptor for a CPU domain that hosts only applications, and no
-  software object for the FPGA device.
+  S-01) and 64-bit PRF values (S-02) are fixed. The items of S-03 were added after 19:44 UTC and
+  are present in the output generated at 23:00 UTC: the SAD places a component factory
+  (`componentfactoryref`), a CPU domain that hosts only applications has its own DCD (`rpu` in
+  the showcase's `host_split`), and an FPGA instance has a software device object
+  (`<Component>_Device` in `gen/sca/platform/`). None of this has been assessed.
 - **Heap.** The heap guard is a link-time `--wrap` of the allocator functions. It sees calls made
   through the linked symbols by WaveForge code and user code; it does not see calls made inside
   shared libraries on their own behalf (for example `fopen` or `pthread_create` inside glibc),
@@ -180,9 +214,18 @@ PASS only when the tests it names passed in these runs. `check_package.py` passe
 ## Not done and not claimed
 
 - Nothing has run on hardware. The `zcu102` and `zcu111` packs are illustrative.
-- Bare-metal components: the v0.2 schema has no bare-metal target kind.
-- PMR for STL containers: C++ user code is accepted and built, but the framework provides no
-  memory resource; the v0.2 component API is C11.
+- Bare-metal components run on the host simulation of the bare-metal executive; for the R5 the
+  sources are compile-checked only. The R5 tick timer and interrupt hookup, linker script,
+  start-up file and the target transports are board work.
+- C++ components with `std::pmr` run on the host and the FreeRTOS simulator; on the Cortex-R5 they
+  are a cross-compile check. On a target there is no heap guard.
+- The FPGA transceiver, the command mailbox and the PL time counter run in Verilator only: no
+  synthesis, timing, DMA engine or interrupt routing.
+- Two CPU domains under one core framework run as a host simulation over shared-memory rings. The
+  RPMsg/OpenAMP link, a DeviceManager on the R5 and new connections between processes at run time
+  are not done.
+- Time sources: PPS, GNSS, PTP and NTP need the board; the demos' UTC reference is the host clock.
+  The shared time table is host shared memory only.
 - IRSA: not started.
 - The hardware-export and device-tree importers have only been run on synthetic fixtures.
 - LLM assistant: the OpenAI-compatible provider was run live on 16 December against one hosted

@@ -1,8 +1,9 @@
 # WaveForge user guide
 
 This guide takes you from an empty folder to a running waveform on Linux, then shows how to move
-parts of it to the RTOS and the FPGA. Every command here was run against the reference waveform;
-[status.md](status.md) lists the results.
+parts of it to the RTOS, a bare-metal core and the FPGA. The commands were run against the examples
+in `examples/` on the host; [status.md](status.md) lists the results. Host runs simulate the RTOS,
+the bare-metal core and the FPGA; nothing in this guide has run on hardware.
 
 ## 1. Install
 
@@ -210,6 +211,39 @@ component, except `test_*.c` (tests) and the files of other implementations (tho
 Whether `to_phy` is a function call, a queue to another thread, a shared-memory ring to the RTOS
 or an AXI stream to the FPGA is decided by the deployment, not by your code.
 
+### C++ components with std::pmr
+
+A component can be written as a C++ class whose standard containers live on a static arena. Set
+this on the implementation:
+
+```
+"language": "cpp", "cpp_api": "class", "memory": {"pmr_bytes": 16384, "pmr_resource": "pool"}
+```
+
+`memory` is optional; `pmr_resource` is `pool` (freed blocks are reused) or `monotonic`. `wf
+generate` writes a base class `wf_gen::<Component>_base` in `gen/components/<Component>/<Component>.hpp`
+and a user file `user/<Component>/<Component>_<impl>.cpp` with your class. That file ends with
+`<COMPONENT>_COMPONENT(<YourClass>);`, for example `STATS_COMPONENT(Stats_linux_cpp);`.
+
+- One object per instance is built at initialise and destroyed at release, without heap.
+- `mr()` is a `std::pmr::memory_resource` over a static buffer of `pmr_bytes`. Give it to every
+  container: `std::pmr::vector<int32_t> v{mr()};`. Reserve capacity in `on_initialize`.
+- A plain `std::vector`, `std::string` or `new` uses the global heap: `wf test --strict` counts it as
+  a heap violation after start-up. A pmr container without a resource is refused.
+- C++ is compiled without exceptions and RTTI. An exhausted arena logs `wf: pmr: <instance> refused
+  a request ...` and aborts.
+- In `on_configure(prop_index, next)`, `next.get_<prop>()` is the new value.
+
+`examples/cpp_pmr_demo` runs the `Stats` class on Linux and on the FreeRTOS simulator:
+
+```
+wf generate examples/cpp_pmr_demo/model.json --deployment host_split --out out/pmr_split
+wf test out/pmr_split --strict
+```
+
+Its `zcu102_r5` deployment is a Cortex-R5 cross-compile check only; on a target there is no heap
+guard.
+
 ### Debugging your logic
 
 `wf build` compiles with optimisation and debug information (`RelWithDebInfo`), so every built
@@ -306,6 +340,11 @@ value) counts the allocator calls the heap guard saw in code linked into the exe
 `heap_violations` those made by checked contexts after start-up; the runtime README ("Heap
 guard") lists what the guard cannot see and the `LD_PRELOAD` recorder that counts the whole
 process.
+
+Shared memory. `wf run` removes shared-memory objects a run left behind. When every process ended
+through its own clean-up, anything left is a leak of the processes: the run fails with `SHARED
+MEMORY LEAK` and the report lists it under `shm_leaked`. After a process was stopped without its
+clean-up, the removal is only reported.
 
 ## 6. The SCA output
 
@@ -450,7 +489,8 @@ AggregateDevice. Its children are:
   writes the registers and `query()` reads them back.
 
 `releaseObject()` on a device locks it, releases its children and unregisters it. Nothing can be
-loaded or executed on a static image, so `load` and `execute` report `NOT_SUPPORTED`.
+loaded or executed on a static image, so `load` and `execute` raise `LOAD_FAIL` and `EXECUTE_FAIL`
+with `CF_ENOTSUP`.
 
 <!-- SCA-REST hook -->
 **Platform deployment by the DeviceManager.**
@@ -616,6 +656,45 @@ out/showcase/build-corba/sca_corba_client --ior-file /tmp/ScaShowcase.ior --expe
 The client prints one line per step and `RESULT ok`; it then ends the server, which prints its own
 `WF_RESULT` line. `gen/sca_corba/README.md` has the other scenarios and the naming-service variant.
 
+**Framework facilities in the application server.** The server also publishes these objects next
+to `application` in its reference file (and naming context):
+- `fileManager`: a `CF::FileManager` whose `/domain` mount holds the deployment's descriptors,
+  read-only (`list`, `exists`, `open`, `read`, `query`, `getMounts`);
+- `eventChannelRegistry`: a `CF::EventChannelRegistry` over `IDM_Channel` and `ODM_Channel`.
+  Register a `CosEventComm::PushConsumer` with `registerWithEventChannel(consumer, "<id>",
+  "IDM_Channel")` to receive StateChangeEventType and ComponentChangeEventType as an `any`;
+- `logConsumer` (`WFLog::LogConsumer`, WaveForge's own interface): reads the runtime's log records
+  by id, level or producer id.
+
+The waveform threads stay heap-free: the runtime only copies an event into a fixed ring, and a
+thread of the CORBA layer pushes it.
+
+**The core framework over CORBA.** The CORBA backend also builds `<model>_corba_domain`: the process
+under the facade, served through the core-framework interfaces.
+
+```
+cmake --build out/showcase/build-corba --target scashowcase_corba_domain sca_corba_client
+out/showcase/build-corba/scashowcase_corba_domain --ior-file /tmp/ScaShowcase_domain.ior &
+out/showcase/build-corba/sca_corba_client --ior-file /tmp/ScaShowcase_domain.ior --scenario domain
+```
+
+- The reference file (or naming context `<model>.domain`) holds `domainManager`, one
+  `deviceManager:<label>` per DeviceManager, `fileManager`, `eventChannelRegistry`, `logConsumer`,
+  `IDM_Channel` and `ODM_Channel`.
+- From the DomainManager a client reads `managers`, `applicationFactories` and `applications`. It
+  calls `ApplicationFactory.create` (initConfiguration `<instance>.<property>`, with the property's
+  type) and drives the returned ApplicationManager (`start`, `stop`, `configure`, `query`,
+  `releaseObject`).
+- `installApplication` and `uninstallApplication` work on the one compiled-in assembly.
+- Each DeviceManager's directory (`--fs-root DIR`, default `sca_fs/<label>`) is mounted at `/<label>`
+  and is also its `fileSys`.
+- `IDM_Channel` and `ODM_Channel` are `CosEventChannelAdmin::EventChannel`s (push model).
+- Calls are serialised. The server ends when the last DeviceManager is shut down.
+
+`--scenario domain` shows every step and ends with `RESULT ok`. Limits: the domain server and the
+application server are two alternatives; there is one `create` per run, no pull-model events, and
+the domain server has been run only for single-process deployments.
+
 ## 7. Make your own waveform
 
 ### In the studio
@@ -628,7 +707,7 @@ wf studio model.json
 ```
 
 The Studio opens the template gallery: a Linux + RTOS + FPGA radio, a Linux chain, a dual-link
-router, a Linux + FPGA accelerator and the SCA showcase. Pick one and the Studio writes `model.json`
+router, a Linux + FPGA accelerator, the SCA showcase and transceiver bursts at absolute times. Pick one and the Studio writes `model.json`
 and, next to it, a `user/` directory with the logic of the template's components, so the first
 Generate, Build and Run work before you change anything. Then:
 
@@ -672,6 +751,33 @@ overwritten:
 
 Run `wf validate` first: renaming a component or port also renames the generated functions.
 
+### Upgrading an old model (wf migrate)
+
+`wf validate` refuses a model written for schema 0.1 and says to migrate it. Upgrade it:
+
+```
+wf migrate old.json --out new.json       # or --in-place; with neither, the result goes to standard output
+wf migrate old.json --check              # writes nothing; exits 1 when a migration is needed
+```
+
+The migration is deterministic, validates the result and lists every change it made, including
+every default it had to insert; review those lines. Bare-metal targets and models that span several
+boards cannot be migrated automatically; the error says what to change first.
+
+### Library versions (wf library)
+
+Every library component (`library/components/*.json`) has a `version` and a content `hash`. A
+component copied from the library (Studio palette or the assistant) records them in the model as
+`"library": {"name", "version", "hash"}`.
+
+```
+wf library check model.json      # components whose library entry changed since they were copied
+wf library list                  # library entries with version and hash
+```
+
+`wf library check` exits 1 when there is drift. Edits you made to the copy are reported but are
+not drift. After changing a library component, bump its `version` and run `wf library stamp`.
+
 ### Time and transceivers (WInnForum-aligned facilities)
 
 WaveForge has a time service and a transceiver component whose design follows the WInnForum Time
@@ -699,8 +805,8 @@ Timers:
 Board packs describe their clocks in `timebases[]`. The compiler warns (`W-TIME-01`) when a
 connection with a deadline crosses domains that share no timebase. The library adds `TimeService`,
 which feeds references into the runtime, and `SimGnssSource`, a host-only stand-in for a GNSS
-receiver. `hdl/wf_time_counter.sv` is a time-stamp counter for the FPGA, simulated in Verilator.
-Real PPS, GNSS and PTP inputs, and one time base shared by the A53, R5 and FPGA, need the board.
+receiver. `hdl/wf_time_counter.sv` is a time-stamp counter for the FPGA, simulated in Verilator;
+an FPGA core can read it as the PL time (section 8, "FPGA parts"). Real PPS, GNSS and PTP inputs, and one time base shared by the A53, R5 and FPGA, need the board.
 
 <!-- WINNF-TIME2 -->
 More time features (runtime/README.md, "Time service, package 2"):
@@ -721,9 +827,23 @@ transceiver device. It provides:
 - tuning presets, gain lock, radio silence, reset and time access;
 - time-stamped events and errors: late start, underflow, overflow, overlap and late tuning.
 
-Its Linux and RTOS models are a digital loopback for host runs, and drive no RF hardware:
+Instance properties of the Transceiver:
+- `tx_channels` and `rx_channels` (1 to 4). E-XCVR-01 checks them against the board's
+  `rf_frontends`.
+- `error_policy` chooses, per error code, to report the error, stop the burst or reset its channels.
+- `agc_enabled` turns on the simulated AGC. A gain lock overrides it.
+- `strobe_period_ns` gives a simulated strobe. A burst created with `when = 3` starts at the next
+  strobe plus its delay; the strobe comes from `mgmt.strobe` or from this period.
+
+Channel state changes arrive as `XcvrEvent` kind 9.
+
+It has Linux, RTOS and FPGA implementations. All of them are digital loopbacks for host runs, and
+drive no RF hardware:
 - A transmitted block comes back on `rx0`, stamped with its air time plus `loopback_delay_ns`.
 - A request to start earlier than now plus `min_lead_time_ns` is refused and reported on `errors`.
+- The FPGA implementation (`fpga_sv`) runs as RTL in Verilator and behaves as the C implementation;
+  a differential testbench checks this. It is not synthesised or timed. Its control operations go
+  through the command mailbox, and its streams carry the PL time (section 8, "FPGA parts").
 
 Start from the Studio template "Transceiver bursts at absolute times"
 (`examples/transceiver_loopback`). `wf test --strict` checks every stamp and every error report:
@@ -731,14 +851,40 @@ Start from the Studio template "Transceiver bursts at absolute times"
 ```
 wf generate examples/transceiver_loopback/model.json --deployment host_split --out out/xcvr
 wf build out/xcvr --strict && wf test out/xcvr --strict
+
+wf generate examples/transceiver_loopback/model.json --deployment host_fpga --out out/xcvr_fpga
+wf build out/xcvr_fpga --strict && wf test out/xcvr_fpga --strict     # the transceiver as RTL
 ```
 
-Board packs may describe RF front ends in `rf_frontends[]`. The zcu102 (AD9361 FMC) and zcu111
-(RF data converter) entries are illustrative, with nominal values only. An RF driver, and measured
-tuning and stamping figures, need the hardware. `hdl/wf_axis_time_gate.sv`, an AXI4-Stream gate
-that releases a packet at its time, is ready for an FPGA transceiver but not yet wired into one.
+**Stream interfaces.** An interface can be a one-way sample stream:
 
-## 8. Move parts to the RTOS and the FPGA
+```
+{"id": "RxIq", "version": "1.0.0", "style": "stream", "sample_type": "ci16", "block_samples": 256, "rate_hz": 1.92e6}
+```
+
+WaveForge generates the message `<interface>Block` (here `RxIqBlock`) with the fields `channel`,
+`flags`, `burst_id`, `block_seq`, `first_sample`, `time_ns`, `count` (1 to N) and `iq` (2N values).
+The interface itself becomes a push interface of that message. On a transceiver port, `rate_hz` is
+checked against the board's RF front end (E-XCVR-01). A model whose interfaces are all streams may
+have an empty `messages` list. In the Studio, pick the style `stream` in the Types tab, then set the
+sample type, block size and rate. The block size is fixed when the model is built; `count` says how
+much of each block is used.
+
+**Field ranges.** A numeric message field may declare `"range": {"min": .., "max": ..}`. The
+generated `<Msg>_range_violation()` returns the first field outside its range, or NULL; a NaN is
+never inside a range. On every provides port that carries the message, the generated code checks
+the range before your handler runs. An out-of-range message is counted
+(`<Component>_out_of_range_messages()`) and goes to `on_<port>_out_of_range(self, msg, field)`
+instead of `on_<port>`. Use that hook to answer the request, for example with a BAD_PARAM
+acknowledgement.
+
+Board packs may describe RF front ends in `rf_frontends[]`. The zcu102 (AD9361 FMC) and zcu111
+(RF data converter) entries are illustrative, with nominal values only. An RF driver, real strobe
+inputs, and measured tuning and stamping figures need the hardware. `hdl/wf_axis_time_gate.sv`, an
+AXI4-Stream gate that releases a packet at its time, has its own testbench but is not wired into
+the FPGA transceiver.
+
+## 8. Move parts to the RTOS, bare metal and the FPGA
 
 Your logic does not change. Add or choose a deployment that places instances elsewhere. A
 component placed on a target kind for the first time needs a hook file for that implementation:
@@ -757,6 +903,68 @@ A component needs an implementation for the target kind it is placed on: `MacSch
 `linux_c` and `rtos_c`; `PhyLoopback` has `linux_c` and `fpga_sv`. For an FPGA implementation you
 write `user/<Component>/<Component>_core.sv`; the tool generates the AXI4-Lite register block, the
 AXI4-Stream ports and the wrapper around it.
+
+### Bare-metal domains
+
+A domain of kind `baremetal` (os `none`) runs its components without an operating system: one
+core, one stack, no threads. Each execution context becomes a cooperative run-to-completion task of
+one superloop. The loop runs the highest-priority task that has a due timer or a queued event, one
+bounded step at a time, and otherwise idles until the next timer. Give the implementation
+`"target_kind": "baremetal"` and place it on such a domain. `examples/ref_waveform/baremetal` has
+the reference waveform with `MacScheduler` as `baremetal_c`:
+
+```
+wf generate examples/ref_waveform/baremetal/model.json --deployment host_baremetal --out out/host_baremetal
+wf test out/host_baremetal --strict      # MAC on the bare-metal simulator, linked over shm_ring
+```
+
+On the host, the executive runs as a process (`host_sim_baremetal` board). `host_baremetal_full`
+also puts the PHY on the Verilated FPGA model. For `zcu102_baremetal`, `wf build` compiles the R5
+sources with `arm-none-eabi-gcc -mcpu=cortex-r5` as a check; nothing is linked or run. The target
+uses the weak port functions of `runtime/platform/baremetal` (tick timer, interrupts, idle,
+console), which a board support package overrides. Nothing has run on an R5.
+
+Rules for bare-metal processes:
+- Handlers must not wait. One context per process may be marked `"blocking": true` if it must
+  (E-BM-01).
+- The compiler refuses an affinity across cores (E-BM-02).
+- It refuses the `unix_socket` and `rpmsg` transports (E-BM-03); use `shm_ring`, or `axi_*` towards
+  the FPGA.
+- It refuses more contexts than the 64-slot task table (E-BM-04).
+- All contexts share one stack, so size it for the deepest handler (note I-BM-01).
+
+### FPGA parts: registers, commands and time
+
+**64-bit registers.** A 64-bit property uses two registers, LO and HI. It is atomic for the core
+when software keeps the order: write LO then HI (the HI write commits both words in one clock
+cycle), and read LO then HI (the LO read captures the HI word). The generated `<Component>_regs.h`
+accessors do this for you. Two software masters that use the same pair must still take turns.
+
+**Bus responses.** Unmapped register addresses answer SLVERR. A write to a read-only register is
+ignored and answers OKAY, or SLVERR if the board pack sets `"fpga": {"axi_lite_ro_write_response":
+"slverr"}`; OKAY is the default because an Arm core turns an error response on a store into a fatal
+abort. The two low address bits are ignored and WSTRB selects the bytes, as AXI4-Lite specifies.
+
+**FIFO memory.** The library FIFO `hdl/wf_sync_fifo.sv` reads its memory combinationally (LUT RAM)
+below 128 words, and through a register (block RAM: the first word one cycle later, still one word
+per cycle) from 128 words on. Set `REG_READ` to 0 or 1 to choose.
+
+**Control operations.** An operation bound to `axi_lite` whose largest message is at most 256 bytes
+goes through the command mailbox of the instance's register block. Software writes the arguments,
+op and length, then rings `MBOX_DOORBELL`. It reads a reply when `MBOX_STATUS.REP_VALID` is set, and
+frees it by writing 1 to `REP_VALID`. The generated `<Component>_regs.h` accessors implement both
+sequences, and `<Component>_regs.md` lists the ops. Larger messages fall back to an AXI4-Stream port,
+with warning `W-LINK-02`.
+
+**PL time.** An `fpga` implementation that declares `"fpga_time": {"input": true, "stamp_ports":
+[...]}` gets the PL time counter as `time_ns[63:0]`. Its listed master streams carry the time of
+each packet's first beat on TUSER. In the Verilated simulation the counter follows the platform
+terminal time; the `WF_RESULT` line shows `time_coupling` and `time_source`. Software reads the
+counter through `gen/fpga/include/wf_pl_time_regs.h`. Every 64-bit value (time, PPS capture, strobe
+capture) is read LO then HI. Do not rewrite the alarm while it is armed.
+
+All of this runs in Verilator on the host. Nothing here has been synthesised, timed or run on an
+FPGA; the Vivado script has not been run.
 
 ## 9. Target a board
 
@@ -781,6 +989,36 @@ wf mcp examples/ref_waveform/model.json                               # tools fo
 The analysers need no language model. The assistant (`wf agent ask`) is off unless you configure a
 provider; it can propose changes but cannot apply them.
 
+**Approving a proposal.** A proposal made by the assistant or an MCP client is never applied by
+them. A person applies it, with the Studio's Apply button or on the command line:
+
+```
+wf agent proposals MODEL                                          # stored proposals
+wf agent show MODEL ID                                            # operations, diff, content hash
+wf agent apply MODEL ID --approve --content-sha256 HASH           # apply exactly what you reviewed
+```
+
+The approval is bound to the proposal's content hash. If the proposal changes afterwards, the
+approval is stale and nothing is applied.
+
+**Audit log.** Every agent action (provider requests as a digest, tool calls, proposals, approvals,
+applies, refusals) is written to `<project>/.wf/audit.jsonl` as a hash chain. Keys and tokens are
+redacted.
+
+```
+wf agent audit verify MODEL                       # prints "audit log intact" and the head hash
+wf agent audit verify MODEL --expect-head HASH    # also detects a rewritten log
+```
+
+It reports modified, deleted, inserted, replayed or reordered records. Keep the printed head hash
+outside the project to use `--expect-head`.
+
+**Isolated runner.** The build, run and cppcheck steps the agent layer starts run in an isolated
+runner: allow-listed programs only, no shell, a minimal environment without secrets, the project's
+`out/` directory as the only working area, CPU, memory, file-size and process limits, a time limit,
+and no network (a private network namespace). Where the kernel does not allow a network namespace
+the step is refused; set `WF_AGENT_RUNNER_NETWORK=allow` to run it with network access.
+
 ## 11. Command reference
 
 | Command | Purpose |
@@ -791,10 +1029,14 @@ provider; it can propose changes but cannot apply them.
 | `wf generate MODEL --deployment D --out OUT [--backends a,b] [--user-dir U] [--force]` | Generate |
 | `wf build OUT [--strict]` | Build; `--strict` links the heap guard |
 | `wf run OUT [--duration-ms N] [--set inst.prop=value] [--json]` | Run all processes of a host deployment |
+| `wf run OUT --sca [--control-loss-ms MS] [--control-abandon-ms MS]` | Run the deployment under the SCA facade (section 6) |
+| `wf run OUT --cycle-component INST`, `--cycle-connection CONN` | Stop and start one instance, or disconnect and connect one connection, under traffic |
 | `wf test OUT [--strict] [--json]` | Build, component tests, system run |
+| `wf migrate MODEL [--out F \| --in-place \| --check]` | Upgrade a schema 0.1 model |
+| `wf library check MODEL`, `wf library list`, `wf library stamp` | Versioned library components |
 | `wf studio MODEL` | The canvas |
 | `wf pack ...` | Board packs |
-| `wf agent ...`, `wf mcp MODEL` | Analysers, assistant, MCP server |
+| `wf agent ...`, `wf mcp MODEL` | Analysers, assistant, approvals, audit log, MCP server |
 
 ### Exit codes
 

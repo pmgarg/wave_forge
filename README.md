@@ -38,6 +38,11 @@ The reference waveform has four deployments of the same model and the same user 
 | `host_full` | application | MAC on the FreeRTOS simulator | PHY as RTL in Verilator |
 | `zcu102` | application, cross-compiled | MAC, compile check | PHY RTL and Vivado script |
 
+`examples/ref_waveform/baremetal` places the MAC on a bare-metal core instead (host simulation, and
+a compile check for the R5). The other examples cover the SCA features (`sca_showcase`), C++
+components with `std::pmr` (`cpp_pmr_demo`) and a time-stamped transceiver (`transceiver_loopback`).
+All of this runs as host simulation; see the [user guide](docs/user-guide.md).
+
 ## Wording
 
 Output is SCA 4.1-aligned (SCA-targeting) and is not a compliance claim: compliance is decided by
