@@ -11,8 +11,13 @@ def cmd_studio(args) -> int:
     from wf import service  # imported lazily so `wf --help` stays fast
 
     model_path = Path(args.model)
-    if not model_path.is_file():
+    if model_path.exists() and not model_path.is_file():
+        print(f"wf studio: not a model file: {model_path}", file=sys.stderr)
+        return 2
+    creating = not model_path.exists()
+    if creating and model_path.suffix.lower() != ".json":
         print(f"wf studio: model file not found: {model_path}", file=sys.stderr)
+        print("hint: to start a new model, name a .json file that does not exist yet", file=sys.stderr)
         return 2
     if not 0 <= args.port <= 65535:
         print("wf studio: --port must be between 0 and 65535", file=sys.stderr)
@@ -34,6 +39,8 @@ def cmd_studio(args) -> int:
               "run `npm install && npm run build` in studio/. The API is still served.", file=sys.stderr)
     url = server.url
     print(f"WaveForge Studio for {server.service.model_path}")
+    if creating:
+        print("  the file does not exist yet: the Studio offers the template gallery and creates it from your choice")
     print(f"  {url}   (Ctrl+C to stop)", flush=True)
     if not args.no_browser:
         threading.Timer(0.3, lambda: webbrowser.open(url)).start()

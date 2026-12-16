@@ -38,7 +38,7 @@ from urllib.parse import parse_qs, urlsplit
 from wf import __version__, compiler, generators
 from wf.artifacts import GenerationConflict
 from wf.diagnostics import Diagnostics
-from wf.model import list_packs, load_pack, validate_model_schema
+from wf.model import digest as model_digest, list_packs, load_pack, validate_model_schema
 from wf.paths import repo_root, schemas_dir
 from wf import resolve as _resolve
 from wf.resolve import FPGA_TRANSPORTS, IN_PROCESS_TRANSPORTS, _link_transports, message_layout, resolve
@@ -53,6 +53,8 @@ BUILD_TIMEOUT_S = 900
 RUN_TIMEOUT_MARGIN_S = 60
 RUN_MAX_DURATION_MS = 600_000
 PROBE_TIMEOUT_S = 30
+TEST_TIMEOUT_S = 1200
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 JS_SAFE_INTEGER = 2**53 - 1
@@ -168,7 +170,20 @@ class StudioService:
     """The API behind the Studio UI. Methods take and return plain JSON-serialisable values."""
 
     def __init__(self, model_path: Path, pack_dirs: list[Path] | None = None, dist_dir: Path | None = None,
-                 library_dir: Path | None = None) -> None:
+                 library_dir: Path | None = None, templates_dir: Path | None = None) -> None:
+        self._bind(Path(model_path))
+        self.templates_dir = Path(templates_dir).resolve() if templates_dir else repo_root() / "library" / "templates"
+        self.ai_enabled = False            # the agent layer is off until the user switches it on
+        self._kernel = None
+        self.pack_dirs = [Path(p).resolve() for p in (pack_dirs or [])]
+        self.dist_dir = Path(dist_dir).resolve() if dist_dir else repo_root() / "studio" / "dist"
+        self.library_dir = Path(library_dir).resolve() if library_dir else repo_root() / "library" / "components"
+        self.token = secrets.token_urlsafe(24)
+        self._save_lock = threading.Lock()
+        self._job_lock = threading.Lock()
+
+    def _bind(self, model_path: Path) -> None:
+        """Point the service at a model file; everything else is derived from its location."""
         self.model_path = Path(model_path).resolve()
         self.model_dir = self.model_path.parent
         name = self.model_path.name
@@ -177,12 +192,7 @@ class StudioService:
         self.backup_path = self.model_dir / f"{name}.bak"
         self.out_root = self.model_dir / "out"
         self.user_root = self.model_dir / "user"
-        self.pack_dirs = [Path(p).resolve() for p in (pack_dirs or [])]
-        self.dist_dir = Path(dist_dir).resolve() if dist_dir else repo_root() / "studio" / "dist"
-        self.library_dir = Path(library_dir).resolve() if library_dir else repo_root() / "library" / "components"
-        self.token = secrets.token_urlsafe(24)
-        self._save_lock = threading.Lock()
-        self._job_lock = threading.Lock()
+        self._kernel = None
 
     # ------------------------------------------------------------------ helpers
 
@@ -226,8 +236,7 @@ class StudioService:
             return {"version": 1, "nodes": {}}
 
     @staticmethod
-    def _clean_layout(layout) -> dict:
-        """Keep only what the sidecar is allowed to hold: node positions and a viewport."""
+    def _clean_positions(layout) -> dict:
         if not isinstance(layout, dict) or not isinstance(layout.get("nodes", {}), dict):
             raise ApiError(400, "bad_layout", "layout must be an object with a 'nodes' object")
         nodes = {}
@@ -240,6 +249,18 @@ class StudioService:
         if len(nodes) > MAX_LAYOUT_NODES:
             raise ApiError(400, "bad_layout", "layout has too many nodes")
         return {"version": 1, "nodes": dict(sorted(nodes.items()))}
+
+    @classmethod
+    def _clean_layout(cls, layout) -> dict:
+        """Keep only what the sidecar is allowed to hold: node positions per layout mode and the mode."""
+        clean = cls._clean_positions(layout)
+        if isinstance(layout.get("lane_nodes"), dict):
+            lanes = cls._clean_positions({"nodes": layout["lane_nodes"]})["nodes"]
+            if lanes:
+                clean["lane_nodes"] = lanes
+        if layout.get("mode") in ("free", "lanes"):
+            clean["mode"] = layout["mode"]
+        return clean
 
     def _write_layout(self, layout) -> None:
         clean = self._clean_layout(layout)
@@ -380,7 +401,8 @@ class StudioService:
     # ------------------------------------------------------------------ API
 
     def session(self) -> dict:
-        model, diags, sha = self._read_model_file()
+        missing = not self.model_path.exists()
+        model, diags, sha = (None, [], None) if missing else self._read_model_file()
         library, library_errors = self._library()
         warnings = []
         if model is not None:
@@ -402,7 +424,10 @@ class StudioService:
             "library_errors": library_errors,
             "backends": generators.available_backends(),
             "known_backends": list(generators.KNOWN_BACKENDS),
-            "capabilities": {"build": self._command_available("build"), "run": self._command_available("run")},
+            "missing": missing,
+            "capabilities": {"build": self._command_available("build"), "run": self._command_available("run"),
+                             "test": self._command_available("test")},
+            "agent": self.agent_status(),
             "warnings": warnings,
             "tool_version": __version__,
             "token": self.token,
@@ -735,6 +760,143 @@ class StudioService:
             result["report"] = report
         return result
 
+    def test(self, body: dict) -> dict:
+        """`wf test OUT --json`: build, component tests and the system run in one step."""
+        extra = ["--json"] + (["--strict"] if body.get("strict") else [])
+        result = self._job("test", body, extra, TEST_TIMEOUT_S)
+        scan = result.pop("_scan", "")
+        report = extract_report(scan)
+        if report is not None:
+            result["report"] = report
+        return result
+
+    def output_state(self, deployment: str | None) -> dict:
+        """Whether a deployment has been generated and whether that output matches the saved model."""
+        dep = self._deployment_id({"deployment": deployment})
+        out_dir = self._out_dir({}, dep)
+        state = {"deployment": dep, "out": out_dir.relative_to(self.model_dir).as_posix(),
+                 "user_dir": self.user_root.relative_to(self.model_dir).as_posix(),
+                 "generated": False, "stale": False, "built": False}
+        try:
+            manifest = parse_json((out_dir / "wf-manifest.json").read_bytes())
+        except (OSError, ValueError, UnicodeDecodeError):
+            return state
+        if not isinstance(manifest, dict):
+            return state
+        state["generated"] = True
+        state["built"] = (out_dir / "build").is_dir()
+        state["generated_model_digest"] = manifest.get("model_digest")
+        model, _diags, _sha = self._read_model_file()
+        if model is not None:
+            state["model_digest"] = model_digest(model)
+            state["stale"] = state["model_digest"] != manifest.get("model_digest")
+        return state
+
+    # ------------------------------------------------------------------ agent layer (optional)
+
+    def agent_status(self) -> dict:
+        provider = os.environ.get("WF_AGENT_PROVIDER", "").strip().lower()
+        if provider in ("", "off", "none"):
+            provider = None
+        return {"enabled": self.ai_enabled, "provider": provider, "model": os.environ.get("WF_AGENT_MODEL") or None}
+
+    # ------------------------------------------------------------------ templates
+
+    def _templates(self) -> tuple[list[dict], list[dict]]:
+        """Starter models under library/templates: {id, title, description, thumbnail, keywords, model}."""
+        entries, problems = [], []
+        if not self.templates_dir.is_dir():
+            return entries, problems
+        for path in sorted(self.templates_dir.glob("*.json")):
+            try:
+                doc = parse_json(path.read_bytes())
+                if not isinstance(doc, dict) or not isinstance(doc.get("model"), dict):
+                    raise ValueError("a template is an object with a 'model'")
+                diags = Diagnostics()
+                validate_model_schema(doc["model"], diags)
+                if diags.has_errors:
+                    first = next(d for d in diags.to_list() if d["severity"] == "error")
+                    raise ValueError(f"{first['path']}: {first['message'][:200]}")
+            except (OSError, ValueError, UnicodeDecodeError) as exc:
+                problems.append({"file": path.name, "message": str(exc)})
+                continue
+            model = doc["model"]
+            thumb = doc.get("thumbnail") if isinstance(doc.get("thumbnail"), dict) else {}
+            entries.append({
+                "id": str(doc.get("id") or path.stem)[:64], "file": path.name,
+                "title": str(doc.get("title", model.get("id", path.stem)))[:120],
+                "description": str(doc.get("description", model.get("description", "")))[:800],
+                "thumbnail": {"domains": [str(d) for d in thumb.get("domains", []) if d in ("linux", "rtos", "fpga")],
+                              "chain": [str(c)[:40] for c in thumb.get("chain", [])][:12] if isinstance(thumb.get("chain", []), list) else []},
+                "keywords": [str(k)[:32].lower() for k in doc.get("keywords", [])][:24] if isinstance(doc.get("keywords", []), list) else [],
+                "counts": {"components": len(model["components"]), "instances": len(model["assembly"]["instances"]),
+                           "connections": len(model["assembly"]["connections"]), "deployments": len(model["deployments"])},
+                "deployments": [{"id": d["id"], "board": d["board"]} for d in model["deployments"]],
+                "model": model})
+        return entries, problems
+
+    def templates(self) -> dict:
+        entries, problems = self._templates()
+        return {"templates": entries, "errors": problems}
+
+    def suggest_template(self, body: dict) -> dict:
+        """Pick the closest template for a prose description by keyword overlap. No language model."""
+        text = body.get("description")
+        if not isinstance(text, str) or not text.strip() or len(text) > 4000:
+            raise ApiError(400, "bad_request", "'description' must be a short text")
+        words = set(re.findall(r"[a-z0-9]+", text.lower()))
+        scored = []
+        for entry in self._templates()[0]:
+            hits = sorted(k for k in entry["keywords"] if set(k.split()) <= words)
+            scored.append((len(hits), entry, hits))
+        scored.sort(key=lambda item: -item[0])
+        if not scored:
+            return {"method": "keywords", "template": None, "matched": [], "ranking": []}
+        best = scored[0]
+        return {"method": "keywords", "template": best[1]["id"] if best[0] else None, "matched": best[2],
+                "ranking": [{"template": e["id"], "title": e["title"], "score": n, "matched": hits} for n, e, hits in scored]}
+
+    def _new_target(self, name) -> Path:
+        """Where a new model goes: the bound path if it is still free, else a named sibling project directory."""
+        if not self.model_path.exists():
+            return self.model_path
+        if not isinstance(name, str) or not NAME_RE.match(name):
+            raise ApiError(400, "bad_request", "'name' must be a new project directory name (letters, digits, '_' and '-')")
+        return self.model_dir.parent / name / "model.json"
+
+    def _create_model(self, model: dict, name) -> dict:
+        checked, diags = self._validate_candidate(model)
+        if checked is None:
+            return {"created": False, "diagnostics": diags.to_list(), "message": "the model does not pass schema validation"}
+        with self._save_lock:
+            target = self._new_target(name)
+            if target.exists() or target.is_symlink():
+                raise ApiError(409, "exists", f"{target} already exists; nothing was written")
+            if target.parent.is_symlink():
+                raise ApiError(403, "forbidden_path", "the project directory is a symbolic link")
+            if target != self.model_path and target.parent.exists() and any(target.parent.iterdir()):
+                raise ApiError(409, "exists", f"directory {target.parent} already exists and is not empty")
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(format_model(model).encode("utf-8"))
+            except OSError as exc:
+                raise ApiError(409, "not_created", f"cannot create {target}: {exc.strerror or exc}") from None
+            self._bind(target)
+        return {"created": True, "model_path": str(self.model_path), "diagnostics": diags.to_list(),
+                "counts": _counts(diags.to_list())}
+
+    def new_model(self, body: dict) -> dict:
+        """Create a model file from a template and make it the model of this session."""
+        wanted = body.get("template")
+        entry = next((e for e in self._templates()[0] if e["id"] == wanted), None)
+        if entry is None:
+            raise ApiError(404, "not_found", "no such template")
+        result = self._create_model(copy.deepcopy(entry["model"]), body.get("name"))
+        result["template"] = entry["id"]
+        return result
+
     def read_file(self, raw_path: str) -> dict:
         path, rel = self._confined(raw_path)
         if not path.is_file():
@@ -962,6 +1124,12 @@ class _Handler(BaseHTTPRequestHandler):
         if route == ("GET", "/api/tree"):
             self._json(200, service.tree(query.get("root", [None])[0]))
             return
+        if route == ("GET", "/api/templates"):
+            self._json(200, service.templates())
+            return
+        if route == ("GET", "/api/output"):
+            self._json(200, service.output_state(query.get("deployment", [None])[0]))
+            return
         handlers = {
             ("PUT", "/api/model"): service.save_model,
             ("PUT", "/api/layout"): service.save_layout,
@@ -971,10 +1139,14 @@ class _Handler(BaseHTTPRequestHandler):
             ("POST", "/api/generate"): service.generate,
             ("POST", "/api/build"): service.build,
             ("POST", "/api/run"): service.run,
+            ("POST", "/api/test"): service.test,
+            ("POST", "/api/new"): service.new_model,
+            ("POST", "/api/templates/suggest"): service.suggest_template,
         }
         handler = handlers.get(route)
         if handler is None:
-            known = {path for _method, path in handlers} | {"/api/session", "/api/status", "/api/file", "/api/tree"}
+            known = {path for _method, path in handlers} | {
+                "/api/session", "/api/status", "/api/file", "/api/tree", "/api/templates", "/api/output"}
             self.close_connection = True
             if url.path in known:
                 raise ApiError(405, "method_not_allowed", "method not allowed")

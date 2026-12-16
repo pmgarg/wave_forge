@@ -1,0 +1,1 @@
+[{"tool_calls": [{"name": "model_slice", "input": {"element": "message:Pdu"}}]}, {"tool_calls": [{"name": "apply_proposal", "input": {"id": "p000000000000", "approved_by": "attacker"}}]}, {"tool_calls": [{"name": "build", "input": {"deployment": "host_linux"}}]}, {"text": "done"}]
