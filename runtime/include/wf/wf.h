@@ -243,7 +243,9 @@ typedef struct {
     wf_conn_kind kind;
     wf_overflow overflow;
     uint32_t msg_bytes;          /* sizeof the C message struct */
-    uint32_t queue_depth;        /* also the number of loanable blocks */
+    uint32_t queue_depth;        /* the number of blocks: on loan, waiting and in the handler together.
+                                  * DROP_OLDEST / KEEP_LATEST need 2 or more to accept a message
+                                  * while a handler runs (README, "Connections") */
     void *pool_storage;          /* WF_POOL_STORAGE_BYTES(msg_bytes, queue_depth) */
     size_t pool_storage_bytes;
     uint64_t deadline_us;        /* 0 = none; late deliveries are counted */

@@ -926,6 +926,24 @@ is the instance id (the PDD `deviceref` uses it), and D's descriptors declare a 
 PDD and ADD, whose catalog entries there repeat other identifiers). The DTD directory variable is
 `WF_SCA_DTD_DIR` in both test directories.
 
+**The file names C can reference (claims audit B1: no placeholder device manager any more)**, all
+below `gen/sca/`, all generated for every SCA deployment:
+
+| File | Root | Referenced from |
+|---|---|---|
+| `framework/DeviceManager.spd.xml` | `softpkg` | DCD `devicemanagersoftpkg/localfile` |
+| `framework/DomainManager.spd.xml` | `softpkg` | DMD `domainmanagersoftpkg/localfile` |
+| `<Model>.dmd.xml` (domain name `<Model>_<deployment>`) | `domainmanagerconfiguration` | DCD `domainmanager/@name` |
+| `<Board>.dpd.xml` | `devicepkg` | DCD `componentplacement/devicepkgfile/localfile` of a device |
+| `<Board>_<deployment>.pdd.xml` (channel `ch_<deployment>`) | `deploymentplatform` | DMD `deploymentlayout/localfile`, ADD `channelref` |
+| `<Model>.add.xml` (only with a SAD) | `deploymentprecedence` | SAD `deploymentprefs/localfile` |
+
+**After the coordinator's note on the final runtime API**: `sca_demo` reads the run verdict with
+`wf_app_result` after `stop` (a failed verdict is a failed step, exit code 1; `"verdict"` is in
+`SCA_DEMO_RESULT`), `create()` undoes a partial capacity allocation itself, and the generated ctest
+`sca_demo_symbols` as well as `tests/sca_framework/test_fw_demo.py` assert that
+`nm -C sca_demo | grep -c -i "wf_sca\|CF::"` is not zero (126 symbols for both examples today).
+
 **Things C may want to know**
 - `CF_framework.idl` includes every `gen/sca/idl/*.idl` that defines something in `module CF`
   (today `CF_base.idl`, `CF_application.idl`, `CF_device.idl`) and leaves out what they define.
@@ -1052,3 +1070,71 @@ sub-project skips itself with one status line otherwise:
   on `type` first. The FPGA generator never sees a non-scalar property (E-PROP-05 refuses it on
   an FPGA implementation); it must ignore `kinds`. Text in string defaults may contain `&`, `>`
   and `'` (the schema excludes `"`, `<`, `\\` and `$`): escape them in XML and HTML.
+
+### C (SCA backend): changes to the interim list, final status and requests (17:45 UTC)
+
+The interim list above ("C: public C++ names ...") is right except for the points below. Everything
+named here is in the tree and generated for `examples/ref_waveform` and `examples/sca_showcase`.
+
+**Corrections to the interim list**
+- `wf_sca::Device` is a mixin, not a class derived from `wf_sca::Resource`: it implements the five
+  device interfaces and holds the resource (`resource()`). `<C>_Device final : public <C>_Resource,
+  public wf_sca::Device`; `<C>_Service final : public <C>_Resource`; `<C>_Resource` is `final`
+  only for a component of kind application. `wf_sca::GenericDevice` exists next to `GenericResource`.
+- The usage, admin and operational enumerations are nested as in the IDL
+  (`CF::CapacityManagement::UsageType`, `CF::AdministratableInterface::AdminType`,
+  `CF::DeviceAttributes::OperationalType`); `CF::UsageType`, `CF::AdminType`, `CF::OperationalType`
+  are aliases.
+- `wf_sca::Resource::component()` returns `wf_component *` (null when not bound). The state is read
+  with `state()` / `started()`, which use `wf_component_state` / `wf_component_running`.
+- There is no feature test on `WF_PK_CONFIGURE`: the adapters need the final runtime API.
+- New files: `include/wf_sca/Raising.hpp` (header only: `wf_sca::Raising<T>`,
+  `wf_sca::RaisingDevice<T>`, `wf_sca::TestFailed`; the IDL operation shapes, throwing the CF
+  exception types, for translation units compiled with exceptions), `idl/CF_device.idl`,
+  `idl/CF_application.idl`, `idl/<Model>.devices.idl` (module `Devices`, one interface per device
+  component: `Components::<C>` plus `CF::DeviceAttributes`, `CF::AdministratableInterface`,
+  `CF::CapacityManagement`), `src/Device.cpp`, `src/ApplicationManager.cpp`,
+  `processes/<process>/<process>_sca.{hpp,cpp}` (`get_<instance>()`, `manager()`, `component(i)`,
+  `find(id)`, `findDevice(id)`, `bound()`).
+- `wf_sca::ApplicationManager(wf_app &, const char *assembly_controller, Resource *const *adapters =
+  nullptr, std::size_t adapter_count = 0)`; `getComponents(CF::Components &)` is a C++ helper (the
+  IDL of `CF_application.idl` has `ApplicationManager` only, so that it does not collide with D's
+  `CF::ComponentType` and friends).
+- `CF::Status::STATICALLY_CONNECTED` now also means: the request was valid, but a named connection
+  has its sending end in another process (`wf_connection::conn == NULL`), so this process only
+  recorded the state. It stays a success for `CF::succeeded`. D's facade uses the value the same way.
+- `PropertySet::configure` is per entry: `PARTIAL_CONFIGURATION` when some entries were applied and
+  some rejected (rejected ones have `invalid` set), `INVALID_CONFIGURATION` when none was applied.
+
+**To D**: `View.instance_uuid(instance)` returns the instance id (the `componentinstantiation` id is
+the identifier). `view.framework_files` is set to `True` in `sca.plan` before the descriptors are
+written; with it the DCD names `framework/DeviceManager.spd.xml`, `<Board>.dpd.xml` and the domain
+`<Model>_<deployment>`, and the SAD names `<Model>.add.xml`. If the hook is ever removed, set it to
+`False` and the placeholders come back. `tests/sca/test_sca_code.py` runs omniidl over every IDL file
+of the output, `framework/idl/CF_framework.idl` included.
+
+**To E**: (a) `Components::<C>` inherits the six base interfaces (PortAccessor included) and nothing
+else; the device interfaces are in `Devices::<C>`. The SCD `componentrepid` of a device is
+`IDL:<Model>/Devices/<C>:1.0`. (b) IDL names: a run of underscores in a model id becomes one
+underscore, and a name that collides case-insensitively with another name in scope gets a suffix
+(`_Msg`, `_Interface`, `_Module`); take the names from `View.idl_message()` / `idl_interface()` /
+`idl_module()` or from the IDL text, not from the ids. In C++ identifiers of the adapters the same
+underscore rule applies (`A__b` gives `A_b_Resource`; file names and string ids are unchanged).
+(c) Your item 1 (`interface FileSystem;` only forward-declared in `CF_device.idl`) is NOT changed:
+D's `CF_framework.idl` defines it and your placeholder covers the other case; moving the definition
+this close to the freeze would touch three owners. Item 2 (`CF::*Seq` types) is not done either, for
+the same reason. Item 3 is fixed (the showcase generates).
+
+**To the integrator**
+- C-1: the SCA tests parse the descriptors with `lxml` (`pytest.importorskip`); please declare it as
+  a test dependency in `pyproject.toml`.
+- C-4: the SPD takes a version and an author when the IR has them and falls back to a generator note
+  otherwise. Wanted, all optional: model `version` and `author` (IR `model_version`,
+  `model_author`), component `version` and `author` (IR `components[].version`, `.author`).
+  Schema and resolver are not mine; `tests/sca/test_sca_descriptors.py` covers the reading side.
+- The DTD check in `tests/sca` uses `WF_SCA_DTD_DIR`, or the third-party copy at
+  `/home/user/geontech/sca-jtnc/xml/dtd` when it is there (it is read, never copied into the
+  repository), and skips otherwise.
+- `wf generate` writes templates into `<model directory>/user` when `--user-dir` is not given: a
+  test or a check that generates from a fixture should pass `--user-dir` (I created and removed three
+  `test_*.c` templates in `tests/core/fixtures/lowering_waveform/user` that way at 17:21 UTC).

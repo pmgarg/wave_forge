@@ -41,7 +41,11 @@ void wf_osal_sleep_us(uint64_t us);
 /* Guards a few instructions (queue push/pop, list edit). POSIX: a
  * priority-inheritance mutex. RTOS: an interrupt-masking critical section.
  * Never held across a handler call or a blocking operation. Recursive use is
- * allowed for *different* locks (nesting), not for the same lock. */
+ * allowed for *different* locks (nesting), not for the same lock.
+ * Known exceptions to "a few instructions", to be removed before a port to a
+ * real RTOS target (README, "FreeRTOS simulator"): the lock of a REMOTE
+ * connection is held across the user encoder and the transport's try_send
+ * (wf_conn.c), and wf_log formats a line while it holds its lock. */
 wf_status wf_osal_lock_init(wf_osal_lock *lock);
 void wf_osal_lock_acquire(wf_osal_lock *lock);
 void wf_osal_lock_release(wf_osal_lock *lock);

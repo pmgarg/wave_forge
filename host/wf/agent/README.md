@@ -157,9 +157,52 @@ Tools: `project_summary`, `catalogue_search`, `catalogue_get`, `model_slice`, `v
 `plan_summary`, `list_transports`, `run_checks`, `explain_rule`, `list_user_files`,
 `read_user_file`, `interface_diff`, `proposal_list`, `proposal_get`; propose tools `add_instance`,
 `remove_instance`, `connect_ports`, `disconnect`, `set_property`, `set_connection_qos`,
-`place_instance`, `bind_transport`, `add_component_from_library`, `add_deployment`,
-`propose_user_patch`; and, for the command line and the Studio only, `apply_proposal`, `generate`,
-`build`, `run` (`wf agent tools MODEL --all` lists them; listing does not make them callable).
+`place_instance`, `bind_transport`, `add_component_from_library`, `add_deployment`, `add_context`,
+`set_handler_context`, `set_timer_context`, `remove_context`, `propose_user_patch`; and, for the
+command line and the Studio only, `apply_proposal`, `generate`, `build`, `run` (33 tools in all;
+`wf agent tools MODEL --all` lists them; listing does not make them callable).
+
+**What the proposal tools can and cannot change.** One statement (`EDIT_SCOPE` in `tools.py`) is
+shown wherever a model or a client reads about the tools: in the description of `project_summary`,
+in the assistant's system prompt and in the MCP server instructions.
+
+| Can be proposed | Tools |
+|---|---|
+| instances and their property overrides | `add_instance`, `remove_instance`, `set_property` |
+| connections and their delivery settings | `connect_ports`, `disconnect`, `set_connection_qos` |
+| placement and transport binding per deployment, a new deployment | `place_instance`, `bind_transport`, `add_deployment` |
+| a component copied from the catalogue | `add_component_from_library` |
+| the contexts of an implementation, and which context runs each port handler and timer | `add_context`, `set_handler_context`, `set_timer_context`, `remove_context` |
+| a user source file, by patch | `propose_user_patch` |
+
+Not covered by any tool, and the statement says so in order that a model reports it instead of
+searching: messages, interfaces, the ports and property declarations of a component, timer periods
+and overrun policy, adding or removing timers, memory profile and language of an implementation,
+removing a component or a deployment, board packs, generated code, anything outside the project.
+
+**Execution structure.** `add_context` (component, implementation, id, priority, stack_bytes,
+optional affinity), `set_handler_context` (component, implementation, port, context),
+`set_timer_context` (component, implementation, timer, context) and `remove_context` (component,
+implementation, id) edit one implementation of a component definition, so the change applies to
+every instance placed with that implementation; the proposal's notes list them. The two `set_`
+tools accept `create_context: {priority, stack_bytes}` to add the context in the same step.
+`remove_context` refuses a context that a handler or timer still uses and names the users. For a
+`request_reply` or `operations` port the handler port is the lowered id (`port_op`,
+`port_op_reply`). Like every edit, the result is checked by the compiler and new errors are
+reported in the proposal (a handler on a port that is not a provides port gives `E-EXEC-02`).
+Handlers and timers on different contexts of one component run concurrently: the notes say so,
+because state they share in user code then needs protection.
+
+**Findings that carry their fix.** `A-ARCH-06` (several high-rate sources on one context) and
+`A-ARCH-17` (unsafe `direct` binding) put the change that removes them in `evidence.proposal`:
+`{tool, arguments}`, and for more than one step `then: [{tool, arguments}, ...]`, where each later
+step takes the `proposal_id` returned by the step before. For `A-ARCH-06` every source but one (a
+timer stays where it is) moves to a new context with the priority and stack of the shared one:
+
+```
+wf agent call MODEL set_handler_context '{"component": "MacScheduler", "implementation": "linux_c",
+    "port": "from_app", "context": "from_app_ctx", "create_context": {"priority": 50, "stack_bytes": 65536}}'
+```
 
 Every call is:
 
@@ -375,9 +418,12 @@ registered is refused and recorded, and every call is validated and audited.
 **Cost.** The system prompt and the tool list are byte-stable (no timestamps, sorted tools) and are
 marked cacheable for the Anthropic provider, with a second moving cache point on the newest
 message, so each step re-reads the prefix at the cached rate. The deterministic router answers the
-common questions with no tokens at all. No cost per run is stated in this document: none has been
-measured against a live endpoint. With the mock provider a three-step run was estimated at about
-10,000 input tokens per step; measure with the usage line above on the first live run.
+common questions with no tokens at all. The only measured figures are those of the one live session
+recorded in `docs/plan/live-assistant-test.md` (one hosted model, five runs, cost as reported by
+the router): a two-step question used about 16,000 input tokens, and a five-step run that searched
+for a tool that did not exist used about 48,000. They are not a price list; measure your own
+provider and model with the usage line above. The edit-scope statement and the ready proposals in
+findings exist to keep a run from spending steps on such a search.
 
 **Provider status.**
 
@@ -395,9 +441,13 @@ measured against a live endpoint. With the mock provider a three-step run was es
 - `openai_compatible`: Chat Completions over `urllib` for a local or self-hosted server such as
   vLLM, or a hosted endpoint that speaks the same protocol (for example
   `WF_AGENT_BASE_URL=https://openrouter.ai/api/v1` with the router's model id in `WF_AGENT_MODEL`).
-  **Not exercised against a live endpoint.** The request builder, the response parser, the usage
-  fields and a whole run are tested against that request and response shape over a local stand-in;
-  no test contacts a hosted address. The request holds the model id, `max_tokens`, `temperature: 0`,
+  Exercised against a live endpoint once, by the project coordinator and not by the tests: one
+  session of five runs through a hosted router with one model, recorded in
+  `docs/plan/live-assistant-test.md`. That is evidence that the request and response handling
+  works there, and no statement about other endpoints, other models or reliability. The tests
+  check the request builder, the response parser, the usage fields and a whole run against that
+  request and response shape over a local stand-in; no test contacts a hosted address. The request
+  holds the model id, `max_tokens`, `temperature: 0`,
   the messages and the tool list, and no header or field that identifies you or the project. If the
   endpoint refuses `response_format` (HTTP 400, 404 or 422 during `draft`), the request is sent once
   more without it and later requests leave it out; the reply is checked against the schema on this

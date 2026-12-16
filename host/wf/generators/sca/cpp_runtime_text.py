@@ -84,11 +84,19 @@ public:
     const char *identifier() const noexcept override;
 
     // CF::LifeCycle. releaseObject stops a started component first.
+    // Life-cycle operations (initialize, releaseObject, start, stop, runTest) belong to one
+    // control thread. The runtime does not queue them: a call that collides with another
+    // life-cycle call on the same component, or comes in the wrong state, is refused
+    // (lastRuntimeStatus() == WF_STATE) and reported as INITIALIZE_ERROR / RELEASE_ERROR /
+    // START_ERROR / STOP_ERROR; the component is unchanged and the call can be repeated.
     CF::Status initialize() noexcept override;
     CF::Status releaseObject() noexcept override;
 
     // CF::ControllableInterface. start on a started component and stop on a component that
-    // is not started do nothing and return OK.
+    // is not started do nothing and return OK. stop calls the component's stop operation;
+    // it does not stop traffic into the component: messages that are already queued and new
+    // ones are still delivered until the execution contexts stop. To keep messages away
+    // from a stopped component, disconnect its connections (disconnectPorts).
     bool started() const noexcept override;
     CF::Status start() noexcept override;
     CF::Status stop() noexcept override;
@@ -114,8 +122,13 @@ public:
     //                      loan / commit / send are refused and counted (wf_conn_stats.refused).
     //   getProvidesPorts   fills the reference of each named provides port.
     // Ports and connections can be named as written in the model or by their runtime
-    // (lowered) ids. When the runtime has no connection table for this process the
-    // operations only validate the ids and return STATICALLY_CONNECTED.
+    // (lowered) ids.
+    // STATICALLY_CONNECTED (a success, see CF::succeeded) is returned instead of OK when
+    // the request was valid but did not switch traffic in this process:
+    //   - a named connection has its sending end in another process: the state is recorded
+    //     here (connected() follows it), the traffic is cut or restored only by the same
+    //     request in the process that sends;
+    //   - the runtime has no connection table for this process: the ids were only checked.
     CF::Status connectUsesPorts(const CF::PortAccessor::Connections &portConnections) noexcept override;
     CF::Status disconnectPorts(const CF::PortAccessor::Disconnections &portDisconnections) noexcept override;
     CF::Status getProvidesPorts(CF::PortAccessor::Connections &portConnections) noexcept override;
@@ -330,7 +343,7 @@ const char *Resource::identifier() const noexcept {
 }
 
 wf_lifecycle_state Resource::state() const noexcept {
-    return component_ != nullptr ? component_->state : WF_STATE_NEW;
+    return wf_component_state(component_);   // WF_STATE_NEW for null
 }
 
 CF::ComponentInfo::Type Resource::componentType() const noexcept {
@@ -352,7 +365,7 @@ CF::Status Resource::releaseObject() noexcept {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
     }
-    if (component_->state == WF_STATE_RUNNING) {
+    if (wf_component_running(component_)) {
         last_status_ = wf_app_component_stop(app_, component_->identifier);
         if (last_status_ != WF_OK) {
             return CF::Status::RELEASE_ERROR;
@@ -364,7 +377,7 @@ CF::Status Resource::releaseObject() noexcept {
 
 // ---- CF::ControllableInterface ----------------------------------------------
 bool Resource::started() const noexcept {
-    return component_ != nullptr && component_->state == WF_STATE_RUNNING;
+    return component_ != nullptr && wf_component_running(component_);
 }
 
 CF::Status Resource::start() noexcept {
@@ -372,7 +385,7 @@ CF::Status Resource::start() noexcept {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
     }
-    if (component_->state == WF_STATE_RUNNING) {
+    if (wf_component_running(component_)) {
         last_status_ = WF_OK;   // already started: nothing to do
         return CF::Status::OK;
     }
@@ -385,7 +398,8 @@ CF::Status Resource::stop() noexcept {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
     }
-    if (component_->state == WF_STATE_INITIALIZED || component_->state == WF_STATE_STOPPED) {
+    const wf_lifecycle_state now = wf_component_state(component_);
+    if (now == WF_STATE_INITIALIZED || now == WF_STATE_STOPPED) {
         last_status_ = WF_OK;   // not started: nothing to do
         return CF::Status::OK;
     }
@@ -674,6 +688,7 @@ CF::Status Resource::connectUsesPorts(const CF::PortAccessor::Connections &portC
     }
     // 2. Connect. `made` remembers the table rows this call connected (the first 256 rows).
     std::uint32_t made[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    bool recorded_only = false;   // a row whose sending end is in another process
     for (std::size_t n = 0; n < portConnections.length; ++n) {
         const CF::PortAccessor::ConnectionIdType &id = portConnections.items[n].portConnectionId;
         const NamedPort named = resolvePort(id.portName);
@@ -696,9 +711,10 @@ CF::Status Resource::connectUsesPorts(const CF::PortAccessor::Connections &portC
             if (!was_connected && i < 256u) {
                 made[i / 32u] |= (1u << (i % 32u));
             }
+            recorded_only = recorded_only || row.conn == nullptr;
         }
     }
-    return CF::Status::OK;
+    return recorded_only ? CF::Status::STATICALLY_CONNECTED : CF::Status::OK;
 }
 
 CF::Status Resource::disconnectPorts(const CF::PortAccessor::Disconnections &portDisconnections) noexcept {
@@ -746,6 +762,8 @@ CF::Status Resource::disconnectPorts(const CF::PortAccessor::Disconnections &por
             if (st != WF_OK) {
                 last_status_ = st;
                 result = invalidPort(id, CF::PortAccessor::ERROR_REFUSED);
+            } else if (row.conn == nullptr && result == CF::Status::OK) {
+                result = CF::Status::STATICALLY_CONNECTED;   // recorded here; the sending process cuts the traffic
             }
         }
     }
@@ -880,7 +898,10 @@ public:
     CF::AdministratableInterface::AdminType adminState() const noexcept override;
     CF::Status adminState(CF::AdministratableInterface::AdminType state) noexcept override;
 
-    // CF::CapacityManagement
+    // CF::CapacityManagement. The runtime takes one property per call and tracks at most
+    // WF_CAPACITY_SLOTS (16) allocation properties per component; allocateCapacity with
+    // several properties is all or nothing: when one cannot be allocated, the ones this
+    // call allocated before it are given back here.
     CF::CapacityManagement::UsageType usageState() const noexcept override;
     CF::Status allocateCapacity(CF::Properties &capacities, bool &allocated) noexcept override;
     CF::Status deallocateCapacity(CF::Properties &capacities) noexcept override;
@@ -1206,7 +1227,9 @@ public:
     // CF::TestableInterface
     CF::Status runTest(std::uint32_t testid, CF::Properties &testValues) noexcept override;
 
-    // CF::PortAccessor over the connection table. An entry names a connection by its id
+    // CF::PortAccessor over the connection table (STATICALLY_CONNECTED as in
+    // wf_sca::Resource: a connection whose sending end is in another process is only
+    // recorded here). An entry names a connection by its id
     // (as written in the model, or the runtime id of one lowered connection); portName is
     // optional and, when given, must be a port of that connection.
     //   connectUsesPorts   connects the named connections
@@ -1282,7 +1305,7 @@ bool anyRunning(const wf_app &app) noexcept {
         return false;
     }
     for (std::uint32_t i = 0; i < app.count; ++i) {
-        if (app.components[i] != nullptr && app.components[i]->state == WF_STATE_RUNNING) {
+        if (app.components[i] != nullptr && wf_component_running(app.components[i])) {
             return true;
         }
     }
@@ -1357,7 +1380,7 @@ bool ApplicationManager::started() const noexcept {
         return false;
     }
     for (std::size_t i = 0; i < componentCount(); ++i) {
-        if (app_->components[i] == nullptr || app_->components[i]->state != WF_STATE_RUNNING) {
+        if (app_->components[i] == nullptr || !wf_component_running(app_->components[i])) {
             return false;
         }
     }
@@ -1574,6 +1597,7 @@ CF::Status ApplicationManager::connectUsesPorts(const CF::PortAccessor::Connecti
             return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_CONNECTION);
         }
     }
+    bool recorded_only = false;   // a row whose sending end is in another process
     for (std::size_t n = 0; n < portConnections.length; ++n) {
         const CF::PortAccessor::ConnectionIdType &id = portConnections.items[n].portConnectionId;
         for (std::size_t i = 0; i < connectionCount(); ++i) {
@@ -1584,9 +1608,10 @@ CF::Status ApplicationManager::connectUsesPorts(const CF::PortAccessor::Connecti
             if (last_status_ != WF_OK) {
                 return invalidPort(id, CF::PortAccessor::ERROR_REFUSED);
             }
+            recorded_only = recorded_only || app_->connections[i].conn == nullptr;
         }
     }
-    return CF::Status::OK;
+    return recorded_only ? CF::Status::STATICALLY_CONNECTED : CF::Status::OK;
 }
 
 CF::Status ApplicationManager::disconnectPorts(const CF::PortAccessor::Disconnections &portDisconnections) noexcept {
@@ -1596,11 +1621,13 @@ CF::Status ApplicationManager::disconnectPorts(const CF::PortAccessor::Disconnec
     if (portDisconnections.length > 0 && portDisconnections.items == nullptr) {
         return invalidPort(k_none, CF::PortAccessor::ERROR_BAD_ARGUMENT);
     }
+    bool recorded_only = false;   // a row whose sending end is in another process
     if (portDisconnections.length == 0) {
         for (std::size_t i = 0; i < connectionCount(); ++i) {
             (void)wf_app_disconnect(app_, app_->connections[i].id);
+            recorded_only = recorded_only || app_->connections[i].conn == nullptr;
         }
-        return CF::Status::OK;
+        return recorded_only ? CF::Status::STATICALLY_CONNECTED : CF::Status::OK;
     }
     for (std::size_t n = 0; n < portDisconnections.length; ++n) {
         const CF::PortAccessor::ConnectionIdType &id = portDisconnections.items[n];
@@ -1613,10 +1640,11 @@ CF::Status ApplicationManager::disconnectPorts(const CF::PortAccessor::Disconnec
         for (std::size_t i = 0; i < connectionCount(); ++i) {
             if (rowNamed(app_->connections[i], id.connectionId, id.portName)) {
                 last_status_ = wf_app_disconnect(app_, app_->connections[i].id);
+                recorded_only = recorded_only || app_->connections[i].conn == nullptr;
             }
         }
     }
-    return CF::Status::OK;
+    return recorded_only ? CF::Status::STATICALLY_CONNECTED : CF::Status::OK;
 }
 
 const char *ApplicationManager::repidOf(const wf_connection &row) const noexcept {

@@ -38,8 +38,13 @@ cmake --build <build>
 (cd <build> && ctest --output-on-failure)
 ```
 
-Without the FreeRTOS checkout the POSIX platform builds alone (11 tests). With it, the seven
-portable tests are also built as FreeRTOS tasks and a two-process test is added (19 tests).
+Without the FreeRTOS checkout the POSIX platform builds alone (14 tests). With it, the eight
+portable tests and the signal test are also built as FreeRTOS programs and a two-process test
+is added (24 tests).
+
+CTest gives every test its own `WF_RUN_ID` (`ctest.<8 hex digits of the build directory>.<test>`),
+so the shared memory objects and sockets of two build trees tested at the same time on one
+machine have different names. Run a test binary by hand with a `WF_RUN_ID` of your own.
 
 Options:
 
@@ -126,6 +131,18 @@ transports, connections, ingresses → `wf_app_initialize` → configure → sta
 - `wf_pool_release` returns `WF_INVALID` and counts `invalid_release` for a pointer that is
   not a block of this pool, for a block that is already free, and for a block that has been
   committed to a connection. Nothing is changed in those cases.
+- The state that is checked belongs to the block, not to one loan of it. A pointer kept after
+  its block went back to the pool and was handed out again is the new holder's block: a late
+  `wf_pool_release` or `wf_conn_cancel` with it returns `WF_OK` and takes the block away from
+  the new holder. Do not keep a pointer after commit, cancel or release.
+- The free-list head is one 64-bit word: the block index in as many bits as the pool needs,
+  the version in the rest (48 bits or more for pools of up to 65535 blocks), so the version
+  cannot realistically wrap between a thread's read and its compare-and-swap.
+- `WF_POOL_STORAGE_BYTES` is plain `size_t` arithmetic and can wrap for absurd sizes on a
+  32-bit target. `wf_pool_init` checks the bytes it is given by division, so an array declared
+  with a wrapped size is refused with `WF_TOO_SMALL`; nothing is written outside it.
+- Blocks are not cleared when they are loaned. A sender that fills only part of a message
+  sends what the block held before in the other fields.
 
 ### Execution contexts
 
@@ -164,6 +181,8 @@ transports, connections, ingresses → `wf_app_initialize` → configure → sta
 
 ### Timers
 
+- `period_us` must be 1 .. `UINT64_MAX / 4` µs (146000 years); `wf_timer_init` returns
+  `WF_INVALID` outside that range, so `deadline + period` cannot wrap.
 - `wf_timer_init` before the context starts. A timer is inactive until `wf_timer_start`,
   which arms it one period from now (a timer started before its context gets its first
   deadline one period after the context starts). Start and stop are allowed from any thread
@@ -198,6 +217,14 @@ free:
 | `WF_OVF_DROP_OLDEST` | discards the oldest waiting message, counts `dropped`, and loans that block: returns `WF_OK`. If nothing is waiting (all blocks are on loan or in a handler) it returns `WF_FULL`. |
 | `WF_OVF_KEEP_LATEST` | as `DROP_OLDEST` at loan time. In addition, at commit time a waiting message is replaced by the new one, so at most one message waits. Each replacement counts `dropped`. |
 
+`queue_depth` is the number of blocks, wherever they are. A message in its handler still holds
+its block, so with `queue_depth` 1 nothing can be loaned while the handler runs, and there is
+nothing waiting that `DROP_OLDEST` or `KEEP_LATEST` could evict: loan returns `WF_FULL` and the
+newest value is **not** kept. With these two policies use a `queue_depth` of at least 2 when
+the newest message must survive a running handler (2 is enough for `KEEP_LATEST`: one block in
+the handler, one for the latest value). The runtime accepts depth 1 and behaves as described;
+`test_review02_local` pins both cases.
+
 **`wf_conn_commit` always takes ownership of the block**, whatever it returns. The caller must
 not touch or cancel the block afterwards. It returns `WF_OK` when the new message was
 accepted, also when accepting it evicted an older one (that shows in `dropped`).
@@ -215,10 +242,15 @@ Per kind:
   holds a loan until it returns, so the pools run out.
 - `WF_CONN_LOCAL_QUEUE`: commit queues the block for `dst_ctx`. The handler runs there, in
   commit order, and the block is freed when it returns. If the destination context's own
-  event queue is full, commit returns `WF_FULL` (`RETURN_FULL`) or `WF_DROPPED` (other
-  policies) and the message is discarded; size `queue_capacity` of a context to the sum of
-  the `queue_depth` of everything that feeds it and this cannot happen. If the context is
-  stopping, commit returns `WF_UNAVAILABLE`.
+  event queue has no room for the wake-up event this message needs, commit returns `WF_FULL`
+  (`RETURN_FULL`, counted in `full`) or `WF_DROPPED` (other policies, counted in `dropped`)
+  and the message of **this call** is discarded; the context counts `post_full`. A message
+  that was accepted earlier is never affected: every waiting message owns a queued wake-up
+  event (the event is posted while the connection's lock is held, and a refused post takes
+  the message back out), so `sent == delivered + evicted + pending` stays exact however small
+  the context queue is. Size `queue_capacity` of a context to the sum of the `queue_depth` of
+  everything that feeds it and the refusal cannot happen. If the context is stopping or
+  stopped, commit returns `WF_UNAVAILABLE`.
 - `WF_CONN_REMOTE`: commit encodes the message, adds the 24-byte frame header and calls the
   transport's `try_send`. If the transport is full or the peer is not ready, the message
   stays in the connection (at most `queue_depth` of them, in order) and commit still returns
@@ -247,7 +279,8 @@ Stats, one definition for every kind:
 |---|---|
 | `sent` | messages the connection accepted (`wf_conn_commit` / `wf_conn_send` returned `WF_OK`) |
 | `delivered` | accepted messages that left the connection: handler returned (DIRECT, LOCAL_QUEUE), or the transport took the frame (REMOTE; the receiving process counts its side in `wf_ingress_stats`) |
-| `dropped` | discarded by the overflow policy: a new message that was not accepted (`drop_new`, not in `sent`) or an accepted one that was evicted before it left (`drop_oldest`, `keep_latest`; in `sent`, never in `delivered`) |
+| `dropped` | discarded by the overflow policy: a new message that was not accepted (`drop_new`, not in `sent`) or an accepted one that was evicted before it left (`drop_oldest`, `keep_latest`; in `sent`, never in `delivered`); and accepted messages given up when the destination context stopped |
+| `dropped_at_stop` | the part of `dropped` that was still waiting when the destination context stopped (LOCAL_QUEUE; appended field) |
 | `full` | calls that returned `WF_FULL`; nothing was lost |
 | `errors` | messages lost to an encode or transport error, and invalid commits |
 | `refused` | calls that returned `WF_ERR_NOT_CONNECTED` |
@@ -278,8 +311,16 @@ Threading: any thread may use a connection, but the loan/commit order of one con
 only meaningful with one sender. The REMOTE frame scratch buffer is guarded by the
 connection's lock.
 
-A message still waiting in a connection when its destination context is stopped is abandoned
-(it is neither delivered nor counted). Re-initialise the connection before reusing it.
+Stopping the destination context: `wf_context_stop` lets the context deliver what is queued
+for `timeout_us`. Every message that is still waiting in a LOCAL_QUEUE connection when the
+context thread ends is discarded there and then: its block goes back to the pool and it counts
+in `dropped` and in `dropped_at_stop` (an ingress counts it in `dropped`). Afterwards
+`wf_conn_pending` is 0, all `queue_depth` blocks can be loaned, and
+`sent == delivered + dropped (evicted or at stop) + pending` still holds. While the context is
+stopped, commit returns `WF_UNAVAILABLE` and puts the block back. After `wf_context_start` the
+connection is used as before: nothing from before the stop is delivered, nothing has to be
+re-initialised. The exception is a stop that returned `WF_TIMEOUT` (a handler that never
+returned): the thread is still there and nothing is accounted.
 
 ### Ingress
 
@@ -440,35 +481,79 @@ Both implement `wf_transport_v1`. `init(state, cfg)` must be called by the wirin
 but need not be: connections and ingresses start their transport on first use.
 
 Names: the transport derives the system name from the endpoint as
-`wf.<endpoint>.<WF_RUN_ID>`, with every character outside `[A-Za-z0-9._-]` replaced by `_`
-and `WF_RUN_ID` taken from the environment (`0` when unset). **Callers pass the plain link
-name; the runtime appends the run id itself.** Names that are too long are shortened and
-made unique with a hash.
+`wf.<endpoint>.<WF_RUN_ID>`, with `WF_RUN_ID` taken from the environment (`0` when unset).
+**Callers pass the plain link name; the runtime appends the run id itself.** Every byte
+outside `[A-Za-z0-9._-]` is written as `%XX` (two upper-case hex digits), `%` included, so two
+different endpoints never get the same name: `a/b` is `wf.a%2Fb.<run>`, `a_b` is
+`wf.a_b.<run>`. A name that does not fit (the runtime keeps shared memory names within 159 bytes
+and socket names within 95) becomes `wf.<start of the endpoint>~<16 hex digits>.<run>`, where
+the digits are the 64-bit FNV-1a hash of the complete endpoint and run id; a long run id is
+left out of the visible part (it is in the hash). Both ends compute the same name. Two
+different long endpoints get the same name only if that hash collides.
+Whoever looks for a run's objects by name (as `wf run` does when it cleans up) must expect the
+`%XX` form for endpoints with other characters.
 
 ### `wf_transport_shm_ring`
 
 - Single producer, single consumer ring of fixed-size slots in a POSIX shared memory object
-  (`/dev/shm/wf.<endpoint>.<run id>`). One direction per ring.
-- The owner creates the object in `init()` (removing a stale one of the same name first) and
-  unlinks it in `release()`. The other end attaches in `start()` or on first use, retrying
-  once per millisecond. Initialise all transports of a process before waiting for any peer.
-- Data path: two atomic loads, one `memcpy`, one atomic store. No system call, no lock, no
+  (`/dev/shm/wf.<endpoint>.<run id>`). One direction per ring, one process per end.
+- The owner creates the object in `init()` and unlinks it in `release()`. The other end
+  attaches in `start()` or on first use, retrying once per millisecond. Initialise all
+  transports of a process before waiting for any peer.
+- **One owner.** `init()` creates the object exclusively and holds a lock on it for as long
+  as the transport is initialised (a Linux open-file-description lock on byte 0 of the
+  object; the kernel drops it when the process ends, however it ends). A second owner for the
+  same endpoint and run id, in the same or another process, gets `WF_STATE` from `init()` and
+  one log line (`... already has a live owner (pid N); a second owner is refused`); the first
+  owner and its object are not touched. Starting a process twice with the same `WF_RUN_ID`
+  therefore fails for the second one. An object left behind by an owner that died (SIGKILL, a
+  second SIGTERM, a crash) holds no lock: the next owner removes it and creates its own, and
+  the peers move over to the new object. Where the kernel has no such locks the owner's pid in
+  the header is probed with `kill(pid, 0)` instead; that is weaker (pid reuse, pid namespaces).
+- `release()` unlinks the name only while the name still refers to the object this owner
+  created (device and inode are compared). It never removes somebody else's object.
+- **One peer per end.** The attaching end takes a second lock (byte 1) when it attaches and
+  keeps it until `stop()`, `release()` or the end of its process. A second sender or receiver
+  for the same ring gets `WF_STATE` from `start()`, `wf_transport_wait_ready` (at once, not
+  after the timeout), `try_send` and `try_recv`, with one log line per second (`another live
+  process (pid N) is attached to this end; a second sender is refused`). A connection counts
+  such a send in `errors`. When the first one has gone, the next attach succeeds.
+  A child created with `fork()` shares its parent's locks: do not use a transport in both.
+- Data path: a few atomic loads, one `memcpy`, one atomic store. No system call, no lock, no
   blocking, so it is usable from a FreeRTOS simulator task. The receiver polls.
 - Capacity is `queue_depth` frames of up to `max_frame_bytes`. `try_send` returns
   `WF_UNAVAILABLE` until the other end is attached, `WF_FULL`
   when the ring is full, `WF_TOO_SMALL` for an oversized frame; `try_recv` returns `WF_EMPTY`
   when there is nothing, `WF_TOO_SMALL` when the caller's buffer is too small (the frame is
   discarded and counted `malformed`).
-- Both ends must agree on `max_frame_bytes`, `queue_depth`, direction and runtime ABI;
-  otherwise `start()` and the data calls return `WF_VERSION`.
+- Both ends must agree on `max_frame_bytes`, `queue_depth`, direction, runtime ABI and ring
+  layout (layout 2); the attaching end checks this against the object and returns
+  `WF_VERSION` from `start()` and the data calls when it differs. **The owner never returns
+  `WF_VERSION`**: while its peer attaches, and whenever the peer part of the header does not
+  match, it returns `WF_UNAVAILABLE`, so a REMOTE connection keeps the messages it holds and
+  retries. (Until layout 2 an owner could see a half-written attach as a mismatch and a
+  connection then discarded one accepted message.)
 - Restart: the header carries an epoch chosen by the owner. A peer whose owner closed, or
   whose mapping no longer belongs to the name (checked every 100 ms when idle or blocked),
   detaches, counts `resets` and attaches to the new object. The owner counts `resets` when a
   new peer generation attaches. Frames already in the ring when the sender leaves are still
-  delivered. Frames in a ring that is replaced are lost.
+  delivered. Frames in a ring that is replaced are lost (the sender counted them as sent).
 - A frame becomes visible to the receiver only when the sender publishes the new head after
   the copy, so a sender that dies in the middle of a write loses that one frame and nothing
   else. There is no wake-up of the receiver: latency is the receiver's poll period.
+- **What is read from the shared header is checked.** Each end keeps its own index in private
+  memory and only publishes it; it never reads its own index back, and it repairs the
+  published copy when that was overwritten. The other end's index is accepted only if it
+  leaves between 0 and `queue_depth` frames in the ring. Every slot carries its length and the
+  index it was written for; a slot whose length is above `max_frame_bytes`, or that was
+  written for another position, or that changed during the copy, is skipped. Each such
+  observation counts `malformed` once (not once per poll) and is logged at most once per
+  second; `try_recv` returns `WF_INVALID` for a skipped slot. Indices only move forward: a
+  frame that was delivered is never delivered again, frames are never delivered out of order,
+  and no index is ever used to address memory outside the ring. What a damaged header can
+  cost is frames (they are skipped) and time (the link reports `WF_UNAVAILABLE` or `WF_FULL`
+  until both ends have published their indices again), not memory safety.
+  The content of a frame is not authenticated: see "Trust model".
 
 ### `wf_transport_unix_socket`
 
@@ -476,15 +561,60 @@ made unique with a hash.
   calls are non-blocking. Linux only: do not bind it to a link that ends in an RTOS domain.
 - Default address is in the abstract namespace. `plugin_config` may point to a
   `wf_unix_socket_config` with a directory for a filesystem socket (removed on release).
+  A second owner of an abstract address gets `WF_STATE` from `init()` (address in use). A second owner of
+  a filesystem socket removes the first one's socket file and takes the name: the path form
+  has no protection against two owners.
 - `queue_depth` is not enforced: the kernel socket buffer bounds what is in flight.
   `try_send` returns `WF_FULL` on `EAGAIN` and `WF_UNAVAILABLE` without a peer. When the peer
-  disconnects, `resets` is counted and the owner accepts a new connection.
+  disconnects, `resets` is counted and the owner accepts a new connection. Records that were
+  sent to a peer which then went away without reading them were counted in `sent`.
+- One direction per link, as on the ring: `try_send` on the receiving end and `try_recv` on
+  the sending end return `WF_INVALID`.
+- An empty record from a connected peer is not the end of the stream: `try_recv` returns
+  `WF_INVALID`, counts `malformed` and keeps the connection; the record behind it is
+  delivered by the next call. The connection is closed when the peer has really hung up.
+- `stop()` closes the connection and stays stopped: the data calls return `WF_UNAVAILABLE`
+  and accept or connect nothing until `start()` is called again. A second process that
+  connects to a listening owner while the first is connected waits in the kernel's queue and
+  is accepted when the first has gone.
 
 ### Frame
 
 `u32 type_hash32 | u32 seq | u32 payload_len | u32 flags | u64 send_time_us`, little endian,
 followed by the encoded payload. `flags` is 0. `seq` counts frames accepted by the transport
 on one connection, starting at 0.
+
+### Trust model
+
+The transports connect the processes of one deployment, started by one user on one machine.
+They detect mistakes and faults (a second instance, a dead process, a damaged header, a
+malformed frame); they are not a security boundary against a hostile local process.
+
+- **Frame content.** The ingress rejects, counts (`malformed`, `version_mismatch`) and never
+  delivers: a frame shorter than the header, a length field that disagrees with the frame, a
+  payload above `max_wire_bytes`, a wrong type hash, a payload the decoder refuses. It does
+  not reject a replayed frame, an older frame or a frame with `flags` other than 0: those are
+  delivered. `seq_gaps` grows whenever `seq` is not the expected next value, forwards or
+  backwards, and the expected value follows every frame that was read, malformed ones
+  included. There is no checksum and no authentication: whoever can write to the ring or the
+  socket can deliver any well-formed message.
+- **Who can open the objects.** The ring object is created with mode 0600 in `/dev/shm`. The
+  attaching end checks the size, geometry and epoch of whatever has the name, not its owner
+  (`st_uid`) or mode. Another local user who creates the name first cannot be removed by the
+  real owner in a sticky directory: `init()` fails (`WF_STATE` or `WF_IO`), which is a denial
+  of service, not a takeover. Abstract-namespace unix
+  sockets have no access control at all, and the peer's credentials (`SO_PEERCRED`) are not
+  checked; use the filesystem form in a directory with suitable permissions to restrict it.
+- **Liveness.** The locks tell a starting process whether an owner or a peer is alive. They
+  are not used on the data path: the owner of a ring does not notice that its peer was
+  killed. The peer still counts as attached, a sending owner fills the ring and then reports
+  `WF_FULL`, a receiving owner reads `WF_EMPTY`. A peer that comes back attaches again
+  (`resets` on the owner). Liveness of a process is the supervisor's job (`wf run` ends the
+  run when a process exits).
+- **Run id.** Everything is keyed by `WF_RUN_ID`. Two runs with the same id on one machine
+  are the "second owner" case above: the second fails to start. In containers with separate
+  pid namespaces that share `/dev/shm` the locks still work; the pid shown in the log line
+  is the other namespace's number.
 
 ## Platform notes
 
@@ -498,10 +628,14 @@ on one connection, starting at 0.
   `CLOCK_MONOTONIC`.
 - SIGINT and SIGTERM are caught by `wf_runtime_init`. The first one only sets a flag;
   `wf_app_wait` and `wf_transport_wait_ready` observe it, and the program stops in order.
+  `wf_termination_requested()` reads the flag, and `wf_app_stop_requested()` is true from
+  that moment on, also before `wf_app_wait` is entered, so a start-up loop that polls either
+  of them (the generated wait for the links of a process does) ends at the first signal
+  instead of after its timeout.
   If the program is still alive when another SIGINT or SIGTERM arrives one second or more
   after the first, that signal ends the process at once with its default action: nothing is
   cleaned up, and a `shm_ring` owner leaves its object in `/dev/shm` (the next owner with the
-  same name replaces it). Signals less than a second apart count as one request, because
+  same name finds no live owner behind it and replaces it). Signals less than a second apart count as one request, because
   `timeout` and process supervisors signal the process and its group in the same instant.
   So a program that is not in `wf_app_wait`, or that hangs, can be stopped with two Ctrl-C
   or `kill` a second apart, without SIGKILL. `wf_runtime_shutdown` restores the handlers
@@ -521,9 +655,17 @@ on one connection, starting at 0.
 - Every context needs `stack` and `stack_bytes`: NULL is refused with `WF_INVALID`, fewer
   than 64 stack words (512 bytes on the 64-bit host) with `WF_TOO_SMALL`. The simulator port runs each task on a host thread stack, so stack sizing is
   **not** exercised here.
-- Locks are critical sections. A REMOTE commit therefore encodes and copies one frame inside
-  a critical section, and `wf_log` formats inside one. That is acceptable in simulation and
-  needs review for a real target.
+- Locks are critical sections, and not all of them are short. The connection lock of a
+  REMOTE connection is held while a message is encoded by the user codec and handed to the
+  transport: one encode and one frame copy in a commit, up to `queue_depth` of them when
+  waiting messages are flushed (`remote_xmit`, `remote_flush_locked`, `wf_conn_ctx_flush_all_`
+  in `src/wf_conn.c`); the first send can also reach the transport's attach (`shm_open`,
+  `mmap`). `wf_log` formats a line inside one. In the simulator this is only time during
+  which no other task runs. On a real target it would be interrupts off for that long, which
+  is not acceptable there: before a port, the REMOTE path has to take a message out under the
+  lock and encode and send it outside (with a per-connection "sending" flag so that order is
+  kept), or use a mutex of its own, and `wf_log` has to format before it enters its critical
+  section. `wf_osal.h` states the same exception.
 - The simulator port itself calls `malloc` when a task is created and `free` when it is
   deleted. That is third-party host emulation, outside the runtime. With `wf_heap_guard`
   linked those calls are counted; they are violations only if a strict thread makes them
@@ -547,10 +689,12 @@ on one connection, starting at 0.
 | `test_conn` | DIRECT, LOCAL_QUEUE and REMOTE; all four overflow policies; ownership; deadline counting; pending/flush/retry; multi-thread stress |
 | `test_ingress` | decode and delivery, malformed frames, hash mismatch, sequence gaps, overflow policies, deadline, poll handler |
 | `test_app` | lifecycle order, failure roll-back, configure/query rules, stop request, wait reasons |
-| `test_shm_ring` | geometry checks, wrap-around, full/empty, mismatch (`WF_VERSION`), owner and peer restart, two processes exchanging 100000 frames |
+| `test_shm_ring` | geometry checks, wrap-around, full/empty, mismatch (`WF_VERSION`), owner and peer restart, a second owner refused while the first process lives and accepted after it was killed, two processes exchanging 100000 frames |
 | `test_unix_socket` | abstract and filesystem sockets, reconnect, limits |
 | `test_heap_guard` | no allocator call during a 20000-message run after freeze, nor during connect / disconnect, life-cycle and capacity calls; injected `malloc`/`free` are detected |
-| `test_*_freertos` | the seven portable tests (`test_pool`, `test_context`, `test_conn`, `test_ingress`, `test_app`, `test_sca`, `test_verdict`) as FreeRTOS tasks |
+| `test_*_freertos` | the eight portable tests (`test_pool`, `test_context`, `test_conn`, `test_ingress`, `test_app`, `test_sca`, `test_verdict`, `test_review02_local`) as FreeRTOS tasks |
+| `test_review02_local` | regressions for review 02: exact accounting when the destination context queue (2 events) is smaller than what four producers commit, for all four overflow policies (80000 messages each; `WF_REVIEW02_LONG=1`: 800000); a context stopped with messages in flight (`dropped_at_stop`, all blocks back, clean restart); a timer period near `UINT64_MAX` is refused; `queue_depth` 1 and 2 with `DROP_OLDEST` and `KEEP_LATEST` |
+| `test_review02_transports` | regressions for review 02 (Linux only): a REMOTE connection that commits while its peer attaches for the first time loses nothing (2000 attaches of 64 messages; `WF_REVIEW02_LONG=1`: 200000) and the owner never reports `WF_VERSION` meanwhile; a second sender, receiver or owner process is refused and the first is undisturbed; `release()` leaves a foreign object alone; forged head, tail, slot length, slot index and peer epoch plus 20000 rounds of random index damage never produce a duplicate, reordered or invented frame; index wrap through 2^32; endpoint names that used to collide; an empty unix-socket record |
 | `test_sca` | disconnect and reconnect of DIRECT, LOCAL_QUEUE and REMOTE connections, also while a sender runs in another context; the connection table; per-component life cycle mixed with the whole-application calls; property kinds; string, struct and sequence properties; capacity, usage, admin and operational state, including two contexts competing for one unit |
 | `test_sca_remote` | the same disconnect / reconnect under a running sender with real shm_ring and unix_socket sending ends and an ingress on the other side (Linux only) |
 | `test_verdict` | a failure reported from a handler is final, keeps its reason, and the process exits with 1 although `wf_main` returns 0 |

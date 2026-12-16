@@ -351,6 +351,24 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
         "to an object that the model does not name cannot be made. Ports and connections are named as written "
         "in the model, or by their runtime ids.",
         "",
+        "Rules of the runtime that these operations inherit:",
+        "",
+        "- One control thread. Life-cycle operations (`initialize`, `releaseObject`, `start`, `stop`, `runTest`) "
+        "are not queued: a call that collides with another life-cycle call on the same component, or comes in "
+        "the wrong state, is refused by the runtime with `WF_STATE` and reported as `INITIALIZE_ERROR`, "
+        "`RELEASE_ERROR`, `START_ERROR` or `STOP_ERROR` (the matching SCA exception in `Raising.hpp`); "
+        "`lastRuntimeStatus()` tells the cause. Nothing changed, so the call can be repeated.",
+        "- `stop` does not stop traffic into a component. It calls the component's stop operation; messages "
+        "that are queued or still arrive are delivered until the execution contexts stop. `disconnectPorts` is "
+        "what keeps messages away.",
+        "- A connection is cut where it is sent. When the sending end of a connection is in another process, "
+        "`disconnectPorts` and `connectUsesPorts` in this process only record the state and return "
+        "`STATICALLY_CONNECTED` instead of `OK` (both count as success, see `CF::succeeded`); the same request "
+        "has to be made in the process that sends.",
+        "- Capacity: the runtime takes one allocation property per call and tracks at most 16 allocation "
+        "properties per component. `allocateCapacity` with several properties is all or nothing: the adapter "
+        "gives back what the call had already allocated when a later property cannot be allocated.",
+        "",
         "### Base device interfaces (`wf_sca::Device`, device components only)",
         "",
     ]
@@ -491,9 +509,11 @@ def coverage_rows(view: View) -> list[list[str]]:
         ["Base application", "`CF::ComponentIdentifier`", "Supported", f"`idl/CF_base.idl`, `include/CF/CF.hpp`, {res}",
          "identifier is the instance id, equal to the `componentinstantiation` id"],
         ["Base application", "`CF::LifeCycle` (`initialize`, `releaseObject`)", "Supported", res,
-         "through `wf_app_component_initialize` / `_release`; errors as `InitializeError` / `ReleaseError`"],
+         "through `wf_app_component_initialize` / `_release`; errors as `InitializeError` / `ReleaseError`; one "
+         "control thread: a colliding call is refused (`WF_STATE`), not queued"],
         ["Base application", "`CF::ControllableInterface` (`start`, `stop`, `started`)", "Supported", res,
-         "through `wf_app_component_start` / `_stop`"],
+         "through `wf_app_component_start` / `_stop`; `stop` does not stop messages into the component, "
+         "`disconnectPorts` does"],
         ["Base application", "`CF::PropertySet` (`configure`, `query`)", "Supported", f"{res}, `components/*/*_sca.*`",
          "simple, string, struct and sequence properties; values are typed scalars or the runtime's fixed-size "
          "storage, not a CORBA `any`"],
@@ -501,7 +521,9 @@ def coverage_rows(view: View) -> list[list[str]]:
          "runs the component's `run_test`; test input and output properties are not carried"],
         ["Base application", "`CF::PortAccessor` (`connectUsesPorts`, `disconnectPorts`)", "Partial", res,
          "connects and disconnects the model's connections through `wf_app_connect` / `_disconnect`; a "
-         "connection to an object reference outside the model cannot be made"],
+         "connection to an object reference outside the model cannot be made; a connection whose sending end "
+         "is in another process is only recorded here (status `STATICALLY_CONNECTED`) and is cut by the same "
+         "request in the sending process"],
         ["Base application", "`CF::PortAccessor::getProvidesPorts`", "Partial", res,
          "returns port name and repository id; the handle is a pointer to the port record, not an object reference"],
         ["Base application", "`CF::ResourceComponent` per component", "Supported",
@@ -512,7 +534,8 @@ def coverage_rows(view: View) -> list[list[str]]:
          "LOCKED, SHUTTING_DOWN, UNLOCKED kept by the runtime"],
         ["Base device", "`CF::CapacityManagement` (`usageState`, `allocateCapacity`, `deallocateCapacity`)",
          "Supported" if has_device else "Draft", f"{dev}, `components/*/*_sca.hpp` (`<Component>_Device`)",
-         "allocation-kind numeric properties; usage state IDLE / ACTIVE / BUSY follows the allocations"],
+         "allocation-kind integer properties, at most 16 per component; several properties in one call are "
+         "all or nothing; usage state IDLE / ACTIVE / BUSY follows the allocations"],
         ["Base device", "`CF::LoadableInterface` (`load`, `unload`)", "Not supported", dev,
          "declared; always fails with `LoadFail` / `InvalidFileName` on this static target"],
         ["Base device", "`CF::ExecutableInterface` (`execute`, `terminate`)", "Not supported", dev,
@@ -751,6 +774,24 @@ def mapping(view: View) -> Artifact:
                      f"{tr['id']} ({tr['qualification']}); WaveForge native, not a standardised SCA transfer mechanism",
                      where])
     lines += md_table(["Connection", "Uses end", "Provides end", "Interface", "Class", "Transfer mechanism", "Written in"], rows)
+    lines += [
+        "",
+        "Connecting and disconnecting at run time (`CF::PortAccessor`) switches a connection in the process "
+        "that holds its sending end. In any other process the request only records the state and returns "
+        "`STATICALLY_CONNECTED`; to cut the traffic, make the request in the sending process.",
+        "",
+    ]
+    rows = []
+    for conn in view.connections:
+        sender, receiver = view.host_process.get(conn["from"]["instance"]), view.host_process.get(conn["to"]["instance"])
+        if sender != receiver:
+            rows.append([f"`{conn['id']}`", f"`{sender}`" if sender else "none (FPGA logic)",
+                         f"`{receiver}`" if receiver else "none (FPGA logic)"])
+    if rows:
+        lines += ["Runtime connections of this deployment that cross a process boundary:", ""]
+        lines += md_table(["Runtime connection", "Switched in process (sending end)", "Recorded only in process"], rows)
+    else:
+        lines.append("In this deployment every connection has both ends in one process.")
     controller = view.assembly_controller()
     lines += [
         "",

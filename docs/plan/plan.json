@@ -791,17 +791,40 @@
      "paths": [
       "docs/review/assets/05/sca-coverage.csv"
      ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/generators/sca/**/*.py",
+       "pattern": "(?i)coverage"
+      }
+     ]
     }
    ]
   },
   {
    "id": "SCA-13",
    "group": "SCA",
-   "title": "Descriptors and IDL validated against the official SCA 4.1 DTD and IDL files",
+   "title": "Descriptors and IDL validated against a reference copy of the SCA 4.1 DTD and IDL files (third-party copy; the official distribution was not reachable)",
    "source": "design limit",
    "owner": "sca",
-   "state": "BLOCKED",
-   "reason": "The official files have not been obtained in this environment yet (the SCA reviewer and two builders are searching). Until then the output is labelled draft and unverified."
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "third_party/fetch_sca41_reference.sh",
+      "docs/review/05-sca-and-fpga.md"
+     ]
+    },
+    {
+     "type": "cmd",
+     "run": "test -d third_party/sca41/dtd || third_party/fetch_sca41_reference.sh >/dev/null; WF_SCA_DTD_DIR=$PWD/third_party/sca41/dtd python3 -m pytest tests/sca -q -p no:cacheprovider -k 'dtd or DTD' 2>&1 | tail -1",
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true,
+     "timeout": 900
+    }
+   ]
   },
   {
    "id": "REV-S1",
@@ -1993,6 +2016,196 @@
     {
      "type": "cmd",
      "run": "git cat-file -e 4fa8028^{commit}"
+    }
+   ]
+  },
+  {
+   "id": "REV-05-S01",
+   "group": "REV",
+   "title": "Per-component stop really stops the component, a failed stop leaves it usable, stop and start repeat under traffic",
+   "source": "review 05",
+   "owner": "native + runtime + sca",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/generators/native/templates/*",
+       "pattern": "wf_component_running"
+      },
+      {
+       "file": "tests/native/*.py",
+       "pattern": "(?i)stop.*under traffic|component.?stop"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-05-S02",
+   "group": "REV",
+   "title": "64-bit properties are never written as 32-bit PRF types with out-of-range values",
+   "source": "review 05",
+   "owner": "sca",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/sca/*.py",
+       "pattern": "(?i)u64|64.?bit"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-05-S03",
+   "group": "REV",
+   "title": "Every CPU domain has a DCD with an executable device; a static component factory per process; FPGA device proxy or reduced SCD",
+   "source": "review 05",
+   "owner": "sca + framework",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/generators/sca/**/*.py",
+       "pattern": "componentfactoryref"
+      },
+      {
+       "file": "tests/sca*/*.py",
+       "pattern": "(?i)executable.?device|componentfactory"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-05-S11",
+   "group": "REV",
+   "title": "Descriptors validated against the reference DTD copy and IDL compiled by default in the tests",
+   "source": "review 05",
+   "owner": "sca + framework + integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "third_party/fetch_sca41_reference.sh"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/sca/conftest.py",
+       "pattern": "third_party.*sca41|sca41"
+      },
+      {
+       "file": "tests/sca/*.py",
+       "pattern": "omniidl"
+      }
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/sca/conftest.py",
+       "pattern": "/home/user/geontech",
+       "absent": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-05-SMIN",
+   "group": "REV",
+   "title": "SCA minors and notes S-04 to S-16 each fixed or answered in the review response",
+   "source": "review 05",
+   "owner": "sca + integrator",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/review/responses.md",
+       "pattern": "S-16"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-05-F01",
+   "group": "REV",
+   "title": "FPGA: a one-cycle reset pulse resets the core; nothing is accepted during reset",
+   "source": "review 05",
+   "owner": "fpga",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/fpga/*.py",
+       "pattern": "(?i)one.?cycle|single.?cycle"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-05-F02",
+   "group": "REV",
+   "title": "FPGA: soft reset during traffic never emits a spliced or truncated packet",
+   "source": "review 05",
+   "owner": "fpga",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/fpga/*.py",
+       "pattern": "(?i)soft.?reset"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-05-F03",
+   "group": "REV",
+   "title": "FPGA bridge: frames lost at shutdown are counted and reported as not ok; counters measure what their names say",
+   "source": "review 05",
+   "owner": "fpga + tooling",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/fpga/*.py",
+       "pattern": "(?i)abandon|reconcil"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-05-FMIN",
+   "group": "REV",
+   "title": "FPGA minors and notes F-05 to F-13 each fixed or answered in the review response",
+   "source": "review 05",
+   "owner": "fpga + integrator",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/review/responses.md",
+       "pattern": "F-13"
+      }
+     ]
     }
    ]
   }

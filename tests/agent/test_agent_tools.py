@@ -47,7 +47,8 @@ def test_tool_set_and_effect_classes() -> None:
     assert by_effect["job"] == {"generate", "build", "run"}
     assert by_effect["propose"] == {
         "add_instance", "remove_instance", "connect_ports", "disconnect", "set_property", "set_connection_qos",
-        "place_instance", "bind_transport", "add_component_from_library", "add_deployment", "propose_user_patch"}
+        "place_instance", "bind_transport", "add_component_from_library", "add_deployment", "propose_user_patch",
+        "add_context", "set_handler_context", "set_timer_context", "remove_context"}
     assert {"project_summary", "catalogue_search", "catalogue_get", "model_slice", "explain_rule",
             "read_user_file"} <= by_effect["read"]
     assert {"validate", "plan_summary", "list_transports", "run_checks", "interface_diff"} <= by_effect["compute"]

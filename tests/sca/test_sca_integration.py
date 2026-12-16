@@ -29,6 +29,7 @@ from wf import generators
 from wf.paths import repo_root, runtime_dir
 
 CPP = Path(__file__).parent / "cpp" / "sca_adapter_walk.cpp"
+GENERIC_CPP = Path(__file__).parent / "cpp" / "sca_generic_adapters.cpp"
 SHOWCASE = repo_root() / "examples" / "sca_showcase"
 COMPONENT_TARGETS = ["wf_component_Controller_linux_c", "wf_component_Modem_linux_c",
                      "wf_component_RadioDevice_linux_c"]
@@ -103,14 +104,18 @@ def built(tmp_path_factory):
         "target_compile_features(sca_adapter_walk PRIVATE cxx_std_17)\n"
         "target_compile_options(sca_adapter_walk PRIVATE -Wall -Wextra)\n"
         "target_link_libraries(sca_adapter_walk PRIVATE wf_sca_adapters\n  "
-        + "\n  ".join(COMPONENT_TARGETS) + "\n  wf_gen_common wf_runtime wf_osal_posix)\n")
+        + "\n  ".join(COMPONENT_TARGETS) + "\n  wf_gen_common wf_runtime wf_osal_posix)\n"
+        f'add_executable(sca_generic_adapters "{GENERIC_CPP.as_posix()}")\n'
+        "target_compile_features(sca_generic_adapters PRIVATE cxx_std_17)\n"
+        "target_compile_options(sca_generic_adapters PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra)\n"
+        "target_link_libraries(sca_generic_adapters PRIVATE wf_sca_adapters wf_runtime wf_osal_posix)\n")
     build = tmp_path / "build"
     configure = subprocess.run([cmake, "-S", str(project_dir), "-B", str(build)],
                                capture_output=True, text=True, timeout=600)
     if configure.returncode != 0 and "WF_SKIP:" in configure.stderr:
         pytest.skip(configure.stderr.split("WF_SKIP:")[1].splitlines()[0].strip())
     assert configure.returncode == 0, configure.stdout[-4000:] + configure.stderr[-4000:]
-    compiled = subprocess.run([cmake, "--build", str(build), "--target", "sca_adapter_walk"],
+    compiled = subprocess.run([cmake, "--build", str(build), "--target", "sca_adapter_walk", "sca_generic_adapters"],
                               capture_output=True, text=True, timeout=900)
     assert compiled.returncode == 0, compiled.stdout[-6000:] + compiled.stderr[-6000:]
     return next(p for p in build.rglob("sca_adapter_walk") if p.is_file()), build
@@ -127,6 +132,16 @@ def test_adapters_walk_the_real_showcase_components_on_linux(built):
     assert "  component radio profile RadioDevice.spd.xml" in lines
     refused = [line for line in lines if line.startswith("  refused sends on c_tx: ")]
     assert refused and int(refused[0].rsplit(" ", 1)[1]) >= 3
+
+
+def test_generic_adapters_remote_connection_refused_lifecycle_and_capacity_rollback(built):
+    """A connection whose sending end is in another process is only recorded (a distinguishable
+    status), a refused life-cycle call is reported with its cause, a capacity set is all or nothing."""
+    _exe, build = built
+    exe = next(p for p in build.rglob("sca_generic_adapters") if p.is_file())
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stdout.strip().splitlines() == ["lifecycle", "remote connection", "capacity", "RESULT ok"]
 
 
 def test_the_adapter_library_calls_no_allocator(built):

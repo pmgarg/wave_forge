@@ -6,6 +6,7 @@ node_modules/
 build/
 out/
 third_party/freertos/
+third_party/sca41/
 *.wf-tmp
 .DS_Store
 .wf/

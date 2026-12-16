@@ -384,7 +384,7 @@ namespace CF {
 // name the SCA exception the IDL operation would raise, or a limit of this mapping.
 enum class Status : std::uint8_t {
     OK = 0,
-    STATICALLY_CONNECTED,   // PortAccessor: ids are valid; wiring is static, nothing was changed
+    STATICALLY_CONNECTED,   // PortAccessor: ids are valid; no traffic was switched in this process (state recorded only)
     INITIALIZE_ERROR,       // LifeCycle::InitializeError
     RELEASE_ERROR,          // LifeCycle::ReleaseError
     START_ERROR,            // ControllableInterface::StartError
