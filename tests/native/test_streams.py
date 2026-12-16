@@ -80,3 +80,20 @@ def test_blocks_flow_and_the_overfull_block_is_refused(tmp_path):
     assert radio["done"] is True
     assert sink == {"received": blocks + 1, "refused": 1, "bad": 0}, "every block but the overfull one, intact"
     assert summary["connections"]["c_iq"]["sent"] == summary["connections"]["c_iq"]["delivered"] == blocks + 2
+
+
+def test_a_model_with_only_generated_messages_builds_and_its_tests_pass(tmp_path):
+    """stream_only.json has no hand-written message: the generated RxIqBlock is the only one. The
+    fresh user templates build, and the generated component tests (codec, range, out_of_range)
+    pass under the heap guard."""
+    need_runtime()
+    model = FIXTURE / "stream_only.json"
+    out, user = tmp_path / "out", tmp_path / "user"
+    generate(model, "one", out, user)
+    assert sorted(p.name for p in (out / "gen" / "common").glob("*.h") if p.name[0].isupper()) == ["RxIqBlock.h"]
+    proc = wf("build", out, "--strict", "-j", "2")
+    assert proc.returncode == 0, proc.stderr[-6000:]
+    for comp in ("Radio", "Sink"):
+        binary = next(p for p in (out / "build").rglob(f"test_{comp}") if p.is_file())
+        run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120, check=False)
+        assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]

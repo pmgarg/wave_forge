@@ -20,6 +20,7 @@ LIBRARY_ENTRY = repo_root() / "library" / "components" / "transceiver.json"
 XCVR_EXAMPLE = repo_root() / "examples" / "transceiver_loopback" / "model.json"
 
 STREAM_FIXTURE = repo_root() / "tests" / "native" / "fixtures" / "stream" / "model.json"
+STREAM_ONLY_FIXTURE = STREAM_FIXTURE.with_name("stream_only.json")
 STREAM = {"id": "RxIq", "version": "1.2.0", "style": "stream", "sample_type": "ci16", "block_samples": 64,
           "rate_hz": 1920000, "description": "Receive samples"}
 
@@ -33,18 +34,8 @@ def stream_model(**stream) -> dict:
 
 
 def stream_only_model() -> dict:
-    """The fixture without its hand-written message: every message comes from the stream."""
-    model = stream_model()
-    model["messages"] = []
-    model["interfaces"] = [i for i in model["interfaces"] if i["id"] == "RxIq"]
-    for comp in model["components"]:
-        comp["ports"] = [p for p in comp["ports"] if p["id"] != "ctl"]
-        for impl in comp["implementations"]:
-            impl["handlers"] = [h for h in impl["handlers"] if h["port"] != "ctl"]
-    model["assembly"]["connections"] = [c for c in model["assembly"]["connections"] if c["id"] != "c_ctl"]
-    for dep in model["deployments"]:
-        dep["bindings"] = [b for b in dep["bindings"] if b["connection"] != "c_ctl"]
-    return model
+    """The fixture without a hand-written message: every message comes from the stream."""
+    return json.loads(STREAM_ONLY_FIXTURE.read_text())
 
 
 def _compile(tmp: Path, model: dict, deployment: str = "one", pack_dirs=None) -> tuple[dict | None, list]:

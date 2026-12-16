@@ -442,12 +442,191 @@ pcf::PlatformComponentFactory *g_factory[kSlots] = {};
 wf_sca::ExecParams g_params[kSlots];
 bool g_started[kSlots] = {};
 
-// qualifiers() storage
-CF::DataType g_qualifier_items[1];
+// qualifiers() / childQualifiers() storage: DEVICE_ID or SERVICE_NAME, Composite_DEVICE_IOR, and the
+// most factoryparam values one componentinstantiation has (kQualifierCapacity, from the generator)
+CF::DataType g_qualifier_items[kQualifierCapacity];
 char g_service_name[2 * pcf::PlatformComponentFactory::IDENTIFIER_BYTES + 2];   // "<usagename>\\<type>"
+char g_composite[wf_sca::ObjectReferences::REFERENCE_BYTES];
 
 bool same(const char *a, const char *b) noexcept {
     return a != nullptr && b != nullptr && std::strcmp(a, b) == 0;
+}
+
+void putString(CF::Properties &p, const char *id, const char *value) noexcept {
+    if (p.length < p.capacity && id != nullptr && value != nullptr) {
+        CF::DataType &item = p.items[p.length++];
+        item = CF::DataType{};
+        item.id = id;
+        item.type = CF::PropertyType::STRING;
+        item.data = const_cast<char *>(value);
+        item.bytes = std::strlen(value) + 1;
+    }
+}
+
+// SCA438 3. / SCA439 2.: the factoryparam values the DCD gives `component`.
+void putFactoryParams(CF::Properties &p, const char *component) noexcept {
+    for (std::size_t i = 0; i < k_tables.valueCount; i++) {
+        if (same(k_tables.values[i].component, component)) {
+            putString(p, k_tables.values[i].id, k_tables.values[i].value);
+        }
+    }
+}
+
+// ---- factoryparam values: one parsed value of a scalar property type
+struct Number {
+    std::uint64_t u;
+    std::int64_t s;
+    double f;
+    bool b;
+};
+
+bool isUnsigned(wf_prop_type t) noexcept {
+    return t == WF_T_U8 || t == WF_T_U16 || t == WF_T_U32 || t == WF_T_U64;
+}
+
+bool isSigned(wf_prop_type t) noexcept {
+    return t == WF_T_I8 || t == WF_T_I16 || t == WF_T_I32 || t == WF_T_I64;
+}
+
+bool isFloat(wf_prop_type t) noexcept {
+    return t == WF_T_F32 || t == WF_T_F64;
+}
+
+CF::PropertyType cfTypeOf(wf_prop_type t) noexcept {
+    switch (t) {
+    case WF_T_U8: return CF::PropertyType::OCTET;
+    case WF_T_U16: return CF::PropertyType::USHORT;
+    case WF_T_U32: return CF::PropertyType::ULONG;
+    case WF_T_U64: return CF::PropertyType::ULONGLONG;
+    case WF_T_I8: return CF::PropertyType::INT8;
+    case WF_T_I16: return CF::PropertyType::SHORT;
+    case WF_T_I32: return CF::PropertyType::LONG;
+    case WF_T_I64: return CF::PropertyType::LONGLONG;
+    case WF_T_BOOL: return CF::PropertyType::BOOLEAN;
+    case WF_T_F32: return CF::PropertyType::FLOAT;
+    case WF_T_F64: return CF::PropertyType::DOUBLE;
+    default: return CF::PropertyType::STRING;
+    }
+}
+
+// The text of a value of type `t`, in full: decimal integers within the limits of the type, true or
+// false, a finite floating-point number (an f32 within its limits). false: anything else.
+bool parseText(wf_prop_type t, const char *text, Number &out) noexcept {
+    out = Number{};
+    if (text == nullptr || text[0] == '\0') {
+        return false;
+    }
+    char *end = nullptr;
+    errno = 0;
+    if (isUnsigned(t)) {
+        if (text[0] < '0' || text[0] > '9') {
+            return false;   // no sign, no blank: strtoull would accept and wrap "-1"
+        }
+        const unsigned long long v = std::strtoull(text, &end, 10);
+        const std::uint64_t limit = t == WF_T_U8 ? 0xFFu : t == WF_T_U16 ? 0xFFFFu : t == WF_T_U32 ? 0xFFFFFFFFu : UINT64_MAX;
+        if (errno != 0 || *end != '\0' || v > limit) {
+            return false;
+        }
+        out.u = v;
+        return true;
+    }
+    if (isSigned(t)) {
+        if ((text[0] < '0' || text[0] > '9') && !(text[0] == '-' && text[1] >= '0' && text[1] <= '9')) {
+            return false;
+        }
+        const long long v = std::strtoll(text, &end, 10);
+        const std::int64_t hi = t == WF_T_I8 ? INT8_MAX : t == WF_T_I16 ? INT16_MAX : t == WF_T_I32 ? INT32_MAX : INT64_MAX;
+        const std::int64_t lo = t == WF_T_I8 ? INT8_MIN : t == WF_T_I16 ? INT16_MIN : t == WF_T_I32 ? INT32_MIN : INT64_MIN;
+        if (errno != 0 || *end != '\0' || v > hi || v < lo) {
+            return false;
+        }
+        out.s = v;
+        return true;
+    }
+    if (t == WF_T_BOOL) {
+        out.b = same(text, "true");
+        return out.b || same(text, "false");
+    }
+    if (isFloat(t)) {
+        if (text[0] == ' ' || text[0] == '\t') {
+            return false;
+        }
+        const double v = std::strtod(text, &end);
+        if (errno != 0 || *end != '\0' || !std::isfinite(v) || (t == WF_T_F32 && std::fabs(v) > FLT_MAX)) {
+            return false;
+        }
+        out.f = t == WF_T_F32 ? static_cast<double>(static_cast<float>(v)) : v;
+        return true;
+    }
+    return false;
+}
+
+// A typed value of the CF type of `t` (cfTypeOf).
+bool fromValue(wf_prop_type t, const CF::DataType &item, Number &out) noexcept {
+    out = Number{};
+    if (item.type != cfTypeOf(t)) {
+        return false;
+    }
+    switch (t) {
+    case WF_T_U8: out.u = item.value.octet_value; return true;
+    case WF_T_U16: out.u = item.value.ushort_value; return true;
+    case WF_T_U32: out.u = item.value.ulong_value; return true;
+    case WF_T_U64: out.u = item.value.ulonglong_value; return true;
+    case WF_T_I8: out.s = item.value.int8_value; return true;
+    case WF_T_I16: out.s = item.value.short_value; return true;
+    case WF_T_I32: out.s = item.value.long_value; return true;
+    case WF_T_I64: out.s = item.value.longlong_value; return true;
+    case WF_T_BOOL: out.b = item.value.boolean_value; return true;
+    case WF_T_F32: out.f = static_cast<double>(item.value.float_value); return std::isfinite(out.f);
+    case WF_T_F64: out.f = item.value.double_value; return std::isfinite(out.f);
+    default: return false;
+    }
+}
+
+// -1, 0, 1 as a is below, equal to or above b.
+int compare(wf_prop_type t, const Number &a, const Number &b) noexcept {
+    if (isUnsigned(t)) {
+        return a.u < b.u ? -1 : a.u > b.u ? 1 : 0;
+    }
+    if (isSigned(t)) {
+        return a.s < b.s ? -1 : a.s > b.s ? 1 : 0;
+    }
+    if (isFloat(t)) {
+        return a.f < b.f ? -1 : a.f > b.f ? 1 : 0;
+    }
+    return a.b == b.b ? 0 : 1;
+}
+
+// Why a factoryparam qualifier is refused, or null when it may create the component.
+const char *checkParam(const pcf::FactoryParam &param, const CF::DataType &item) noexcept {
+    if (param.type == WF_T_STRING) {
+        if (item.type != CF::PropertyType::STRING || item.data == nullptr) {
+            return "factoryparam: the value has another type than the property";
+        }
+        const char *text = static_cast<const char *>(item.data);
+        if (std::strlen(text) > param.maxLength) {
+            return "factoryparam: longer than the property's max_length";
+        }
+        return same(text, param.value) ? nullptr : "factoryparam: not the value the static image was built with";
+    }
+    Number given = {};
+    if (item.type == CF::PropertyType::STRING) {
+        if (item.data == nullptr || !parseText(param.type, static_cast<const char *>(item.data), given)) {
+            return "factoryparam: not a value of the property's type";
+        }
+    } else if (!fromValue(param.type, item, given)) {
+        return "factoryparam: the value has another type than the property";
+    }
+    Number bound = {};
+    if ((param.min != nullptr && parseText(param.type, param.min, bound) && compare(param.type, given, bound) < 0)
+        || (param.max != nullptr && parseText(param.type, param.max, bound) && compare(param.type, given, bound) > 0)) {
+        return "factoryparam: outside the property's range";
+    }
+    Number image = {};
+    if (!parseText(param.type, param.value, image) || compare(param.type, given, image) != 0) {
+        return "factoryparam: not the value the static image was built with";
+    }
+    return nullptr;
 }
 
 std::size_t indexOf(const char *identifier) noexcept {
@@ -508,6 +687,15 @@ const pcf::FactoryEntry *pcf::entryOf(const char *component) noexcept {
             if (same(k_tables.factories[i].components[k], component)) {
                 return &k_tables.factories[i];
             }
+        }
+    }
+    return nullptr;
+}
+
+const pcf::FactoryParam *pcf::findParam(const char *component, const char *id) noexcept {
+    for (std::size_t i = 0; i < k_tables.paramCount; i++) {
+        if (same(k_tables.params[i].component, component) && same(k_tables.params[i].id, id)) {
+            return &k_tables.params[i];
         }
     }
     return nullptr;

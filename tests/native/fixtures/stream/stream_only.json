@@ -1,0 +1,175 @@
+{
+  "schema_version": "0.2.0",
+  "id": "StreamOnly",
+  "description": "Test model of the interface style stream (WINNF-XCVR2): no hand-written message, the only message is generated from stream interface RxIq.",
+  "standard": {
+    "name": "sca",
+    "version": "4.1",
+    "profile": "lightweight"
+  },
+  "messages": [],
+  "interfaces": [
+    {
+      "id": "RxIq",
+      "version": "1.2.0",
+      "style": "stream",
+      "sample_type": "ci16",
+      "block_samples": 64,
+      "rate_hz": 1920000,
+      "description": "Receive samples"
+    }
+  ],
+  "components": [
+    {
+      "id": "Radio",
+      "kind": "application",
+      "ports": [
+        {
+          "id": "iq",
+          "direction": "uses",
+          "interface": "RxIq"
+        }
+      ],
+      "properties": [
+        {
+          "id": "blocks",
+          "type": "u32",
+          "default": 8,
+          "access": "readwrite"
+        },
+        {
+          "id": "done",
+          "type": "bool",
+          "default": false,
+          "access": "readonly"
+        }
+      ],
+      "implementations": [
+        {
+          "id": "linux_c",
+          "target_kind": "linux",
+          "language": "c",
+          "memory_profile": "STATIC_ONLY",
+          "contexts": [
+            {
+              "id": "main",
+              "priority": 20,
+              "stack_bytes": 65536
+            }
+          ],
+          "timers": [
+            {
+              "id": "tick",
+              "period_us": 1000,
+              "overrun": "skip",
+              "context": "main"
+            }
+          ],
+          "handlers": []
+        }
+      ],
+      "description": "Sends `blocks` sample blocks on the stream, one per tick, then one that claims more samples than a block holds; stops when the sink reports the burst end."
+    },
+    {
+      "id": "Sink",
+      "kind": "application",
+      "ports": [
+        {
+          "id": "iq",
+          "direction": "provides",
+          "interface": "RxIq"
+        }
+      ],
+      "properties": [
+        {
+          "id": "received",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly"
+        },
+        {
+          "id": "refused",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly"
+        },
+        {
+          "id": "bad",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly"
+        }
+      ],
+      "implementations": [
+        {
+          "id": "linux_c",
+          "target_kind": "linux",
+          "language": "c",
+          "memory_profile": "STATIC_ONLY",
+          "contexts": [
+            {
+              "id": "main",
+              "priority": 20,
+              "stack_bytes": 65536
+            }
+          ],
+          "timers": [],
+          "handlers": [
+            {
+              "port": "iq",
+              "context": "main"
+            }
+          ]
+        }
+      ],
+      "description": "Checks every sample block; reports the burst end on ctl."
+    }
+  ],
+  "assembly": {
+    "instances": [
+      {
+        "id": "radio",
+        "component": "Radio"
+      },
+      {
+        "id": "sink",
+        "component": "Sink"
+      }
+    ],
+    "connections": [
+      {
+        "id": "c_iq",
+        "from": "radio.iq",
+        "to": "sink.iq",
+        "class": "data",
+        "queue_depth": 8,
+        "overflow": "return_full"
+      }
+    ]
+  },
+  "deployments": [
+    {
+      "id": "one",
+      "board": "host_sim",
+      "description": "One Linux process.",
+      "placements": [
+        {
+          "instance": "radio",
+          "domain": "apu",
+          "implementation": "linux_c"
+        },
+        {
+          "instance": "sink",
+          "domain": "apu",
+          "implementation": "linux_c"
+        }
+      ],
+      "bindings": [
+        {
+          "connection": "c_iq",
+          "transport": "local_queue"
+        }
+      ]
+    }
+  ]
+}
