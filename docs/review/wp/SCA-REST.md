@@ -1,6 +1,8 @@
 # SCA-REST: remaining non-hardware SCA 4.1 gaps
 
-Status: all seven items are implemented, host-only. This is SCA 4.1-aligned design work and has not
+Status: all seven items are implemented, host-only, and so are the four phase-2 items (factoryparam
+qualifiers, the board's child through the factory, `deployPlatformDevices` in `sca_split_demo`, the
+gap-analysis status section); see "Phase 2" below. This is SCA 4.1-aligned design work and has not
 been assessed. The requirement ids come from the official SCA 4.1 text (third_party/sca41-official,
 which is git-ignored). No text from it is copied here. Object references are in-process
 `wfref:<Kind>:<name>` strings (`wf_sca::ObjectReferences`), not CORBA IORs.
@@ -15,7 +17,11 @@ which is git-ignored). No text from it is copied here. Object references are in-
 | 4 DCD deployondevice, filesystemnames | 74 | - | FULL for Linux DCDs; RTOS DCDs have no filesystemnames (no OS file system) |
 | 5 softpkgref dependency | 65 | - | PARTIAL / not applicable: the code is linked statically and there is no shared library, so there is no softpkgref. Each SPD has a comment that says so |
 | 6 several channels per deployment | 77, 78, 82 | SCA92, SCA93, SCA94, SCA95, SCA96 | FULL |
-| 7 platform component factory | 28 | SCA416, SCA449, SCA438, SCA439, SCA527, SCA567 | FULL for devices and services; not done: factoryparam properties (none are defined, so the factory refuses them), and child devices created through the factory |
+| 7 platform component factory | 28 | SCA416, SCA449, SCA438, SCA439, SCA527, SCA567 | FULL for devices and services (phase 1) |
+| P2-1 factoryparam qualifiers | 28 | SCA438, SCA439; D-1 componentfactoryproperties precedence | FULL for scalar and string properties; PARTIAL overall: struct/sequence factoryparams and u64/i64 values beyond the PRF type are not passed (the DCD says so in a comment) |
+| P2-2 board's child created through the factory | 26, 28 | SCA438 (Composite_DEVICE_IOR), SCA449, SCA458 | FULL for CPU domains; the board aggregate itself is started with exec params (SCA442), FPGA DCDs have no factory |
+| P2-3 `sca_split_demo` deploys the platform devices | 26 | SCA442, SCA438 | FULL: both DeviceManagers, the rpu child joins the board of the other DCD |
+| P2-4 gap analysis status | 26, 28, 56, 65, 74, 77, 78, 82 | - | section 6 of `docs/review/06-sca41-gap-analysis.md` |
 
 ## 1. Event-channel connections (row 56)
 
@@ -76,6 +82,60 @@ There is nothing to reference because all code is static. The reason is written 
   - It refuses a second create, an unknown id, an undefined qualifier, and composite references.
   - Released factories and the components they created are cleaned up on unregister and shutdown (SCA527, SCA567).
 
+## Phase 2
+
+### P2-1 factoryparam qualifiers (`framework/platform_factory.py`)
+
+- **Descriptors.** A model property with kind `factoryparam` (scalar or string) is written as
+  `componentfactoryproperties/simpleref` inside the instance's `componentfactoryref`, with the instance
+  value, in DTD order. Struct and sequence properties, and u64/i64 values the PRF type cannot hold, are
+  not passed; a DCD comment says so. DCDs stay valid against the official DTD.
+- **DeviceManager side.** The qualifiers follow the D-1 precedence (componentfactoryproperties, then
+  componentproperties, then the PRF value). Only simple PRF properties of kind factoryparam are passed;
+  one without a value is left out. Tables: `k_params` (declared factoryparams: type, range, max_length,
+  built-in value) and `k_values` (what the DCD passes); `kQualifierCapacity` is sized from them.
+- **Factory side (`checkParam`).** A STRING qualifier is parsed by the declared `wf_prop_type`; a typed
+  one must have the matching CF type. The factory refuses an undeclared qualifier id, a duplicate, a
+  value outside the range or `max_length`, and a value other than the one the static image was built
+  with (`wf_app_configure` refuses non-configure kinds, so the value cannot be applied at run time).
+
+### P2-2 the board's child through the factory (`framework/platform_deploy.py`)
+
+- The executable device of each CPU DCD has a `componentfactoryref` to `<domain>_platform_component_factory`,
+  placed right after the board (no `deployondevice`: it is part of the DeviceManager's process).
+- `deployPlatformDevices` starts the board aggregate with exec params (SCA442), deploys the factory
+  (SCA449), then calls `createComponent(id, {DEVICE_ID, Composite_DEVICE_IOR})` (SCA438). The factory
+  applies the qualifiers (identifier, initialize, join the aggregate); the manager registers the device.
+  On a failed registration the device is released and discarded again.
+- The factory requires Composite_DEVICE_IOR exactly when the entry has a parent and checks that it
+  resolves to that parent's aggregate; both spellings at once are refused.
+- `platform::DeviceEntry` has a `factory` column; `aggregateOf()` / `aggregateReference()` are new.
+
+### P2-3 `sca_split_demo` (WP-F's template, marked hooks)
+
+- Each DeviceManager calls `fw::platform::deployDevices` before it registers its other devices, with the
+  step `DeviceManager(<label>).deployPlatformDevices -> OK: registeredDevices ...`. On failure the
+  reason and the factory's last error are logged.
+- In host_split the rpu executable device is created by `rpu_platform_component_factory` as child of the
+  board in the apu DCD (Composite_DEVICE_IOR across DeviceManagers).
+
+### P2-4 gap analysis
+
+- `docs/review/06-sca41-gap-analysis.md`: new section 6, "Status after implementation (16 December
+  2026)", with row, before, now and evidence for rows 26, 28, 56, 65, 74, 77, 78, 82. The original
+  table is unchanged.
+
+### Phase-2 files
+
+- Mine: `framework/platform_factory.py`, `framework/platform_deploy.py`, `framework/event_conns.py`,
+  `tests/sca_framework/test_fw_platform_factory.py`, `tests/sca_framework/test_fw_platform_deployment.py`,
+  `test_fw_demo.py::test_platform_devices_deployed_with_exec_params`, this file.
+- Hooks (marked `SCA-REST hook`): `templates/Framework.hpp.tmpl` (`DeviceManager::node()`),
+  `templates/sca_demo.cpp.tmpl` (`find_counters` skips properties without WF_PK_QUERY, e.g. a
+  factoryparam-only property), `templates/sca_split_demo.cpp.tmpl` (includes and the deploy step),
+  `tests/sca_framework/test_fw_split.py` (assertions on the deploy step), `docs/user-guide.md`,
+  `docs/review/06-sca41-gap-analysis.md` (section 6).
+
 ## Files changed
 
 **New**
@@ -127,12 +187,14 @@ There is nothing to reference because all code is static. The reason is written 
 
 - **Object references** are in-process strings, not IORs. A real ORB would need WP-G's servants.
 - **Platform component factory:**
-  - factoryparam properties are not modelled (the factory refuses them);
-  - the factory does not create child devices of a board.
+  - struct and sequence factoryparams, and u64/i64 values beyond the PRF type, are not passed as
+    qualifiers;
+  - stacksize/priority as qualifiers (SCA226) are not done;
+  - factoryparam values cannot change a built image: the factory only accepts the built-in value;
+  - FPGA DCDs have no factory (their devices are outside the facade's process).
 - **softpkgref** is not applicable as long as everything is statically linked.
-- **sca_split_demo** does not call `deployPlatformDevices`. The other process's halves of an event connection are only listed.
+- **sca_split_demo**: the other process's halves of an event connection are only listed.
 - **Adapter-walk test.** The failing PortAccessor test above is left to FIX-SCA.
-- **`docs/review/06-sca41-gap-analysis.md`** was not edited. The coordinator should update rows 26, 28, 56, 65, 74, 77, 78 and 82 from the table above.
 
 ## User-guide text (in docs/user-guide.md, SCA-REST hook)
 
@@ -141,3 +203,5 @@ There is nothing to reference because all code is static. The reason is written 
 - **Platform deployment.** `DeviceManager::deployPlatformDevices()` starts the board aggregate and the executable devices with DEVICE_ID, COMPOSITE_DEVICE_IOR and COMPONENT_REGISTRY_IOR. They then appear in `registeredDevices()`, and the board is released by `shutdown()`.
 - **DCDs.** Each DCD names its executable device in `deployondevice`. Linux DCDs also carry `filesystemnames`.
 - **Platform component factory.** A DCD with `platformcomponentfactorydeployment="true"` has its devices and services built by the platform component factory. The factory needs DEVICE_ID (and SERVICE_NAME for services) and refuses application components.
+- **Board's child.** The board device starts with `DEVICE_ID` and `COMPONENT_REGISTRY_IOR`; the factory creates the executable device from `DEVICE_ID` and `Composite_DEVICE_IOR`, and the child joins the board.
+- **factoryparam.** A scalar or string property with kind `factoryparam` goes into the DCD's `componentfactoryproperties` with the instance value. The factory refuses an undeclared qualifier and a value of another type, out of range or `max_length`, or other than the built-in value.

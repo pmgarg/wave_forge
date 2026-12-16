@@ -97,7 +97,9 @@ sca_runtime_connections.cpp` (new), `tests/sca/test_sca_runtime_connections.py` 
 `tests/sca/cpp/sca_identifier_threads.cpp`, `tests/sca/test_sca_identifier_threads.py`,
 `tests/sca_framework/test_fw_runtime_connections.py` (new), `tests/sca_framework/fw_support.py`,
 `tests/sca_corba/test_sca_corba_orb.py`, `tests/sca_corba/test_sca_corba_generate.py`,
-`tests/runtime/test_runtime.py`.
+`tests/runtime/test_runtime.py`, `tests/sca/cpp/sca_adapter_walk.cpp` (new id without a reference:
+errorCode 1), `tests/sca/test_sca_descriptors.py` (PRF: built-ins plus the declared tests),
+`tests/sca/test_sca_model_tests.py` (fixture test 7 added to the showcase's own test 2).
 
 ## Tests
 
@@ -123,3 +125,27 @@ destination, still disconnected, so connect the model connection again. `WF_SCA_
 full). Over CORBA the reference is a `WFRemote::ProvidesPort` object. Declare component tests in the
 model (`tests`: id, label, inputs, results) and implement `<Component>_test`; `runTest` configures
 the inputs from `testValues` and returns the results in it.
+
+## Results of the full runs (final)
+
+- `pytest tests/sca tests/sca_framework tests/sca_corba -q`: 931 passed; the 29 failed / 12 errors
+  of that run were all in other packages' in-progress work at the time (PlatformComponentFactory /
+  platform aggregate: `aggregateOf`, `kQualifierCapacity`, `platform_factory.demo_text`; split:
+  `attachRemoteProcesses` undefined; one `test_sca_reports` tree mismatch from a STOP-BUG edit of
+  `cpp_runtime_text.py` landing mid-run). Rerun once they settled: `test_sca_corba_domain`,
+  `test_fw_platform_factory`, `test_fw_platform_deployment`, `test_fw_time`, `test_fw_split`,
+  `test_fw_demo`, `test_sca_reports`: 270 passed. All FIX-SCA tests passed (`test_sca_corba_orb`,
+  `test_sca_corba_generate`, `test_fw_runtime_connections`, `test_sca_model_tests`,
+  `test_sca_runtime_connections`, `test_sca_identifier_threads`, `test_sca_descriptors`,
+  `test_sca_integration`).
+- `wf test out --strict` on examples/sca_showcase host_linux: RESULT PASS, heap violations 0
+  (test_Controller 22 tests, 5 yours, including `tune_in_band`).
+- sca_demo (showcase): `status ok, steps 118, failed 0, heap_violations 0`; run-time connection
+  steps [76]-[84] and declared-test steps [85]-[87] OK.
+- `pytest tests/runtime -q`: test_conn_retarget passes in every configuration (posix, posix-only,
+  ASan/UBSan, TSan, FreeRTOS sim, bare-metal, aarch64); the 4 failing tests fail on `test_ctl`
+  (test_malformed, WP-F in progress) and `test_peer_liveness` (test_unsupported_transport), not on
+  FIX-SCA files.
+- `pytest tests/native -q`: 308 passed, 8 failed, all on the generated stop-consistency check
+  `after == WF_STATE_RUNNING || after == WF_STATE_FAILED` (`<C>.handlers`), from the STOP-BUG change
+  of the test harness (a failed stop now releases); not FIX-SCA.

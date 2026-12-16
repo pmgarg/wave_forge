@@ -46,11 +46,26 @@
   {
    "id": "REQ-02",
    "group": "REQ",
-   "title": "Bare-metal component type",
+   "title": "Bare-metal component type (host simulation; Cortex-R5 compile and link check; see REQ-02b)",
    "source": "user request",
    "owner": "integrator",
-   "state": "DEFERRED",
-   "reason": "The v0.2 schema has no bare-metal target kind. Planned after the RTOS domain; not part of tomorrow's showcase."
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "runtime/platform/baremetal/wf_osal_baremetal.c",
+      "packs/boards/host_sim_baremetal.json",
+      "examples/ref_waveform/baremetal"
+     ]
+    },
+    {
+     "type": "cmd",
+     "slow": true,
+     "timeout": 2400,
+     "run": "python3 -m pytest tests/baremetal -q -p no:cacheprovider",
+     "expect": " passed"
+    }
+   ]
   },
   {
    "id": "REQ-03",
@@ -2248,6 +2263,39 @@
    ]
   },
   {
+   "id": "REV-05-SFIX",
+   "group": "REV",
+   "title": "Review 05 findings re-opened and fixed: S-13 component identifier (SCA77), S-12 adapter state rule and locking, S-08 run-time connections in one process, S-04 mapping text, S-09 modelled tests",
+   "source": "review 05 (re-check of WONT FIX rows)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/FIX-SCA.md",
+      "runtime/tests/test_conn_retarget.c",
+      "host/wf/generators/sca/framework/model_tests.py"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "runtime/include/wf/wf.h",
+       "pattern": "wf_conn_retarget"
+      }
+     ]
+    },
+    {
+     "type": "cmd",
+     "slow": true,
+     "timeout": 2400,
+     "run": "python3 -m pytest tests/sca/test_sca_runtime_connections.py tests/sca/test_sca_identifier_threads.py tests/sca/test_sca_model_tests.py tests/sca_framework/test_fw_runtime_connections.py -q -p no:cacheprovider",
+     "expect": " passed"
+    }
+   ]
+  },
+  {
    "id": "REV-05-F01",
    "group": "REV",
    "title": "FPGA: a one-cycle reset pulse resets the core; nothing is accepted during reset",
@@ -2782,7 +2830,7 @@
      "type": "cmd",
      "slow": true,
      "timeout": 2400,
-     "run": "python3 -m pytest tests/tooling/test_transceiver_loopback.py tests/core/test_xcvr_rules.py tests/core/test_field_range_rules.py tests/core/test_stream_rules.py tests/native/test_field_ranges.py tests/native/test_streams.py tests/packs/test_rf_frontends.py -q -p no:cacheprovider",
+     "run": "python3 -m pytest tests/tooling/test_transceiver_loopback.py tests/core/test_xcvr_rules.py tests/core/test_field_range_rules.py tests/core/test_stream_rules.py tests/native/test_field_ranges.py tests/native/test_streams.py tests/packs/test_rf_frontends.py tests/studio/test_studio_stream.py -q -p no:cacheprovider",
      "expect": " passed"
     }
    ]
@@ -2865,6 +2913,13 @@
      "paths": [
       "docs/review/wp/SCA-REST.md"
      ]
+    },
+    {
+     "type": "cmd",
+     "slow": true,
+     "timeout": 2400,
+     "run": "python3 -m pytest tests/sca_framework/test_fw_platform_factory.py tests/sca_framework/test_fw_platform_deployment.py -q -p no:cacheprovider",
+     "expect": " passed"
     }
    ]
   },
@@ -2902,6 +2957,22 @@
      "paths": [
       "docs/review/wp/BAREMETAL.md"
      ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/rules_baremetal.py",
+       "pattern": "E-BM-01"
+      }
+     ]
+    },
+    {
+     "type": "cmd",
+     "slow": true,
+     "timeout": 2400,
+     "run": "python3 -m pytest tests/baremetal tests/studio/test_studio_baremetal.py -q -p no:cacheprovider",
+     "expect": " passed"
     }
    ]
   },

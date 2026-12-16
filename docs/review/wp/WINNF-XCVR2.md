@@ -197,6 +197,10 @@ is still covered by tests/sca_framework.
 | `pytest tests/studio -k transceiver` | 2 passed |
 | Final re-run after the library record: `pytest tests/tooling/test_transceiver_loopback.py tests/native/test_field_ranges.py tests/native/test_streams.py tests/core/test_stream_rules.py tests/core/test_field_range_rules.py tests/core/test_xcvr_rules.py tests/packs/test_rf_frontends.py tests/agent/test_agent_checks_arch.py -q` | 131 passed |
 | `wf library check examples/transceiver_loopback/model.json` | Transceiver: transceiver 1.2.0 CURRENT; 1 tracked, 0 drift |
+| Follow-up: `pytest tests/studio/test_studio_stream.py tests/core/test_stream_rules.py tests/native/test_streams.py` | 42 passed (11 Studio tests including the browser test, 26 core stream rules, 5 native stream tests) |
+| Follow-up: `pytest tests/core tests/compiler tests/native/test_streams.py tests/studio -q` | 576 passed, 9 failed. All 9 build or test generated code while another package's uncommitted STOP-BUG change to `test_component_gen.c.j2` and `test_harness.c.j2` was in progress. Re-run: 8 of them pass. `test_new_user_walkthrough` still fails in the generated `test_AppSource` stop check (`after == RUNNING \|\| FAILED`), which is that change's code, not stream or range code |
+| Follow-up: transceiver, field range, rule and RF front-end tests re-run | 65 passed |
+| Follow-up: `tsc --noEmit` (studio) | clean |
 
 ## What remains, and why
 

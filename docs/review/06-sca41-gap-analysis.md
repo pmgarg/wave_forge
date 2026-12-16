@@ -534,4 +534,6 @@ below `tests/`, generated paths below `gen/sca/`.
 | 82 Deployment options and channels, `DEPLOYMENT_CHANNEL` (SCA92, SCA93) | P: `DEPLOYMENT_CHANNEL` not recognised | C: `create()` without DEPLOYMENT_CHANNEL uses the first ADD channel that holds every device the application uses (SCA95, SCA96). A DEPLOYMENT_CHANNEL that names only channels that cannot host it is refused | `sca_framework/test_fw_channels.py` (`test_tables_carry_the_channels_and_whether_they_host`, `test_demo_uses_the_first_channel_that_can_host`) |
 
 `sca_split_demo` (deployments with an RTOS-simulator process) also deploys the platform devices of
-each DeviceManager's DCD before that manager's other devices.
+each DeviceManager's DCD before that manager's other devices; in host_split the rpu executable device
+joins the board of the apu DCD through its factory (`sca_framework/test_fw_split.py`,
+`test_split_demo_drives_the_remote_component`).
