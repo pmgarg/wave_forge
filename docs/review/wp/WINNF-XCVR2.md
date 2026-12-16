@@ -12,8 +12,14 @@ hardware is listed under "What remains".
 
 All of the transceiver logic is in `library/user/Transceiver/Transceiver_logic.h`. The Linux model
 and the RTOS model share it. The example copy is byte-identical. The library entry is
-`library/components/transceiver.json`: version 1.1.0, hash restamped, and changed messages and
-interfaces moved to 0.2.0.
+`library/components/transceiver.json`:
+- this package bumped it to 1.1.0, restamped the hash, and moved changed messages and interfaces
+  to 0.2.0;
+- the FPGA package then added `fpga_sv` and bumped it to 1.2.0.
+
+The example's Transceiver carries the provenance record `library = {name: transceiver, version:
+1.2.0, hash}`. `wf library check examples/transceiver_loopback/model.json` reports it as tracked
+and CURRENT, with 0 drift; a tooling test checks this.
 
 1. **T10 strobed bursts** (TS-0008 §2.4.2, §3.1.4)
    - A `create` with `when = 3` is accepted with status 0 and planned time 0. The burst waits for
@@ -163,8 +169,8 @@ is still covered by tests/sca_framework.
     `test_harness.h.j2`, `test_harness.c.j2`, `test_component_gen.c.j2`.
 - Pack: `packs/boards/host_sim.json` (loopback front end 4/4).
 - Tests:
-  - new: `tests/core/test_xcvr_rules.py`, `tests/core/test_field_ranges.py`,
-    `tests/core/test_streams.py`, `tests/native/test_field_ranges.py`, `tests/native/test_streams.py`;
+  - new: `tests/core/test_xcvr_rules.py`, `tests/core/test_field_range_rules.py`,
+    `tests/core/test_stream_rules.py`, `tests/native/test_field_ranges.py`, `tests/native/test_streams.py`;
   - new fixtures: `tests/native/fixtures/field_ranges/`, `tests/native/fixtures/stream/`;
   - changed: `tests/tooling/test_transceiver_loopback.py`, `tests/packs/test_rf_frontends.py`.
 
@@ -176,11 +182,12 @@ is still covered by tests/sca_framework.
 | `wf test --strict` transceiver_loopback, host_linux and host_split (inside the tooling test) | PASS, 0 heap violations, every connection carries traffic, `strobed_ok`, 1 strobe, all channels idle at the end |
 | Transceiver unit tests (`test_Transceiver`, host_linux) | 76 tests (17 new feature tests plus the generated range and out-of-range tests), 0 failed, heap 0 |
 | `pytest tests/native/test_field_ranges.py` | 13 passed (C and C++ class checker, 64 commands, refusals counted per field, NaN refused) |
-| `pytest tests/native/test_streams.py tests/core/test_streams.py` | 4 + 23 passed |
-| `pytest tests/core/test_field_ranges.py tests/core/test_xcvr_rules.py` | 17 + 19 passed (part of the core run above) |
-| `pytest tests/native -q` | see below |
-| `pytest tests/sca tests/sca_framework -q` | see below |
-| `pytest tests/agent -q` | see below |
+| `pytest tests/native/test_streams.py tests/core/test_stream_rules.py` | 4 + 23 passed |
+| `pytest tests/core/test_field_range_rules.py tests/core/test_xcvr_rules.py` | 17 + 19 passed (part of the core run above) |
+| `pytest tests/native -q` | 298 passed, 1 skipped, 1 failed. The failure was `test_relay_chain[split]`, a queue-full count at load average 20. Re-run alone: 3 passed. The relay model has no ranges, and its generated code has no range code |
+| `pytest tests/sca tests/sca_framework -q` | 898 passed, 6 failed, all in other packages' work in progress: sca_showcase Controller `tune_in_band` (prf test x2, model test), the showcase adapter walk, and exec_params in fw_demo x2. None involves the transceiver; `test_fw_event_connections` (XcvrEventChannel) passes |
+| `pytest tests/agent -q` | 351 passed, 1 failed: the tool manifest count (34 vs 33), from another package's uncommitted `tools.manifest.json` |
+| `pytest tests/studio -k transceiver` | 2 passed |
 
 ## What remains, and why
 

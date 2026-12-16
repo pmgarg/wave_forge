@@ -58,9 +58,37 @@ Status: done. Implemented and tested on the host, on the FreeRTOS simulator and 
    answers; Sensor checks every summary against its own reference. Property `stats.heap_probe=true`
    deliberately copies the window into a plain `std::vector` to show the guard. Deployments:
    `host_linux`, `host_split` (Stats on the FreeRTOS simulator, shm rings), `zcu102_r5` (both on the R5,
-   cross compile check). User tests in C drive the C++ component through its C hooks (6 + 4 tests).
+   cross compile check). User tests: `test_Sensor.c` (C) and `test_Stats.cpp` (C++, 7 tests, see 7).
+7. **C++ component tests** (follow-up): a class-API implementation gets `<C>/test_<C>.cpp` instead of
+   `test_<C>.c` (`view.py` `user_test`, new template `user_test.cpp.j2`, compiled with the user C++
+   flags into `test_<C>`; `wf test` runs it as before). It uses the same C harness and
+   `wf_gen::<C>_arena_of(<C>_harness_self())` (declared in `<C>.hpp`, defined by `<C>_COMPONENT`) to
+   inspect the arena. A leftover `test_<C>.c` next to a class implementation is not built and CMake
+   warns. The demo's `test_Stats.cpp` (7 tests) checks statistics, the sliding window, the results
+   against a `std::pmr` reference on its own arena, that the handler allocates nothing (allocations,
+   in_use and peak unchanged over 1000 messages), the window limits, a full queue and a second
+   life cycle (arena gone after release, same use after the next initialize). Generated README: test
+   paragraph in the C++ section.
+8. **Studio** (follow-up; `studio/src`, source only, `studio/dist` not rebuilt): the implementation
+   card of a language C++ implementation shows "C++ API" (hooks / class) and, for class, "pmr arena
+   bytes" (empty = 16384; checked 256..268435456 as you type) and "pmr resource" (pool / monotonic),
+   with the static memory per instance. `checkCppMemory` shows E-EXEC-07 and schema problems of a
+   hand-edited model under the card (same cases as the compiler); the compiler's own diagnostics stay
+   in the dialog footer. Changing the language or the target to FPGA drops `cpp_api` / `memory`;
+   choosing hooks drops `memory`; an empty `memory` is removed. Helpers in `modelOps.ts`
+   (`setCppApi`, `setCppMemory`, `setImplementationLanguage`, `checkPmrBytes`, `checkCppMemory`,
+   `PMR_*` constants), types in `types.ts`, two CSS lines.
+9. **Agent** (follow-up): proposal tool `set_cpp_memory` (component, implementation, any of
+   `cpp_api`, `pmr_bytes`, `pmr_resource`; null removes a setting). Refuses non-C++ implementations
+   (the language stays out of reach), memory settings with hooks, out-of-range sizes (schema and
+   editor), and an empty request; switching to hooks removes the arena with a note; a change of
+   `cpp_api` is noted as needing new user code. Listed in `EDIT_SCOPE`, the agent README and the
+   pinned manifest (`wf agent manifest --write`, 34 tools). `project_summary` shows `cpp_api` /
+   `memory` when set; `interface_diff` reports a `cpp_api` change.
 
 ## Closed
+- Follow-up: C++ component tests (`test_<C>.cpp`), Studio editor for `cpp_api` / `memory`, agent
+  tool `set_cpp_memory`.
 - REQ-07 / WF-MEM-06: FULL on host Linux and the FreeRTOS simulator (generation, build, run, guard,
   exhaustion and nested-allocator tests). Cortex-R5: compile check of the C++ component plus a link test
   of `wf_pmr.hpp` with newlib's libstdc++ (std::pmr present for the hard-float R5 multilib). Running on
@@ -102,9 +130,10 @@ Edited (small, marked "PMR hook (REQ-07)" / "PMR (REQ-07)"): `runtime/CMakeLists
 ## Remaining / limits
 - No hardware run on the R5 (compile check + link test only). On a target there is no heap guard:
   the forbidden default resource and the absence of any heap in the arena path are the protection.
-- The component tests are written in C (they drive the C++ class through its C hooks); a C++ user test
-  file (`test_<C>.cpp`) is not supported.
-- The studio and the agent model-edit tools do not offer `cpp_api` / `memory` yet (edit model.json).
+- Studio: no browser test of the new card yet; it needs the rebuilt `studio/dist` (the coordinator's
+  integration step). The logic is tested through `modelOps.ts` with node and the service.
+- An implementation whose `cpp_api` changes keeps its user file: `wf generate` never overwrites user
+  code, so the user rewrites it (the agent note and the generated skeleton for a new file say so).
 - docs/plan/plan.json REQ-07 and the RTM row WF-MEM-06 still say "deferred": for the coordinator to update.
 - `kSlots` = number of instances of the variant in the model: a process holds the arena of every instance
   of the variant even when only some of them run in it.

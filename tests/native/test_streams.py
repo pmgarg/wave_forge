@@ -2,7 +2,7 @@
 backend. The stream is lowered to a push interface and the generated message RxIqBlock
 (host/wf/streams.py); the generated code, its tests and a run carry the sample blocks, and the
 generated range check of ``count`` refuses a block that claims more samples than it holds.
-Lowering and rules: tests/core/test_streams.py."""
+Lowering and rules: tests/core/test_stream_rules.py."""
 from __future__ import annotations
 
 import json
