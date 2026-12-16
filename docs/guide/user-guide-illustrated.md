@@ -13,7 +13,7 @@ to a running waveform on Linux, then shows how to move parts of it to the RTOS a
 build a waveform of your own in the Studio, and what to do when something stops you.
 
 Every command in this guide was run while the guide was built, by `scripts/make_illustrated_guide.sh`,
-and the output under each command is the real output of that run (2026-12-16 18:46 UTC, `wf 0.2.0`),
+and the output under each command is the real output of that run (2026-12-16 18:50 UTC, `wf 0.2.0`),
 shortened with "…" where it is long. Paths of the working copy are shown as `~/wave_forge`. Every Studio
 picture was taken from the running Studio in headless Chromium; a red box marks the control the text
 talks about.
@@ -128,13 +128,13 @@ wf build: RefWaveform / host_linux (strict: heap guard linked)
 
 ```
 $ wf run out/host_linux
-run r1be2505e71af: RefWaveform / host_linux: ok in 0.512 s
+run re53611e228b2: RefWaveform / host_linux: ok in 0.509 s
   process apu_main     ok     exit 0, stopped by self
   instance phy         RELEASED    gain=1, loop_count=2000
   instance app         RELEASED    total_pdus=2000, payload_len=64, pdus_ok=2000
-  instance mac         RELEASED    slot_budget=8, slots=1000
+  instance mac         RELEASED    slot_budget=8, slots=998
   connection c_app_mac    sent 2000, delivered 2000, full 0, dropped 0, deadline misses 0
-  connection c_mac_phy    sent 2000, delivered 2000, full 0, dropped 0, deadline misses 8
+  connection c_mac_phy    sent 2000, delivered 2000, full 0, dropped 0, deadline misses 4
   connection c_phy_mac    sent 2000, delivered 2000, full 0, dropped 0, deadline misses 0
   connection c_mac_app    sent 2000, delivered 2000, full 0, dropped 0, deadline misses 0
   scheduling: 4 of 4 context(s) did not get the priority or affinity the model requests, for example app.gen: requested FIFO 20, got OTHER 0 (WF_RT_SCHED not set); no affinity requested, runs on 4 cpu(s) (every context: --json, key "sched")
@@ -182,7 +182,7 @@ WaveForge test summary: RefWaveform / host_linux (strict)
     test_MacScheduler  passed    19 tests (8 yours), 334 checks, 0 failed, heap violations 0
     test_PhyLoopback   passed    12 tests (3 yours), 199 checks, 0 failed, heap violations 0
   system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.509 s
-    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=1002
+    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=1006
   heap violations      0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
 
@@ -228,38 +228,21 @@ examples/ref_waveform/user/      yours; created once from templates, never overw
 On the reference waveform, after the tour:
 
 ```
-$ ls out/host_linux out/host_linux/gen out/host_linux/gen/components/MacScheduler
+$ ls -C out/host_linux out/host_linux/gen out/host_linux/gen/components/MacScheduler
 out/host_linux:
-build
-gen
-run
-wf-manifest.json
+build  gen  run  wf-manifest.json
 
 out/host_linux/gen:
-CMakeLists.txt
-README.md
-common
-components
-docs
-processes
-sca
-sca_corba
-tests
-wf-ir.json
+CMakeLists.txt	README.md  common  components  docs  processes	sca  sca_corba	tests  wf-ir.json
 
 out/host_linux/gen/components/MacScheduler:
-MacScheduler.h
-MacScheduler_gen.c
-MacScheduler_internal.h
+MacScheduler.h	MacScheduler_gen.c  MacScheduler_internal.h
 ```
 
 ```
-$ ls examples/ref_waveform/user/MacScheduler
-MacScheduler_linux_c.c
-MacScheduler_logic.h
-MacScheduler_rtos_c.c
-MacScheduler_state.h
-test_MacScheduler.c
+$ ls -C examples/ref_waveform/user/MacScheduler
+MacScheduler_linux_c.c	MacScheduler_rtos_c.c  test_MacScheduler.c
+MacScheduler_logic.h	MacScheduler_state.h
 ```
 
 If you edit a generated file by hand, the next `wf generate` stops and tells you which file, so the edit
@@ -441,8 +424,8 @@ WaveForge test summary: RefWaveform / host_linux (strict)
     test_AppSource     passed    18 tests (9 yours), 250 checks, 0 failed, heap violations 0
     test_MacScheduler  passed    19 tests (8 yours), 334 checks, 0 failed, heap violations 0
     test_PhyLoopback   passed    12 tests (3 yours), 199 checks, 0 failed, heap violations 0
-  system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.517 s
-    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=1001
+  system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.507 s
+    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=1003
   heap violations      0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
 ```
@@ -494,44 +477,19 @@ contains:
 | `sca_mapping.md`, `traceability.csv` | How the model maps to SCA, and a traceability matrix to fill for an assessment |
 
 ```
-$ ls out/host_linux/gen/sca out/host_linux/gen/sca/idl
+$ ls -C out/host_linux/gen/sca out/host_linux/gen/sca/idl
 out/host_linux/gen/sca:
-AppSource.prf.xml
-AppSource.scd.xml
-AppSource.spd.xml
-CMakeLists.txt
-MacScheduler.prf.xml
-MacScheduler.scd.xml
-MacScheduler.spd.xml
-PhyLoopback.prf.xml
-PhyLoopback.scd.xml
-PhyLoopback.spd.xml
-README.md
-RefWaveform.add.xml
-RefWaveform.dmd.xml
-RefWaveform.sad.xml
-components
-framework
-host_sim.dpd.xml
-host_sim_apu.dcd.xml
-host_sim_host_linux.pdd.xml
-idl
-include
-platform.md
-processes
-sca_mapping.md
-src
-traceability.csv
-traceability.md
+AppSource.prf.xml     PhyLoopback.prf.xml  components			platform.md
+AppSource.scd.xml     PhyLoopback.scd.xml  framework			processes
+AppSource.spd.xml     PhyLoopback.spd.xml  host_sim.dpd.xml		sca_mapping.md
+CMakeLists.txt	      README.md		   host_sim_apu.dcd.xml		src
+MacScheduler.prf.xml  RefWaveform.add.xml  host_sim_host_linux.pdd.xml	traceability.csv
+MacScheduler.scd.xml  RefWaveform.dmd.xml  idl				traceability.md
+MacScheduler.spd.xml  RefWaveform.sad.xml  include
 
 out/host_linux/gen/sca/idl:
-BurstPush.idl
-CF_application.idl
-CF_base.idl
-CF_device.idl
-PduPush.idl
-RefWaveform.components.idl
-RefWaveform.devices.idl
+BurstPush.idl	    CF_base.idl    PduPush.idl		       RefWaveform.devices.idl
+CF_application.idl  CF_device.idl  RefWaveform.components.idl
 ```
 
 This output is SCA 4.1-aligned. The descriptors are checked against a third-party copy of the SCA 4.1
@@ -581,7 +539,7 @@ WaveForge test summary: ScaShowcase / host_linux (strict)
     test_Controller   passed    21 tests (4 yours), 409 checks, 0 failed, heap violations 0
     test_Modem        passed    22 tests (7 yours), 491 checks, 0 failed, heap violations 0
     test_RadioDevice  passed    19 tests (6 yours), 359 checks, 0 failed, heap violations 0
-  system acceptance   passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.121 s
+  system acceptance   passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.116 s
     properties                  radio.tx_channels=2, radio.channel={"center_khz": 433920, "bandwidth_khz": 2000, "gain_db": -1.5, "label": "CH-A"}, radio.tx_power_dbm=14, radio.tuned_khz=433920, radio.frames_looped=400,…
   heap violations     0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
@@ -645,7 +603,7 @@ objects and a client that runs the life cycle over IIOP. It needs omniORB 4.3 (`
 $ cmake -S out/showcase/gen/sca_corba -B out/showcase/build-corba -G Ninja \
       -DWF_RUNTIME_DIR=$PWD/runtime -DWF_USER_DIR=$PWD/examples/sca_showcase/user -DWF_STRICT=ON
 …
--- Configuring done (0.5s)
+-- Configuring done (0.4s)
 -- Generating done (0.0s)
 -- Build files have been written to: ~/wave_forge/out/showcase/build-corba
 ```
@@ -962,7 +920,7 @@ WaveForge test summary: RefWaveform / host_split (strict)
     test_MacScheduler  passed    19 tests (8 yours), 334 checks, 0 failed, heap violations 0
     test_PhyLoopback   passed    12 tests (3 yours), 199 checks, 0 failed, heap violations 0
   system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.518 s
-    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=506
+    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=505
   heap violations      0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
 ```
@@ -986,8 +944,8 @@ WaveForge test summary: RefWaveform / host_full (strict)
   component tests      passed    2 passed, 0 failed
     test_AppSource     passed    18 tests (9 yours), 250 checks, 0 failed, heap violations 0
     test_MacScheduler  passed    19 tests (8 yours), 334 checks, 0 failed, heap violations 0
-  system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.532 s
-    properties                   app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, phy.gain=1, phy.loop_count=2000, mac.slot_budget=8, mac.slots=509
+  system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.522 s
+    properties                   app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, phy.gain=1, phy.loop_count=2000, mac.slot_budget=8, mac.slots=504
   heap violations      0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
 ```
@@ -1160,11 +1118,11 @@ zcu111       illustrative  AMD ZCU111 (Zynq UltraScale+ RFSoC) - illustrative  [
 
 ```
 $ wf run out/host_linux --duration-ms 1000 --set app.total_pdus=500
-run rc56a520f95f3: RefWaveform / host_linux: ok in 0.134 s
+run ra18191b6a06a: RefWaveform / host_linux: ok in 0.132 s
   process apu_main     ok     exit 0, stopped by self
   instance phy         RELEASED    gain=1, loop_count=500
   instance app         RELEASED    total_pdus=500, payload_len=64, pdus_ok=500
-  instance mac         RELEASED    slot_budget=8, slots=255
+  instance mac         RELEASED    slot_budget=8, slots=251
   connection c_app_mac    sent 500, delivered 500, full 0, dropped 0, deadline misses 0
   connection c_mac_phy    sent 500, delivered 500, full 0, dropped 0, deadline misses 0
   connection c_phy_mac    sent 500, delivered 500, full 0, dropped 0, deadline misses 0
@@ -1199,12 +1157,12 @@ Below, `timeout` sends the Ctrl+C (SIGINT) after 1.5 s to a run that would other
 
 ```
 $ timeout --preserve-status -s INT 1.5 wf run out/host_linux --duration-ms 30000 --set app.total_pdus=50000000
-run rbabec3ddcf33: RefWaveform / host_linux: INTERRUPTED by SIGINT (partial report) in 1.401 s
+run re4dc166cfdc9: RefWaveform / host_linux: INTERRUPTED by SIGINT (partial report) in 1.418 s
   process apu_main     FAILED exit 1, stopped by sigterm: status failed at step stop (timeout)
-      app: 5572 of 50000000 PDUs returned intact; 0 lost, 0 duplicated, 0 corrupted; sent 5572, 0 full-queue retries
-  instance phy         RELEASED    gain=1, loop_count=5572
-  instance app         RELEASED    total_pdus=50000000, payload_len=64, pdus_ok=5572
-  instance mac         RELEASED    slot_budget=8, slots=2787
+      app: 5644 of 50000000 PDUs returned intact; 0 lost, 0 duplicated, 0 corrupted; sent 5648, 0 full-queue retries
+  instance phy         RELEASED    gain=1, loop_count=5644
+  instance app         RELEASED    total_pdus=50000000, payload_len=64, pdus_ok=5644
+  instance mac         RELEASED    slot_budget=8, slots=2824
   scheduling: 4 of 4 context(s) did not get the priority or affinity the model requests, for example app.gen: requested FIFO 20, got OTHER 0 (WF_RT_SCHED not set); no affinity requested, runs on 4 cpu(s) (every context: --json, key "sched")
   heap guard on, heap violations 0
 wf run: interrupted by SIGINT: every process was stopped and the shared memory of the run was removed; the report above is partial
@@ -1275,5 +1233,5 @@ still valid; timing is then informational.
 
 ---
 
-*Built by `scripts/make_illustrated_guide.sh` on 2026-12-16 18:46 UTC with `wf 0.2.0`.
+*Built by `scripts/make_illustrated_guide.sh` on 2026-12-16 18:50 UTC with `wf 0.2.0`.
 51 commands were run; 37 pictures.*
