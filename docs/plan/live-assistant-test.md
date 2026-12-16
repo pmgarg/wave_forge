@@ -4,7 +4,7 @@ Run on 16 Dec 2026, 17:30 to 17:40 UTC, against a hosted model through OpenRoute
 (`WF_AGENT_PROVIDER=openai_compatible`, `WF_AGENT_BASE_URL=https://openrouter.ai/api/v1`,
 `WF_AGENT_MODEL=anthropic/claude-haiku-4.5`). The key is held by the environment's network proxy;
 the tool was given a placeholder. All runs worked on a copy of the reference waveform, never on the
-repository. Total spend reported by OpenRouter for the five model calls: 0.0878 US dollars.
+repository. Total spend reported by OpenRouter for the first five model calls: 0.0878 US dollars; with the repeat of run 3, about 0.14.
 
 | # | Command | Result | Steps | Input / output tokens | Cost reported |
 |---|---|---|---|---|---|
@@ -27,6 +27,19 @@ What it does not show:
 - The Anthropic provider (`WF_AGENT_PROVIDER=anthropic`) has still not been run against a live
   endpoint.
 - One model, five runs: no statement about reliability.
+
+Repeat of run 3 after the fix (17:50 UTC, same model, 4 steps, 46960 / 698 tokens, cost 0.0505):
+the assistant stored proposal `p0c321a973e8c`, which moves the `from_app` handler of the MAC to a
+new context `from_app_ctx`, and said that shared state in user code must then be protected.
+Applied with `--approve`: 2 lines changed, layout kept, `wf agent check` then reports 0 errors,
+0 warnings, 0 notes, and the strict build passes.
+
+**The changed waveform then failed 1 of 3 runs**: "1999 of 2000 PDUs returned intact; 1 corrupted".
+The reference MAC keeps one queue that the `from_app` handler and the `slot` timer both use. With
+both in one context no lock was needed; after the proposal they run in two threads. The proposal
+is a valid model change that makes existing user code unsafe, and no check says so after it is
+applied. Tracked as REQ-09c. Until that is fixed, do not apply this proposal in a showcase without
+also changing the user code.
 
 Gap found (run 3): the proposal tools can change connections, bindings, placement and properties,
 but not the contexts, timers and handlers of an implementation. The assistant therefore cannot

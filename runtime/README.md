@@ -371,8 +371,17 @@ NEW --initialize--> INITIALIZED --start--> RUNNING --stop--> STOPPED --release--
   control thread; they are refused, not queued, when they collide on a component.
 - `wf_app_stop`: reverse order, running components only. `WF_STATE` when none is running.
   All are attempted; the first failure is returned.
+- **A stop operation that fails changes nothing.** The component is `RUNNING` as before (the
+  state is written once, after the operation, and only on success), `wf_component_running`
+  stays true, and the status of the operation is returned. The stop can be repeated, and
+  stop → start → stop can be repeated any number of times. The stop operation itself must
+  leave the component working when it returns an error (the generated one resumes what it
+  had quiesced).
 - `wf_app_release`: reverse order. `WF_STATE` while any component is running, and when there
-  is nothing to release. `FAILED` components are released too.
+  is nothing to release. `FAILED` components are released too, and so is a component that is
+  still `RUNNING` because its last stop failed: a shutdown (`wf_app_stop`, then
+  `wf_app_release`) always ends with every component `RELEASED`. The same holds for
+  `wf_app_component_release`.
 - An operation that is NULL in `wf_component_ops` counts as success.
 - `RELEASED` is final and `FAILED` can only be released. A component is not initialised a
   second time in the same process; that includes the components of an application whose

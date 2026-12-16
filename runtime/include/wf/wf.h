@@ -535,7 +535,10 @@ wf_status wf_app_disconnect(wf_app *app, const char *connection_id);
 /* The same operations and state rules as the whole-application functions, for one
  * component. WF_INVALID: unknown identifier. WF_STATE: not allowed in the component's
  * state, or another life-cycle operation on this component is in progress. A failing
- * operation leaves the component FAILED and returns the operation's status.
+ * initialize or start leaves the component FAILED and returns the operation's status.
+ * A failing stop returns the operation's status and changes nothing: the component is
+ * RUNNING as before and usable, the stop can be repeated, and (so that a shutdown is never
+ * blocked) such a component may be released without a successful stop.
  *
  * RELEASED is final, and FAILED can only be released: a component is not initialised a
  * second time in the same process (also after a failed wf_app_initialize, which leaves the
@@ -549,8 +552,9 @@ wf_status wf_app_disconnect(wf_app *app, const char *connection_id);
  * handlers; a sender is cut off with wf_app_disconnect.
  *   initialize   NEW -> INITIALIZED; then connects the table entries whose local ends are all initialised
  *   start        INITIALIZED or STOPPED -> RUNNING
- *   stop         RUNNING -> STOPPED
- *   release      INITIALIZED, STOPPED or FAILED -> RELEASED; disconnects its table entries first
+ *   stop         RUNNING -> STOPPED; stays RUNNING when the stop operation fails
+ *   release      INITIALIZED, STOPPED or FAILED (or RUNNING after a failed stop) -> RELEASED;
+ *                disconnects its table entries first
  *   run_test     INITIALIZED, RUNNING or STOPPED; the state does not change.
  *                WF_UNAVAILABLE when the component has no run_test operation. */
 wf_status wf_app_component_initialize(wf_app *app, const char *identifier);

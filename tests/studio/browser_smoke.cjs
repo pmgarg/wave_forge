@@ -480,7 +480,13 @@ async function main() {
       expect(diff.includes("deadline_us"), `the proposal should show the diff, got: ${diff.slice(0, 200)}`);
       // Nothing is applied until the user approves.
       expect((await session()).model.assembly.connections.filter((c) => c.deadline_us !== undefined).length === before, "a proposal alone must not change the model");
-      await tid("proposal-card").scrollIntoViewIfNeeded();
+      // A taller bottom panel for the screenshot: drag its top edge up.
+      const handle = await centre(page.locator(".resize-handle"));
+      await page.mouse.move(handle.x, handle.y);
+      await page.mouse.down();
+      await page.mouse.move(handle.x, handle.y - 300, { steps: 6 });
+      await page.mouse.up();
+      await tid("proposal-apply").scrollIntoViewIfNeeded();
       await settle();
       await shot("studio-checks.png");
       await tid("proposal-apply").click();

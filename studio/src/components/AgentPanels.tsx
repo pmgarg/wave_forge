@@ -99,7 +99,6 @@ export function ProposalCard({ proposal, onDone }: { proposal: Card; onDone: (ou
       {(proposal.new_diagnostics ?? []).length > 0 ? (
         <ul className="out-lines">{(proposal.new_diagnostics ?? []).slice(0, 8).map((d, i) => <li key={i}><span className="mono">{d.rule_id}</span> {d.message}</li>)}</ul>
       ) : null}
-      {proposal.diff ? <DiffView diff={proposal.diff} /> : null}
       {error ? <div className="problem" data-testid="proposal-error">{error}</div> : null}
       {pending ? (
         <div className="proposal-actions">
@@ -109,6 +108,7 @@ export function ProposalCard({ proposal, onDone }: { proposal: Card; onDone: (ou
           <span className="muted">{blocked ?? "Nothing is applied until you click Apply. Your click is recorded in the audit log as the approval."}</span>
         </div>
       ) : null}
+      {proposal.diff ? <DiffView diff={proposal.diff} /> : null}
     </div>
   );
 }

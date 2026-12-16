@@ -170,9 +170,17 @@ def render(plan) -> str:
         "- **Transient references.** Each run publishes new IORs; nothing is persistent.",
         "- **One ORB.** Built and run with omniORB only. No interoperability run with another ORB or with",
         "  a core framework product has been made.",
-        "- **IDL status.** `gen/sca/idl/CF_base.idl` is the SCA backend's transcription of the SCA 4.1",
-        "  base application interfaces (draft, unverified against the official files); see its header and",
+        "- **IDL status.** The `CF_*.idl` files of `gen/sca/idl` are the SCA backend's transcription of the",
+        "  SCA 4.1 interfaces (draft, unverified against the official files); see their headers and",
         "  `gen/sca/README.md`. Whatever differs there from the official IDL differs here on the wire.",
+        "  The CF interfaces the servants implement (" + ", ".join(f"`{n}`" for n in _served_cf(plan)) + ")",
+        "  and the CF types they exchange were checked against a third-party copy of the SCA 4.1 IDL (Geontech/sca-jtnc at 9059fc2); not the official distribution.",
+        "  The check is by structure (inheritance, operations, parameters, raises clauses, members,",
+        "  enumerators; typedef chains resolved) and found no difference in those interfaces. It is",
+        "  repeated by `tests/sca_corba/test_sca_corba_reference_idl.py` when the copy is present",
+        "  (`third_party/fetch_sca41_reference.sh`). Not covered by it: the component interfaces",
+        f"  (`{model}::Components::*`, `{model}::Devices::*`) and `WFRemote`, which are WaveForge's own;",
+        "  the values of `InvalidPort::errorCode`; the type chosen inside each `any`.",
         "",
         "## Threads and memory",
         "",
@@ -272,6 +280,16 @@ def render(plan) -> str:
     lines += [""]
     lines += _tooling(TOOLING, INSTALL_COMMAND)
     return "\n".join(lines)
+
+
+def _served_cf(plan) -> list[str]:
+    names = ["ComponentIdentifier", "LifeCycle", "ControllableInterface", "PropertySet", "TestableInterface",
+             "PortAccessor"]
+    if any(plan.served(i["component"])["device"] for s in plan.servers for i in s["instances"]):
+        names += ["DeviceAttributes", "AdministratableInterface", "CapacityManagement"]
+    if plan.has_application_manager:
+        names += ["ApplicationManager"]
+    return names
 
 
 def _device_rows(plan) -> list[list[str]]:

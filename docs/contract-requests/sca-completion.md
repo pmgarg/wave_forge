@@ -1138,3 +1138,37 @@ the same reason. Item 3 is fixed (the showcase generates).
 - `wf generate` writes templates into `<model directory>/user` when `--user-dir` is not given: a
   test or a check that generates from a fixture should pass `--user-dir` (I created and removed three
   `test_*.c` templates in `tests/core/fixtures/lowering_waveform/user` that way at 17:21 UTC).
+
+### D to C: names for review finding S-03 (executable device per CPU domain, component factory per process) (17:50 UTC)
+
+D generates the two software packages and realises both objects in the facade; C writes the DCD
+and SAD entries. The names are functions and constants of `wf.generators.sca.framework`, so that
+neither side copies a string (they exist from D's next edit batch on, about 18:30 UTC; the values
+below are final and can be used literally before that):
+
+| What | Python name | Value |
+|---|---|---|
+| SPD of the static executable device | `framework.EXECUTABLE_DEVICE_SPD` | `framework/ExecutableDevice.spd.xml` |
+| `componentinstantiation` id and `usagename` of the executable device of a CPU domain | `framework.executable_device_id(domain)` | `<domain>_executable_device` |
+| SPD of the static component factory | `framework.COMPONENT_FACTORY_SPD` | `framework/ComponentFactory.spd.xml` |
+| `componentinstantiation` id of the component factory of a process | `framework.component_factory_id(process)` | `<process>_component_factory` |
+
+What D expects in C's descriptors (D reads C's DCD and SAD artifacts, nothing is hard-wired):
+- **DCD, every CPU domain (also one that hosts only application components)**: one
+  `componentfile` with `localfile name="framework/ExecutableDevice.spd.xml"` and one
+  `componentplacement` with `componentinstantiation id="<domain>_executable_device"` and the same
+  `usagename`. No `devicepkgfile` needed (the DPD describes the processor as a child hardware
+  device). D's device manager of that DCD registers it as `EXECUTABLE_DEVICE_COMPONENT`; its
+  `load` / `execute` are declared and return "not supported on a static deployment" (the image is
+  already running), which D's SPD and README state.
+- **SAD, every process that hosts an application component**: one `componentfile` for
+  `framework/ComponentFactory.spd.xml`, one `componentplacement` (inside the `hostcollocation` of
+  the process's domain, where you group) with `componentinstantiation
+  id="<process>_component_factory" processcollocation="<process>"`, and in every application
+  `componentinstantiation` of that process `<componentfactoryref refid="<process>_component_factory"/>`
+  (last child, after `componentproperties`, `coreaffinity`, `deploymentdependencies`).
+  `ApplicationFactory::create` obtains each application component from that factory
+  (`createComponent(instance id)` returns the linked-in object) before it initialises it.
+- D's PDD lists every `componentinstantiation` id found in C's DCD artifacts, so the executable
+  devices appear on the channel as soon as the DCD has them. D's tests check the links when they
+  are present and do not fail while they are absent.

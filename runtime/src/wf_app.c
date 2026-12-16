@@ -139,6 +139,7 @@ static inline bool state_live(wf_lifecycle_state s)
 
 #define COMP_CLAIMED 1u /* a life-cycle operation is running on the component */
 #define COMP_MARKED 2u  /* changed by the whole-application call in progress (for its roll-back) */
+#define COMP_STOP_FAILED 4u /* the last stop operation failed: still RUNNING, and releasable */
 
 static inline bool comp_claim(wf_component *c)
 {
@@ -153,6 +154,11 @@ static inline void comp_unclaim(wf_component *c)
 static inline void comp_mark(wf_component *c)
 {
     (void)__atomic_fetch_or(&c->busy, COMP_MARKED, __ATOMIC_RELEASE);
+}
+
+static inline bool comp_stop_failed(const wf_component *c)
+{
+    return (__atomic_load_n(&c->busy, __ATOMIC_ACQUIRE) & COMP_STOP_FAILED) != 0u;
 }
 
 /* Clears the mark and tells whether it was set. */
@@ -279,6 +285,14 @@ static bool op_allowed(life_op op, wf_lifecycle_state s)
     }
 }
 
+/* A component whose stop operation failed is still RUNNING (it stays usable and the stop can
+ * be repeated). It can be released all the same, so that a shutdown is not blocked by it. */
+static bool comp_op_allowed(life_op op, const wf_component *c)
+{
+    wf_lifecycle_state s = state_get(c);
+    return op_allowed(op, s) || (op == OP_RELEASE && s == WF_STATE_RUNNING && comp_stop_failed(c));
+}
+
 /* The one place where a component operation is called and wf_component.state changes. */
 static wf_status comp_do(wf_app *app, wf_component *c, life_op op, uint32_t test_id)
 {
@@ -286,7 +300,7 @@ static wf_status comp_do(wf_app *app, wf_component *c, life_op op, uint32_t test
         return WF_STATE; /* another life-cycle operation on this component is running */
     }
     wf_status st = WF_OK;
-    if (!op_allowed(op, state_get(c))) {
+    if (!comp_op_allowed(op, c)) {
         st = WF_STATE;
     } else {
         const wf_component_ops *ops = c->ops;
@@ -303,13 +317,21 @@ static wf_status comp_do(wf_app *app, wf_component *c, life_op op, uint32_t test
             state_set(c, (st == WF_OK) ? WF_STATE_RUNNING : WF_STATE_FAILED);
             break;
         case OP_STOP:
+            /* The state changes once, after the operation, and only when it succeeded: a
+             * stop that fails leaves the component RUNNING, as it was, and usable. */
             st = (ops != NULL && ops->stop != NULL) ? ops->stop(c->self) : WF_OK;
-            state_set(c, (st == WF_OK) ? WF_STATE_STOPPED : WF_STATE_FAILED);
+            if (st == WF_OK) {
+                (void)__atomic_fetch_and(&c->busy, ~COMP_STOP_FAILED, __ATOMIC_RELEASE);
+                state_set(c, WF_STATE_STOPPED);
+            } else {
+                (void)__atomic_fetch_or(&c->busy, COMP_STOP_FAILED, __ATOMIC_RELEASE);
+            }
             break;
         case OP_RELEASE:
             disconnect_of(app, c);
             st = (ops != NULL && ops->release_object != NULL) ? ops->release_object(c->self) : WF_OK;
             state_set(c, WF_STATE_RELEASED);
+            (void)__atomic_fetch_and(&c->busy, ~COMP_STOP_FAILED, __ATOMIC_RELEASE);
             for (uint32_t i = 0; i < WF_CAPACITY_SLOTS; i++) {
                 __atomic_store_n(&c->capacity_used[i], (uint64_t)0u, __ATOMIC_RELEASE);
             }
@@ -493,11 +515,11 @@ wf_status wf_app_release(wf_app *app)
     }
     bool any = false;
     for (uint32_t i = 0; i < app->count; i++) {
-        wf_lifecycle_state s = state_get(app->components[i]);
-        if (s == WF_STATE_RUNNING) {
+        const wf_component *c = app->components[i];
+        if (state_get(c) == WF_STATE_RUNNING && !comp_stop_failed(c)) {
             return WF_STATE; /* stop first */
         }
-        if (op_allowed(OP_RELEASE, s)) {
+        if (comp_op_allowed(OP_RELEASE, c)) {
             any = true;
         }
     }
@@ -507,7 +529,7 @@ wf_status wf_app_release(wf_app *app)
     wf_status first = WF_OK;
     for (uint32_t i = app->count; i > 0u; i--) {
         wf_component *c = app->components[i - 1u];
-        if (!op_allowed(OP_RELEASE, state_get(c))) {
+        if (!comp_op_allowed(OP_RELEASE, c)) {
             continue;
         }
         wf_status st = comp_do(app, c, OP_RELEASE, 0u);

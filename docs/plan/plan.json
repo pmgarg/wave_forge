@@ -207,6 +207,24 @@
    ]
   },
   {
+   "id": "REQ-09c",
+   "group": "REQ",
+   "title": "A proposal that splits handlers across contexts is flagged as needing a user-code change, and a check reports state shared between contexts",
+   "source": "live assistant test",
+   "owner": "agent",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/agent/*.py",
+       "pattern": "(?i)shared.?state|state.*(two|different|several) contexts"
+      }
+     ]
+    }
+   ]
+  },
+  {
    "id": "REQ-10",
    "group": "REQ",
    "title": "Known components and project actions exposed as typed tools and as an MCP server",

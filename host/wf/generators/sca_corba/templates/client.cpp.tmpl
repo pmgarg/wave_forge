@@ -74,6 +74,7 @@ struct Options {
     long timeout_ms = 30000;
     long run_ms = 1000;
     long wait_server_ms = 10000;
+    long stop_after_ms = 100;
 };
 
 struct Component {
@@ -826,6 +827,61 @@ void scenarioPerComponent(WFRemote::WaveformApplication_ptr app, std::vector<Com
     step("application.releaseObject", [&]() { app->releaseObject(); return std::string("the server ends"); });
 }
 
+// What a stop of ONE component does in this server (see README.md, "Stop of one component"):
+// the timers and execution contexts of the whole process stop first, so no component of the
+// process does any processing until that component is started again.
+void scenarioComponentStop(WFRemote::WaveformApplication_ptr app, std::vector<Component> &components,
+                           const Options &opt)
+{
+    if (components.empty() || !step("application.initialize", [&]() { app->initialize(); return std::string(); })) {
+        return;
+    }
+    applySets(components, opt);
+    Component &c = components[0];
+    auto counters = [&]() {
+        std::string text;
+        for (Component &each : components) {
+            text += (text.empty() ? "" : " | ") + each.id + ": " + showProperties(queryAll(each));
+        }
+        return text;
+    };
+    if (step("application.start", [&]() { app->start(); return std::string(); })) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(opt.stop_after_ms));
+        step(c.id + ".stop while the others run", [&]() {
+            c.controllable->stop();
+            if (c.controllable->started()) {
+                throw Failure("still reports started");
+            }
+            std::string others;
+            for (std::size_t n = 1; n < components.size(); ++n) {
+                others += " " + components[n].id + (components[n].controllable->started() ? "=started" : "=stopped");
+            }
+            return std::string(app->started() ? "application still reports started" : "application.started is false")
+                   + ";" + (others.empty() ? " no other component" : others);
+        });
+        step("no processing in the process", [&]() {
+            const std::string before = counters();
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            const std::string after = counters();
+            if (before != after) {
+                throw Failure("a counter moved while " + c.id + " was stopped: " + before + " -> " + after);
+            }
+            return "unchanged over 300 ms: " + after;
+        });
+        step(c.id + ".start again", [&]() {
+            c.controllable->start();
+            if (!c.controllable->started() || !app->started()) {
+                throw Failure("not started");
+            }
+            return std::string("application.started is true");
+        });
+        waitForTraffic(app, opt);
+        queryCounters(app, components);
+        step("application.stop", [&]() { app->stop(); return std::string(); });
+    }
+    step("application.releaseObject", [&]() { app->releaseObject(); return std::string("the server ends"); });
+}
+
 void scenarioNegative(WFRemote::WaveformApplication_ptr app, std::vector<Component> &components)
 {
     if (!step("application.initialize", [&]() { app->initialize(); return std::string(); })) {
@@ -995,8 +1051,9 @@ bool parseOptions(int argc, char **argv, Options &opt)
             return false;
         }
     }
-    if (opt.scenario != "full" && opt.scenario != "per-component" && opt.scenario != "negative") {
-        std::fprintf(stderr, "sca_corba_client: --scenario is full, per-component or negative\n");
+    if (opt.scenario != "full" && opt.scenario != "per-component" && opt.scenario != "negative"
+        && opt.scenario != "component-stop") {
+        std::fprintf(stderr, "sca_corba_client: --scenario is full, per-component, component-stop or negative\n");
         return false;
     }
     return true;
@@ -1083,6 +1140,8 @@ int main(int argc, char **argv)
             scenarioFull(app, components, opt);
         } else if (opt.scenario == "per-component") {
             scenarioPerComponent(app, components, opt);
+        } else if (opt.scenario == "component-stop") {
+            scenarioComponentStop(app, components, opt);
         } else {
             scenarioNegative(app, components);
         }
