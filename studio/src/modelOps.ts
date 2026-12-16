@@ -500,7 +500,7 @@ export function estimateNodeHeight(component: Component | undefined, withResults
   const rows = Math.max(provides, uses);
   return 62 + (rows > 0 ? rows * 36 + 7 : 34) + 27 + (withResults ? 26 : 0);
 }
-export const NODE_PITCH_X = 360;
+export const NODE_PITCH_X = 400;
 
 /** Left-to-right ranks by link direction (back edges do not push anything right). */
 export function ranksOf(instances: Instance[], connections: Connection[]): Map<string, number> {
@@ -526,16 +526,41 @@ export function ranksOf(instances: Instance[], connections: Connection[]): Map<s
   return rank;
 }
 
-/** Layered layout of every node (the Auto-layout button); `heights` lets tall nodes take more room. */
+/**
+ * Layered layout of every node (the Auto-layout button); `heights` lets tall nodes take more room.
+ * Each group of connected blocks is one band: ranks run left to right, and the next group starts
+ * below the tallest column, with room for the links that loop back under the blocks.
+ */
 export function layeredLayout(instances: Instance[], connections: Connection[], heights: Record<string, number> = {}): Positions {
   const rank = ranksOf(instances, connections);
-  const nextY = new Map<number, number>();
+  const ids = new Set(instances.map((i) => i.id));
+  const group = new Map<string, string>();
+  const find = (id: string): string => {
+    let root = id;
+    while ((group.get(root) ?? root) !== root) root = group.get(root)!;
+    return root;
+  };
+  for (const conn of connections) {
+    const a = endpoint(conn.from)[0];
+    const b = endpoint(conn.to)[0];
+    if (ids.has(a) && ids.has(b) && find(a) !== find(b)) group.set(find(b), find(a));
+  }
+  const groups = new Map<string, Instance[]>();
+  for (const inst of instances) groups.set(find(inst.id), [...(groups.get(find(inst.id)) ?? []), inst]);
   const positions: Positions = {};
-  for (const inst of instances) {
-    const r = rank.get(inst.id) ?? 0;
-    const y = nextY.get(r) ?? 60;
-    positions[inst.id] = { x: 40 + r * NODE_PITCH_X, y };
-    nextY.set(r, y + Math.max(heights[inst.id] ?? 0, 150) + 110);
+  let top = 60;
+  for (const members of groups.values()) {
+    const nextY = new Map<number, number>();
+    let bottom = top;
+    for (const inst of members) {
+      const r = rank.get(inst.id) ?? 0;
+      const y = nextY.get(r) ?? top;
+      const height = Math.max(heights[inst.id] ?? 0, 150);
+      positions[inst.id] = { x: 40 + r * NODE_PITCH_X, y };
+      nextY.set(r, y + height + 110);
+      bottom = Math.max(bottom, y + height);
+    }
+    top = bottom + 130;
   }
   return positions;
 }
@@ -557,7 +582,7 @@ export function laneLayout(instances: Instance[], connections: Connection[], lan
     const key = `${laneOf(inst.id)}|${r}`;
     const n = taken.get(key) ?? 0;
     taken.set(key, n + 1);
-    positions[inst.id] = { x: 44 + r * 330, y: LANE_PAD + n * LANE_SLOT };
+    positions[inst.id] = { x: 44 + r * 380, y: LANE_PAD + n * LANE_SLOT };
   }
   return positions;
 }

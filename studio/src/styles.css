@@ -442,7 +442,7 @@ main.center { text-align: left; }
 .edge-transport.tr-local { background: var(--note-bg); color: #3a4759; }
 .edge-transport.tr-ipc { background: #f1e6fb; color: #6b21a8; font-weight: 600; }
 .edge-transport.tr-axi { background: var(--fpga-bg); color: #14532d; font-weight: 600; }
-.edge-counters { display: inline-flex; gap: 6px; font-family: var(--mono); font-size: 10.5px; line-height: 14px; color: #334155; border-top: 1px solid var(--border); margin-top: 1px; padding-top: 1px; }
+.edge-counters { display: inline-flex; flex-direction: column; align-items: center; gap: 0; font-family: var(--mono); font-size: 10.5px; line-height: 14px; color: #334155; border-top: 1px solid var(--border); margin-top: 1px; padding-top: 1px; }
 .edge-counters .bad { color: var(--error); font-weight: 700; }
 .edge-halo { pointer-events: none; }
 
@@ -601,3 +601,8 @@ button.kind-chip { cursor: pointer; }
 .struct-fields { display: flex; flex-direction: column; gap: 3px; margin: 4px 0 2px 10px; padding-left: 8px; border-left: 2px solid var(--line, #d7dde6); }
 .struct-field-line { display: grid; grid-template-columns: minmax(0, 1fr) 84px minmax(0, 1fr) 70px 20px; gap: 4px; align-items: center; }
 .props-table .prop-default { word-break: break-word; }
+
+/* Link labels sit above the lines and above the blocks, so a label is never cut by a neighbour. */
+.react-flow__edgelabel-renderer { z-index: 3; }
+.edge-count-main { font-weight: 600; }
+.edge-count-sub { display: inline-flex; gap: 6px; color: #5b6676; }

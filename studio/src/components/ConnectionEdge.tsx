@@ -101,9 +101,11 @@ function ConnectionEdgeView(props: EdgeProps<ConnectionFlowEdge>) {
           )}
           {counters ? (
             <span className="edge-counters" data-testid={`edge-counters-${id}`} title="Counters of the last run: sent / delivered, then dropped and deadline misses">
-              <span>{counters.sent ?? 0} → {counters.delivered ?? 0}</span>
-              <span className={lost ? "bad" : ""}>drop {counters.dropped ?? 0}</span>
-              <span className={(counters.deadline_miss ?? 0) > 0 ? "bad" : ""}>miss {counters.deadline_miss ?? 0}</span>
+              <span className="edge-count-main">{counters.sent ?? 0} → {counters.delivered ?? 0}</span>
+              <span className="edge-count-sub">
+                <span className={lost ? "bad" : ""}>drop {counters.dropped ?? 0}</span>
+                <span className={(counters.deadline_miss ?? 0) > 0 ? "bad" : ""}>miss {counters.deadline_miss ?? 0}</span>
+              </span>
             </span>
           ) : null}
         </div>
