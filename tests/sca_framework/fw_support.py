@@ -34,6 +34,7 @@ NOT_SUPPORTED_LABEL = "not supported on a static deployment"
 # The files of the facade that every SCA deployment gets, and the ones that need a Linux process
 # (the library) or a deployment with exactly one Linux process (the demo program).
 ALWAYS = ("framework/README.md", "framework/DomainManager.spd.xml", "framework/DeviceManager.spd.xml",
+          "framework/ExecutableDevice.spd.xml", "framework/ComponentFactory.spd.xml",
           "framework/idl/CF_framework.idl", "framework/include/CF/CFFramework.hpp")
 LIBRARY = ("framework/CMakeLists.txt", "framework/include/wf_sca/Framework.hpp", "framework/src/Framework.cpp",
            "framework/src/framework_tables.cpp")
