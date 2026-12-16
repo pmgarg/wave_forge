@@ -20,6 +20,19 @@ void wf_app_runtime_init_(void)
     }
 }
 
+/* wf_app.stop_requested is a plain `volatile int` in the public struct (it must stay
+ * usable from C++ and from handlers). It is written by handler threads and read by the
+ * thread in wf_app_wait, so every access here goes through an atomic builtin. */
+static inline void stop_flag_set(wf_app *app, int value)
+{
+    __atomic_store_n(&app->stop_requested, value, __ATOMIC_RELEASE);
+}
+
+static inline int stop_flag_get(const wf_app *app)
+{
+    return __atomic_load_n(&app->stop_requested, __ATOMIC_ACQUIRE);
+}
+
 static bool app_valid(const wf_app *app)
 {
     return app != NULL && (app->count == 0u || app->components != NULL);
@@ -45,7 +58,7 @@ wf_status wf_app_initialize(wf_app *app)
             return WF_STATE;
         }
     }
-    app->stop_requested = 0;
+    stop_flag_set(app, 0);
     for (uint32_t i = 0; i < app->count; i++) {
         wf_component *c = app->components[i];
         wf_status st = (c->ops != NULL && c->ops->initialize != NULL) ? c->ops->initialize(c->self) : WF_OK;
@@ -227,7 +240,7 @@ void wf_app_request_stop(wf_app *app)
     if (app == NULL) {
         return;
     }
-    app->stop_requested = 1;
+    stop_flag_set(app, 1);
     if (atomic_load_explicit(&g_stop_event_ready, memory_order_acquire)) {
         wf_osal_event_signal(&g_stop_event);
     }
@@ -235,7 +248,7 @@ void wf_app_request_stop(wf_app *app)
 
 bool wf_app_stop_requested(const wf_app *app)
 {
-    return app != NULL && app->stop_requested != 0;
+    return app != NULL && stop_flag_get(app) != 0;
 }
 
 wf_wait_reason wf_app_wait_reason(void)
@@ -256,12 +269,12 @@ wf_status wf_app_wait(wf_app *app, uint64_t duration_ms)
     uint64_t limit = (duration_ms > UINT64_MAX / 1000u) ? UINT64_MAX : duration_ms * 1000u;
     wf_wait_reason reason;
     for (;;) {
-        if (app->stop_requested != 0) {
+        if (stop_flag_get(app) != 0) {
             reason = WF_WAIT_STOP_REQUESTED;
             break;
         }
         if (wf_osal_termination_requested()) {
-            app->stop_requested = 1;
+            stop_flag_set(app, 1);
             reason = WF_WAIT_SIGNAL;
             break;
         }

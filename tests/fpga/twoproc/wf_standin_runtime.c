@@ -14,6 +14,7 @@
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -94,7 +95,12 @@ static wf_status ring_init(void *state, const wf_transport_config *cfg)
     }
     memset(s, 0, sizeof *s);
     s->cfg = *cfg;
-    n = (size_t)snprintf(s->name, sizeof s->name, "/wfstandin_%s", cfg->endpoint);
+    {
+        /* like the runtime: WF_RUN_ID is appended to every endpoint name */
+        const char *run = getenv("WF_RUN_ID");
+
+        n = (size_t)snprintf(s->name, sizeof s->name, "/wfstandin_%s.%s", cfg->endpoint, (run != NULL && run[0] != '\0') ? run : "0");
+    }
     if (n >= sizeof s->name) {
         return WF_TOO_SMALL;
     }

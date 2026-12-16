@@ -40,6 +40,7 @@ from wf.artifacts import GenerationConflict
 from wf.diagnostics import Diagnostics
 from wf.model import list_packs, load_pack, validate_model_schema
 from wf.paths import repo_root, schemas_dir
+from wf import resolve as _resolve
 from wf.resolve import FPGA_TRANSPORTS, IN_PROCESS_TRANSPORTS, _link_transports, message_layout, resolve
 
 MAX_BODY_BYTES = 8 * 1024 * 1024
@@ -154,8 +155,12 @@ def _pack_rule_verdict(offered: dict, conn_class: str, scope: str, fpga_sides: i
     if (tid in FPGA_TRANSPORTS) != (fpga_sides > 0):
         return "AXI transports are used exactly when an endpoint is on the FPGA"
     limit = offered.get("max_payload_bytes")
-    if limit is not None and wire_bytes is not None and wire_bytes > limit:
-        return f"message needs up to {wire_bytes} bytes but '{tid}' carries at most {limit}"
+    # Links between processes carry the frame header in front of the encoded message.
+    framed = scope != "intra_process" and tid not in FPGA_TRANSPORTS
+    needed = None if wire_bytes is None else wire_bytes + (getattr(_resolve, "FRAME_HEADER_BYTES", 0) if framed else 0)
+    if limit is not None and needed is not None and needed > limit:
+        return (f"message needs up to {needed} bytes{' including the frame header' if framed else ''} "
+                f"but '{tid}' carries at most {limit}")
     return ""
 
 

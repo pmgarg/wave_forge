@@ -734,7 +734,9 @@ def _interface_diff(k: ToolKernel, args: dict, caller: str) -> dict:
             wire, sizes = True, [None, None]
         if wire:
             breaking.append(f"message {a['id']}: wire layout or version differs (type hash changes)")
-        return {"wire_breaking": wire, "max_wire_bytes": sizes, "version": [a.get("version"), b.get("version")]}
+        fields = _diff_section(_by_id(a.get("fields")), _by_id(b.get("fields")), lambda x, y: {"from": x, "to": y})
+        return {"wire_breaking": wire, "max_wire_bytes": sizes, "version": [a.get("version"), b.get("version")],
+                "fields": fields}
 
     def iface_change(a: dict, b: dict) -> dict:
         if a.get("message") != b.get("message") or a.get("style") != b.get("style"):

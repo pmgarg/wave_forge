@@ -68,3 +68,34 @@ def run_json(out: Path, *extra, timeout: float = 120) -> tuple[int, dict]:
         return proc.returncode, json.loads(proc.stdout)
     except ValueError as exc:
         raise AssertionError(f"wf run printed no JSON report (exit {proc.returncode}):\n{proc.stdout}\n{proc.stderr}") from exc
+
+
+def compile_jobs(out: Path, user: Path, ir: dict) -> list[tuple[Path, list[Path]]]:
+    """Every generated and user source of an output directory with its include directories.
+
+    The directory layout comes from the generator's own view model, the same one the
+    generated CMakeLists.txt is rendered from.
+    """
+    from wf.generators.native import view
+    m = view.build(ir)
+    rt, common, tests = RUNTIME / "include", out / "gen" / "common", out / "gen" / "tests"
+    jobs: list[tuple[Path, list[Path]]] = [(src, [rt, common]) for src in sorted(common.glob("*.c"))]
+    stubs = out / "gen" / "target_stubs"
+    jobs += [(src, [rt, common, stubs]) for src in sorted(stubs.glob("*.c"))]
+    if (tests / "wf_test.c").is_file():
+        jobs.append((tests / "wf_test.c", [rt, common, tests]))
+    for v in m["variants"]:
+        inc = [rt, common, out / v["dir"], user / v["id"]]
+        jobs.append((out / v["dir"] / f"{v['id']}_gen.c", inc))
+        jobs.append((user / v["user_source"], inc))
+        if v["testable"]:
+            test_inc = inc + [tests, out / v["test_dir"]]
+            jobs += [(src, test_inc) for src in sorted((out / v["test_dir"]).glob("*.c"))]
+            if (user / v["user_test"]).is_file():
+                jobs.append((user / v["user_test"], test_inc))
+    for p in m["processes"]:
+        inc = [rt, common, out / p["dir"]]
+        for v in p["variants"]:
+            inc += [out / v["dir"], user / v["id"]]
+        jobs += [(src, inc) for src in sorted((out / p["dir"]).glob("*.c"))]
+    return jobs

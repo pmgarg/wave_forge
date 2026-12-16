@@ -251,7 +251,7 @@ appends three columns and 21 rows.
 | `v02_realised_by` | The generated file, adapter operation or runtime function |
 | `v02_note` | Limits, and what must be reconciled with the requirement text |
 
-Added rows have ids `WF-SCA-01` to `WF-SCA-21` and the source "WaveForge v0.2 design (not an
+Added rows have ids `WFX-SCA-01` to `WFX-SCA-21` and the source "WaveForge v0.2 design (not an
 official tag)". They are not SCA requirements.
 
 **`gen/sca/traceability.csv`** is generated per model and deployment, keyed by capability family

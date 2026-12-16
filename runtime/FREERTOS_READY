@@ -1,0 +1,44 @@
+WaveForge runtime: the FreeRTOS POSIX-simulator platform is built and tested.
+Kernel: FreeRTOS-Kernel V11.2.0 (commit 0adc196d4bd52a2d91102b525b0aafc1e14a2386, MIT),
+fetched by third_party/fetch_freertos.sh into third_party/freertos/ (git-ignored, not vendored).
+Tests: the portable runtime tests also pass as FreeRTOS tasks (test_*_freertos), and
+test_freertos_sim exchanges 20000 request/response frames over shm_ring between a
+FreeRTOS-simulator process and a plain Linux process, then checks clean exit on a stop
+request and on SIGTERM.
+
+CMake usage from a generated project (same add_subdirectory as in BUILD_READY):
+
+    add_subdirectory(${WF_RUNTIME_DIR} ${CMAKE_BINARY_DIR}/wf_runtime)
+
+    if(TARGET wf_platform_freertos_sim)            # absent until fetch_freertos.sh has run
+        add_executable(wf_rpu_main processes/rpu_main/assembly.c processes/rpu_main/wf_main.c ...)
+        target_link_libraries(wf_rpu_main PRIVATE wf_runtime wf_platform_freertos_sim)
+        # optional, as on Linux:  target_link_libraries(wf_rpu_main PRIVATE wf_heap_guard)
+    else()
+        message(FATAL_ERROR "run third_party/fetch_freertos.sh first")
+    endif()
+
+    # Linux processes of the same project keep using wf_platform_posix. Both kinds link the
+    # same wf_runtime library.
+
+What an RTOS-domain process must do differently from a Linux one:
+- Every wf_context_config needs .stack (static storage) and .stack_bytes; NULL is refused
+  with WF_INVALID. 512 bytes is the minimum; the model's stack_bytes is fine. (On the
+  simulator the task really runs on a host thread stack, so stack sizing is not exercised.)
+- wf_main runs in a start-up task at the highest priority; contexts map model priority
+  0..99 onto FreeRTOS priorities 1..30. When wf_main returns, the scheduler is ended and
+  the process exits with wf_main's return value. SIGTERM/SIGINT make wf_app_wait return.
+- Handlers must not call blocking host functions (printf, sleep, file I/O). Use wf_log /
+  wf_write_line for output and wf_sleep_us only outside handlers.
+- Poll ingresses from a wf_timer in the destination context (wf_ingress_poll_handler).
+  The simulator tick is 10 kHz nominal; a sleeping context wakes at most about one tick
+  (roughly 0.1 to 0.2 ms on an idle host) after its deadline, so 1 ms timers work.
+- unix_socket is Linux-only: do not bind it to a link that ends in an RTOS domain.
+- Strict heap: the simulator port (third-party host emulation) calls malloc when a task is
+  created and free when it is deleted. With wf_heap_guard linked these calls are counted;
+  they are violations only if a strict thread makes them after wf_heap_freeze(), so create
+  and start contexts from wf_main (not strict), and stop them from wf_main as well.
+
+Limits: functional simulation only. Nothing here says anything about timing on a real
+Cortex-R5; no target port (interrupt-driven transports, UART console, tick-based clock)
+exists yet. runtime/README.md has the details.

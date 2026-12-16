@@ -55,7 +55,6 @@ const char kProcess[] = {{ d.process.id | c_str }};
 const char kModel[] = {{ d.model_id | c_str }};
 const char kDeployment[] = {{ d.deployment | c_str }};
 const unsigned kBytesPerBeat = {{ d.keep_bits }}u;
-const unsigned kRunIdMax = 32;
 const uint64_t kIdleCyclesBeforeSleep = 4096;    // cycles without any traffic before the loop starts to sleep
 const unsigned kIdleBurstCycles = 16;            // cycles stepped between two sleeps while idle
 const uint64_t kIdleSleepUs = 250;               // sleep between bursts at first ...
@@ -143,7 +142,7 @@ struct Link {
     std::string endpoint;
     wf_transport_state state{};
     wf_transport_config cfg{};
-    bool initialised = false, started = false;
+    bool initialised = false, started = false, mismatch = false;
     std::vector<uint8_t> frame;
     // CPU -> FPGA
     wfsim::AxisSourceBase *source = nullptr;
@@ -158,8 +157,8 @@ struct Link {
     uint64_t sent = 0, full = 0, dropped = 0, send_errors = 0;
 };
 
-bool link_init(Link &l, const char *run_id, bool sender) {
-    l.endpoint = std::string(kModel) + "." + l.desc.id + "." + run_id;
+bool link_init(Link &l, bool sender) {
+    l.endpoint = std::string(kModel) + "." + l.desc.id;      // the runtime appends WF_RUN_ID
     l.frame.resize(WF_FRAME_HEADER_BYTES + l.desc.max_wire_bytes);
     l.cfg.endpoint = l.endpoint.c_str();
     l.cfg.max_frame_bytes = WF_FRAME_HEADER_BYTES + l.desc.max_wire_bytes;
@@ -180,14 +179,25 @@ bool link_init(Link &l, const char *run_id, bool sender) {
     return true;
 }
 
-// start() answers WF_UNAVAILABLE until the peer has created or attached the ring.
+// start() answers WF_UNAVAILABLE until the peer has created or attached the ring, and WF_VERSION
+// when the ring that is there was made with another geometry or runtime ABI (the two processes
+// were not generated from the same model). The second case is reported once and in the result.
 void link_try_start(Link &l) {
     if (!l.initialised || l.started) return;
     const wf_status st = wf_transport_shm_ring.start(&l.state);
     if (st == WF_OK) {
         l.started = true;
+        l.mismatch = false;
         note("link %s: up (%s)", l.desc.id, l.endpoint.c_str());
+    } else if (st == WF_VERSION && !l.mismatch) {
+        l.mismatch = true;
+        note("link %s: the ring %s does not match this process (queue depth, frame size or runtime ABI differ)",
+             l.desc.id, l.endpoint.c_str());
     }
+}
+
+const char *link_state_name(const Link &l) {
+    return l.started ? "up" : l.mismatch ? "mismatch" : "down";
 }
 
 // CPU -> FPGA: move at most one frame from the ring into the stream source.
@@ -359,14 +369,11 @@ uint64_t read_prop(const wf_reg_io &io, const PropDesc &p) {
     return raw;
 }
 
+// The run identity, as the other generated processes report it. The runtime appends it to every
+// endpoint name by itself (and replaces characters a shared-memory name cannot hold).
 const char *run_id_from_env() {
     const char *id = std::getenv("WF_RUN_ID");
-    if (id == nullptr || id[0] == '\0' || std::strlen(id) > kRunIdMax) return "0";
-    for (const char *c = id; *c; c++) {
-        const bool safe = (*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || *c == '_' || *c == '-';
-        if (!safe) return "0";
-    }
-    return id;
+    return (id != nullptr && id[0] != '\0') ? id : "0";
 }
 
 std::string json_string(const std::string &s) {
@@ -503,9 +510,9 @@ extern "C" int wf_main(int argc, char **argv) {
         }
     }
     for (Link &l : tx_links)
-        if (!link_init(l, run_id, true)) fail("link", std::string(l.desc.id) + ": cannot create the ring");
+        if (!link_init(l, true)) fail("link", std::string(l.desc.id) + ": cannot create the ring");
     for (Link &l : rx_links)
-        if (!link_init(l, run_id, false)) fail("link", std::string(l.desc.id) + ": cannot set up the ring");
+        if (!link_init(l, false)) fail("link", std::string(l.desc.id) + ": cannot set up the ring");
     for (Link &l : tx_links) link_try_start(l);
     if (failed_step.empty()) {
 {% for i in d.instances %}
@@ -599,7 +606,9 @@ extern "C" int wf_main(int argc, char **argv) {
     for (Link &l : rx_links) {
         if (l.malformed || l.version_mismatch || l.recv_errors)
             fail("link", std::string(l.desc.id) + ": malformed or mismatching frames were received");
-        connections_json += (connections_json.empty() ? "" : ", ") + json_string(l.desc.id) + ": {\"role\": \"rx\", " +
+        if (l.mismatch) fail("link", std::string(l.desc.id) + ": the ring of the sending process does not match this process");
+        connections_json += (connections_json.empty() ? "" : ", ") + json_string(l.desc.id) + ": {\"role\": \"rx\", \"link\": " +
+                            json_string(link_state_name(l)) + ", " +
                             counter("received", l.received) + counter("delivered", l.source->packets) +
                             counter("dropped", l.malformed + l.version_mismatch) + counter("deadline_miss", l.deadline_miss) +
                             counter("malformed", l.malformed) + counter("version_mismatch", l.version_mismatch) +
@@ -614,7 +623,9 @@ extern "C" int wf_main(int argc, char **argv) {
         if (l.sink->protocol_errors)
             fail("stream", std::string(l.desc.id) + ": the RTL broke the AXI4-Stream contract: " + l.sink->first_error);
         if (l.dropped || l.send_errors) fail("link", std::string(l.desc.id) + ": packets from the FPGA were dropped");
-        connections_json += (connections_json.empty() ? "" : ", ") + json_string(l.desc.id) + ": {\"role\": \"tx\", " +
+        if (l.mismatch) fail("link", std::string(l.desc.id) + ": the receiving process attached with another ring geometry");
+        connections_json += (connections_json.empty() ? "" : ", ") + json_string(l.desc.id) + ": {\"role\": \"tx\", \"link\": " +
+                            json_string(link_state_name(l)) + ", " +
                             counter("sent", l.sent) + counter("delivered", l.sent) + counter("full", l.full) +
                             counter("dropped", l.dropped) + counter("deadline_miss", 0) + counter("errors", l.send_errors) +
                             counter("high_water", ts.high_water) + counter("unsent", l.pending ? 1 : 0) +

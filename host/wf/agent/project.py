@@ -192,8 +192,10 @@ class Project:
 
     def user_path(self, component: str, file: str) -> Path:
         """Path of a user-owned source file; the component is one path segment."""
-        if not isinstance(component, str) or not component or "/" in component or component in (".", ".."):
+        if not isinstance(component, str) or not component or "/" in component or component.startswith("."):
             raise PathRejected(f"bad component name: {component!r}")
+        if not isinstance(file, str) or any(part.startswith(".") for part in file.split("/")):
+            raise PathRejected(f"bad file name: {file!r}")
         if not str(file).lower().endswith(USER_FILE_SUFFIXES):
             raise PathRejected(f"only C/C++ sources and headers are served ({', '.join(USER_FILE_SUFFIXES)})")
         if self.user_dir.is_symlink():

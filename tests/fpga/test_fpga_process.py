@@ -27,9 +27,9 @@ RUNTIME_READY = (REPO / "runtime" / "BUILD_READY").exists()
 
 def burst_args(ir: dict, count: int) -> list[str]:
     burst = next(m for m in ir["messages"] if m["id"] == "Burst")
-    conn = next(c for c in ir["connections"] if c["id"] == "c_mac_phy")
+    depth = {c["id"]: c["queue_depth"] for c in ir["connections"]}
     return [ir["model_id"], "c_mac_phy", "c_phy_mac", str(burst["type_hash32"]), str(burst["max_wire_bytes"]),
-            str(conn["queue_depth"]), str(count)]
+            f"{depth['c_mac_phy']}:{depth['c_phy_mac']}", str(count)]
 
 
 def run_pair(build, ir, count, mode=None, pl_args=()):

@@ -315,7 +315,7 @@ def test_transports_payload_limit(studio):
     ring = {t["id"]: t for t in result["transports"]}["shm_ring"]
     assert result["message"]["max_wire_bytes"] == 8008
     assert ring["legal"] is False and ring["rule_ids"] == ["E-LINK-03"]
-    assert "8008" in ring["reason"] and "4096" in ring["reason"]
+    assert "'Pdu'" in ring["reason"] and "4096" in ring["reason"]   # the compiler's own wording, limit included
 
 
 def test_transports_fallback_agrees_with_the_compiler(studio):
@@ -329,6 +329,9 @@ def test_transports_fallback_agrees_with_the_compiler(studio):
     big = copy.deepcopy(model)
     big["messages"][0]["fields"][2]["max_bytes"] = 8000
     variants.append(("large message", big))
+    edge = copy.deepcopy(model)
+    edge["messages"][0]["fields"][2]["max_bytes"] = 4080   # fits a 4096-byte link alone, not with a frame header
+    variants.append(("message at the payload limit", edge))
 
     compared = 0
     for label, variant in variants:
@@ -606,6 +609,36 @@ def test_extract_report_variants():
     assert extract('noise\n{"status": "failed"}\n') == {"status": "failed"}
     lines = 'boot\nWF_RESULT {"process": "apu_main", "status": "ok"}\nWF_RESULT {"process": "rpu_main", "status": "failed"}\nWF_RESULT {broken\n'
     assert extract(lines) == {"processes": [{"process": "apu_main", "status": "ok"}, {"process": "rpu_main", "status": "failed"}]}
+
+
+def test_build_and_run_with_the_installed_tools(studio, workdir):
+    """Generate, build and run the reference waveform through the API with the real `wf build` and `wf run`."""
+    import shutil
+    _, session = studio.get("/api/session")
+    if not (session["capabilities"]["build"] and session["capabilities"]["run"]):
+        pytest.skip("`wf build` / `wf run` are not part of this installation")
+    user_code = REFERENCE_MODEL.parent / "user"
+    if not user_code.is_dir():
+        pytest.skip("the reference waveform has no user code directory to build")
+    shutil.copytree(user_code, workdir / "user")
+
+    _, generated = studio.post("/api/generate", {"deployment": "host_linux"})
+    assert generated["ok"] is True, generated
+    status, built = studio.post("/api/build", {"deployment": "host_linux"})
+    assert status == 200 and built["available"] is True
+    if built["exit_code"] == 3:
+        pytest.skip("`wf build` reports a missing tool chain: " + built["stderr_tail"][-300:])
+    assert built["exit_code"] == 0, built["stderr_tail"][-2000:]
+    assert built["command"] == "wf build out/host_linux"
+
+    status, ran = studio.post("/api/run", {"deployment": "host_linux"})
+    assert status == 200 and ran["available"] is True
+    assert ran["exit_code"] == 0 and ran["timed_out"] is False, ran["stdout_tail"][-2000:]
+    report = ran["report"]
+    assert report["ok"] is True and report["deployment"] == "host_linux"
+    result = report["processes"]["apu_main"]["result"]
+    assert result["status"] == "ok" and set(result["instances"]) == {"app", "mac", "phy"}
+    assert set(result["connections"]) == {"c_app_mac", "c_mac_phy", "c_phy_mac", "c_mac_app"}
 
 
 # ---------------------------------------------------------------- guards

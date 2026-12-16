@@ -57,21 +57,19 @@ int wf_main(int argc, char **argv)
     wf_transport_state tx_state, rx_state;
     wf_transport_config tx_cfg, rx_cfg;
     const wf_transport_v1 *t = &wf_transport_shm_ring;
-    const char *run_id = getenv("WF_RUN_ID");
-    uint32_t type_hash, max_wire, depth, count, sent = 0, received = 0, mismatches = 0, header_errors = 0, bad_left = 0;
+    uint32_t type_hash, max_wire, depth, rx_depth, count, sent = 0, received = 0, mismatches = 0, header_errors = 0, bad_left = 0;
     uint64_t full = 0, t0, deadline, last_tx_progress;
-    bool rx_up = false, tx_up = false, timed_out = false, slow_rx = false, rx_open = true;
+    char *end = NULL;
+    bool rx_up = false, tx_up = false, timed_out = false, slow_rx = false, rx_open = true, geometry_mismatch = false;
 
     if (argc < 8) {
-        fprintf(stderr, "usage: cpu_side <model> <tx conn> <rx conn> <type_hash32> <max_wire> <queue_depth> <count> [bad]\n");
+        fprintf(stderr, "usage: cpu_side <model> <tx conn> <rx conn> <type_hash32> <max_wire> <tx depth>[:<rx depth>] <count> [bad|slowrx]\n");
         return 2;
-    }
-    if (run_id == NULL || run_id[0] == '\0') {
-        run_id = "0";
     }
     type_hash = (uint32_t)strtoul(argv[4], NULL, 0);
     max_wire = (uint32_t)strtoul(argv[5], NULL, 0);
-    depth = (uint32_t)strtoul(argv[6], NULL, 0);
+    depth = (uint32_t)strtoul(argv[6], &end, 0);      /* "<tx depth>" or "<tx depth>:<rx depth>" */
+    rx_depth = (*end == ':') ? (uint32_t)strtoul(end + 1, NULL, 0) : depth;
     count = (uint32_t)strtoul(argv[7], NULL, 0);
     if (argc > 8 && strcmp(argv[8], "bad") == 0) {
         bad_left = 2;
@@ -83,8 +81,9 @@ int wf_main(int argc, char **argv)
     if (max_wire > 4096u || wf_runtime_init() != WF_OK) {
         return 2;
     }
-    snprintf(ep_tx, sizeof ep_tx, "%s.%s.%s", argv[1], argv[2], run_id);
-    snprintf(ep_rx, sizeof ep_rx, "%s.%s.%s", argv[1], argv[3], run_id);
+    /* "<model id>.<connection id>": the transport appends WF_RUN_ID itself */
+    snprintf(ep_tx, sizeof ep_tx, "%s.%s", argv[1], argv[2]);
+    snprintf(ep_rx, sizeof ep_rx, "%s.%s", argv[1], argv[3]);
     memset(&tx_cfg, 0, sizeof tx_cfg);
     tx_cfg.endpoint = ep_tx;
     tx_cfg.max_frame_bytes = WF_FRAME_HEADER_BYTES + max_wire;
@@ -93,6 +92,7 @@ int wf_main(int argc, char **argv)
     tx_cfg.owner = true;
     rx_cfg = tx_cfg;
     rx_cfg.endpoint = ep_rx;
+    rx_cfg.queue_depth = rx_depth;
     rx_cfg.sender = false;
     rx_cfg.owner = false;
     if (t->init(&tx_state, &tx_cfg) != WF_OK || t->init(&rx_state, &rx_cfg) != WF_OK) {
@@ -109,10 +109,17 @@ int wf_main(int argc, char **argv)
         wf_status st;
 
         if (!tx_up) {
-            tx_up = t->start(&tx_state) == WF_OK;
+            st = t->start(&tx_state);
+            tx_up = st == WF_OK;
+            geometry_mismatch = geometry_mismatch || st == WF_VERSION;
         }
         if (!rx_up) {
-            rx_up = t->start(&rx_state) == WF_OK;
+            st = t->start(&rx_state);
+            rx_up = st == WF_OK;
+            geometry_mismatch = geometry_mismatch || st == WF_VERSION;
+        }
+        if (geometry_mismatch) {
+            break;      /* the other process made or attached a ring with another depth or frame size */
         }
         if (tx_up && sent < count) {
             const size_t n = make_burst(sent, frame + WF_FRAME_HEADER_BYTES);
@@ -186,9 +193,9 @@ int wf_main(int argc, char **argv)
         const bool ok = !timed_out && sent == count && received == count && mismatches == 0u && header_errors == 0u;
 
         printf("CPU_RESULT {\"status\": \"%s\", \"sent\": %u, \"received\": %u, \"mismatches\": %u, \"header_errors\": %u, "
-               "\"full\": %llu, \"timed_out\": %s, \"slow_rx\": %s, \"elapsed_ms\": %llu}\n",
+               "\"full\": %llu, \"timed_out\": %s, \"geometry_mismatch\": %s, \"slow_rx\": %s, \"elapsed_ms\": %llu}\n",
                ok ? "ok" : "failed", sent, received, mismatches, header_errors, (unsigned long long)full,
-               timed_out ? "true" : "false", slow_rx ? "true" : "false", (unsigned long long)((wf_now_us() - t0) / 1000u));
+               timed_out ? "true" : "false", geometry_mismatch ? "true" : "false", slow_rx ? "true" : "false", (unsigned long long)((wf_now_us() - t0) / 1000u));
         fflush(stdout);
         return ok ? 0 : 1;
     }
