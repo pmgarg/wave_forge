@@ -1,0 +1,85 @@
+/* Transceiver, implementation rtos_c (library reference logic).
+ *
+ * This implementation runs on the RTOS (a task per context, static stacks).
+ * The logic is the same on every software target and lives in Transceiver_logic.h; this file
+ * only connects the generated hooks to it. Copied into your project by WaveForge Studio
+ * because no file of this name existed; it is yours from now on.
+ *
+ * Host loopback model: no RF hardware is driven. A driver for a real front end (for example
+ * an AD9361 through Linux IIO) would replace the hold-and-loop-back part of the logic.
+ */
+#include "Transceiver.h"
+#include "Transceiver_logic.h"
+
+wf_status Transceiver_on_initialize(Transceiver *self)
+{
+    return xcvr_initialize(self);
+}
+
+wf_status Transceiver_on_start(Transceiver *self)
+{
+    (void)self;
+    return WF_OK;
+}
+
+wf_status Transceiver_on_stop(Transceiver *self)
+{
+    return xcvr_stop(self);
+}
+
+wf_status Transceiver_on_release(Transceiver *self)
+{
+    (void)self;
+    return WF_OK;
+}
+
+wf_status Transceiver_on_configure(Transceiver *self, uint32_t prop_index)
+{
+    return xcvr_configure(self, prop_index);
+}
+
+void Transceiver_on_timer_gate(Transceiver *self, uint64_t now_us)
+{
+    (void)now_us;   /* the logic reads transceiver time itself (ns, terminal timebase) */
+    xcvr_service(self, xcvr_now(self));
+}
+
+void Transceiver_on_tx0(Transceiver *self, const XcvrSampleBlock *msg)
+{
+    xcvr_on_tx(self, msg);
+}
+
+void Transceiver_on_burst_create(Transceiver *self, const XcvrBurstReq *msg)
+{
+    xcvr_on_create(self, msg);
+}
+
+void Transceiver_on_burst_stop(Transceiver *self, const XcvrBurstStop *msg)
+{
+    xcvr_on_stop_burst(self, msg);
+}
+
+void Transceiver_on_tuning_tune(Transceiver *self, const XcvrTuneReq *msg)
+{
+    xcvr_on_tune(self, msg);
+}
+
+void Transceiver_on_tuning_lock_gain(Transceiver *self, const XcvrGainLock *msg)
+{
+    xcvr_on_lock_gain(self, msg);
+}
+
+void Transceiver_on_mgmt_reset(Transceiver *self, const XcvrReset *msg)
+{
+    xcvr_on_reset(self, msg);
+}
+
+void Transceiver_on_mgmt_silence(Transceiver *self, const XcvrSilence *msg)
+{
+    xcvr_on_silence(self, msg);
+}
+
+void Transceiver_on_time_call(Transceiver *self, const XcvrTimeQuery *msg)
+{
+    xcvr_on_time(self, msg);
+}

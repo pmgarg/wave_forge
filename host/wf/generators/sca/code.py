@@ -596,6 +596,10 @@ def adapter(view: View, comp: dict) -> list[Artifact]:
             "public:",
             f"    {dcls}(wf_app &app, const char *identifier) noexcept",
             f"        : {cls}(app, identifier), wf_sca::Device(static_cast<wf_sca::Resource &>(*this)) {{}}",
+            "",
+            "    // WP-C: releaseObject of a device: LOCKED, removed from its parent, released,",
+            "    // unregistered from its manager (SCA237, SCA239, SCA241; wf_sca::Device::releaseDevice).",
+            "    CF::Status releaseObject() noexcept override { return releaseDevice(); }",
         ]
         if allocs:
             h += ["", "    // Typed helpers: one-property CF::CapacityManagement::allocateCapacity /",

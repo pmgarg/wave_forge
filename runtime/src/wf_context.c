@@ -28,6 +28,7 @@ typedef struct wf_timer_impl {
     struct wf_timer_impl *next;
     uint64_t deadline;            /* absolute, monotonic; guarded by the context lock */
     _Atomic uint64_t missed;
+    bool absolute;                /* WINNF-TIME: armed by wf_timer_start_at, not yet fired (context lock) */
 } wf_timer_impl;
 
 typedef struct wf_context_impl {
@@ -75,8 +76,14 @@ static uint64_t run_timers(wf_context_impl *c)
         uint64_t now = wf_osal_now_us();
         if (now >= t->deadline) {
             uint64_t period = t->cfg.period_us;
-            uint64_t missed = (now - t->deadline) / period; /* whole periods that passed unserved */
-            t->deadline += (missed + 1u) * period;           /* stays on the original grid */
+            uint64_t missed = 0u;
+            t->absolute = false;
+            if (t->cfg.oneshot) {
+                t->active = false;                           /* WINNF-TIME: fires once, never "missed" */
+            } else {
+                missed = (now - t->deadline) / period;       /* whole periods that passed unserved */
+                t->deadline += (missed + 1u) * period;       /* stays on the original grid */
+            }
             wf_handler_fn fn = t->cfg.fn;
             void *instance = t->cfg.instance;
             unsigned calls = 1u;
@@ -262,7 +269,9 @@ wf_status wf_context_start(wf_context *ctx)
     wf_osal_lock_acquire(&c->lock);
     uint64_t now = wf_osal_now_us();
     for (wf_timer_impl *t = c->timers; t != NULL; t = t->next) {
-        t->deadline = now + t->cfg.period_us;
+        if (!t->absolute) { /* WINNF-TIME: wf_timer_start_at keeps its absolute deadline */
+            t->deadline = now + t->cfg.period_us;
+        }
     }
     c->waiting = false;
     wf_osal_lock_release(&c->lock);
@@ -492,7 +501,7 @@ void wf_context_get_stats(const wf_context *ctx, wf_context_stats *out)
 
 wf_status wf_timer_init(wf_timer *timer, wf_context *ctx, const wf_timer_config *cfg)
 {
-    if (timer == NULL || ctx == NULL || cfg == NULL || cfg->fn == NULL || cfg->period_us == 0u ||
+    if (timer == NULL || ctx == NULL || cfg == NULL || cfg->fn == NULL || (cfg->period_us == 0u && !cfg->oneshot) ||
         cfg->period_us > WF_TIMER_PERIOD_MAX_US || cimpl(ctx)->magic != WF_CONTEXT_MAGIC ||
         (cfg->overrun != WF_OVERRUN_SKIP && cfg->overrun != WF_OVERRUN_COALESCE)) {
         return WF_INVALID;
@@ -530,9 +539,38 @@ wf_status wf_timer_start(wf_timer *timer)
     wf_context_impl *c = t->ctx;
     wf_osal_lock_acquire(&c->lock);
     t->deadline = wf_osal_now_us() + t->cfg.period_us;
+    t->absolute = false;
     t->active = true;
     wf_osal_lock_release(&c->lock);
     wf_osal_event_signal(&c->wake); /* the context recomputes its sleep */
+    return WF_OK;
+}
+
+/* WINNF-TIME: first deadline at an absolute time, converted once to this domain's clock. */
+wf_status wf_timer_start_at(wf_timer *timer, const wf_time *first_deadline)
+{
+    if (timer == NULL || first_deadline == NULL || timpl(timer)->magic != WF_TIMER_MAGIC) {
+        return WF_INVALID;
+    }
+    uint64_t at_us = 0u;
+    wf_status st = wf_time_to_monotonic_us_(first_deadline, &at_us);
+    if (st != WF_OK) {
+        return st;
+    }
+    wf_timer_impl *t = timpl(timer);
+    wf_context_impl *c = t->ctx;
+    wf_osal_lock_acquire(&c->lock);
+    uint64_t now = wf_osal_now_us();
+    if (at_us < now && !t->cfg.oneshot) {
+        /* in the past: move along the grid to the last point not after now, so the first
+         * call happens at once and counts no missed period */
+        at_us += ((now - at_us) / t->cfg.period_us) * t->cfg.period_us;
+    }
+    t->deadline = at_us;
+    t->absolute = true;
+    t->active = true;
+    wf_osal_lock_release(&c->lock);
+    wf_osal_event_signal(&c->wake);
     return WF_OK;
 }
 

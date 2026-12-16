@@ -209,8 +209,11 @@ class View:
             else:
                 self.placed_in[inst["id"]] = self.host_domain[inst["id"]]
         self.sad_instances = [i for i in ir["instances"] if self.placed_in[i["id"]] == "sad"]
+        # WP-D (review 06 row 74, S-03): every CPU domain that hosts a component has a DCD, also one that
+        # hosts only application components (its device manager and executable device are still there).
         self.dcd_domains = [d for d in self.domain_order
-                            if any(self.placed_in[i["id"]] == d for i in ir["instances"])]
+                            if self.domains[d]["kind"] != "fpga"
+                            and any(self.host_domain[i["id"]] == d for i in ir["instances"])]
         self.unplaced = [i["id"] for i in ir["instances"] if self.placed_in[i["id"]] is None]
         self.has_sad = bool(self.sad_instances)
         # Set by the backend entry module when the framework facade sub-package adds its files

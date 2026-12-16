@@ -1,0 +1,22 @@
+WF-TIME API ready (package WINNF-TIME, Time Service). runtime/include/wf/wf.h has a section
+"WINNF-TIME: time service" (between the scheduling section and the run verdict) with the
+implementation in runtime/src/wf_time.c (built into wf_runtime; static seqlock table, no
+allocation). Timebase ids: WF_TB_MONOTONIC (0, the domain clock of wf_now_us and the timers),
+WF_TB_TERMINAL (1, monotonic ns, never stepped; same clock as MONOTONIC on POSIX and FreeRTOS
+today), WF_TB_TAI / WF_TB_UTC (2/3, one joint system-time estimate, ns since 2000-01-01,
+UTC = TAI - wf_time_tai_utc_offset() s), WF_TB_SPECIFIC0 + n (16..31) and WF_TB_XCVR0 + n
+(32..47). Types: wf_time { int64_t ns; uint32_t uncertainty_ns; wf_timebase tb; uint16_t flags; }
+and wf_time_ref { wf_time value; int64_t stamp_terminal_ns; }, uncertainty codes
+WF_TIME_UNCERTAINTY_{MAX_NS,BEYOND,UNKNOWN,UNDEFINED}. Calls: wf_time_now(tb, &t),
+wf_time_convert(&in, to, &out), wf_time_provide(tb, &ref, source_id) (TAI/UTC/specific/xcvr;
+WF_INVALID for MONOTONIC/TERMINAL), wf_time_last_reference, wf_time_forget,
+wf_time_rate_uncertainty_ppb / wf_time_set_rate_uncertainty_ppb, wf_time_rate_ppb,
+wf_time_resolution_ns, wf_time_subscribe / wf_time_unsubscribe (reference notification), and
+wf_time_timebase_str. A mapped timebase returns WF_UNAVAILABLE (uncertainty UNKNOWN) until its
+first reference. Timers: wf_timer_config gains an appended `bool oneshot` (zero = periodic as
+before; a one-shot may have period_us 0) and wf_timer_start_at(timer, &abs_time) arms the first
+deadline at an absolute time in any known timebase (converted once to the domain clock; past
+deadlines fire at once with missed 0). Transceiver code should use
+wf_time_now(WF_TB_TERMINAL, ...) for stamps, WF_TB_XCVR0 + channel for per-transceiver times,
+and wf_timer_start_at with a one-shot timer for absolute bursts. The FPGA counter
+hdl/wf_time_counter.sv follows later in this package.

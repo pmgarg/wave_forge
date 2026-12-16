@@ -16,6 +16,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -133,6 +134,24 @@ static void test_deaf_program_ends_on_later_sigterm(void) { deaf_program(SIGTERM
 static void test_deaf_program_ends_on_later_sigint(void) { deaf_program(SIGINT, SIGINT); }
 static void test_deaf_program_mixed_signals(void) { deaf_program(SIGINT, SIGTERM); }
 
+/* WP-B: SIGQUIT (SCA167, SCA314) stops in order like SIGTERM, and a later one ends a deaf program. */
+static void test_polite_program_stops_on_sigquit(void)
+{
+    pid_t pid = start_child("polite");
+    CHECK(pid > 0);
+    if (pid <= 0) {
+        return;
+    }
+    CHECK_EQ(kill(pid, SIGQUIT), 0);
+    CHECK_EQ(wait_exit(pid, 10000000u), 0);
+}
+static void test_deaf_program_ends_on_later_sigquit(void)
+{
+    struct rlimit no_core = { 0, 0 };   /* the default action of SIGQUIT would write a core file */
+    (void)setrlimit(RLIMIT_CORE, &no_core);
+    deaf_program(SIGQUIT, SIGQUIT);
+}
+
 int wf_main(int argc, char **argv)
 {
     if (argc == 3 && (strcmp(argv[1], "deaf") == 0 || strcmp(argv[1], "polite") == 0)) {
@@ -144,6 +163,8 @@ int wf_main(int argc, char **argv)
     RUN(test_deaf_program_ends_on_later_sigterm);
     RUN(test_deaf_program_ends_on_later_sigint);
     RUN(test_deaf_program_mixed_signals);
+    RUN(test_polite_program_stops_on_sigquit);
+    RUN(test_deaf_program_ends_on_later_sigquit);
     wf_log("test_signal: %d checks, %d failures", wf_test_checks, wf_test_failures);
     wf_runtime_shutdown();
     return (wf_test_failures == 0) ? 0 : 2;

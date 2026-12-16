@@ -9,8 +9,8 @@
 //   CF::DomainManager, CF::DomainInstallation          the domain: managers, applications, installation
 //   CF::ApplicationFactory                             creation of an application from its assembly
 //   CF::DeploymentAttributes, CF::ReleasableManager    what a manager deployed; shutdown of a manager
-//   CF::EventChannelRegistry, CF::ComponentFactory,
-//   CF::FileSystem, CF::FileManager                    declared; not supported on a static deployment
+//   CF::File, CF::FileSystem, CF::FileManager          file services (WP-E, wf_sca/FileServices.hpp)
+//   CF::EventChannelRegistry, CF::ComponentFactory     declared; not supported on a static deployment
 //
 // Mapping rules, in addition to those of CF/CF.hpp:
 //   * an IDL operation that returns a value returns CF::FrameworkStatus here and delivers the
@@ -56,7 +56,14 @@ enum class FrameworkStatus : std::uint8_t {
     INVALID_CAPACITY,                  // CapacityManagement::InvalidCapacity
     CREATE_COMPONENT_FAILURE,          // ComponentFactory::CreateComponentFailure
     INVALID_EVENT_CHANNEL_NAME,        // EventChannelRegistry::InvalidEventChannelName
-    FILE_EXCEPTION                     // CF::FileException
+    FILE_EXCEPTION,                    // CF::FileException
+    // WP-E: the exceptions of CF::File, CF::FileSystem and CF::FileManager.
+    IO_EXCEPTION,                      // File::IOException
+    INVALID_FILE_POINTER,              // File::InvalidFilePointer
+    UNKNOWN_FILE_SYSTEM_PROPERTIES,    // FileSystem::UnknownFileSystemProperties
+    INVALID_FILE_SYSTEM,               // FileManager::InvalidFileSystem
+    MOUNT_POINT_ALREADY_EXISTS,        // FileManager::MountPointAlreadyExists
+    NON_EXISTENT_MOUNT                 // FileManager::NonExistentMount
 };
 
 constexpr bool succeeded(FrameworkStatus s) noexcept { return s == FrameworkStatus::OK; }
@@ -82,6 +89,13 @@ constexpr const char *to_string(FrameworkStatus s) noexcept {
     case FrameworkStatus::CREATE_COMPONENT_FAILURE: return "CREATE_COMPONENT_FAILURE";
     case FrameworkStatus::INVALID_EVENT_CHANNEL_NAME: return "INVALID_EVENT_CHANNEL_NAME";
     case FrameworkStatus::FILE_EXCEPTION: return "FILE_EXCEPTION";
+    // WP-E
+    case FrameworkStatus::IO_EXCEPTION: return "IO_EXCEPTION";
+    case FrameworkStatus::INVALID_FILE_POINTER: return "INVALID_FILE_POINTER";
+    case FrameworkStatus::UNKNOWN_FILE_SYSTEM_PROPERTIES: return "UNKNOWN_FILE_SYSTEM_PROPERTIES";
+    case FrameworkStatus::INVALID_FILE_SYSTEM: return "INVALID_FILE_SYSTEM";
+    case FrameworkStatus::MOUNT_POINT_ALREADY_EXISTS: return "MOUNT_POINT_ALREADY_EXISTS";
+    case FrameworkStatus::NON_EXISTENT_MOUNT: return "NON_EXISTENT_MOUNT";
     }
     return "?";
 }
@@ -128,14 +142,18 @@ constexpr const char *to_string(ComponentEnumType t) noexcept {
 // IDL: struct ComponentType { string identifier; string profile; ComponentEnumType type;
 //                             Object componentObject; Ports providesPorts; Properties specializedInfo; }
 // componentObject is opaque here. The facade documents what it points to for each `type`
-// (README.md); null means "no object in this process". providesPorts and specializedInfo
-// are not carried: ports are reached through CF::PortAccessor::getProvidesPorts and the
-// deployment data are in the generated tables.
+// (README.md); null means "no object in this process". providesPorts is not carried: ports
+// are reached through CF::PortAccessor::getProvidesPorts. specializedInfo is a view that is
+// empty unless the operation that returned the value says otherwise; the deployment data are
+// in the generated tables.
 struct ComponentType {
     const char *identifier;
     const char *profile;          // descriptor file the component was described by
     ComponentEnumType type;
     void *componentObject;
+    // WP-A hook: specializedInfo where the facade fills it (ApplicationFactory::create puts
+    // COMPONENTS_ID there, SCA576; see wf_sca/ComponentFactory.hpp). Empty everywhere else.
+    Properties specializedInfo = {nullptr, 0, 0};
 };
 
 // IDL: typedef sequence<ComponentType> Components. A read-only view of a table with static
@@ -197,18 +215,96 @@ protected:
     ~ReleasableManager() = default;
 };
 
-// ---- CF::FileSystem / CF::FileManager (declared; see NOT_SUPPORTED) -------------
+// ---- CF::File / CF::FileSystem / CF::FileManager (WP-E) ---------------------------
+// Realised by wf_sca/FileServices.hpp: a file system confined to one directory (POSIX), a
+// read-only file system over constant tables (any OE) and the domain's file manager.
+// SCA1: file names of at most 40 characters, path names of at most 1024 characters.
+constexpr std::size_t MAX_FILE_NAME_LENGTH = 40;
+constexpr std::size_t MAX_PATH_NAME_LENGTH = 1024;
+
+// IDL: CF::OctetSequence. Caller storage: `data` holds `capacity` octets, `length` are in use.
+struct OctetSequence {
+    std::uint8_t *data;
+    std::size_t length;
+    std::size_t capacity;
+};
+
+// The members (errorNumber, msg) of the exception the last failed operation stands for.
+struct FileErrorInfo {
+    ErrorNumberType errorNumber;
+    const char *msg;
+};
+
+class File {
+public:
+    // readonly attribute string fileName: the path name given to open or create.
+    virtual const char *fileName() const noexcept = 0;
+    // readonly attribute unsigned long filePointer
+    virtual std::uint32_t filePointer() const noexcept = 0;
+    // IDL: void read(out OctetSequence data, in unsigned long length) raises (IOException).
+    // Reads at most min(length, data.capacity) octets; data.length is the number read (0 at the end).
+    virtual FrameworkStatus read(OctetSequence &data, std::uint32_t length) noexcept = 0;
+    // IDL: void write(in OctetSequence data) raises (IOException)
+    virtual FrameworkStatus write(const OctetSequence &data) noexcept = 0;
+    // IDL: unsigned long sizeOf() raises (FileException)
+    virtual FrameworkStatus sizeOf(std::uint32_t &size) noexcept = 0;
+    // IDL: void close() raises (FileException). The object goes back to its file system's table.
+    virtual FrameworkStatus close() noexcept = 0;
+    // IDL: void setFilePointer(in unsigned long filePointer) raises (InvalidFilePointer, FileException)
+    virtual FrameworkStatus setFilePointer(std::uint32_t filePointer) noexcept = 0;
+    virtual FileErrorInfo lastFileError() const noexcept = 0;
+
+protected:
+    ~File() = default;
+};
+
 class FileSystem {
 public:
+    // Query constants and file property ids of the IDL.
+    static constexpr const char *SIZE = "SIZE";
+    static constexpr const char *AVAILABLE_SPACE = "AVAILABLE_SPACE";
+    static constexpr const char *CREATED_TIME_ID = "CREATED_TIME";
+    static constexpr const char *MODIFIED_TIME_ID = "MODIFIED_TIME";
+    static constexpr const char *LAST_ACCESS_TIME_ID = "LAST_ACCESS_TIME";
+
+    enum class FileType : std::uint8_t { PLAIN, DIRECTORY, FILE_SYSTEM };
+
+    // IDL: struct FileInformationType { name; kind; size; fileProperties; }. The three time
+    // properties of fileProperties are fields here (seconds since 1970-01-01 00:00 UTC);
+    // `hasTimes` is false when the file system keeps no times.
+    struct FileInformationType {
+        char name[MAX_FILE_NAME_LENGTH + 1];
+        FileType kind;
+        std::uint64_t size;
+        bool hasTimes;
+        std::uint64_t createdTime;
+        std::uint64_t modifiedTime;
+        std::uint64_t lastAccessTime;
+    };
+    // Caller storage for list(): `capacity` entries at `items`. `matched` counts every match,
+    // also those that did not fit.
+    struct FileInformationSequence {
+        FileInformationType *items;
+        std::size_t length;
+        std::size_t capacity;
+        std::size_t matched;
+    };
+
+    // Every path name is absolute ("/dir/file"); INVALID_FILE_NAME otherwise.
     virtual FrameworkStatus remove(const char *fileName) noexcept = 0;
     virtual FrameworkStatus copy(const char *sourceFileName, const char *destinationFileName) noexcept = 0;
     virtual FrameworkStatus exists(const char *fileName, bool &result) noexcept = 0;
-    virtual FrameworkStatus list(const char *pattern, std::size_t &count) noexcept = 0;
-    virtual FrameworkStatus create(const char *fileName) noexcept = 0;
-    virtual FrameworkStatus open(const char *fileName, bool read_Only) noexcept = 0;
+    // "*" and "?" are wildcards after the last "/" of the pattern.
+    virtual FrameworkStatus list(const char *pattern, FileInformationSequence &files) noexcept = 0;
+    // The File object stays valid until its close().
+    virtual FrameworkStatus create(const char *fileName, File *&file) noexcept = 0;
+    virtual FrameworkStatus open(const char *fileName, bool read_Only, File *&file) noexcept = 0;
     virtual FrameworkStatus mkdir(const char *directoryName) noexcept = 0;
     virtual FrameworkStatus rmdir(const char *directoryName) noexcept = 0;
+    // SIZE and AVAILABLE_SPACE (ULONGLONG). An unknown id is marked `invalid` and the call
+    // returns UNKNOWN_FILE_SYSTEM_PROPERTIES.
     virtual FrameworkStatus query(Properties &fileSystemProperties) noexcept = 0;
+    virtual FileErrorInfo lastFileError() const noexcept = 0;
 
 protected:
     ~FileSystem() = default;
@@ -216,9 +312,18 @@ protected:
 
 class FileManager : public FileSystem {
 public:
+    struct MountType {
+        const char *mountPoint;
+        FileSystem *fs;
+    };
+    struct MountSequence {
+        const MountType *items;
+        std::size_t length;
+    };
     virtual FrameworkStatus mount(const char *mountPoint, FileSystem *file_System) noexcept = 0;
     virtual FrameworkStatus unmount(const char *mountPoint) noexcept = 0;
-    virtual FrameworkStatus getMounts(std::size_t &count) noexcept = 0;
+    // IDL: MountSequence getMounts() (raises nothing).
+    virtual MountSequence getMounts() const noexcept = 0;
 
 protected:
     ~FileManager() = default;

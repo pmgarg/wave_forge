@@ -448,7 +448,8 @@ bool wf_app_stop_requested(const wf_app *app);
 /* Block the calling (main) thread until stop is requested, a termination signal arrives
  * (Linux) or duration_ms elapses (0 = no limit).
  *
- * Termination signals (hosted targets): wf_runtime_init() catches SIGINT and SIGTERM. The
+ * Termination signals (hosted targets): wf_runtime_init() catches SIGINT and SIGTERM, and
+ * SIGQUIT the same way (the AEP stop signal, SCA167 / SCA314; added by WP-B). The
  * first one only records the request, which wf_app_wait and wf_transport_wait_ready
  * observe, so that the program stops in order. If the program is still alive when another
  * SIGINT or SIGTERM arrives one second or more after the first, that signal ends the
@@ -783,6 +784,168 @@ typedef enum { WF_RESULT_NONE = 0, WF_RESULT_OK = 1, WF_RESULT_FAILED = 2 } wf_r
 void wf_app_report_result(wf_app *app, bool ok, const char *reason);
 wf_run_result wf_app_result(wf_app *app, char *reason, size_t cap);
 int wf_exit_code(int wf_main_result);
+
+/* ---- WP-B: events (SCA 4.1 3.1.2.2) --------------------------------------- */
+/* Static in-process event channels with the push model (src/wf_event.c). IDM_Channel and
+ * ODM_Channel always exist (SCA3). A consumer is a callback; wf_event_push calls every
+ * consumer of the channel synchronously in the caller's thread (outside the internal lock,
+ * so a consumer may push or disconnect). An empty channel is not an error (SCA425). Each
+ * channel keeps its last WF_EVENT_HISTORY events. Any thread, no allocation. */
+#define WF_EVENT_ID_BYTES 64u
+#define WF_EVENT_CHANNEL_MAX 8u
+#define WF_EVENT_CONSUMER_MAX 16u
+#define WF_EVENT_SUPPLIER_MAX 16u
+#define WF_EVENT_HISTORY 16u
+#define WF_EVENT_IDM_CHANNEL "IDM_Channel"
+#define WF_EVENT_ODM_CHANNEL "ODM_Channel"
+
+/* StandardEvent enumerations, in the order of SCA 4.1 Appendix C. */
+typedef enum {
+    WF_SC_ADMINISTRATIVE_STATE_EVENT = 0, WF_SC_OPERATIONAL_STATE_EVENT = 1, WF_SC_USAGE_STATE_EVENT = 2
+} wf_state_category;
+typedef enum {
+    WF_SC_LOCKED = 0, WF_SC_UNLOCKED, WF_SC_SHUTTING_DOWN, WF_SC_ENABLED, WF_SC_DISABLED,
+    WF_SC_IDLE, WF_SC_ACTIVE, WF_SC_BUSY
+} wf_state_change;
+typedef enum { WF_CC_ADDED = 0, WF_CC_REMOVED = 1 } wf_component_change;
+typedef enum { WF_EVENT_STATE_CHANGE = 1, WF_EVENT_COMPONENT_CHANGE = 2, WF_EVENT_USER = 3 } wf_std_event_kind;
+
+/* One event: StateChangeEventType or ComponentChangeEventType (or a user event). */
+typedef struct {
+    wf_std_event_kind kind;
+    uint32_t seq;                          /* set by wf_event_push, process-wide */
+    uint64_t time_us;                      /* set by wf_event_push when 0 */
+    char producer_id[WF_EVENT_ID_BYTES];
+    char source_id[WF_EVENT_ID_BYTES];
+    /* WF_EVENT_STATE_CHANGE */
+    wf_state_category state_category;
+    wf_state_change state_from, state_to;
+    /* WF_EVENT_COMPONENT_CHANGE: CF::ComponentType of the added or removed component */
+    wf_component_change component_change;
+    uint32_t component_type;               /* CF::ComponentEnumType value */
+    char component_id[WF_EVENT_ID_BYTES];
+    char component_profile[WF_EVENT_ID_BYTES];
+    const void *component_object;
+    /* WF_EVENT_USER */
+    uint32_t user_code;
+} wf_std_event;
+
+typedef void (*wf_event_push_fn)(void *context, const char *channel, const wf_std_event *event);
+typedef void (*wf_event_disconnect_fn)(void *context);
+
+typedef struct {
+    uint64_t pushed, delivered;
+    uint32_t consumers, suppliers, history;
+} wf_event_channel_stats;
+
+/* WF_OK (also when it exists), WF_INVALID bad name, WF_EXHAUSTED no free slot. */
+wf_status wf_event_channel_create(const char *name);
+bool wf_event_channel_exists(const char *name);
+/* PushConsumer registration. WF_OK; WF_INVALID unknown channel or bad id; WF_UNAVAILABLE
+ * fn is NULL (nil reference); WF_STATE the id is already connected; WF_EXHAUSTED full. */
+wf_status wf_event_connect_consumer(const char *channel, const char *consumer_id, wf_event_push_fn fn, void *context);
+/* WF_OK; WF_INVALID unknown channel; WF_STATE not connected. */
+wf_status wf_event_disconnect_consumer(const char *channel, const char *consumer_id);
+bool wf_event_consumer_connected(const char *channel, const char *consumer_id);
+/* PushSupplier registration; `disconnect` (may be NULL) is called by wf_event_disconnect_supplier. */
+wf_status wf_event_connect_supplier(const char *channel, const char *supplier_id, wf_event_disconnect_fn disconnect,
+                                    void *context);
+wf_status wf_event_disconnect_supplier(const char *channel, const char *supplier_id);
+/* WF_OK, WF_INVALID unknown channel or NULL event. */
+wf_status wf_event_push(const char *channel, const wf_std_event *event);
+/* The state-event hook: one StateChangeEventType on IDM_Channel. source_id NULL = producer_id.
+ * wf_app_set_admin_state, wf_app_set_operational_state and capacity changes that change the
+ * usage state call it for the component concerned. */
+wf_status wf_event_publish_state(const char *producer_id, const char *source_id, wf_state_category category,
+                                 wf_state_change from, wf_state_change to);
+/* One ComponentChangeEventType on ODM_Channel. */
+wf_status wf_event_publish_component_change(const char *producer_id, wf_component_change change,
+                                            const char *component_id, const char *component_profile,
+                                            uint32_t component_type, const void *component_object);
+wf_status wf_event_channel_get_stats(const char *channel, wf_event_channel_stats *out);
+/* The event `back` places before the newest one (0 = newest). WF_EMPTY when there is none. */
+wf_status wf_event_channel_last(const char *channel, uint32_t back, wf_std_event *out);
+void wf_event_reset(void);   /* tests: removes consumers, suppliers, history and extra channels */
+const char *wf_state_category_str(wf_state_category category);
+const char *wf_state_change_str(wf_state_change state);
+wf_state_change wf_state_change_of_admin(wf_admin_state state);
+wf_state_change wf_state_change_of_operational(wf_operational_state state);
+wf_state_change wf_state_change_of_usage(wf_usage_state state);
+
+/* ---- WP-B: lightweight log service (SCA 4.1 3.1.2.1) ----------------------- */
+/* A static bounded ring of log records (src/wf_logsvc.c), shaped after the operations of
+ * the OMG Lightweight Log Service. Levels are the OMG LogLevel values. Any thread, no
+ * allocation. PRODUCER_LOG_LEVEL: a record whose level is not enabled for its producer id
+ * is not stored and the write returns WF_DROPPED (SCA421). Default for a producer without
+ * a setting: levels 1..9 (SECURITY_ALARM .. STATISTIC_REPORT), no debug levels. */
+#define WF_LOG_SECURITY_ALARM 1u
+#define WF_LOG_FAILURE_ALARM 2u
+#define WF_LOG_DEGRADED_ALARM 3u
+#define WF_LOG_EXCEPTION_ERROR 4u
+#define WF_LOG_FLOW_CONTROL_ERROR 5u
+#define WF_LOG_RANGE_ERROR 6u
+#define WF_LOG_USAGE_ERROR 7u
+#define WF_LOG_ADMINISTRATIVE_EVENT 8u
+#define WF_LOG_STATISTIC_REPORT 9u
+#define WF_LOG_PROGRAMMER_DEBUG1 10u
+#define WF_LOG_PROGRAMMER_DEBUG16 25u
+
+#define WF_LOGSVC_CAPACITY 128u
+#define WF_LOGSVC_PRODUCER_BYTES 64u
+#define WF_LOGSVC_DATA_BYTES 160u
+#define WF_LOGSVC_PRODUCERS_MAX 32u
+
+typedef struct {
+    uint64_t id;               /* RecordId, from 1, increasing */
+    uint64_t time_us;
+    uint16_t level;
+    char producer_id[WF_LOGSVC_PRODUCER_BYTES];
+    char producer_name[WF_LOGSVC_PRODUCER_BYTES];
+    char data[WF_LOGSVC_DATA_BYTES];
+} wf_log_record;
+
+typedef enum { WF_LOGSVC_WRAP = 0, WF_LOGSVC_HALT = 1 } wf_logsvc_full_action;
+typedef struct {
+    uint64_t written, filtered, refused, overwritten;
+} wf_logsvc_stats;
+
+/* LogProducer. WF_OK stored; WF_DROPPED level not enabled for the producer; WF_FULL full
+ * with HALT; WF_STATE administratively locked; WF_INVALID level outside 1..25. */
+wf_status wf_logsvc_write(const char *producer_id, const char *producer_name, uint16_t level, const char *data);
+wf_status wf_logsvc_writef(const char *producer_id, uint16_t level, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+/* PRODUCER_LOG_LEVEL of one producer: the enabled levels (an empty set disables all). */
+wf_status wf_logsvc_set_producer_levels(const char *producer_id, const uint16_t *levels, uint32_t count);
+wf_status wf_logsvc_set_producer_threshold(const char *producer_id, uint16_t max_level); /* levels 1..max_level */
+uint32_t wf_logsvc_get_producer_levels(const char *producer_id, uint16_t *levels, uint32_t cap);
+bool wf_logsvc_level_enabled(const char *producer_id, uint16_t level);
+/* LogConsumer: records with id >= *current_id, oldest first, at most how_many; *current_id
+ * is moved past the last record looked at. Return the number copied to out. */
+uint32_t wf_logsvc_retrieve_by_id(uint64_t *current_id, uint32_t how_many, wf_log_record *out);
+uint32_t wf_logsvc_retrieve_by_level(uint64_t *current_id, uint32_t how_many, const uint16_t *levels,
+                                     uint32_t level_count, wf_log_record *out);
+uint32_t wf_logsvc_retrieve_by_producer_id(uint64_t *current_id, uint32_t how_many, const char *producer_id,
+                                           wf_log_record *out);
+uint32_t wf_logsvc_count_level(uint16_t level);   /* records of that level now in the log */
+/* LogStatus and LogAdministrator. */
+uint32_t wf_logsvc_num_records(void);
+uint32_t wf_logsvc_max_size(void);                 /* in records */
+wf_status wf_logsvc_set_max_size(uint32_t records); /* 1..WF_LOGSVC_CAPACITY; drops the oldest beyond it */
+void wf_logsvc_set_full_action(wf_logsvc_full_action action);
+wf_logsvc_full_action wf_logsvc_get_full_action(void);
+void wf_logsvc_set_administrative_state(wf_admin_state state);
+wf_admin_state wf_logsvc_get_administrative_state(void);
+bool wf_logsvc_full(void);
+void wf_logsvc_clear(void);
+void wf_logsvc_get_stats(wf_logsvc_stats *out);
+void wf_logsvc_reset(void);   /* tests: empties the log and forgets every producer setting */
+const char *wf_log_level_str(uint16_t level);
+/* wf_log with a level (quick win: a level filter on wf_log). The record goes to the log
+ * service under the producer's PRODUCER_LOG_LEVEL; when it is stored and its level is at or
+ * below the console level (default STATISTIC_REPORT) it is also printed with wf_log. */
+wf_status wf_logl(uint16_t level, const char *producer_id, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+void wf_log_set_level(uint16_t max_level);
+uint16_t wf_log_get_level(void);
 
 #ifdef __cplusplus
 }

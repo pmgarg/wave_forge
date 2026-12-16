@@ -897,6 +897,7 @@ DEVICE_HPP = r"""// wf_sca/Device.hpp - the SCA base device interfaces (CF/CFDev
 namespace wf_sca {
 
 class Device : public CF::DeviceAttributes,
+               public CF::AggregateDeviceAttributes,   // WP-C
                public CF::AdministratableInterface,
                public CF::CapacityManagement,
                public CF::LoadableInterface,
@@ -932,6 +933,20 @@ public:
 
     // ---- not part of the SCA interfaces -------------------------------------
     Resource &resource() const noexcept { return *resource_; }   // the same component's base interfaces
+
+    // ---- WP-C: aggregate membership and the DeviceComponent releaseObject behaviour ----
+    // CF::AggregateDeviceAttributes: the parent this device joined (SCA266), null otherwise (SCA267).
+    CF::AggregateDevice *compositeDevice() const noexcept override { return composite_; }
+    // Child device: `parent` stands for the COMPOSITE_DEVICE_IOR parameter and the identifier for
+    // DEVICE_ID (SCA299); the device adds itself to the parent (SCA458).
+    CF::Status joinComposite(CF::AggregateDevice &parent) noexcept;
+    // The manager's unregister operation, attached by whoever registered the device.
+    using UnregisterFn = void (*)(void *context, const char *identifier);
+    void setRegistry(UnregisterFn fn, void *context) noexcept;
+    // LifeCycle::releaseObject of a device: adminState LOCKED when it was UNLOCKED (SCA237),
+    // removed from its parent (SCA239), the component released, unregistered from its manager
+    // (SCA241). <Component>_Device::releaseObject calls this.
+    CF::Status releaseDevice() noexcept;
     // One-property forms of allocateCapacity / deallocateCapacity.
     CF::Status allocate(const char *property, std::uint64_t amount, bool &allocated) noexcept;
     CF::Status deallocate(const char *property, std::uint64_t amount) noexcept;
@@ -944,6 +959,9 @@ protected:
 
 private:
     Resource *resource_;
+    CF::AggregateDevice *composite_ = nullptr;   // WP-C
+    UnregisterFn registry_ = nullptr;            // WP-C
+    void *registry_context_ = nullptr;           // WP-C
     wf_status last_status_;
     CF::ErrorNumberType last_errno_;
 };
@@ -953,6 +971,7 @@ class GenericDevice final : public Resource, public Device {
 public:
     GenericDevice(wf_app &app, const char *identifier) noexcept
         : Resource(app, identifier, nullptr, 0, nullptr, 0, nullptr), Device(static_cast<Resource &>(*this)) {}
+    CF::Status releaseObject() noexcept override { return releaseDevice(); }   // WP-C
 };
 
 }  // namespace wf_sca
@@ -998,6 +1017,47 @@ bool emptyName(const char *name) noexcept {
 
 Device::Device(Resource &resource) noexcept
     : resource_(&resource), last_status_(WF_OK), last_errno_(CF::CF_NOTSET) {}
+
+// ---- WP-C: aggregate membership and releaseObject (SCA237, SCA239, SCA241, SCA299, SCA458) ----
+CF::Status Device::joinComposite(CF::AggregateDevice &parent) noexcept {
+    if (!resource_->bound()) {
+        last_status_ = WF_INVALID;
+        return CF::Status::INVALID_OBJECT_REFERENCE;
+    }
+    const CF::Status added = parent.addDevice(resource_, resource_->identifier());
+    if (added == CF::Status::OK) {
+        composite_ = &parent;
+    }
+    return added;
+}
+
+void Device::setRegistry(UnregisterFn fn, void *context) noexcept {
+    registry_ = fn;
+    registry_context_ = context;
+}
+
+CF::Status Device::releaseDevice() noexcept {
+    if (!resource_->bound()) {
+        last_status_ = WF_INVALID;
+        return CF::Status::INVALID_OBJECT_REFERENCE;
+    }
+    if (adminState() == CF::AdministratableInterface::UNLOCKED) {
+        (void)adminState(CF::AdministratableInterface::LOCKED);   // SCA237
+        // TODO(WP-B hook): emit an ADMINISTRATIVE_STATE_EVENT here once a state-event hook exists.
+    }
+    if (composite_ != nullptr) {
+        CF::AggregateDevice *parent = composite_;
+        composite_ = nullptr;
+        (void)parent->removeDevice(resource_->identifier());   // SCA239
+    }
+    const CF::Status released = resource_->Resource::releaseObject();
+    if (registry_ != nullptr) {
+        const UnregisterFn fn = registry_;
+        registry_ = nullptr;
+        fn(registry_context_, resource_->identifier());   // SCA241
+    }
+    return released;
+}
 
 // ---- CF::DeviceAttributes ---------------------------------------------------
 CF::DeviceAttributes::OperationalType Device::operationalState() const noexcept {

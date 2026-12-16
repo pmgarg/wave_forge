@@ -727,7 +727,7 @@ static inline bool oper_disabled(const wf_component *c)
     return state_get(c) == WF_STATE_FAILED || __atomic_load_n(&c->oper_disabled, __ATOMIC_ACQUIRE) != 0u;
 }
 
-wf_status wf_app_allocate_capacity(wf_app *app, const char *identifier, const char *prop, uint64_t amount)
+static wf_status allocate_capacity_(wf_app *app, const char *identifier, const char *prop, uint64_t amount) /* WP-B: wrapped */
 {
     wf_component *c = wf_app_find(app, identifier);
     uint32_t index = 0u, slot = 0u;
@@ -760,7 +760,7 @@ wf_status wf_app_allocate_capacity(wf_app *app, const char *identifier, const ch
     return WF_OK;
 }
 
-wf_status wf_app_deallocate_capacity(wf_app *app, const char *identifier, const char *prop, uint64_t amount)
+static wf_status deallocate_capacity_(wf_app *app, const char *identifier, const char *prop, uint64_t amount) /* WP-B: wrapped */
 {
     wf_component *c = wf_app_find(app, identifier);
     uint32_t index = 0u, slot = 0u;
@@ -825,7 +825,7 @@ wf_admin_state wf_app_admin_state(wf_app *app, const char *identifier)
     return (wf_admin_state)__atomic_load_n(&c->admin_state, __ATOMIC_ACQUIRE);
 }
 
-wf_status wf_app_set_admin_state(wf_app *app, const char *identifier, wf_admin_state state)
+static wf_status set_admin_state_(wf_app *app, const char *identifier, wf_admin_state state) /* WP-B: wrapped */
 {
     wf_component *c = wf_app_find(app, identifier);
     if (c == NULL) {
@@ -855,7 +855,7 @@ wf_operational_state wf_app_operational_state(wf_app *app, const char *identifie
     return (c == NULL || oper_disabled(c)) ? WF_OPER_DISABLED : WF_OPER_ENABLED;
 }
 
-wf_status wf_app_set_operational_state(wf_app *app, const char *identifier, wf_operational_state state)
+static wf_status set_operational_state_(wf_app *app, const char *identifier, wf_operational_state state) /* WP-B: wrapped */
 {
     wf_component *c = wf_app_find(app, identifier);
     if (c == NULL || (state != WF_OPER_ENABLED && state != WF_OPER_DISABLED)) {
@@ -864,6 +864,69 @@ wf_status wf_app_set_operational_state(wf_app *app, const char *identifier, wf_o
     __atomic_store_n(&c->oper_disabled, (state == WF_OPER_DISABLED) ? 1u : 0u, __ATOMIC_RELEASE);
     return WF_OK;
 }
+
+/* ---- WP-B hook: state-change events ------------------------------------------
+ * Every change of the administrative, operational or usage state of a component made
+ * through the functions below is published as one StateChangeEventType on IDM_Channel
+ * (wf_event_publish_state), with the component's identifier as producer and source. */
+static void publish_if_changed(const wf_component *c, wf_state_category category, wf_state_change from,
+                               wf_state_change to)
+{
+    if (c != NULL && from != to) {
+        (void)wf_event_publish_state(c->identifier, c->identifier, category, from, to);
+    }
+}
+
+wf_status wf_app_allocate_capacity(wf_app *app, const char *identifier, const char *prop, uint64_t amount)
+{
+    wf_usage_state before = wf_app_usage_state(app, identifier);
+    wf_status st = allocate_capacity_(app, identifier, prop, amount);
+    if (st == WF_OK) {
+        publish_if_changed(wf_app_find(app, identifier), WF_SC_USAGE_STATE_EVENT, wf_state_change_of_usage(before),
+                           wf_state_change_of_usage(wf_app_usage_state(app, identifier)));
+    }
+    return st;
+}
+
+wf_status wf_app_deallocate_capacity(wf_app *app, const char *identifier, const char *prop, uint64_t amount)
+{
+    wf_usage_state before = wf_app_usage_state(app, identifier);
+    wf_admin_state admin_before = wf_app_admin_state(app, identifier);
+    wf_status st = deallocate_capacity_(app, identifier, prop, amount);
+    if (st == WF_OK) {
+        const wf_component *c = wf_app_find(app, identifier);
+        publish_if_changed(c, WF_SC_USAGE_STATE_EVENT, wf_state_change_of_usage(before),
+                           wf_state_change_of_usage(wf_app_usage_state(app, identifier)));
+        publish_if_changed(c, WF_SC_ADMINISTRATIVE_STATE_EVENT, wf_state_change_of_admin(admin_before),
+                           wf_state_change_of_admin(wf_app_admin_state(app, identifier)));
+    }
+    return st;
+}
+
+wf_status wf_app_set_admin_state(wf_app *app, const char *identifier, wf_admin_state state)
+{
+    wf_admin_state before = wf_app_admin_state(app, identifier);
+    wf_status st = set_admin_state_(app, identifier, state);
+    if (st == WF_OK) {
+        publish_if_changed(wf_app_find(app, identifier), WF_SC_ADMINISTRATIVE_STATE_EVENT,
+                           wf_state_change_of_admin(before),
+                           wf_state_change_of_admin(wf_app_admin_state(app, identifier)));
+    }
+    return st;
+}
+
+wf_status wf_app_set_operational_state(wf_app *app, const char *identifier, wf_operational_state state)
+{
+    wf_operational_state before = wf_app_operational_state(app, identifier);
+    wf_status st = set_operational_state_(app, identifier, state);
+    if (st == WF_OK) {
+        publish_if_changed(wf_app_find(app, identifier), WF_SC_OPERATIONAL_STATE_EVENT,
+                           wf_state_change_of_operational(before),
+                           wf_state_change_of_operational(wf_app_operational_state(app, identifier)));
+    }
+    return st;
+}
+/* ---- end WP-B hook ---------------------------------------------------------------- */
 
 void wf_app_request_stop(wf_app *app)
 {

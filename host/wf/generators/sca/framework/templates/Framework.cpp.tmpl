@@ -6,6 +6,7 @@
 // runtime/include/wf/wf.h; the life-cycle state of a component is owned by the runtime's
 // application manager and is only read here.
 #include "wf_sca/Framework.hpp"
+#include "wf_sca/ComponentFactory.hpp"   // WP-A hook: component factories, DEPLOYMENT_CHANNEL, COMPONENTS_ID
 
 #include <cstring>
 
@@ -433,6 +434,9 @@ bool Application::teardown() noexcept {
             node_->trace("disconnect", c.id, st, "");
         }
     }
+    // WP-A hook: each component factory releases the components it created (SCA574); the loop
+    // below then finds them released and only forgets them.
+    ok = releaseComponentFactories(*node_) && ok;
     while (components_.length > 0) {
         const CF::ComponentType &entry = components_.items[components_.length - 1];
         const wf_component *component = static_cast<const wf_component *>(entry.componentObject);
@@ -815,6 +819,17 @@ CF::FrameworkStatus ApplicationFactory::create(
                       executionAffinityAssignments.items[0].componentId, WF_INVALID,
                       "execution affinity is fixed by the model in a static deployment");
     }
+    {   // WP-A hook: DEPLOYMENT_CHANNEL deploymentDependency against the PDD channel (SCA93-SCA96)
+        const char *rejected = nullptr;
+        const char *selected = nullptr;
+        if (!deploymentChannelAccepted(deploymentDependencies, rejected, selected)) {
+            return refuse(CF::FrameworkStatus::CREATE_APPLICATION_REQUEST_ERROR, "create", rejected, WF_INVALID,
+                          "no DEPLOYMENT_CHANNEL alternative is a channel of this deployment's PDD");
+        }
+        if (selected != nullptr) {
+            node_->trace("deploymentChannel", selected, WF_OK, "DEPLOYMENT_CHANNEL");
+        }
+    }
     for (std::size_t i = 0; i < deviceAssignments.length; i++) {
         const CF::DeviceAssignmentType &assignment = deviceAssignments.items[i];
         const ComponentEntry *component = node_->findComponent(assignment.componentId);
@@ -882,7 +897,11 @@ CF::FrameworkStatus ApplicationFactory::create(
             continue;
         }
         wf_component *component = node_->runtimeComponent(entry);
-        wf_status st = component != nullptr ? wf_app_component_initialize(app, entry.identifier) : WF_INVALID;
+        // WP-A hook: a component with a componentfactoryref is handed out by its factory first.
+        wf_status st = component != nullptr ? createThroughFactory(*node_, entry.identifier) : WF_INVALID;
+        if (st == WF_OK) {
+            st = wf_app_component_initialize(app, entry.identifier);
+        }
         node_->trace("initialize", entry.identifier, st, entry.componentType);
         if (st == WF_OK && !a.components_.push({entry.identifier, entry.softwareProfile, entry.type, component})) {
             (void)wf_app_component_release(app, entry.identifier);
@@ -956,6 +975,7 @@ CF::FrameworkStatus ApplicationFactory::create(
     a.state_ = Application::State::CREATED;
     domain_->applicationCreated();
     application = {a.name_, d.applicationProfile, CF::ComponentEnumType::APPLICATION_MANAGER_COMPONENT, &a};
+    application.specializedInfo = componentsInfo(a.deployedComponents());   // WP-A hook: COMPONENTS_ID (SCA576)
     return CF::FrameworkStatus::OK;
 }
 
@@ -1031,6 +1051,7 @@ CF::FrameworkStatus DomainManager::installApplication(const char *profileFileNam
                       CF::ComponentEnumType::APPLICATION_FACTORY_COMPONENT, &factory_};
     applicationFactory = factory_entry_;
     node_->trace("installApplication", profileFileName, WF_OK, d.applicationIdentifier);
+    notifyInstallation(true, d.applicationIdentifier, d.applicationProfile);   // WP-A hook: install event
     return CF::FrameworkStatus::OK;
 }
 
@@ -1045,6 +1066,7 @@ CF::FrameworkStatus DomainManager::uninstallApplication(const char *identifier) 
     }
     installed_ = false;
     node_->trace("uninstallApplication", identifier, WF_OK, "");
+    notifyInstallation(false, identifier, node_->deployment().applicationProfile);   // WP-A hook: uninstall event
     return CF::FrameworkStatus::OK;
 }
 

@@ -197,8 +197,10 @@ CF_DEVICE_IDL = r"""// CF_device.idl - SCA 4.1 base device interfaces, module CF
 //       every component is linked into its executable at build time, so load and execute
 //       always raise LoadFail / ExecuteFail with CF_ENOTSUP, unload raises InvalidFileName
 //       and terminate raises InvalidProcess.
-// Not included: AggregateDeviceAttributes / AggregateDevice (no composite devices), and the
-// definition of CF::FileSystem (only declared, as a parameter type of load).
+//   AggregateDevice, AggregateDeviceAttributes   implemented by wf_sca::PlatformDevice
+//       (include/wf_sca/PlatformDevice.hpp): the board-level aggregate device and its
+//       children (one executable device per CPU domain, the FPGA device adapters).
+// Not included: the definition of CF::FileSystem (only declared, as a parameter type of load).
 
 #ifndef WF_SCA_CF_DEVICE_IDL
 #define WF_SCA_CF_DEVICE_IDL
@@ -305,10 +307,21 @@ module CF {
                     CF::InvalidFileName, CF::ExecutableInterface::ExecuteFail);
     };
 
+    // ---- AggregateDevice and AggregateDeviceAttributes (WP-C) -------------
+    typedef sequence<Object> ObjectSequence;
+    interface AggregateDevice {
+        readonly attribute CF::ObjectSequence devices;
+        void addDevice(in Object associatedDevice, in string identifier)
+            raises (CF::InvalidObjectReference);
+        void removeDevice(in string identifier)
+            raises (CF::InvalidObjectReference);
+    };
+    interface AggregateDeviceAttributes {
+        readonly attribute CF::AggregateDevice compositeDevice;
+    };
+
     // ---- the device components -------------------------------------------
-    // The specification's DeviceComponent also inherits CF::AggregateDeviceAttributes,
-    // which is not included here.
-    interface DeviceComponent : CF::DeviceAttributes, CF::AdministratableInterface,
+    interface DeviceComponent : CF::AggregateDeviceAttributes, CF::DeviceAttributes, CF::AdministratableInterface,
                                 CF::CapacityManagement, CF::ResourceComponent {
     };
     interface ExecutableDeviceComponent : CF::ExecutableInterface, CF::LoadableInterface,
@@ -812,6 +825,38 @@ public:
 
 protected:
     ~ExecutableInterface() = default;
+};
+
+// ---- CF::AggregateDevice / CF::AggregateDeviceAttributes (WP-C) ---------------
+// An object reference of the IDL (`Object`) is, in this mapping, the device's CF::LifeCycle:
+// the one operation a parent needs on a child is releaseObject (SCA238).
+struct ObjectSequence {
+    LifeCycle *const *items;
+    std::size_t length;
+};
+
+class AggregateDevice {
+public:
+    // readonly attribute ObjectSequence devices: the devices added, in the order they were added.
+    virtual ObjectSequence devices() const noexcept = 0;
+    // Returns OK (a duplicate identifier is ignored), INVALID_OBJECT_REFERENCE for a null device
+    // or identifier, INSUFFICIENT_CAPACITY when the fixed table is full.
+    virtual Status addDevice(LifeCycle *associatedDevice, const char *identifier) noexcept = 0;
+    // Returns OK, or INVALID_OBJECT_REFERENCE when no device of that identifier was added.
+    virtual Status removeDevice(const char *identifier) noexcept = 0;
+
+protected:
+    ~AggregateDevice() = default;
+};
+
+class AggregateDeviceAttributes {
+public:
+    // readonly attribute AggregateDevice compositeDevice: the parent this device was added to,
+    // null when the device is not part of an aggregate.
+    virtual AggregateDevice *compositeDevice() const noexcept = 0;
+
+protected:
+    ~AggregateDeviceAttributes() = default;
 };
 
 // The IDL scopes these enumerations inside their interfaces; the short names are for convenience.

@@ -12,6 +12,7 @@ from wf.generators.sca.common import (CF_DEVICE_SUPPORTED, CF_SUPPORTED, COMPONE
                                       EXTERNAL_DEVICE_MANAGER_SPD, EXTERNAL_DOMAIN_MANAGER_NAME,
                                       LANGUAGE_NAMES, OS_NAMES, PRF_KINDS, PRF_SIMPLE_TYPES, PRF_TYPE_RANGE,
                                       View, format_value, prf_fits, property_kinds)
+from wf.generators.sca import deployment_data
 from wf.generators.sca.xmlw import Element, document
 
 BACKEND = "sca"
@@ -233,7 +234,7 @@ def prf(view: View, comp: dict) -> Artifact | None:
             node = _simple(root, prop, prop["id"], prop["id"], ptype, prop.get("default"), mode, notes,
                            prop.get("units"), prop.get("range"))
             _kinds(node, prop)
-    if platform:
+    if needs_match_property(comp):
         node = root.add("simple", [("id", DEVICE_MATCH_PROPERTY), ("type", "string"), ("name", "instance"),
                                    ("mode", "readonly")])
         node.add("description", text=(
@@ -245,6 +246,12 @@ def prf(view: View, comp: dict) -> Artifact | None:
     _tests(view, root, comp)
     return _art(view.prf_name(comp["id"]), root, _header(view, f"Properties Descriptor of {comp['id']}"),
                 f"component:{comp['id']}")
+
+
+def needs_match_property(comp: dict) -> bool:
+    """WP-D (S-06): a device keeps the descriptor-only wf.instance only when it has no integer allocation
+    property that an application's usesdevice can name instead; a service never needs it."""
+    return comp["kind"] == "device" and not deployment_data.capacity_properties(comp)
 
 
 def has_prf(view: View, comp: dict) -> bool:
@@ -354,6 +361,17 @@ def _implementation(view: View, comp: dict, rec: dict, parent: Element) -> None:
     code.add("entrypoint", text="wf_main")
     if is_rtos:
         code.comment("RTOS image: the platform start-up task calls wf_main after the scheduler runs.")
+    # WP-D: stacksize and priority of the component's execution contexts (D-1.6.1.6.3; SCA75).
+    exe_data = None if rec["fpga_domain"] else deployment_data.instance_execution(view, rec["instances"][0])
+    if exe_data is not None:
+        ctx_text = "; ".join(f"{cid}: stack {stack} bytes, priority {prio}"
+                             + (f", cores {', '.join(str(c) for c in cores)}" if cores else "")
+                             for cid, stack, prio, cores in exe_data["contexts"])
+        code.comment(f"Execution contexts of the model ({ctx_text}). stacksize is the largest stack and priority "
+                     "the highest priority of them; the runtime creates each context with its own values "
+                     "before the freeze point.")
+        code.add("stacksize", text=str(exe_data["stacksize"]))
+        code.add("priority", text=str(exe_data["priority"]))
     toolchain = (dom or {}).get("toolchain", {})
     if toolchain.get("cc"):
         node.add("compiler", [("name", toolchain["cc"])])
@@ -371,6 +389,16 @@ def _implementation(view: View, comp: dict, rec: dict, parent: Element) -> None:
         node.comment("processor not stated: host simulation runs on the build machine.")
     if not emitted:
         node.add("processor", [("name", arch or "not_stated")])
+    # WP-D: the same facts as allocation properties of SCA 4.1 Appendix D-1 Attachment 1 (os_name,
+    # processor_name, action eq), which the facade's create() matches against the executable device of
+    # the domain (SCA68).
+    if not rec["fpga_domain"]:
+        for refid, value in deployment_data.domain_match_values(view, rec["domain"]):
+            dep = node.add("dependency", [("type", f"allocation {deployment_data.MATCH_NAMES[refid]}")])
+            dep.add("propertyref", [("refid", refid), ("value", value)])
+    else:
+        node.comment(f"No software package dependency: the logic of FPGA domain {rec['fpga_domain']} is built "
+                     "into the bitstream, which has no software package descriptor of its own.")
 
 
 def spd(view: View, comp: dict) -> Artifact:
@@ -399,11 +427,22 @@ def spd(view: View, comp: dict) -> Artifact:
     root.add("descriptor").add("localfile", [("name", view.scd_name(comp["id"]))])
     for rec in view.implementations_of(comp["id"]):
         _implementation(view, comp, rec, root)
+    needs = deployment_data.requirements_of_component(view, comp["id"])
     for dev in used_devices(view, comp["id"]):
-        root.comment(f"Instances of this component are connected to device instance {dev['id']} "
-                     f"({dev['component']}); the assembly descriptor refers to it by this id.")
         node = root.add("usesdevice", [("id", uses_id(dev["id"])), ("type", dev["component"])])
-        node.add("propertyref", [("refid", DEVICE_MATCH_PROPERTY), ("value", dev["id"])])
+        if needs.get(dev["id"]):
+            # WP-D (S-06, row 64): the device's own allocation properties (action external, SCA71).
+            node.comment(f"Instances of this component are connected to device instance {dev['id']} "
+                         f"({dev['component']}); the assembly descriptor refers to it by this id. Each instance "
+                         "asks the capacity below of the device's allocation property; the facade's create() "
+                         "allocates it.")
+            for prop_id, amount in needs[dev["id"]]:
+                node.add("propertyref", [("refid", prop_id), ("value", str(amount))])
+        else:
+            node.comment(f"Instances of this component are connected to device instance {dev['id']} "
+                         f"({dev['component']}); the assembly descriptor refers to it by this id. The device has "
+                         "no integer allocation property, so the descriptor-only property wf.instance names it.")
+            node.add("propertyref", [("refid", DEVICE_MATCH_PROPERTY), ("value", dev["id"])])
     return _art(view.spd_name(comp["id"]), root, _header(view, f"Software Package Descriptor of {comp['id']}"),
                 f"component:{comp['id']}")
 
@@ -423,6 +462,7 @@ def _componentfiles(view: View, parent: Element, instances: list[dict]) -> None:
 
 def _componentproperties(view: View, parent: Element, inst: dict, platform: bool) -> None:
     overrides = view.overrides(inst)
+    platform = platform and needs_match_property(view.components[inst["component"]])   # WP-D (S-06)
     if not overrides and not platform:
         return
     props = parent.add("componentproperties")
@@ -475,6 +515,36 @@ def _placement(view: View, parent: Element, inst: dict, in_sad: bool) -> None:
     if not in_sad:
         ci.add("usagename", text=inst["id"])
     _componentproperties(view, ci, inst, platform=not in_sad)
+    _deployment_data(view, ci, inst, in_sad)
+
+
+def _deployment_data(view: View, ci: Element, inst: dict, in_sad: bool) -> None:
+    """WP-D: coreaffinity (D-1.10.1.3.1.2.2, SCA575) and, in the SAD, deploymentdependencies
+    (D-1.10.1.3.1.2.3) of one componentinstantiation."""
+    exe_data = deployment_data.instance_execution(view, inst["id"])
+    if exe_data is not None and exe_data["cores"]:
+        ci.comment("coreaffinity: the cores the model pins this component's execution contexts to "
+                   "(pthread_setaffinity_np in the runtime). create() accepts an executionAffinityAssignment "
+                   "only when it names the same cores.")
+        for core in exe_data["cores"]:
+            ci.add("coreaffinity", text=str(core))
+    if not in_sad:
+        return
+    rows = [r for r in deployment_data.device_requirements(view) if r["component"] == inst["id"]]
+    ids = [r["property"] for r in rows]
+    if not rows:
+        return
+    if len(set(ids)) != len(ids):
+        ci.comment("No deploymentdependencies: this instance uses two devices with the same allocation property "
+                   "id, which a propertyref cannot tell apart. The software package's usesdevice elements state "
+                   "the amounts.")
+        return
+    ci.comment("deploymentdependencies: the capacity this instance asks of the devices it is connected to "
+               f"({', '.join(sorted({r['device'] for r in rows}))}); the same amounts as the usesdevice elements "
+               "of its software package. A deploymentDependencies entry given to create() overrides them (SCA69).")
+    deps = ci.add("deploymentdependencies")
+    for row in rows:
+        deps.add("propertyref", [("refid", row["property"]), ("value", str(row["amount"]))])
 
 
 def _port_end(view: View, parent: Element, tag: str, end: dict, other: dict, doc: str) -> None:

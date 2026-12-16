@@ -30,6 +30,13 @@ CF_BASE = ["IDL:CF/ComponentIdentifier:1.0", "IDL:CF/LifeCycle:1.0", "IDL:CF/Con
            "IDL:CF/PropertySet:1.0", "IDL:CF/TestableInterface:1.0", "IDL:CF/PortAccessor:1.0"]
 CF_DEVICE = ["IDL:CF/DeviceAttributes:1.0", "IDL:CF/AdministratableInterface:1.0", "IDL:CF/CapacityManagement:1.0"]
 MATCH_PROPERTY = "wf.instance"
+CAPACITY_TYPES = ("u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64")
+
+
+def needs_match_property(comp: dict) -> bool:
+    """WP-D (S-06): only a device without an integer allocation property keeps wf.instance."""
+    return comp["kind"] == "device" and not any(
+        "allocation" in (p.get("kinds") or []) and p["type"] in CAPACITY_TYPES for p in comp["properties"])
 DRAFT = "draft, unverified against the official files"
 
 
@@ -173,9 +180,9 @@ def test_expected_descriptor_files(any_ir, any_files):
             expected.append(f"{comp['id']}.prf.xml")
     if any(i["kind"] == "application" for i in any_ir["instances"]):
         expected.append(f"{any_ir['model_id']}.sad.xml")
+    # A DCD for every CPU domain that hosts a component, also one with application components only (WP-D, row 74).
     for inst in any_ir["instances"]:
-        if inst["kind"] != "application":
-            expected.append(f"{any_ir['board']['id']}_{host_domain(any_ir, inst)}.dcd.xml")
+        expected.append(f"{any_ir['board']['id']}_{host_domain(any_ir, inst)}.dcd.xml")
     assert xml == sorted(set(expected))
 
 
@@ -232,12 +239,25 @@ def test_spd_references_resolve_and_carry_the_honest_attributes(any_ir, any_file
         used = {u.get("id"): u for u in root.findall("usesdevice")}
         assert set(used) == {f"uses.{d}" for d in devices_used.get(comp["id"], set())}
         for dev_id, node in used.items():
-            ref = node.find("propertyref")
-            assert ref.get("refid") == MATCH_PROPERTY and f"uses.{ref.get('value')}" == dev_id
-            dev_comp = next(i["component"] for i in any_ir["instances"] if i["id"] == ref.get("value"))
+            dev_comp = next(i["component"] for i in any_ir["instances"] if f"uses.{i['id']}" == dev_id)
             assert node.get("type") == dev_comp
             prf_root = parse(any_files[f"{dev_comp}.prf.xml"])
-            assert any(s.get("id") == MATCH_PROPERTY for s in prf_root.findall("simple"))
+            prf_ids = {s.get("id"): s for s in prf_root.findall("simple")}
+            # WP-D (S-06): a real allocation property of the device where it has one, else wf.instance.
+            capacity = [p["id"] for p in next(c for c in any_ir["components"] if c["id"] == dev_comp)["properties"]
+                        if "allocation" in (p.get("kinds") or []) and p["type"] in ("u8", "u16", "u32", "u64",
+                                                                                   "i8", "i16", "i32", "i64")]
+            refs = node.findall("propertyref")
+            if capacity:
+                assert [r.get("refid") for r in refs] == capacity
+                assert all(int(r.get("value")) >= 1 for r in refs)
+                assert MATCH_PROPERTY not in prf_ids
+                for r in refs:
+                    assert prf_ids[r.get("refid")].find("kind").get("kindtype") == "allocation"
+            else:
+                (ref,) = refs
+                assert ref.get("refid") == MATCH_PROPERTY and f"uses.{ref.get('value')}" == dev_id
+                assert MATCH_PROPERTY in prf_ids
 
 
 def test_spd_takes_optional_version_and_author_from_the_model(helpers):
@@ -315,7 +335,7 @@ def test_prf_has_each_property_once_with_type_mode_kinds_and_default(any_ir, any
         top = [n for n in root if isinstance(n.tag, str) and n.tag not in ("description", "test")]
         ids = [n.get("id") for n in top]
         expected = [p["id"] for p in comp["properties"]]
-        if comp["kind"] in ("device", "service"):
+        if needs_match_property(comp):
             expected.append(MATCH_PROPERTY)
         assert ids == expected
         for prop, node in zip(comp["properties"], top):
@@ -371,8 +391,8 @@ def test_showcase_prf_has_the_new_property_kinds(showcase_files):
     power = next(s for s in radio.findall("simple") if s.get("id") == "tx_power_dbm")
     assert power.findtext("units") == "dBm" and power.get("type") == "short"
     assert (power.find("range").get("min"), power.find("range").get("max")) == ("-20", "30")
-    match = next(s for s in radio.findall("simple") if s.get("id") == MATCH_PROPERTY)
-    assert match.find("action").get("type") == "eq" and match.find("kind").get("kindtype") == "allocation"
+    # WP-D (S-06): the radio has a real allocation property (tx_channels), so no wf.instance.
+    assert not [s for s in radio.findall("simple") if s.get("id") == MATCH_PROPERTY]
     name = next(s for s in modem.findall("simple") if s.get("id") == "waveform_name")
     assert name.get("type") == "string" and "At most 31 characters" in name.findtext("description")
     hops = next(s for s in modem.findall("simplesequence") if s.get("id") == "hop_set")
@@ -403,7 +423,11 @@ def test_every_instance_is_placed_exactly_once_in_the_right_descriptor(any_ir, a
         if name.endswith(".dcd.xml"):
             assert ci.findtext("usagename") == inst["id"]
             match = [r for r in ci.iter("simpleref") if r.get("refid") == MATCH_PROPERTY]
-            assert len(match) == 1 and match[0].get("value") == inst["id"]
+            comp = next(c for c in any_ir["components"] if c["id"] == inst["component"])
+            if needs_match_property(comp):
+                assert len(match) == 1 and match[0].get("value") == inst["id"]
+            else:
+                assert not match
         else:
             assert ci.find("usagename") is None
 

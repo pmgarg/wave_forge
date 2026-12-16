@@ -84,7 +84,8 @@ wf_status wf_osal_init(void)
     sa.sa_handler = on_terminate;
     sigfillset(&sa.sa_mask); /* the tick must not switch tasks inside this handler */
     sa.sa_flags = SA_RESTART;
-    if (sigaction(SIGINT, &sa, NULL) != 0 || sigaction(SIGTERM, &sa, NULL) != 0) {
+    if (sigaction(SIGINT, &sa, NULL) != 0 || sigaction(SIGTERM, &sa, NULL) != 0 ||
+        sigaction(SIGQUIT, &sa, NULL) != 0) {   /* WP-B: SIGQUIT (SCA167, SCA314) */
         return WF_IO;
     }
     installed = true;

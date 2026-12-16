@@ -226,8 +226,8 @@
       {"id": "tx_blocks", "type": "u32", "default": 0, "access": "readonly", "description": "Transmit blocks put on air"},
       {"id": "rx_blocks", "type": "u32", "default": 0, "access": "readonly", "description": "Receive blocks delivered on rx0"},
       {"id": "tx_underflows", "type": "u32", "default": 0, "access": "readonly", "description": "Transmit blocks that arrived after their air time"},
-      {"id": "rx_overflows", "type": "u32", "default": 0, "access": "readonly", "description": "Receive blocks lost because rx0 or the hold queue was full"},
-      {"id": "tx_silenced", "type": "u32", "default": 0, "access": "readonly", "description": "Transmit blocks discarded during radio silence, reset or stop"}
+      {"id": "rx_overflows", "type": "u32", "default": 0, "access": "readonly", "description": "Blocks lost because rx0 or the transmit hold queue was full"},
+      {"id": "tx_discarded", "type": "u32", "default": 0, "access": "readonly", "description": "Transmit blocks discarded: radio silence, reset, stop, unknown burst or bad block"}
     ],
     "implementations": [
       {

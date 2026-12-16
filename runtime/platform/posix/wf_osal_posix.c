@@ -21,7 +21,7 @@
 static volatile sig_atomic_t g_terminate;
 static volatile sig_atomic_t g_first_ds; /* time of the first signal, tenths of a second */
 static int g_initialised;
-static struct sigaction g_old_int, g_old_term;
+static struct sigaction g_old_int, g_old_term, g_old_quit;   /* WP-B: SIGQUIT (SCA167, SCA314) */
 
 /* Tenths of a second on the monotonic clock, truncated; only differences are used. */
 static sig_atomic_t signal_time_ds(void)
@@ -33,7 +33,8 @@ static sig_atomic_t signal_time_ds(void)
     return (sig_atomic_t)(unsigned)(((uint64_t)ts.tv_sec * 10u) + ((uint64_t)ts.tv_nsec / 100000000u));
 }
 
-/* The first SIGINT or SIGTERM only sets the flag, so that the program can stop in order.
+/* The first SIGINT, SIGTERM or SIGQUIT only sets the flag, so that the program can stop in order.
+ * (SIGQUIT is the AEP stop signal of SCA 4.1, SCA167 / SCA314: it stops in order like SIGTERM.)
  * A later one that arrives WF_OSAL_FORCE_AFTER_DS or more after the first means the program
  * did not stop: the default action is restored and the signal is raised again, which ends the
  * process. Signals that arrive closer together count as one request (`timeout` and process
@@ -66,8 +67,10 @@ wf_status wf_osal_init(void)
     sigemptyset(&sa.sa_mask);
     sigaddset(&sa.sa_mask, SIGINT);
     sigaddset(&sa.sa_mask, SIGTERM);
+    sigaddset(&sa.sa_mask, SIGQUIT);
     sa.sa_flags = SA_RESTART;
-    if (sigaction(SIGINT, &sa, &g_old_int) != 0 || sigaction(SIGTERM, &sa, &g_old_term) != 0) {
+    if (sigaction(SIGINT, &sa, &g_old_int) != 0 || sigaction(SIGTERM, &sa, &g_old_term) != 0 ||
+        sigaction(SIGQUIT, &sa, &g_old_quit) != 0) {
         return WF_IO;
     }
     g_initialised = 1;
@@ -79,6 +82,7 @@ void wf_osal_shutdown(void)
     if (g_initialised) {
         (void)sigaction(SIGINT, &g_old_int, NULL);
         (void)sigaction(SIGTERM, &g_old_term, NULL);
+        (void)sigaction(SIGQUIT, &g_old_quit, NULL);
         g_initialised = 0;
     }
 }

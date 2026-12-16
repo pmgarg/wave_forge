@@ -31,6 +31,7 @@ endif()
 
 # name, timing-sensitive?
 set(WF_PORTABLE_TESTS test_pool test_context test_conn test_ingress test_app test_sca test_review02_local)
+list(APPEND WF_PORTABLE_TESTS test_events)   # WP-B: event channels and log service
 set(WF_TIMING_TESTS test_context test_conn)
 
 foreach(t IN LISTS WF_PORTABLE_TESTS)

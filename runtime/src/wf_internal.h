@@ -105,4 +105,7 @@ void wf_heap_note_call_(void);   /* called by the allocator wrappers */
 /* ---- misc --------------------------------------------------------------- */
 void wf_app_runtime_init_(void);
 
+/* ---- WINNF-TIME: absolute time -> this domain's clock in us, rounded up (wf_time.c) ---- */
+wf_status wf_time_to_monotonic_us_(const wf_time *t, uint64_t *us);
+
 #endif /* WF_INTERNAL_H */

@@ -69,6 +69,9 @@ add_library(wf_runtime STATIC
     src/wf_ingress.c
     src/wf_app.c
     src/wf_heap.c
+    src/wf_time.c
+    src/wf_event.c
+    src/wf_logsvc.c
     transports/wf_transport_util.c
     transports/wf_shm_ring.c
     transports/wf_unix_socket.c)

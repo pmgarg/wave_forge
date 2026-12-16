@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from wf.generators.sca.framework.model import SCALAR_TYPES, FwView
+from wf.generators.sca.framework.model import COMPONENT_FACTORY_SPD, SCALAR_TYPES, FwView
 
 TEMPLATES = Path(__file__).resolve().parent / "templates"
 
@@ -54,6 +54,7 @@ def capacities(fw: FwView) -> dict[str, int]:
         "WF_SCA_FW_MAX_MANAGERS": max(1, len(fw.device_managers)),
         "WF_SCA_FW_MAX_COMPONENTS": max(1, len(fw.components)),
         "WF_SCA_FW_MAX_ALLOCATIONS": max(1, len(fw.capacities)),
+        "WF_SCA_FW_MAX_FACTORIES": max(1, len(fw.component_factories)),   # WP-A
     }
 
 
@@ -69,6 +70,7 @@ def tables_cpp(fw: FwView) -> str:
         f"// The tables are written for process {fw.process_id}: `local` says whether an instance lives in",
         "// the wf_app of that process. All data are constants with static storage.",
         '#include "wf_sca/Framework.hpp"',
+        '#include "wf_sca/ComponentFactory.hpp"',
         "",
         "namespace {",
         "",
@@ -141,7 +143,36 @@ def tables_cpp(fw: FwView) -> str:
     lines += ["};", "", "}  // namespace", "",
               "const wf_sca::framework::Deployment &wf_sca::framework::deployment() noexcept {",
               "    return k_deployment;", "}", ""]
+    lines += factory_tables(fw)   # WP-A
     return "\n".join(lines)
+
+
+def factory_tables(fw: FwView) -> list[str]:
+    """WP-A: the static application component factories of the SAD and the PDD channel."""
+    lines = ["// Application component factories: one per software process with application components;",
+             "// the SAD names each with componentfactoryref. Then the channel(s) of the PDD, which a",
+             "// DEPLOYMENT_CHANNEL deploymentDependency of create() must name.",
+             "namespace {", ""]
+    for n, f in enumerate(fw.component_factories):
+        names = ", ".join(c_string(c) for c in f["components"])
+        lines.append(f"const char *const k_factory_components_{n}[] = {{{names}}};")
+    if fw.component_factories:
+        lines.append("const wf_sca::framework::ComponentFactoryEntry k_factories[] = {")
+        for n, f in enumerate(fw.component_factories):
+            lines.append(f"    {{{c_string(f['identifier'])}, {c_string(f['process'])}, "
+                         f"{c_string(COMPONENT_FACTORY_SPD)}, k_factory_components_{n}, "
+                         f"sizeof k_factory_components_{n} / sizeof k_factory_components_{n}[0], "
+                         f"{'true' if f['local'] else 'false'}}},")
+        lines.append("};")
+    lines.append(f"const char *const k_channels[] = {{{c_string(fw.channel)}}};")
+    factories = ("k_factories, sizeof k_factories / sizeof k_factories[0]" if fw.component_factories
+                 else "nullptr, 0")
+    lines += ["const wf_sca::framework::ComponentFactoryTables k_factory_tables = {",
+              f"    {factories}, k_channels, sizeof k_channels / sizeof k_channels[0],",
+              "};", "", "}  // namespace", "",
+              "const wf_sca::framework::ComponentFactoryTables &wf_sca::framework::componentFactoryTables() noexcept {",
+              "    return k_factory_tables;", "}", ""]
+    return lines
 
 
 def adapter_names(fw: FwView) -> list[tuple[str, str]]:
@@ -181,6 +212,7 @@ def cmakelists(fw: FwView) -> str:
         "add_library(wf_sca_framework STATIC",
         "  src/Framework.cpp",
         "  src/framework_tables.cpp",
+        "  src/ComponentFactory.cpp",
         ")",
         "target_include_directories(wf_sca_framework PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)",
         "target_link_libraries(wf_sca_framework PUBLIC wf_sca_adapters wf_runtime)",
