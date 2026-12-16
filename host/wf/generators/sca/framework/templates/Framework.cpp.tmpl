@@ -176,7 +176,10 @@ CF::FrameworkStatus Node::halt() noexcept {
 
 const ComponentEntry *Node::findComponent(const char *identifier) const noexcept {
     for (std::size_t i = 0; i < deployment_->componentCount; i++) {
-        if (same(deployment_->components[i].identifier, identifier)) {
+        const char *own = deployment_->components[i].identifier;
+        // FIX-SCA S-13 hook: also "<componentinstantiation id>:<application name>" (SCA77).
+        const std::size_t len = (own != nullptr && identifier != nullptr) ? std::strlen(own) : 0;
+        if (same(own, identifier) || (len > 0 && std::strncmp(own, identifier, len) == 0 && identifier[len] == ':')) {
             return &deployment_->components[i];
         }
     }
@@ -948,12 +951,14 @@ CF::FrameworkStatus ApplicationFactory::create(
         }
         wf_component *component = node_->runtimeComponent(entry);
         // WP-A hook: a component with a componentfactoryref is handed out by its factory first.
-        wf_status st = component != nullptr ? createThroughFactory(*node_, entry.identifier) : WF_INVALID;
+        // FIX-SCA S-13 hook: the factory gets the SCA77 Component Identifier "<id>:<name>".
+        wf_status st = component != nullptr ? createThroughFactory(*node_, entry.identifier, a.name_) : WF_INVALID;
         if (st == WF_OK) {   // B1 hook: LifeCycle::initialize of the component's Resource adapter
             st = componentLifecycle(*app, entry.identifier, LifecycleOp::INITIALIZE);
         }
         node_->trace("initialize", entry.identifier, st, entry.componentType);
-        if (st == WF_OK && !a.components_.push({entry.identifier, entry.softwareProfile, entry.type, component})) {
+        if (st == WF_OK && !a.components_.push({deployedIdentifier(*node_, entry.identifier),   // FIX-SCA S-13 hook
+                                                entry.softwareProfile, entry.type, component})) {
             (void)componentLifecycle(*app, entry.identifier, LifecycleOp::RELEASE);   // B1 hook
             st = WF_EXHAUSTED;
         }

@@ -259,7 +259,12 @@ void sleep_ms(std::uint64_t ms) {
 }
 
 const char *state_of(const char *identifier) {
-    const wf_component *component = wf_app_find(&wf_assembly_app, identifier);
+    // FIX-SCA S-13 hook: "<instance>:<application name>" (SCA77) names the instance before the ':'.
+    char instance[WF_SCA_IDENTIFIER_MAX] = {};
+    if (identifier != nullptr) {
+        (void)std::snprintf(instance, sizeof instance, "%.*s", static_cast<int>(std::strcspn(identifier, ":")), identifier);
+    }
+    const wf_component *component = wf_app_find(&wf_assembly_app, instance);
     return component != nullptr ? wf_lifecycle_state_str(component->state) : "absent";
 }
 
@@ -554,7 +559,7 @@ const wf_sca::StaticConnection *sending_connection(const wf_sca::Resource &resou
     for (std::size_t i = 0; i < resource.staticConnectionCount(); i++) {
         const wf_sca::StaticConnection &s = resource.staticConnection(i);
         const wf_connection *c = wf_app_find_connection(&wf_assembly_app, s.connection_id);
-        if (c != nullptr && c->conn != nullptr && std::strcmp(c->from_instance, resource.identifier()) == 0
+        if (c != nullptr && c->conn != nullptr && std::strcmp(c->from_instance, resource.instanceId()) == 0   // FIX-SCA S-13
             && std::strcmp(c->from_port, s.port) == 0) {
             return &s;
         }
@@ -569,7 +574,16 @@ void adapter_component_steps(wf_sca::Resource &resource, const char *instance) {
 
     CF::ComponentIdentifier &identified = resource;
     const char *identifier = identified.identifier();
-    if (!step(resource.bound() && identifier != nullptr && std::strcmp(identifier, instance) == 0,
+    // FIX-SCA S-13 hook: an application component deployed by create() through its factory is
+    // "<componentinstantiation id>:<application name>" (SCA77); a device is its DCD id (SCA442).
+    char expected[WF_SCA_IDENTIFIER_MAX];
+    const fw::Application *deployed_app = g_domain.application();
+    if (resource.componentType() == CF::ComponentInfo::MANAGEABLE_APPLICATION_COMPONENT && deployed_app != nullptr) {
+        (void)std::snprintf(expected, sizeof expected, "%s:%s", instance, deployed_app->name());
+    } else {
+        (void)std::snprintf(expected, sizeof expected, "%s", instance);
+    }
+    if (!step(resource.bound() && identifier != nullptr && std::strcmp(identifier, expected) == 0,
               "%s(%s).identifier -> %s", cls, instance, identifier != nullptr ? identifier : "(null)")) {
         adapter_why(resource);
     }
@@ -649,7 +663,7 @@ void adapter_component_steps(wf_sca::Resource &resource, const char *instance) {
 // application start: the timers are not armed yet, so no message is lost while it is stopped,
 // and the whole run of the waveform then goes through the restarted component.
 void adapter_restart(wf_sca::Resource &resource) {
-    const char *instance = resource.identifier();
+    const char *instance = resource.instanceId();   // FIX-SCA S-13
     const char *cls = adapter_class(instance);
     CF::ControllableInterface &controllable = resource;
     static const char *const k_operations[] = {"start", "stop", "start"};
@@ -667,7 +681,7 @@ void adapter_restart(wf_sca::Resource &resource) {
 // CF::PortAccessor of one component: disconnect one of its connections, see that a send is
 // refused, connect it again, see that a send is accepted. The sender is idle (before the start).
 void adapter_switch(wf_sca::Resource &resource, const wf_sca::StaticConnection &connection) {
-    const char *instance = resource.identifier();
+    const char *instance = resource.instanceId();   // FIX-SCA S-13
     const char *cls = adapter_class(instance);
     CF::PortAccessor &ports = resource;
     const CF::PortAccessor::ConnectionIdType id = {connection.connection_id, connection.port};
@@ -716,7 +730,7 @@ void adapter_phase(const fw::Deployment &d) {
 
     for (std::size_t i = 0; i < g_assembly->componentCount(); i++) {
         wf_sca::Resource &resource = g_assembly->component(i);
-        adapter_component_steps(resource, resource.identifier());
+        adapter_component_steps(resource, resource.instanceId());   // FIX-SCA S-13: the runtime instance id
     }
 
     // One component that is not the assembly controller: an application component if there is one.
@@ -725,7 +739,7 @@ void adapter_phase(const fw::Deployment &d) {
         for (std::size_t i = 0; i < g_assembly->componentCount() && chosen == nullptr; i++) {
             wf_sca::Resource &resource = g_assembly->component(i);
             const bool controller = d.assemblyController != nullptr
-                && std::strcmp(resource.identifier(), d.assemblyController) == 0;
+                && std::strcmp(resource.instanceId(), d.assemblyController) == 0;   // FIX-SCA S-13
             const bool application = resource.componentType() == CF::ComponentInfo::MANAGEABLE_APPLICATION_COMPONENT;
             if (!controller && resource.bound() && (pass == 1 || application)) {
                 chosen = &resource;
@@ -753,7 +767,7 @@ void adapter_phase(const fw::Deployment &d) {
         adapter_switch(*owner, *connection);
     }
     if (g_restarted != nullptr) {
-        g_restarted_sent_before = sent_at(g_restarted->identifier());
+        g_restarted_sent_before = sent_at(g_restarted->instanceId());   // FIX-SCA S-13
     }
 }
 
@@ -1104,7 +1118,7 @@ int run(const Options &opt) {
 
         // -- the component restarted through its adapter carried the traffic ----------------------
         if (g_restarted != nullptr) {
-            const char *instance = g_restarted->identifier();
+            const char *instance = g_restarted->instanceId();   // FIX-SCA S-13
             const CF::ControllableInterface &controllable = *g_restarted;
             const std::uint64_t carried = sent_at(instance) - g_restarted_sent_before;
             step(carried > 0 && controllable.started(),

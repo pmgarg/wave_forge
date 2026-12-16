@@ -7,6 +7,16 @@
  * The accessors take a wf_reg_io (see wf_reg_io.h); `off` values are byte offsets inside
  * this component's {{ 2 ** c.addr_bits }}-byte AXI4-Lite window. All registers are 32 bits wide.
  *
+ * 64-bit properties use two registers, LO and HI, and are atomic in hardware when accessed in
+ * this order (review 05, F-10):
+ *   write: LO first, then HI. The LO write only fills a shadow register; the HI write commits
+ *          shadow LO and HI to the core in one clock cycle, so the core never sees a torn value.
+ *          A LO write without the HI write changes nothing the core sees.
+ *   read:  LO first, then HI. The LO read captures the HI word of the same instant; the HI
+ *          read returns that captured word. A HI read alone returns the last capture.
+ * The get_/set_ accessors below follow this order. With raw access, keep it, and do not let
+ * another master access the same property between the two words.
+ *
  * Use from one thread, or serialise: the accessors that make more than one bus access
  * (enable, soft_reset, 64-bit properties) call WF_REG_LOCK(io) / WF_REG_UNLOCK(io), which do
  * nothing unless defined before this header is included (see wf_reg_io.h, also for byte order).
@@ -30,6 +40,8 @@ extern "C" {
 #define {{ U }}_REGS_COUNT          {{ c.reg_count }}u
 #define {{ U }}_REGS_ID_VALUE       0x{{ '%08X' % c.id_value }}u
 #define {{ U }}_REGS_VERSION_VALUE  0x{{ '%08X' % c.version_value }}u
+#define {{ U }}_REGS_WIDE_ATOMIC    1u   /* 64-bit: LO write -> shadow, HI write commits; LO read captures HI */
+#define {{ U }}_REGS_RO_WRITE_SLVERR {{ 1 if c.ro_write_slverr else 0 }}u   /* a write to a read-only register answers {{ 'SLVERR' if c.ro_write_slverr else 'OKAY' }} */
 
 /* ---- register offsets, implemented-bit masks and reset values ----
  * A register the core drives (STATUS, read-only properties) has no reset value here. */
@@ -122,7 +134,7 @@ static inline void {{ c.id }}_regs_soft_reset(const wf_reg_io *io, bool on)
 static inline {{ ct }} {{ c.id }}_regs_get_{{ p.id }}(const wf_reg_io *io)
 {
 {% if p.words == 2 %}
-    /* LO first: for a read-only property that read captures the matching HI word. */
+    /* LO first: that read captures the matching HI word, so the pair is one value. */
     WF_REG_LOCK(io);
     uint64_t raw = (uint64_t){{ c.id }}_regs_read(io, {{ LO }});
     raw |= (uint64_t){{ c.id }}_regs_read(io, {{ U }}_REG_{{ p.reg_names[1] }}_OFFSET) << 32;
@@ -151,7 +163,7 @@ static inline void {{ c.id }}_regs_set_{{ p.id }}(const wf_reg_io *io, {{ ct }} 
 {% else %}
     raw = (uint64_t)value;
 {% endif %}
-    /* Two independent 32-bit writes: the core sees the intermediate value. */
+    /* LO first (into the shadow register), then HI: the HI write commits both words at once. */
     WF_REG_LOCK(io);
     {{ c.id }}_regs_write(io, {{ LO }}, (uint32_t)raw);
     {{ c.id }}_regs_write(io, {{ U }}_REG_{{ p.reg_names[1] }}_OFFSET, (uint32_t)(raw >> 32));

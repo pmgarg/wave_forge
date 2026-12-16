@@ -176,6 +176,19 @@ void Server::fail(const char *what)
 
 void Server::addServant(PortableServer::ServantBase *servant, ComponentCore &core, const char *kind)
 {
+    // FIX-SCA S-13: this server deploys the application, so it gives each application component
+    // the Component Identifier "<componentinstantiation id>:<application name>" (SCA77); a device
+    // keeps its DCD componentinstantiation id (SCA442).
+    if (kind != nullptr && std::strcmp(kind, "application") == 0) {
+#if WF_CORBA_HAS_APPLICATION_MANAGER
+        const char *application_name = manager_.name();
+#else
+        const char *application_name = WF_MODEL_ID;
+#endif
+        if (!core.assignApplicationIdentifier(application_name)) {
+            fail("the Component Identifier does not fit in WF_SCA_IDENTIFIER_MAX");
+        }
+    }
     PortableServer::ObjectId_var oid = poa_->activate_object(servant);
     CORBA::Object_var object = poa_->id_to_reference(oid);
     servants_.push_back(servant);

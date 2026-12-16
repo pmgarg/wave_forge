@@ -67,6 +67,10 @@
 #define XCVR_ERR_BAD_PARAM 8u
 #define XCVR_ERR_SILENCED 9u
 
+#define XCVR_STATE_IDLE 0u        /* tx_state / rx_state: channel group state */
+#define XCVR_STATE_TUNING 1u      /* the front end settles after a tuning */
+#define XCVR_STATE_PROCESSING 2u  /* a burst of this direction is on */
+
 #define XCVR_NO_PRESET 65535u
 #define XCVR_BLOCK_MAX_SAMPLES 256u
 #define XCVR_DEFAULT_RATE_HZ 1000000u
@@ -116,9 +120,24 @@ static inline uint32_t xcvr_sat32(uint64_t v)
 }
 
 /* ---- notifications ------------------------------------------------------------------ */
+/* State of the channel group of one direction (processing wins over tuning). */
+static inline uint8_t xcvr_channel_state(const Transceiver_state *s, uint8_t direction, uint64_t now)
+{
+    for (uint32_t i = 0; i < XCVR_MAX_BURSTS; i++) {
+        const xcvr_burst *b = &s->bursts[i];
+        if (b->used && b->started && !b->done && b->direction == direction) {
+            return XCVR_STATE_PROCESSING;
+        }
+    }
+    return now < s->settled_ns ? XCVR_STATE_TUNING : XCVR_STATE_IDLE;
+}
+
 static inline void xcvr_publish_counters(Transceiver *self)
 {
     const Transceiver_state *s = Transceiver_state_of(self);
+    const uint64_t now = xcvr_now(self);
+    Transceiver_set_tx_state(self, xcvr_channel_state(s, 0u, now));
+    Transceiver_set_rx_state(self, xcvr_channel_state(s, 1u, now));
     Transceiver_set_bursts_started(self, s->bursts_started);
     Transceiver_set_bursts_done(self, s->bursts_done);
     Transceiver_set_late_requests(self, s->late_requests);
@@ -264,6 +283,9 @@ static inline void xcvr_apply_preset(Transceiver *self, uint16_t preset, uint64_
     s->sample_rate_hz = p->sample_rate_hz;
     s->bandwidth_hz = p->bandwidth_hz;
     s->gain_mdb = p->gain_mdb;
+    if (effective_ns > s->settled_ns) {
+        s->settled_ns = effective_ns;   /* TUNING until then */
+    }
     xcvr_event(self, XCVR_EV_TUNED, 0x01u, 0u, effective_ns);
     xcvr_gain_report(self, effective_ns);
 }
@@ -323,6 +345,7 @@ static inline wf_status xcvr_configure(Transceiver *self, uint32_t prop_index)
 static inline void xcvr_service(Transceiver *self, uint64_t now)
 {
     Transceiver_state *s = Transceiver_state_of(self);
+    s->serviced_ns = now;
 
     for (uint32_t i = 0; i < XCVR_MAX_PENDING_TUNES; i++) {
         xcvr_pending_tune *t = &s->pending[i];
@@ -392,7 +415,7 @@ static inline void xcvr_service(Transceiver *self, uint64_t now)
  * 0 when there is none. */
 static inline uint64_t xcvr_next_deadline(const Transceiver_state *s)
 {
-    uint64_t next = UINT64_MAX;
+    uint64_t next = s->settled_ns > s->serviced_ns ? s->settled_ns : UINT64_MAX;   /* end of TUNING */
     for (uint32_t i = 0; i < XCVR_MAX_PENDING_TUNES; i++) {
         if (s->pending[i].used && s->pending[i].apply_at_ns < next) {
             next = s->pending[i].apply_at_ns;

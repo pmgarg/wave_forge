@@ -173,7 +173,11 @@ def test_register_map_of_the_reference_component(host_full):
     assert table == [("ID", 0x00, "ro"), ("VERSION", 0x04, "ro"), ("CONTROL", 0x08, "rw"), ("STATUS", 0x0C, "ro"),
                      ("PROP_GAIN", 0x10, "rw"), ("PROP_LOOP_COUNT", 0x14, "ro")]
     assert regmap["bus"] == {"protocol": "axi4-lite", "data_bits": 32, "addr_bits": 12, "window_bytes": 4096,
-                             "span_bytes": 0x18, "unmapped_response": "SLVERR"}
+                             "span_bytes": 0x18, "unmapped_response": "SLVERR",
+                             "read_only_write_response": "OKAY",       # review 05 F-11: the default
+                             "low_address_bits": "ignored (word-aligned decode, WSTRB selects the bytes)",
+                             "wide_registers": "64-bit: write LO then HI (HI commits both atomically); read LO "
+                                               "then HI (LO captures HI)"}
     assert regmap["id_value"] == int(hashlib.sha256(b"waveforge.fpga.component:PhyLoopback").hexdigest()[:8], 16)
     assert regmap["version_value"] == (1 << 24) | (0 << 16) | (2 << 8) | 0      # layout 1, tool 0.2.0
     control = next(r for r in regmap["registers"] if r["name"] == "CONTROL")

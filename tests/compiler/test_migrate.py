@@ -1,0 +1,143 @@
+"""wf migrate: schema 0.1.x models to the current schema (review 04, note n1)."""
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from wf import compiler, migrate
+from wf.cli import main
+
+FIXTURE = Path(__file__).parent / "fixtures" / "v01_loopback.model.json"
+
+
+@pytest.fixture()
+def old() -> dict:
+    return json.loads(FIXTURE.read_text())
+
+
+def test_fixture_is_rejected_by_the_current_schema_with_a_migrate_hint(capsys) -> None:
+    assert main(["validate", str(FIXTURE)]) == 2
+    err = capsys.readouterr().err
+    assert "written for schema 0.1.0" in err
+    assert "wf migrate" in err
+    assert "1 error(s)" in err      # one clear error, not every structural difference
+
+
+def test_migration_is_valid_pure_and_deterministic(old) -> None:
+    before = copy.deepcopy(old)
+    model, changes, diags = migrate.migrate_and_validate(old)
+    assert old == before                         # input untouched
+    assert not [d for d in diags.items if d.severity in ("error", "warning")], diags.to_list()
+    again, changes2 = migrate.migrate_model(old)
+    assert json.dumps(again, sort_keys=True) == json.dumps(model, sort_keys=True)
+    assert changes == changes2
+    assert model["schema_version"] == migrate.current_schema_version()
+
+
+def test_migration_keeps_ids_and_maps_every_v01_concept(old) -> None:
+    model, changes = migrate.migrate_model(old)
+    assert model["id"] == "Loopback"
+    assert model["standard"] == {"name": "sca", "version": "4.1", "profile": "lightweight"}
+    assert [c["id"] for c in model["components"]] == ["Source", "Transform", "Loopback"]
+    assert [i["id"] for i in model["assembly"]["instances"]] == ["Source", "Transform", "Loopback"]
+    conns = {c["id"]: c for c in model["assembly"]["connections"]}
+    assert conns["c_src"]["from"] == "Source.out" and conns["c_src"]["to"] == "Transform.in"
+    assert conns["c_src"]["overflow"] == "drop_new"           # v0.1 'drop'
+    assert model["interfaces"] == [{"id": "FramePush", "version": "1.0.0", "style": "push", "message": "Frame"}]
+    src = model["components"][0]
+    impl = src["implementations"][0]
+    assert impl["target_kind"] == "linux" and impl["contexts"] == [{"id": "main", "priority": 20, "stack_bytes": 65536}]
+    assert impl["timers"] == [{"id": "tick", "period_us": 1000, "overrun": "skip", "context": "main"}]
+    assert src["ports"] == [{"id": "out", "direction": "uses", "interface": "FramePush"}]
+    dep = model["deployments"][0]
+    assert dep["board"] == "host_sim"
+    assert {p["instance"]: p["domain"] for p in dep["placements"]} == {"Source": "apu", "Transform": "apu",
+                                                                        "Loopback": "apu"}
+    assert {b["connection"]: b["transport"] for b in dep["bindings"]} == {"c_src": "local_queue", "c_loop": "direct"}
+    text = "\n".join(changes)
+    for expected in ("static_bytes removed", "regions removed", "plugin 'local_queue'", "overflow 'drop' -> 'drop_new'",
+                     "kind 'application' added", "context priority 20 inserted", "instance 'Loopback' added"):
+        assert expected in text
+
+
+def test_migrated_model_resolves_to_an_ir(tmp_path, old) -> None:
+    model, _ = migrate.migrate_model(old)
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps(model))
+    ir, diags = compiler.compile_file(path, "main")
+    assert ir is not None, diags.to_list()
+
+
+def test_cli_writes_out_and_never_touches_the_input(tmp_path, capsys) -> None:
+    src = tmp_path / "old.json"
+    src.write_bytes(FIXTURE.read_bytes())
+    out = tmp_path / "new.json"
+    assert main(["migrate", str(src), "--out", str(out)]) == 0
+    err = capsys.readouterr().err
+    assert "schema 0.1.0 -> " in err and "change(s)" in err
+    assert src.read_bytes() == FIXTURE.read_bytes()
+    assert main(["validate", str(out)]) == 0
+    # the result is already current: running again is a no-op
+    assert main(["migrate", str(out)]) == 0
+    assert "nothing to do" in capsys.readouterr().err
+
+
+def test_cli_stdout_check_and_in_place(tmp_path, capsys) -> None:
+    src = tmp_path / "old.json"
+    src.write_bytes(FIXTURE.read_bytes())
+    assert main(["migrate", str(src)]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["schema_version"] == migrate.current_schema_version()
+    assert main(["migrate", str(src), "--check"]) == 1
+    assert src.read_bytes() == FIXTURE.read_bytes()
+    assert main(["migrate", str(src), "--out", str(src)]) == 2     # --out may not name the input
+    assert src.read_bytes() == FIXTURE.read_bytes()
+    assert main(["migrate", str(src), "--in-place"]) == 0
+    assert json.loads(src.read_text()) == printed
+    assert main(["migrate", str(src), "--check"]) == 0
+
+
+def test_cli_json_report(tmp_path, capsys) -> None:
+    assert main(["migrate", str(FIXTURE), "--check", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["from"] == "0.1.0" and report["valid"] is True and report["written"] is None
+    assert any("static_bytes removed" in line for line in report["changes"])
+
+
+@pytest.mark.parametrize("edit, message", [
+    (lambda m: m["targets"][0].update(kind="baremetal"), "bare-metal"),
+    (lambda m: m["components"][0].update(colour="red"), "unknown v0.1 key"),
+    (lambda m: m["connections"][0].update(plugin="carrier_pigeon"), "unknown plugin"),
+    (lambda m: m["connections"][0].update(overflow="explode"), "unknown overflow"),
+    (lambda m: m["targets"].append({"id": "b", "kind": "rtos", "pack": "zcu102"}), "several board packs"),
+    (lambda m: m["components"][1]["ports"][0].update(message="Nope"), "not defined"),
+])
+def test_what_cannot_be_mapped_stops_the_migration(old, edit, message) -> None:
+    edit(old)
+    with pytest.raises(migrate.MigrationError, match=message):
+        migrate.migrate_model(old)
+
+
+def test_cli_reports_a_migration_error(tmp_path, old, capsys) -> None:
+    old["targets"][0]["kind"] = "baremetal"
+    src = tmp_path / "old.json"
+    src.write_text(json.dumps(old))
+    assert main(["migrate", str(src), "--out", str(tmp_path / "new.json")]) == 2
+    assert "bare-metal" in capsys.readouterr().err
+    assert not (tmp_path / "new.json").exists()
+
+
+def test_rtos_and_fpga_targets(old) -> None:
+    old["targets"] = [{"id": "host", "kind": "host-linux", "pack": "host_sim"},
+                      {"id": "mcu", "kind": "rtos", "pack": "host_sim"}]
+    old["components"][2]["target"] = "mcu"
+    model, _, diags = migrate.migrate_and_validate(old)
+    assert not diags.has_errors, diags.to_list()
+    loop = model["components"][2]["implementations"][0]
+    assert loop["id"] == "rtos_c" and loop["contexts"][0]["stack_bytes"] == 4096
+    assert {b["connection"]: b["transport"] for b in model["deployments"][0]["bindings"]}["c_loop"] == "shm_ring"
+    placements = {p["instance"]: p["domain"] for p in model["deployments"][0]["placements"]}
+    assert placements["Loopback"] == "rpu"

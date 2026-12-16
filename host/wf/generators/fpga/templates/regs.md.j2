@@ -19,8 +19,11 @@ single clock, synchronous active-low reset.
 - AW and W are accepted independently and in either order; one write is in flight at a time.
 - Responses are OKAY for mapped registers and SLVERR for unmapped addresses (an unmapped read
   returns 0, an unmapped write changes nothing).
-- WSTRB is honoured byte by byte. A write to a read-only register is ignored and answers OKAY.
-- The two low address bits and AxPROT are ignored.
+- WSTRB is honoured byte by byte. A write to a read-only register is ignored and answers
+  {{ 'SLVERR (board pack `fpga.axi_lite_ro_write_response` is `"slverr"`)' if c.ro_write_slverr else 'OKAY (the default; a board pack can choose SLVERR with `fpga.axi_lite_ro_write_response`)' }}.
+- The two low address bits are ignored: an access to any byte address of a register reaches that
+  register. As AXI4-Lite requires, a read returns the whole 32-bit word and a write changes only
+  the bytes WSTRB enables (data on its natural byte lanes). AxPROT is ignored.
 
 ## Registers
 
@@ -59,9 +62,11 @@ single clock, synchronous active-low reset.
 - A read-only property is driven by the core and read by software.
 - Types narrower than 32 bits occupy the low bits of their register; the upper bits read as
   zero (also for signed types: sign-extend in software, the C accessors do).
-- 64-bit types use two registers, LO then HI. Read a read-only 64-bit property LO first: that
-  read captures the HI word. A read-write 64-bit property is two independent words; the core
-  sees the intermediate value between the two writes.
+- 64-bit types use two registers, LO then HI, and are atomic when accessed in that order
+  (review 05, F-10). Write LO first: it fills a shadow register and the core does not see it;
+  the HI write then commits both words to the core in the same clock cycle, so the core never
+  sees a torn value. Read LO first: that read captures the HI word of the same instant, and the
+  following HI read returns it. The C accessors in `{{ c.id }}_regs.h` keep this order.
 - Floating-point properties are stored as their IEEE 754 bit pattern.
 
 ## Stream ports

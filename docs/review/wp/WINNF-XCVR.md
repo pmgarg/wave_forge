@@ -4,7 +4,7 @@ Package 2 of docs/review/07-winnf-facilities-gap-analysis.md, section 6. WaveFor
 throughout; the concepts are aligned with WInnForum TS-0008 (Transceiver Facility PIM). No text
 of the specification is copied: section numbers only.
 
-Status (20:05 UTC): items 1-5 done and green; item 6 partly done (time-gate RTL and its
+Status (20:30 UTC): items 1-5 done and green; item 6 partly done (time-gate RTL and its
 Verilator testbench; no FPGA implementation of the Transceiver component).
 
 ## Implemented
@@ -23,7 +23,8 @@ Verilator testbench; no FPGA implementation of the Transceiver component).
    - Device `Transceiver`: ports tx0, rx0, burst, tuning, mgmt, time and optional events,
      errors, gain. 12 read-only capability properties with kinds `allocation`/`query`
      (`full_duplex` is `query` only, because `allocation` needs an integer). 2 host-model
-     parameters (`min_lead_time_ns`, `loopback_delay_ns`) and 8 counters.
+     parameters (`min_lead_time_ns`, `loopback_delay_ns`), the channel-group states `tx_state` and
+     `rx_state` (0 idle, 1 tuning, 2 processing) and 8 counters.
    - Implementations `linux_c` and `rtos_c`. Each has a one-shot timer `due` (mode `oneshot`,
      timebase `terminal`, from WINNF-TIME) and a periodic backstop timer `gate`.
 2. **C model**, `library/user/Transceiver/`: the logic is shared in `Transceiver_logic.h`,
@@ -43,9 +44,10 @@ Verilator testbench; no FPGA implementation of the Transceiver component).
    - Transceiver time is the terminal time, read with `wf_time_now(WF_TB_TERMINAL)`. Deadlines
      are armed with `Transceiver_due_start_at` (`wf_timer_start_at`). On start the model
      publishes `WF_TB_XCVR0` as the identity map of terminal time (`time_coupling` 2).
-   - Unit tests, `library/user/Transceiver/test_Transceiver.c`, 13 tests: quantisation, bad
+   - Unit tests, `library/user/Transceiver/test_Transceiver.c`, 14 tests: quantisation, bad
      values, timed and late tuning, gain lock, now/relative/absolute bursts, late burst,
-     exact loopback stamps, underflow, silence, reset, stop, time access, rx overflow. They
+     exact loopback stamps, underflow, silence, reset, stop, time access, rx overflow, channel
+     group state. They
      are deterministic through a clock override in the state, and run on POSIX (host_linux)
      and on the FreeRTOS simulator (host_split builds them against `rtos_c`).
 3. **Example and template**: `examples/transceiver_loopback/` (model and user code) and
@@ -107,7 +109,7 @@ Verilator testbench; no FPGA implementation of the Transceiver component).
 | T10 strobing | Missing | |
 | T11 standard properties | Partial | standard property set exists; no `E-XCVR-01` compiler check against the pack |
 | T12 range checks | Partial | done in the model logic with status codes, not generated |
-| T13 channel state machine | Missing | |
+| T13 channel state machine | Partial | `tx_state`/`rx_state` (idle, tuning, processing) as read-only properties; no RESETTING state, no half-duplex exclusion, no state events |
 | T14 deployment | unchanged (Covered in substance) | |
 | T15 board-pack RF data | Covered (illustrative/nominal values) | real values need hardware imports |
 
@@ -139,7 +141,7 @@ Edited (small, marked WINNF-XCVR):
 
 - `python3 -m wf validate examples/transceiver_loopback/model.json`: 0 errors, 0 warnings, 0 notes.
 - `wf generate` / `wf build --strict` / `wf test --strict` on the example:
-  - `host_linux`: RESULT: PASS. Component tests 2 passed (test_Transceiver 48 tests, 0
+  - `host_linux`: RESULT: PASS. Component tests 2 passed (test_Transceiver 49 tests, 0
     failed; test_XcvrLoopbackApp 37 tests, 0 failed). System acceptance passed, dropped 0,
     heap violations 0.
   - `host_split`: RESULT: PASS, with the same counts; the Transceiver tests run on the
@@ -170,7 +172,7 @@ Edited (small, marked WINNF-XCVR):
   `wf_axis_time_gate` and `wf_time_counter` behind tx0/rx0. Control operations would need
   the AXI4-Lite mailbox, so `W-LINK-02` stays open.
 - Not done:
-  - strobed creation (T10) and the channel state machine and `state` property (T13);
+  - strobed creation (T10); RESETTING and half-duplex rules of the state machine (T13);
   - per-error reaction policy, an AGC model, and several channels per instance;
   - the `stream` interface style;
   - the `E-XCVR-01` compiler rule that checks a Transceiver against the pack's

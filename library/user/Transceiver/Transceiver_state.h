@@ -77,6 +77,8 @@ typedef struct {
     uint64_t last_start_ns;
 
     uint64_t armed_ns;          /* deadline the one-shot `due` timer is armed for; 0 none */
+    uint64_t settled_ns;        /* the front end is TUNING until this time */
+    uint64_t serviced_ns;       /* time of the last xcvr_service */
 
     uint32_t bursts_started;
     uint32_t bursts_done;

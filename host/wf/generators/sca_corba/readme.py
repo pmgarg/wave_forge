@@ -161,10 +161,7 @@ def render(plan) -> str:
         "- **No Core Framework over CORBA.** No `DomainManager`, `ApplicationFactory`, `DeviceManager`,",
         "  component registry or deployment: the server is started by hand (or by a test) and hosts a",
         "  statically assembled process. The objects are not registered with a core framework.",
-        "- **No file services** (`CF::File`, `FileSystem`, `FileManager`) and no loading of code:",
-        "  `CF::LoadableInterface` and `CF::ExecutableInterface` are compiled from the IDL but no object",
-        "  serves them (every component is linked into the server at build time)." + _placeholder_note(plan),
-        "- **No event channels**, no log service.",
+    ] + _framework_limits(plan) + [
         "- **No data plane over CORBA.** Ports are named, not referenced: `getProvidesPorts` returns nil",
         "  object references, and the port interfaces in `gen/sca/idl` (compiled here as well) have no",
         "  servants. Messages use the static WaveForge transports and the WaveForge wire encoding.",
@@ -196,6 +193,13 @@ def render(plan) -> str:
         "  exceptions, `std::string`, `std::vector`, `CORBA::Any`). All of that is **excluded from the",
         "  zero-heap claim** of the waveform. The claim covers the runtime, the generated component code",
         "  and the execution contexts of the waveform, in the native process and in this server alike.",
+    ] + ([
+        "- Events (WP-G): the runtime calls a channel's consumers in the thread of the producer, which",
+        "  can be an execution context of the waveform. The server's consumer callback only copies the",
+        "  event into a fixed ring of 64 entries (no heap, no CORBA call; a full ring drops the event and",
+        "  counts it). A dispatcher thread of this layer builds the `any` and calls `push`; the server's",
+        "  log ends with one line `event channels: <n> event(s) pushed ..., <n> failed, <n> dropped`.",
+    ] if plan.has_framework else []) + [
         "- No CORBA call runs inside an execution context of the waveform. Life cycle operations and",
         "  `configure`/`query` run on an ORB thread, the way they run on the main thread of the native",
         "  process; one lock serialises them. Properties are read and written through the same atomic",
@@ -284,10 +288,47 @@ def render(plan) -> str:
         ["`include/wf_corba/idl_features.hpp`", "switches read from the IDL text of `gen/sca/idl`"],
         ["`processes/<process>/server_main.cpp`", "`main` of one server: the servants of that process"],
         ["`client/sca_corba_client.cpp`", "the client"],
-    ])
+    ] + ([
+        ["`include/wf_corba/framework.hpp`, `src/framework.cpp`",
+         "WP-G: `CF::FileManager` / `FileSystem` / `File` over the domain profile and `CF::EventChannelRegistry` "
+         "over the runtime's event channels"],
+        ["`client/sca_corba_client_framework.inc`", "the client steps on those two objects"],
+    ] if plan.has_framework else []))
     lines += [""]
     lines += _tooling(TOOLING, INSTALL_COMMAND)
     return "\n".join(lines)
+
+
+def _framework_limits(plan) -> list[str]:
+    """WP-G: what the server serves of the facade's file services and event channels."""
+    if not plan.has_framework:
+        return [
+            "- **No file services** (`CF::File`, `FileSystem`, `FileManager`) and no loading of code:",
+            "  `CF::LoadableInterface` and `CF::ExecutableInterface` are compiled from the IDL but no object",
+            "  serves them (every component is linked into the server at build time)." + _placeholder_note(plan),
+            "- **No event channels**, no log service.",
+        ]
+    return [
+        "- **File services: the domain profile only.** The object `fileManager` of the reference file (and",
+        "  of the naming context) is a `CF::FileManager` with one mount, `/domain`: the descriptors of this",
+        "  deployment, read-only, compiled into the server (`gen/sca/framework/src/framework_files.cpp`).",
+        "  `list`, `exists`, `open` (a `CF::File`: `read`, `sizeOf`, `setFilePointer`, `close`), `query`",
+        "  and `getMounts` work; writing gives `CF::FileException` (read-only). A remote file system",
+        "  cannot be mounted (`InvalidFileSystem`). No host directory is exported. No loading of code:",
+        "  `CF::LoadableInterface` and `CF::ExecutableInterface` are compiled from the IDL but no object",
+        "  serves them (every component is linked into the server at build time).",
+        "- **Event channels: registration and push only.** The object `eventChannelRegistry` is a",
+        "  `CF::EventChannelRegistry` over the runtime's static channels `IDM_Channel` and `ODM_Channel`.",
+        "  A registered `CosEventComm::PushConsumer` receives each StateChangeEventType (state changes of",
+        "  the components, for example a device's adminState) and ComponentChangeEventType (the",
+        "  application after `initialize` and after `releaseObject`) as an `any`. There is no",
+        "  `CosEventChannelAdmin` (no event channel object, no pull model, no supplier side over CORBA).",
+        "  The repository ids of `CosEventComm.idl` carry no `omg.org` prefix. No log service object.",
+        "- The interfaces of these two objects were compared by structure with the official SCA 4.1",
+        "  Appendix C IDL (`tests/sca_corba/test_sca_corba_framework.py`, when the git-ignored copy is",
+        "  present): no difference in `CF::File`, `FileSystem`, `FileManager`, `EventChannelRegistry`",
+        "  and the StandardEvent types.",
+    ]
 
 
 def _served_cf(plan) -> list[str]:

@@ -27,7 +27,7 @@ void b1_snapshot() {
 // The adapter's counts now, and the index of the component in the assembly (or COMPONENT_COUNT).
 std::size_t b1_calls(const char *identifier, wf_sca::Resource::LifecycleCalls &now) {
     for (std::size_t i = 0; i < B1Assembly::COMPONENT_COUNT; i++) {
-        if (std::strcmp(g_assembly->component(i).identifier(), identifier) == 0) {
+        if (g_assembly->component(i).identifiedBy(identifier)) {   // FIX-SCA S-13
             (void)fw::adapterCalls(wf_assembly_app, identifier, now);
             return i;
         }
@@ -84,7 +84,7 @@ void b1_cycle_component() {
         step(true, "ControllableInterface stop and start during the run: the process has no component");
         return;
     }
-    const char *instance = resource->identifier();
+    const char *instance = resource->instanceId();   // FIX-SCA S-13
     const char *cls = adapter_class(instance);
     CF::ControllableInterface &controllable = *resource;
     const wf_component *component = wf_app_find(&wf_assembly_app, instance);

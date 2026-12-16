@@ -82,6 +82,13 @@ wf_status {{ c.id }}_{{ p.id }}_loan({{ c.id }} *self, {{ p.message }} **msg);
 wf_status {{ c.id }}_{{ p.id }}_commit({{ c.id }} *self, {{ p.message }} *msg);
 wf_status {{ c.id }}_{{ p.id }}_cancel({{ c.id }} *self, {{ p.message }} *msg);
 wf_status {{ c.id }}_{{ p.id }}_send({{ c.id }} *self, const {{ p.message }} *msg);
+/* The same loan with a tagged handle (R14): loan->msg is a {{ p.message }} *. A commit or
+ * cancel through the handle of an earlier loan (the block was committed or cancelled and
+ * loaned again since) is refused with WF_INVALID and counted as stale_loan_refused; the
+ * plain pointer calls above cannot tell the two loans apart. */
+wf_status {{ c.id }}_{{ p.id }}_loan_tagged({{ c.id }} *self, wf_loan *loan);
+wf_status {{ c.id }}_{{ p.id }}_commit_loan({{ c.id }} *self, wf_loan loan);
+wf_status {{ c.id }}_{{ p.id }}_cancel_loan({{ c.id }} *self, wf_loan loan);
 {% endfor %}
 {% if c.has_nonscalar %}
 /* Value types of the string, struct and sequence properties. Fixed size: no heap. */

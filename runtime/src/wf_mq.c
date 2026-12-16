@@ -92,7 +92,7 @@ wf_status wf_mq_acquire_(wf_mq *mq, void **block)
         wf_osal_lock_release(&mq->lock);
         if (victim != NULL) {
             atomic_fetch_add_explicit(&mq->dropped, 1u, memory_order_relaxed);
-            atomic_store_explicit(&wf_block_hdr_of(victim)->state, WF_BLOCK_USED, memory_order_release);
+            wf_pool_reloan_(victim); /* R14: a new loan of the evicted block, with a new tag */
             *block = victim;
             return WF_OK;
         }

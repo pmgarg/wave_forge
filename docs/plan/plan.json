@@ -2650,6 +2650,30 @@
      ]
     }
    ]
+  },
+  {
+   "id": "REV-04-n2",
+   "group": "REV",
+   "title": "Continuous integration: GitHub Actions runs the full test suite on every push",
+   "source": "review 04 note n2; owner approval",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      ".github/workflows/tests.yml"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": ".github/workflows/tests.yml",
+       "pattern": "pytest tests"
+      }
+     ]
+    }
+   ]
   }
  ]
 }

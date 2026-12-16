@@ -18,6 +18,15 @@ bool same(const char *a, const char *b) noexcept {
     return a != nullptr && b != nullptr && std::strcmp(a, b) == 0;
 }
 
+// FIX-SCA S-13: true when `id` is `instance` or "<instance>:<application name>" (SCA77).
+bool namesInstance(const char *id, const char *instance) noexcept {
+    if (id == nullptr || instance == nullptr) {
+        return false;
+    }
+    const std::size_t len = std::strlen(instance);
+    return std::strncmp(id, instance, len) == 0 && (id[len] == '\0' || id[len] == ':');
+}
+
 // The factories of this process: static storage, bound to the node on first use.
 ApplicationComponentFactory g_factories[WF_SCA_FW_MAX_FACTORIES];
 
@@ -41,7 +50,7 @@ bool knownChannel(const char *name) noexcept {
 
 // ================================================================ ApplicationComponentFactory
 ApplicationComponentFactory::ApplicationComponentFactory() noexcept
-    : node_(nullptr), entry_(nullptr), initialized_(false), created_{{}, 0},
+    : node_(nullptr), entry_(nullptr), initialized_(false), created_{{}, 0}, ids_{},
       error_{nullptr, nullptr, WF_OK, nullptr} {}
 
 void ApplicationComponentFactory::bind(Node &node, const ComponentFactoryEntry &entry) noexcept {
@@ -70,11 +79,21 @@ bool ApplicationComponentFactory::deploys(const char *componentId) const noexcep
         return false;
     }
     for (std::size_t i = 0; i < entry_->componentCount; i++) {
-        if (same(componentId, entry_->components[i])) {
+        if (namesInstance(componentId, entry_->components[i])) {   // FIX-SCA S-13
             return true;
         }
     }
     return false;
+}
+
+const char *ApplicationComponentFactory::createdIdentifier(const char *componentId) const noexcept {
+    for (std::size_t i = 0; i < created_.length; i++) {
+        const wf_component *runtime = static_cast<const wf_component *>(created_.items[i].componentObject);
+        if (runtime != nullptr && namesInstance(componentId, runtime->identifier)) {
+            return created_.items[i].identifier;
+        }
+    }
+    return nullptr;
 }
 
 CF::Status ApplicationComponentFactory::initialize() noexcept {
@@ -124,7 +143,7 @@ CF::FrameworkStatus ApplicationComponentFactory::createComponent(const char *com
     if (componentId == nullptr || !deploys(componentId)) {
         return refuse(componentId, "not an application component this factory deploys (no componentfactoryref names it)");
     }
-    const ComponentEntry *entry = node_->findComponent(componentId);
+    const ComponentEntry *entry = node_->findComponent(componentId);   // FIX-SCA S-13: bare or SCA77 id
     if (entry == nullptr || entry->deviceManager != nullptr || !entry->local) {
         // SCA415: only application components, and only those linked into this process.
         return refuse(componentId, "not an application component of this process");
@@ -132,10 +151,12 @@ CF::FrameworkStatus ApplicationComponentFactory::createComponent(const char *com
     if (qualifiers.length != 0) {
         return refuse(qualifiers.items[0].id, "no qualifier is defined for a static component factory");
     }
-    for (std::size_t i = 0; i < created_.length; i++) {
-        if (same(created_.items[i].identifier, componentId)) {
-            return refuse(componentId, "the component already exists: it was created by this factory");   // SCA389
-        }
+    if (createdIdentifier(entry->identifier) != nullptr) {   // FIX-SCA S-13: any SCA77 id of the same instance
+        return refuse(componentId, "the component already exists: it was created by this factory");   // SCA389
+    }
+    const std::size_t id_len = std::strlen(componentId);
+    if (id_len >= WF_SCA_IDENTIFIER_MAX || created_.length >= WF_SCA_FW_MAX_COMPONENTS) {
+        return refuse(componentId, "the Component Identifier is longer than WF_SCA_IDENTIFIER_MAX - 1");
     }
     wf_component *runtime = node_->runtimeComponent(*entry);
     if (runtime == nullptr) {
@@ -146,7 +167,15 @@ CF::FrameworkStatus ApplicationComponentFactory::createComponent(const char *com
                                        ? "the component was released: a static deployment creates it once per process run"
                                        : "the component already exists in the runtime");
     }
-    const CF::ComponentType created = {entry->identifier, entry->softwareProfile, entry->type, runtime};
+    // FIX-SCA S-13 (SCA387, SCA388): the component gets the given componentId as its identifier,
+    // kept in this factory's static storage and in its Resource adapter.
+    char *stored = ids_[created_.length];
+    std::memcpy(stored, componentId, id_len + 1);
+    const CF::ComponentType created = {stored, entry->softwareProfile, entry->type, runtime};
+    ::wf_sca::Resource *adapter = componentAdapter(node_->app(), entry->identifier);
+    if (adapter != nullptr && !adapter->setIdentifier(stored)) {
+        return refuse(componentId, "the adapter cannot hold the Component Identifier");
+    }
     if (!created_.push(created)) {
         return refuse(componentId, "the factory's table is full");
     }
@@ -186,7 +215,7 @@ ApplicationComponentFactory *componentFactoryOf(Node &node, const char *componen
     return nullptr;
 }
 
-wf_status createThroughFactory(Node &node, const char *componentId) noexcept {
+wf_status createThroughFactory(Node &node, const char *componentId, const char *applicationName) noexcept {
     ApplicationComponentFactory *factory = componentFactoryOf(node, componentId);
     if (factory == nullptr) {
         return WF_OK;
@@ -194,9 +223,25 @@ wf_status createThroughFactory(Node &node, const char *componentId) noexcept {
     if (!factory->initialized() && factory->initialize() != CF::Status::OK) {
         return WF_STATE;
     }
+    // FIX-SCA S-13 (SCA77): Component Identifier "<componentinstantiation id>:<Application_Name>".
+    char identifier[WF_SCA_IDENTIFIER_MAX];
+    const std::size_t a = componentId != nullptr ? std::strlen(componentId) : 0;
+    const std::size_t b = applicationName != nullptr ? std::strlen(applicationName) : 0;
+    if (a == 0 || a + 1 + b >= sizeof identifier) {
+        return WF_TOO_SMALL;
+    }
+    std::memcpy(identifier, componentId, a);
+    identifier[a] = ':';
+    std::memcpy(identifier + a + 1, applicationName != nullptr ? applicationName : "", b + 1);
     CF::Properties none = {nullptr, 0, 0};
     CF::ComponentType component = {};
-    return factory->createComponent(componentId, none, component) == CF::FrameworkStatus::OK ? WF_OK : WF_STATE;
+    return factory->createComponent(identifier, none, component) == CF::FrameworkStatus::OK ? WF_OK : WF_STATE;
+}
+
+const char *deployedIdentifier(Node &node, const char *componentId) noexcept {
+    ApplicationComponentFactory *factory = componentFactoryOf(node, componentId);
+    const char *assigned = factory != nullptr ? factory->createdIdentifier(componentId) : nullptr;
+    return assigned != nullptr ? assigned : componentId;
 }
 
 bool releaseComponentFactories(Node &node) noexcept {

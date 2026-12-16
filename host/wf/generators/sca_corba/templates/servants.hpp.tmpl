@@ -101,7 +101,10 @@ class ComponentCore {
 public:
     ComponentCore(wf_sca::Resource &resource, Host &host, const char *component_type);
 
-    const char *instanceId() const;
+    const char *instanceId() const;   // the runtime instance id (= the componentinstantiation id)
+    // FIX-SCA S-13: CF::ComponentIdentifier::identifier becomes "<instance id>:<applicationName>"
+    // (SCA77) for an application component; false when it does not fit.
+    bool assignApplicationIdentifier(const char *applicationName) { return resource_.assignApplicationIdentifier(applicationName); }
     const char *componentType() const { return component_type_; }
     wf_component &component() { return *resource_.component(); }   // the server binds every adapter first
     Host &host() { return host_; }

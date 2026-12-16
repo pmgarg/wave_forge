@@ -67,6 +67,26 @@ wf_status {{ c.id }}_{{ p.id }}_send({{ c.id }} *self, const {{ p.message }} *ms
 {
     return (self->port_{{ p.id }} != NULL) ? wf_conn_send(self->port_{{ p.id }}, msg) : WF_UNAVAILABLE;
 }
+
+wf_status {{ c.id }}_{{ p.id }}_loan_tagged({{ c.id }} *self, wf_loan *loan)
+{
+    if (loan == NULL) {
+        return WF_INVALID;
+    }
+    loan->msg = NULL;
+    loan->tag = 0u;
+    return (self->port_{{ p.id }} != NULL) ? wf_conn_loan_tagged(self->port_{{ p.id }}, loan) : WF_UNAVAILABLE;
+}
+
+wf_status {{ c.id }}_{{ p.id }}_commit_loan({{ c.id }} *self, wf_loan loan)
+{
+    return (self->port_{{ p.id }} != NULL) ? wf_conn_commit_loan(self->port_{{ p.id }}, loan) : WF_UNAVAILABLE;
+}
+
+wf_status {{ c.id }}_{{ p.id }}_cancel_loan({{ c.id }} *self, wf_loan loan)
+{
+    return (self->port_{{ p.id }} != NULL) ? wf_conn_cancel_loan(self->port_{{ p.id }}, loan) : WF_UNAVAILABLE;
+}
 {% endfor %}
 {% endif %}
 {% if c.properties %}

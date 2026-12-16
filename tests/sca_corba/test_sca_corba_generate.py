@@ -224,10 +224,13 @@ def test_readme_states_the_limits():
         "refwaveform_corba_server",
         "sca_corba_client",
         "4.3.2",
-        "No file services",
-        "No event channels",
     ):
         assert needle in readme, needle
+    # WP-G: with the framework facade the file manager and the event channel registry are served
+    if "#define WF_CORBA_HAS_FRAMEWORK 1" in plan_files(load_ir("host_linux"))["include/wf_corba/idl_features.hpp"]:
+        assert "File services: the domain profile only" in readme and "Event channels: registration and push only" in readme
+    else:
+        assert "No file services" in readme and "No event channels" in readme
 
 
 def test_wf_generate_writes_the_tree_by_default(tmp_path):

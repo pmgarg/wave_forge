@@ -149,4 +149,6 @@ registers at start-up, sets CONTROL.ENABLE, and reports the read-only properties
 - One PL top level per deployment; all FPGA instances must be in one process.
 - No fan-in on provides ports, no AXI4-Lite decoder, no DMA or mailbox bridge, no interrupts.
 - Properties are scalar registers; there is no notification to the core when one is written.
-- 64-bit read-write properties are not written atomically.
+- 64-bit properties are atomic only in the documented order: write LO then HI (the HI write
+  commits both words in one cycle), read LO then HI (the LO read captures HI). Two masters that
+  interleave accesses to the same 64-bit property must be serialised by software.

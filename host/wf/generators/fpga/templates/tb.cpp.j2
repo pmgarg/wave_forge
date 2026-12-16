@@ -4,8 +4,10 @@
 // What it checks
 //   registers  reset state; ID and VERSION constants; reset value, write/read-back
 //              (all ones, all zeros, two checkerboards, random) and byte strobes of every
-//              read-write register; writes to read-only registers are ignored; an unmapped
-//              address answers SLVERR; AW/W in either order with random response delays.
+//              read-write register; writes to read-only registers are ignored (answering
+//              {{ 'SLVERR' if c.ro_write_slverr else 'OKAY' }}); an unmapped address answers SLVERR; AW/W in either
+//              order with random response delays; a 64-bit property changes only when its HI
+//              word is written (the LO write fills a shadow register, review 05 F-10).
 //   streams    according to the stream model the user core declares (`// wf:tb ...` line):
 //                none      not checked (the default skeleton accepts and sends nothing)
 //                loopback  the i-th provides port must return every packet unchanged and in
@@ -48,10 +50,11 @@ struct Reg {
     bool writable;
     bool reset_known;      // false for registers the core drives
     uint32_t reset;
+    unsigned wide;         // 0 = 32-bit register, 1 = LO word of a 64-bit property, 2 = HI word
 };
 const Reg kRegs[] = {
 {% for r in c.regs %}
-    {"{{ r.name }}", 0x{{ '%03X' % r.offset }}u, 0x{{ '%08X' % r.mask }}u, {{ 'true' if r.access == 'rw' else 'false' }}, {{ 'true' if r.reset is not none else 'false' }}, 0x{{ '%08X' % (r.reset or 0) }}u},
+    {"{{ r.name }}", 0x{{ '%03X' % r.offset }}u, 0x{{ '%08X' % r.mask }}u, {{ 'true' if r.access == 'rw' else 'false' }}, {{ 'true' if r.reset is not none else 'false' }}, 0x{{ '%08X' % (r.reset or 0) }}u, {{ {'lo': 1, 'hi': 2}.get(r.part, 0) }}u},
 {% endfor %}
 };
 const uint32_t kIdValue = 0x{{ '%08X' % c.id_value }}u;
@@ -62,6 +65,7 @@ const uint32_t kControlSoftReset = 0x2u;
 const bool kHasUnmapped = {{ 'true' if c.has_unmapped else 'false' }};
 const uint32_t kFirstUnmapped = 0x{{ '%X' % c.span }}u;
 const uint32_t kLastWord = 0x{{ '%X' % (2 ** c.addr_bits - 4) }}u;
+const uint8_t kRoWriteResp = {{ 2 if c.ro_write_slverr else 0 }}u;     // BRESP of a write to a read-only register
 
 struct Prop {
     const char *id;
@@ -160,6 +164,19 @@ struct Bench {
         if (resp) *resp = r;
         else chk(r == 0, "write of 0x%03X answered BRESP %u", addr, r);
     }
+    // Register access that keeps the 64-bit protocol: a HI word is read after its LO word (which
+    // captures it), and a LO write is committed by writing the HI word back unchanged.
+    uint32_t rd_reg(const Reg &r) {
+        if (r.wide == 2) (void)rd(r.offset - 4u);
+        return rd(r.offset);
+    }
+    void wr_reg(const Reg &r, uint32_t value, uint8_t strb = 0xF) {
+        wr(r.offset, value, strb);
+        if (r.wide == 1 && r.writable) {
+            (void)rd(r.offset);
+            wr(r.offset + 4u, rd(r.offset + 4u));
+        }
+    }
     const Prop *find_prop(const std::string &id) const {
         for (const Prop *p = kProps; p->id; p++)
             if (id == p->id) return p;
@@ -185,8 +202,26 @@ void test_registers(Bench &t) {
     chk(version == kVersionValue, "VERSION register is 0x%08X, expected 0x%08X", version, kVersionValue);
 
     for (const Reg &r : kRegs) {
-        const uint32_t v = t.rd(r.offset);
+        const uint32_t v = t.rd_reg(r);
         if (r.reset_known) chk(v == r.reset, "%s resets to 0x%08X, expected 0x%08X", r.name, v, r.reset);
+    }
+
+    // Review 05, F-10: a LO write alone must not reach the core (nor read back); the HI write
+    // commits it together with HI.
+    for (const Reg &r : kRegs) {
+        if (r.wide != 1 || !r.writable) continue;
+        const uint32_t lo = t.rd(r.offset), hi = t.rd(r.offset + 4u);
+        t.wr(r.offset, ~lo);
+        t.h.run(t.rng.below(8u));
+        const uint32_t lo_pending = t.rd(r.offset), hi_pending = t.rd(r.offset + 4u);
+        chk(lo_pending == lo && hi_pending == hi, "%s: a LO write alone changed the value to 0x%08X%08X (was 0x%08X%08X)",
+            r.name, hi_pending, lo_pending, hi, lo);
+        t.wr(r.offset + 4u, ~hi);
+        const uint32_t lo_new = t.rd(r.offset), hi_new = t.rd(r.offset + 4u);
+        chk(lo_new == ~lo && hi_new == ~hi, "%s: after the HI write the value is 0x%08X%08X, expected 0x%08X%08X",
+            r.name, hi_new, lo_new, ~hi, ~lo);
+        t.wr(r.offset, lo);
+        t.wr(r.offset + 4u, hi);
     }
 
     // Write and read back every read-write register; the others must ignore writes.
@@ -194,8 +229,8 @@ void test_registers(Bench &t) {
         if (r.writable) {
             const uint32_t patterns[] = {0xFFFFFFFFu, 0x00000000u, 0xA5A5A5A5u, 0x5A5A5A5Au, t.rng.next(), t.rng.next()};
             for (uint32_t p : patterns) {
-                t.wr(r.offset, p);
-                const uint32_t v = t.rd(r.offset);
+                t.wr_reg(r, p);
+                const uint32_t v = t.rd_reg(r);
                 chk(v == (p & r.mask), "%s reads 0x%08X after writing 0x%08X (mask 0x%08X)", r.name, v, p, r.mask);
             }
             // Byte strobes: only the strobed bytes may change.
@@ -204,30 +239,32 @@ void test_registers(Bench &t) {
                 uint32_t lanes = 0;
                 for (unsigned lane = 0; lane < 4; lane++)
                     if (strb & (1u << lane)) lanes |= 0xFFu << (8 * lane);
-                t.wr(r.offset, before);
-                t.wr(r.offset, value, static_cast<uint8_t>(strb));
+                t.wr_reg(r, before);
+                t.wr_reg(r, value, static_cast<uint8_t>(strb));
                 const uint32_t expect = ((before & ~lanes) | (value & lanes)) & r.mask;
-                const uint32_t v = t.rd(r.offset);
+                const uint32_t v = t.rd_reg(r);
                 chk(v == expect, "%s reads 0x%08X after a write with WSTRB 0x%X, expected 0x%08X", r.name, v, strb, expect);
             }
-            t.wr(r.offset, r.reset);
-        } else if (r.reset_known) {
-            t.wr(r.offset, ~r.reset);
-            const uint32_t v = t.rd(r.offset);
-            chk(v == r.reset, "read-only register %s changed to 0x%08X after a write", r.name, v);
+            t.wr_reg(r, r.reset);
         } else {
             uint8_t resp = 0xFF;
-            t.wr(r.offset, t.rng.next(), 0xF, &resp);
-            chk(resp == 0, "write to read-only register %s answered BRESP %u, expected OKAY", r.name, resp);
+            const uint32_t before = t.rd_reg(r);
+            t.wr(r.offset, r.reset_known ? ~r.reset : t.rng.next(), 0xF, &resp);
+            chk(resp == kRoWriteResp, "write to read-only register %s answered BRESP %u, expected %u", r.name, resp,
+                kRoWriteResp);
+            if (r.reset_known) {
+                const uint32_t v = t.rd_reg(r);
+                chk(v == before, "read-only register %s changed to 0x%08X after a write", r.name, v);
+            }
         }
     }
     // Read-write registers must not alias each other.
     for (const Reg &r : kRegs)
-        if (r.writable) t.wr(r.offset, (0x01010101u * (r.offset >> 2)) ^ 0x80C0E0F0u);
+        if (r.writable) t.wr(r.offset, (0x01010101u * (r.offset >> 2)) ^ 0x80C0E0F0u);   // LO before HI: commits
     for (const Reg &r : kRegs)
         if (r.writable) {
             const uint32_t expect = ((0x01010101u * (r.offset >> 2)) ^ 0x80C0E0F0u) & r.mask;
-            const uint32_t v = t.rd(r.offset);
+            const uint32_t v = t.rd_reg(r);
             chk(v == expect, "%s reads 0x%08X, expected 0x%08X (aliasing?)", r.name, v, expect);
         }
     for (const Reg &r : kRegs)
@@ -247,7 +284,7 @@ void test_registers(Bench &t) {
         }
         for (const Reg &r : kRegs)
             if (r.reset_known) {
-                const uint32_t v = t.rd(r.offset);
+                const uint32_t v = t.rd_reg(r);
                 chk(v == r.reset, "%s is 0x%08X after the unmapped accesses, expected 0x%08X", r.name, v, r.reset);
             }
     }

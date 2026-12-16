@@ -469,7 +469,7 @@ ComponentCore::ComponentCore(wf_sca::Resource &resource, Host &host, const char 
 
 const char *ComponentCore::instanceId() const
 {
-    return resource_.identifier();
+    return resource_.instanceId();   // FIX-SCA S-13: identifier() is the SCA77 identifier
 }
 
 std::string ComponentCore::describe(const char *operation) const

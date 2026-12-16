@@ -639,6 +639,26 @@
           ]
         },
         {
+          "id": "tx_state",
+          "type": "u8",
+          "default": 0,
+          "access": "readonly",
+          "description": "Transmit channel group: 0 idle, 1 tuning (front end settling), 2 processing (a burst is on)",
+          "kinds": [
+            "query"
+          ]
+        },
+        {
+          "id": "rx_state",
+          "type": "u8",
+          "default": 0,
+          "access": "readonly",
+          "description": "Receive channel group: 0 idle, 1 tuning (front end settling), 2 processing (a burst is on)",
+          "kinds": [
+            "query"
+          ]
+        },
+        {
           "id": "bursts_started",
           "type": "u32",
           "default": 0,

@@ -22,7 +22,7 @@ static bool frozen;
 static struct {
     {{ p.message }} kept[{{ c.upper }}_HARNESS_{{ p.id | upper }}_CAPTURE_MAX];
     uint32_t count;
-    void *held[QUEUE_DEPTH];   /* blocks the harness holds to make the port report WF_FULL */
+    wf_loan held[QUEUE_DEPTH];   /* blocks the harness holds to make the port report WF_FULL (tagged, R14) */
     uint32_t held_count;
 } cap_{{ p.id }};
 static WF_ALIGNAS(16) uint8_t pool_{{ p.id }}[WF_POOL_STORAGE_BYTES(sizeof({{ p.message }}), QUEUE_DEPTH)];
@@ -73,14 +73,14 @@ void {{ c.id }}_harness_{{ p.id }}_clear(void)
 void {{ c.id }}_harness_{{ p.id }}_set_full(bool full)
 {
     if (full) {
-        void *block = NULL;
+        wf_loan loan;
 
-        while (cap_{{ p.id }}.held_count < QUEUE_DEPTH && wf_conn_loan(&conn_{{ p.id }}, &block) == WF_OK) {
-            cap_{{ p.id }}.held[cap_{{ p.id }}.held_count++] = block;
+        while (cap_{{ p.id }}.held_count < QUEUE_DEPTH && wf_conn_loan_tagged(&conn_{{ p.id }}, &loan) == WF_OK) {
+            cap_{{ p.id }}.held[cap_{{ p.id }}.held_count++] = loan;
         }
     } else {
         while (cap_{{ p.id }}.held_count > 0u) {
-            (void)wf_conn_cancel(&conn_{{ p.id }}, cap_{{ p.id }}.held[--cap_{{ p.id }}.held_count]);
+            (void)wf_conn_cancel_loan(&conn_{{ p.id }}, cap_{{ p.id }}.held[--cap_{{ p.id }}.held_count]);
         }
     }
 }

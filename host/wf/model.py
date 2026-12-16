@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
@@ -90,7 +91,20 @@ def _schema_errors(doc: dict, schema: dict, diags: Diagnostics, rule_id: str) ->
 
 
 def validate_model_schema(model: dict, diags: Diagnostics) -> None:
-    _schema_errors(model, _schema("model.schema.json"), diags, "E-SCHEMA-01")
+    schema = _schema("model.schema.json")
+    version = model.get("schema_version") if isinstance(model, dict) else None
+    if isinstance(version, str) and _OLD_SCHEMA_RE.match(version):
+        # Review 04 n1: one clear error with the way out instead of every 0.1 / 0.2 difference.
+        current = schema["properties"]["schema_version"].get("const", "?")
+        diags.error("E-SCHEMA-01", "/schema_version",
+                    f"the model is written for schema {version}; this tool reads schema {current}",
+                    "run `wf migrate <model.json> --out <new.json>` (or --in-place) to upgrade it; "
+                    "`wf migrate --check` only tells whether a migration is needed")
+        return
+    _schema_errors(model, schema, diags, "E-SCHEMA-01")
+
+
+_OLD_SCHEMA_RE = re.compile(r"^0\.1(\.[0-9]+)?$")   # schema versions `wf migrate` upgrades
 
 
 def validate_pack_schema(pack: dict, diags: Diagnostics) -> None:

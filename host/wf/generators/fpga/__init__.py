@@ -157,7 +157,10 @@ def _regmap_json(design: dict, comp: dict) -> str:
         "tool_version": design["tool_version"],
         "bus": {"protocol": "axi4-lite", "data_bits": 32, "addr_bits": comp["addr_bits"],
                 "window_bytes": 1 << comp["addr_bits"], "span_bytes": comp["span"],
-                "unmapped_response": "SLVERR"},
+                "unmapped_response": "SLVERR", "read_only_write_response": comp["ro_write_response"].upper(),
+                "low_address_bits": "ignored (word-aligned decode, WSTRB selects the bytes)",
+                "wide_registers": "64-bit: write LO then HI (HI commits both atomically); read LO then HI "
+                                  "(LO captures HI)"},
         "id_value": comp["id_value"],
         "version_value": comp["version_value"],
         "registers": [

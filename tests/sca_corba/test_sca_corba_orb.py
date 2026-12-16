@@ -335,7 +335,9 @@ def test_server_releases_the_assembly_on_sigterm(corba_build, tmp_path):
         server.wait_ready()
         lines = server.ior_file.read_text().split("\n")
         names = [line.split(" ")[0] for line in lines if line]
-        assert names == ["application", "component:phy", "component:app", "component:mac"]
+        features = (corba_build["out"] / "gen/sca_corba/include/wf_corba/idl_features.hpp").read_text()
+        framework = ["fileManager", "eventChannelRegistry"] if "#define WF_CORBA_HAS_FRAMEWORK 1" in features else []
+        assert names == ["application", "component:phy", "component:app", "component:mac"] + framework   # WP-G
         assert all(line.split(" ")[1].startswith("IOR:") for line in lines if line)
         server.proc.send_signal(signal.SIGTERM)
         code = server.wait_exit()

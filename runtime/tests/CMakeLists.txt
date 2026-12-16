@@ -35,6 +35,7 @@ set(WF_PORTABLE_TESTS test_pool test_context test_conn test_ingress test_app tes
 list(APPEND WF_PORTABLE_TESTS test_time)
 list(APPEND WF_PORTABLE_TESTS test_events)   # WP-B: event channels and log service
 list(APPEND WF_PORTABLE_TESTS test_ctl)   # WP-F: control-message codec, agent, link
+list(APPEND WF_PORTABLE_TESTS test_loan_tag)   # FIX-RT R14: stale loan handles are refused
 set(WF_TIMING_TESTS test_context test_conn)
 list(APPEND WF_TIMING_TESTS test_time)   # WINNF-TIME
 

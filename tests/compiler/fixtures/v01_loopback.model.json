@@ -1,0 +1,51 @@
+{
+  "schema_version": "0.1.0",
+  "system": {
+    "id": "Loopback",
+    "description": "v0.1-shaped loopback: a source sends frames through a transform to a loopback sink on one Linux target.",
+    "profile": "lightweight"
+  },
+  "messages": [
+    {
+      "id": "Frame",
+      "version": "1.0.0",
+      "description": "One numbered frame",
+      "fields": [
+        {"id": "seq", "type": "u32"},
+        {"id": "valid", "type": "bool"},
+        {"id": "payload", "type": "bytes", "max_bytes": 256}
+      ]
+    }
+  ],
+  "targets": [
+    {"id": "host", "kind": "host-linux", "pack": "host_sim", "regions": [{"id": "ddr", "bytes": 1048576}]}
+  ],
+  "components": [
+    {
+      "id": "Source", "kind": "application", "description": "Sends one frame per tick.",
+      "target": "host", "execution": "active", "priority": 20, "stack_bytes": 65536,
+      "memory_profile": "STATIC_ONLY", "static_bytes": 4096,
+      "ports": [{"id": "out", "message": "Frame", "kind": "out", "required": true}],
+      "timers": [{"id": "tick", "period_us": 1000}]
+    },
+    {
+      "id": "Transform", "description": "Copies each frame to its output.",
+      "target": "host", "execution": "event_loop", "priority": 25, "stack_bytes": 65536,
+      "memory_profile": "STATIC_ONLY",
+      "ports": [
+        {"id": "in", "message": "Frame", "kind": "in"},
+        {"id": "out", "message": "Frame", "kind": "out"}
+      ],
+      "timers": []
+    },
+    {
+      "id": "Loopback", "description": "Counts the frames it receives.",
+      "target": "host", "execution": "passive", "memory_profile": "STATIC_ONLY",
+      "ports": [{"id": "in", "message": "Frame", "kind": "in"}]
+    }
+  ],
+  "connections": [
+    {"id": "c_src", "from": "Source.out", "to": "Transform.in", "plugin": "local_queue", "queue_depth": 16, "overflow": "drop"},
+    {"id": "c_loop", "from": "Transform.out", "to": "Loopback.in", "queue_depth": 8, "overflow": "drop_oldest"}
+  ]
+}

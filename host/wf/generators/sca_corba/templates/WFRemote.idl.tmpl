@@ -14,7 +14,8 @@ module WFRemote {
 
     // One component instance hosted by the server process.
     struct ComponentEntry {
-        string identifier;       // instance id, the value of CF::ComponentIdentifier::identifier
+        string identifier;       // instance id (componentinstantiation id); CF::ComponentIdentifier::identifier
+                                 // is "<identifier>:<application name>" for an application component (SCA77)
         string componentType;    // component definition id of the model
         string kind;             // "application", "device" or "service"
         Object componentObject;  // narrow to the component's interface or to a CF base interface

@@ -221,6 +221,99 @@ static void context_main(void *arg)
     wf_osal_tls_set(WF_OSAL_TLS_CONTEXT, NULL);
 }
 
+/* ---- BAREMETAL hook: run-to-completion step ---------------------------------
+ * A platform without threads (runtime/platform/baremetal) never runs context_main.
+ * wf_osal_thread_create of that platform accepts only this entry point and keeps the
+ * context as a cooperative task; its superloop calls wf_context_step_() instead. One
+ * step does what one pass of context_main does up to its wait, and never blocks:
+ * due timers, unsent REMOTE messages, then at most WF_EVENT_BATCH queued events.
+ * Returns 1 when it ran something or more is queued, 0 when it is idle until
+ * *next_us (absolute; WF_OSAL_FOREVER: no deadline), -1 once the context has stopped
+ * (the queue is discarded exactly as at the end of context_main). Unused elsewhere. */
+const wf_osal_thread_fn wf_context_thread_entry_ = context_main;
+
+int wf_context_step_(void *arg, uint64_t *next_us);
+int wf_context_step_(void *arg, uint64_t *next_us)
+{
+    wf_context_impl *c = (wf_context_impl *)arg;
+    void *prev_ctx = wf_osal_tls_get(WF_OSAL_TLS_CONTEXT);
+    void *prev_strict = wf_osal_tls_get(WF_OSAL_TLS_STRICT);
+    wf_osal_tls_set(WF_OSAL_TLS_CONTEXT, c);
+    wf_osal_tls_set(WF_OSAL_TLS_STRICT, c->cfg.strict_heap ? (void *)c : NULL);
+
+    int result = 0;
+    uint64_t next = WF_OSAL_FOREVER;
+    uint64_t fired0 = atomic_load_explicit(&c->timer_fired, memory_order_relaxed);
+    if (atomic_load_explicit(&c->state, memory_order_acquire) == CTX_RUNNING) {
+        next = run_timers(c);
+    }
+    if (atomic_load_explicit(&c->timer_fired, memory_order_relaxed) != fired0) {
+        result = 1;
+    }
+    if (c->flush_list != NULL) {
+        wf_conn_ctx_flush_all_(&c->flush_list, false);
+    }
+    unsigned handled = 0u;
+    bool expired = false;
+    wf_event ev;
+    while (handled < WF_EVENT_BATCH) {
+        if (atomic_load_explicit(&c->state, memory_order_acquire) == CTX_STOPPING &&
+            wf_osal_now_us() >= atomic_load_explicit(&c->stop_deadline, memory_order_relaxed)) {
+            expired = true;
+            break;
+        }
+        if (!pop_event(c, &ev)) {
+            break;
+        }
+        uint64_t t0 = wf_osal_now_us();
+        if (ev.fn != NULL) {
+            ev.fn(ev.instance, ev.msg, ev.arg);
+        }
+        note_handler_time(c, t0, wf_osal_now_us());
+        if (ev.msg_pool != NULL && ev.msg != NULL) {
+            (void)wf_pool_release(ev.msg_pool, ev.msg);
+        }
+        atomic_fetch_add_explicit(&c->dispatched, 1u, memory_order_relaxed);
+        handled++;
+    }
+    if (handled > 0u) {
+        result = 1;
+    }
+    wf_osal_lock_acquire(&c->lock);
+    bool empty = (c->count == 0u);
+    wf_osal_lock_release(&c->lock);
+    bool stopping = atomic_load_explicit(&c->state, memory_order_acquire) == CTX_STOPPING;
+    if (expired || (stopping && empty)) {
+        while (pop_event(c, &ev)) {     /* as at the end of context_main */
+            if (ev.fn == wf_mq_service_ && ev.instance != NULL) {
+                wf_mq_abandon_token_((wf_mq *)ev.instance);
+            }
+            if (ev.msg_pool != NULL && ev.msg != NULL) {
+                (void)wf_pool_release(ev.msg_pool, ev.msg);
+            }
+        }
+        if (c->flush_list != NULL) {
+            wf_conn_ctx_flush_all_(&c->flush_list, true);
+        }
+        result = -1;
+    } else if (!empty) {
+        result = 1;
+    } else if (result == 0) {
+        uint64_t now = wf_osal_now_us();
+        if (c->flush_list != NULL && (next == WF_OSAL_FOREVER || (next > now && next - now > WF_FLUSH_RETRY_US))) {
+            next = now + WF_FLUSH_RETRY_US;
+        }
+        if (next != WF_OSAL_FOREVER && next <= now) {
+            result = 1;
+        }
+    }
+    *next_us = next;
+    wf_osal_tls_set(WF_OSAL_TLS_STRICT, prev_strict);
+    wf_osal_tls_set(WF_OSAL_TLS_CONTEXT, prev_ctx);
+    return result;
+}
+/* ---- end BAREMETAL hook ---- */
+
 wf_status wf_context_init(wf_context *ctx, const wf_context_config *cfg)
 {
     if (ctx == NULL || cfg == NULL || cfg->queue_storage == NULL || cfg->queue_capacity == 0u ||

@@ -28,6 +28,10 @@
 #ifndef WF_SCA_FW_MAX_FACTORIES
 #define WF_SCA_FW_MAX_FACTORIES 4
 #endif
+// FIX-SCA S-13: longest Component Identifier, NUL included (same default as wf_sca/Resource.hpp).
+#ifndef WF_SCA_IDENTIFIER_MAX
+#define WF_SCA_IDENTIFIER_MAX 160
+#endif
 
 namespace CF {
 
@@ -88,7 +92,11 @@ public:
     CF::Status releaseObject() noexcept override;
     bool initialized() const noexcept { return initialized_; }
 
-    // CF::ComponentFactory (SCA386-SCA389). `component` receives identifier = componentId,
+    // CF::ComponentFactory (SCA386-SCA389). FIX-SCA S-13: componentId is the Component Identifier
+    // of SCA77, "<componentinstantiation id>:<application name>" (a bare componentinstantiation id
+    // is accepted too). The part before ':' selects the pre-built component; the whole id is copied
+    // into the factory's static storage and assigned to the component's Resource adapter
+    // (CF::ComponentIdentifier::identifier, SCA387). `component` receives identifier = componentId,
     // profile = the component's SPD, type MANAGEABLE_APPLICATION_COMPONENT and componentObject =
     // its wf_component. CREATE_COMPONENT_FAILURE when the factory is not initialised, the id is
     // not one this factory deploys, a qualifier is given (none is defined), the component was
@@ -98,8 +106,12 @@ public:
 
     // The components handed out and not released yet, in creation order.
     CF::ComponentSequence createdComponents() const noexcept { return {created_.items, created_.length}; }
-    // True when `componentId` is one of the application components this factory deploys.
+    // True when `componentId` (bare, or "<id>:<application name>") is one of the application
+    // components this factory deploys.
     bool deploys(const char *componentId) const noexcept;
+    // FIX-SCA S-13: the identifier assigned to the created component of instance `componentId`
+    // (bare or SCA77 form), or null when this factory has not handed it out.
+    const char *createdIdentifier(const char *componentId) const noexcept;
     // This factory as a CF::ComponentType (type APPLICATION_COMPONENT_FACTORY_COMPONENT).
     CF::ComponentType componentType() noexcept;
     const ErrorInfo &lastError() const noexcept { return error_; }
@@ -113,6 +125,7 @@ private:
     const ComponentFactoryEntry *entry_;
     bool initialized_;
     FixedTable<CF::ComponentType, WF_SCA_FW_MAX_COMPONENTS> created_;
+    char ids_[WF_SCA_FW_MAX_COMPONENTS][WF_SCA_IDENTIFIER_MAX];   // FIX-SCA S-13: created_[i].identifier
     ErrorInfo error_;
 };
 
@@ -126,7 +139,13 @@ ApplicationComponentFactory *componentFactoryOf(Node &node, const char *componen
 // Step 3 of create(): an application component with a componentfactoryref is obtained from its
 // factory (initialised on first use) before LifeCycle::initialize. WF_OK when the component has
 // no factory in this process; WF_STATE when the factory refused it (see its lastError()).
-wf_status createThroughFactory(Node &node, const char *componentId) noexcept;
+// FIX-SCA S-13: `applicationName` is create()'s name parameter; the factory is asked for the
+// Component Identifier "<componentId>:<applicationName>" (SCA77). WF_TOO_SMALL when that does not
+// fit in WF_SCA_IDENTIFIER_MAX.
+wf_status createThroughFactory(Node &node, const char *componentId, const char *applicationName) noexcept;
+// FIX-SCA S-13: the identifier of a component create() deployed: the SCA77 identifier its factory
+// assigned, or `componentId` itself when no factory of this process handed it out.
+const char *deployedIdentifier(Node &node, const char *componentId) noexcept;
 // Teardown of the application: releaseObject on every factory that handed out components.
 // Returns false when a release failed.
 bool releaseComponentFactories(Node &node) noexcept;

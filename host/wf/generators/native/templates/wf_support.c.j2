@@ -375,6 +375,7 @@ void wfgen_report_conn(wfgen_json *j, const char *id, const char *role, const wf
     counter(j, "errors", s.errors);
     counter(j, "high_water", s.high_water);
     counter(j, "refused", s.refused);   /* loan / commit / send while the connection was disconnected */
+    counter(j, "stale_loan_refused", s.stale_loan_refused);   /* R14: commit / cancel through a stale wf_loan */
     wfgen_json_key(j, "connected");
     wfgen_json_bool(j, wf_conn_enabled(conn));
     wfgen_json_close(j);

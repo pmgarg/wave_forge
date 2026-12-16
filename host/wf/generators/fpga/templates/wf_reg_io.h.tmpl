@@ -18,7 +18,8 @@
  * read32/write32 that swap bytes.
  *
  * Threads: the interface has no lock. Accessors in <Component>_regs.h that need more than one
- * bus access (read-modify-write of CONTROL, both halves of a 64-bit property) are not atomic.
+ * bus access (read-modify-write of CONTROL, both halves of a 64-bit property) are not atomic
+ * against another thread (the hardware makes a 64-bit pair atomic for the core, see the header).
  * Either serialise all register access to one component window in the caller, or define
  * WF_REG_LOCK(io) and WF_REG_UNLOCK(io) before including the headers; those accessors call
  * them around their bus accesses (default: nothing).

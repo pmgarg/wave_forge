@@ -288,6 +288,8 @@ wf_status wf_conn_loan(wf_conn *conn, void **msg)
     return st;
 }
 
+static wf_status commit_marked(wf_conn_impl *c, void *msg);
+
 wf_status wf_conn_commit(wf_conn *conn, void *msg)
 {
     if (conn == NULL || msg == NULL || impl(conn)->magic != WF_CONN_MAGIC) {
@@ -298,6 +300,52 @@ wf_status wf_conn_commit(wf_conn *conn, void *msg)
         atomic_fetch_add_explicit(&c->errors, 1u, memory_order_relaxed);
         return WF_INVALID; /* not an outstanding loan of this connection */
     }
+    return commit_marked(c, msg);
+}
+
+/* R14: commit through a tagged handle; a handle of an earlier loan does not touch the block. */
+wf_status wf_conn_commit_loan(wf_conn *conn, wf_loan loan)
+{
+    if (conn == NULL || loan.msg == NULL || impl(conn)->magic != WF_CONN_MAGIC) {
+        return WF_INVALID;
+    }
+    wf_conn_impl *c = impl(conn);
+    bool stale = false;
+    if (!wf_pool_mark_committed_tag_(&c->mq.pool, loan.msg, loan.tag, &stale)) {
+        if (stale) {
+            wf_pool_count_stale_(&c->mq.pool);
+        } else {
+            atomic_fetch_add_explicit(&c->errors, 1u, memory_order_relaxed);
+        }
+        return WF_INVALID;
+    }
+    return commit_marked(c, loan.msg);
+}
+
+wf_status wf_conn_loan_tagged(wf_conn *conn, wf_loan *loan)
+{
+    if (loan == NULL) {
+        return WF_INVALID;
+    }
+    loan->tag = 0u;
+    wf_status st = wf_conn_loan(conn, &loan->msg);
+    if (st == WF_OK) {
+        loan->tag = wf_block_loan_tag_(loan->msg);
+    }
+    return st;
+}
+
+wf_status wf_conn_cancel_loan(wf_conn *conn, wf_loan loan)
+{
+    if (conn == NULL || loan.msg == NULL || impl(conn)->magic != WF_CONN_MAGIC) {
+        return WF_INVALID;
+    }
+    return wf_pool_release_loan(&impl(conn)->mq.pool, loan);
+}
+
+/* The block is COMMITTED and belongs to the connection from here on. */
+static wf_status commit_marked(wf_conn_impl *c, void *msg)
+{
     if (refuse(c)) {
         wf_pool_release_any_(&c->mq.pool, msg); /* loaned before the disconnect: the block goes home */
         return WF_ERR_NOT_CONNECTED;
@@ -375,4 +423,5 @@ void wf_conn_get_stats(const wf_conn *conn, wf_conn_stats *out)
     out->high_water = ps.high_water;
     out->refused = atomic_load_explicit(&c->refused, memory_order_relaxed);
     out->dropped_at_stop = atomic_load_explicit(&c->mq.dropped_at_stop, memory_order_relaxed);
+    out->stale_loan_refused = ps.stale_loan_refused;
 }

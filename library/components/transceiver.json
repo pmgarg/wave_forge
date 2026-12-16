@@ -220,6 +220,8 @@
       {"id": "time_uncertainty_ns", "type": "u32", "default": 1000, "access": "readonly", "description": "Stamping uncertainty of the transceiver time (host model value)", "units": "ns", "kinds": ["query"]},
       {"id": "min_lead_time_ns", "type": "u32", "default": 1000000, "access": "readwrite", "description": "Shortest lead time accepted for a burst; earlier absolute starts are refused as late. A parameter of the host model", "units": "ns", "range": {"min": 0, "max": 1000000000}, "kinds": ["configure", "query"]},
       {"id": "loopback_delay_ns", "type": "u32", "default": 20000, "access": "readwrite", "description": "Delay from transmit air time to the receive stamp of the loopback model", "units": "ns", "range": {"min": 0, "max": 100000000}, "kinds": ["configure", "query"]},
+      {"id": "tx_state", "type": "u8", "default": 0, "access": "readonly", "description": "Transmit channel group: 0 idle, 1 tuning (front end settling), 2 processing (a burst is on)", "kinds": ["query"]},
+      {"id": "rx_state", "type": "u8", "default": 0, "access": "readonly", "description": "Receive channel group: 0 idle, 1 tuning (front end settling), 2 processing (a burst is on)", "kinds": ["query"]},
       {"id": "bursts_started", "type": "u32", "default": 0, "access": "readonly", "description": "Bursts whose first sample went on air"},
       {"id": "bursts_done", "type": "u32", "default": 0, "access": "readonly", "description": "Bursts that ended (length reached or stopped)"},
       {"id": "late_requests", "type": "u32", "default": 0, "access": "readonly", "description": "Burst or tuning requests refused because their time had passed"},

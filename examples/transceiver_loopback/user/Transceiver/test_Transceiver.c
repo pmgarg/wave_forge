@@ -346,6 +346,25 @@ static void test_receive_queue_full_is_an_overflow(void)
     Transceiver_harness_rx0_set_full(false);
 }
 
+static void test_channel_group_state(void)
+{
+    Transceiver *self;
+    up();
+    self = Transceiver_harness_self();
+    WF_TEST_CHECK(Transceiver_get_tx_state(self) == XCVR_STATE_IDLE);
+    tune(1u, 0u, 100000000u, 0, 1000000u, 0u, 0u);                      /* settles at T0 + 100 us */
+    WF_TEST_CHECK(Transceiver_get_tx_state(self) == XCVR_STATE_TUNING);
+    WF_TEST_CHECK(Transceiver_get_rx_state(self) == XCVR_STATE_TUNING);
+    tick(T0 + 100 * US);
+    WF_TEST_CHECK(Transceiver_get_tx_state(self) == XCVR_STATE_IDLE);
+    create(21u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 512u);
+    tick(T0 + 2 * MS);
+    WF_TEST_CHECK(Transceiver_get_tx_state(self) == XCVR_STATE_PROCESSING);
+    WF_TEST_CHECK(Transceiver_get_rx_state(self) == XCVR_STATE_IDLE);
+    tick(T0 + 2 * MS + 512 * US);
+    WF_TEST_CHECK(Transceiver_get_tx_state(self) == XCVR_STATE_IDLE);
+}
+
 void Transceiver_user_tests(void)
 {
     Transceiver_harness_run("tune_quantises_and_applies", test_tune_quantises_and_applies);
@@ -361,4 +380,5 @@ void Transceiver_user_tests(void)
     Transceiver_harness_run("stop_bounds_or_ends_a_burst", test_stop_bounds_or_ends_a_burst);
     Transceiver_harness_run("time_access", test_time_access);
     Transceiver_harness_run("receive_queue_full_is_an_overflow", test_receive_queue_full_is_an_overflow);
+    Transceiver_harness_run("channel_group_state", test_channel_group_state);
 }
