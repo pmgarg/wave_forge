@@ -16,6 +16,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -1021,6 +1022,53 @@ static void test_r8_empty_record_keeps_the_connection(void)
     CHECK_ST(U->release(&rx), WF_OK);
 }
 
+/* R11: a context without a static stack gets the model's stack_bytes (raised to a floor of
+ * PTHREAD_STACK_MIN plus a margin), not a fixed 256 KiB. Sanitizer builds keep 256 KiB. */
+#include "wf/wf_osal.h"
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define R11_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define R11_SANITIZED 1
+#endif
+#endif
+#ifndef R11_SANITIZED
+#define R11_SANITIZED 0
+#endif
+
+static void r11_measure(void *arg)
+{
+    size_t *out = (size_t *)arg;
+    pthread_attr_t attr;
+    *out = 0;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        (void)pthread_attr_getstacksize(&attr, out);
+        (void)pthread_attr_destroy(&attr);
+    }
+}
+
+static size_t r11_stack_of(uint32_t stack_bytes)
+{
+    wf_osal_thread th;
+    size_t got = 0;
+    wf_osal_thread_config cfg = { .name = "r11", .priority = 0, .stack = NULL, .stack_bytes = stack_bytes };
+    CHECK_ST(wf_osal_thread_create(&th, &cfg, r11_measure, &got), WF_OK);
+    CHECK_ST(wf_osal_thread_join(&th, 5000000u), WF_OK);
+    return got;
+}
+
+static void test_r11_stack_bytes_is_the_real_stack(void)
+{
+    size_t big = r11_stack_of(192u * 1024u);
+    size_t small = r11_stack_of(8192u);
+    CHECK(big >= 192u * 1024u);
+    CHECK(small >= (size_t)PTHREAD_STACK_MIN);
+    if (!R11_SANITIZED) {
+        CHECK(big < 256u * 1024u);      /* before R11 every such stack was 256 KiB */
+        CHECK(small < 128u * 1024u);
+    }
+}
+
 int wf_main(int argc, char **argv)
 {
     (void)argc;
@@ -1036,6 +1084,7 @@ int wf_main(int argc, char **argv)
     RUN(test_r8_empty_record_keeps_the_connection);
     RUN(test_r1_owner_never_sees_version_on_first_attach);
     RUN(test_r1_first_attach_loses_nothing);
+    RUN(test_r11_stack_bytes_is_the_real_stack);
     wf_runtime_shutdown();
     return wf_test_finish("test_review02_transports");
 }

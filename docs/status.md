@@ -135,8 +135,10 @@ PASS only when the tests it names passed in these runs. `check_package.py` passe
   4.1 DTDs (Geontech/sca-jtnc), not the official distribution. The SPDs say `sca_non_compliant`
   and `aep_non_compliant` on purpose. The core framework is an in-process facade with static
   tables, not a core framework product; deployment is static (all components of a process are
-  one executable, the connections are those of the model). Per-component `stop` under traffic,
-  64-bit PRF values and the FPGA device proxy are tracked as review 05 findings S-01 to S-03.
+  one executable, the connections are those of the model). Per-component `stop` (review 05
+  S-01) and 64-bit PRF values (S-02) are fixed. Still open (S-03): no component factory in the
+  SAD, no device configuration descriptor for a CPU domain that hosts only applications, and no
+  software object for the FPGA device.
 - **Heap.** The heap guard is a link-time `--wrap` of the allocator functions. It sees calls made
   through the linked symbols by WaveForge code and user code; it does not see calls made inside
   shared libraries on their own behalf (for example `fopen` or `pthread_create` inside glibc),
