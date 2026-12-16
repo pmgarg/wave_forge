@@ -267,9 +267,36 @@ starts, it also takes every component of the process from the generated SCA asse
 through its CF interfaces (`<Component>_Resource` or `_Device`): `identifier`, `query` of every
 property, `configure`, `runTest(1)` (the built-in self check that the PRF declares; test 0 is a
 presence check, any other id is `UNKNOWN_TEST`), and, on one component that is not the assembly controller,
-`start`/`stop`/`start` and `disconnectPorts`/`connectUsesPorts`. The facade itself still calls the C
-runtime directly; `gen/sca/framework/README.md` says exactly what is linked and called. On the
-showcase that is 45 steps. The CORBA server below exposes the same adapters over IIOP.
+`start`/`stop`/`start` and `disconnectPorts`/`connectUsesPorts`.
+
+The facade drives the application through these adapters:
+- `ApplicationFactory.create` initialises each component through its `<Component>_Resource`.
+- `ApplicationManager.start` calls `Resource::start` on every component in start order.
+- `stop` calls `Resource::stop` in reverse order.
+- `releaseObject` releases each application component through its adapter.
+
+The adapters map these calls onto the runtime's per-component functions. A component stopped
+through its Resource is therefore stopped in the runtime too: the stop gate keeps its handlers and
+timer hooks out until it is started again. Each adapter counts its calls, and `sca_demo` checks the
+counts in its own steps.
+
+On the showcase, `sca_demo` runs 87 steps. `gen/sca/framework/README.md` says exactly what is linked
+and called. The CORBA server below exposes the same adapters over IIOP.
+
+**Running the waveform itself through SCA.** For every Linux process with SCA adapters, `wf build`
+also builds `wf_<process>_sca`. It runs the process only through the facade:
+1. boot the node and register the devices;
+2. install the application;
+3. `ApplicationFactory.create`, then `Application.start`;
+4. at the end, stop, `releaseObject`, uninstall and shut down.
+
+`wf run <out> --sca` runs it in place of `wf_<process>`. Its `WF_RESULT` line then carries the
+adapter call counts of each component. The plain `wf_<process>` and `wf run` start the runtime
+directly, without SCA.
+
+```
+wf run out/showcase --sca --json      # "adapter_calls": each component initialize 1, start 1, stop 1, release 1
+```
 
 ```
 out/showcase/build/sca/framework/sca_demo                 # every step, then SCA_DEMO_RESULT

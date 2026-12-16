@@ -137,6 +137,7 @@ def test_split_demo_drives_the_remote_component(built):
     assert any("refused" in t and "configure(no_such_property)" in t for t in titles)
     assert any("on rpu_main refused" in t for t in titles)
     assert any("shutdown of the remote run" in t for t in titles)
+    assert any(t.startswith("DomainManager.unregisterComponent(DeviceManager") and "1 left" in t for t in titles)
     # the remote process: ended in order by the framework, no heap violation, the value written
     assert remote_code == 0 and remote["status"] == "ok" and remote["heap_violations"] == 0
     assert remote["heap_guard"] is True

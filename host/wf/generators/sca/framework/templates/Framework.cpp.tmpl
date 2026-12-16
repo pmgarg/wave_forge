@@ -1085,6 +1085,12 @@ CF::FrameworkStatus DomainManager::refuse(CF::FrameworkStatus status, const char
         // WP-B hook: FAILURE_ALARM (SCA191, SCA197)
         events::componentRegisterFailed(identifier(), operation, subject, message);
     }
+    if (operation != nullptr && (std::strcmp(operation, "installApplication") == 0
+                                 || std::strcmp(operation, "uninstallApplication") == 0)) {
+        // WP-G hook: FAILURE_ALARM (SCA115, SCA119, SCA121, SCA124)
+        events::applicationInstallationFailed(identifier(), operation, status == CF::FrameworkStatus::INVALID_FILE_NAME,
+                                              status == CF::FrameworkStatus::INVALID_PROFILE, subject, message);
+    }
     return status;
 }
 
@@ -1112,6 +1118,7 @@ CF::FrameworkStatus DomainManager::installApplication(const char *profileFileNam
     applicationFactory = factory_entry_;
     node_->trace("installApplication", profileFileName, WF_OK, d.applicationIdentifier);
     notifyInstallation(true, d.applicationIdentifier, d.applicationProfile);   // WP-A hook: install event
+    events::applicationInstallation(identifier(), true, factory_entry_);   // WP-G hook: SCA114, SCA116
     return CF::FrameworkStatus::OK;
 }
 
@@ -1127,6 +1134,7 @@ CF::FrameworkStatus DomainManager::uninstallApplication(const char *identifier) 
     installed_ = false;
     node_->trace("uninstallApplication", identifier, WF_OK, "");
     notifyInstallation(false, identifier, node_->deployment().applicationProfile);   // WP-A hook: uninstall event
+    events::applicationInstallation(this->identifier(), false, factory_entry_);   // WP-G hook: SCA123, SCA125
     return CF::FrameworkStatus::OK;
 }
 

@@ -235,6 +235,25 @@ void componentUnregistered(const char *domainId, const CF::ComponentType &compon
                                             static_cast<std::uint32_t>(component.type), component.componentObject);
 }
 
+// WP-G hook: DomainInstallation records and events (SCA114, SCA116, SCA123, SCA125).
+void applicationInstallation(const char *domainId, bool installed, const CF::ComponentType &factory) noexcept {
+    record(domainId, WF_LOG_ADMINISTRATIVE_EVENT, "%s: application factory %s (%s)",
+           installed ? "installApplication" : "uninstallApplication", factory.identifier, factory.profile);
+    (void)wf_event_publish_component_change(domainId, installed ? WF_CC_ADDED : WF_CC_REMOVED, factory.identifier,
+                                            factory.profile, static_cast<std::uint32_t>(factory.type),
+                                            factory.componentObject);
+}
+
+void applicationInstallationFailed(const char *domainId, const char *operation, bool invalidFile, bool invalidProfile,
+                                   const char *subject, const char *message) noexcept {
+    if (invalidFile || invalidProfile) {
+        record(domainId, WF_LOG_FAILURE_ALARM, "%s::invalid %s is %s", operation, invalidFile ? "file" : "Profile",
+               subject);
+    } else {
+        record(domainId, WF_LOG_FAILURE_ALARM, "%s failed for %s: %s", operation, subject, message);
+    }
+}
+
 void attributeRead(const char *domainId, const char *attribute) noexcept {
     record(domainId, WF_LOG_ADMINISTRATIVE_EVENT, "attribute %s of domain manager %s read%s", attribute, domainId, "");
 }

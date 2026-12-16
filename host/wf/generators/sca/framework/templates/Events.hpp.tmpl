@@ -166,6 +166,15 @@ void componentRegisterFailed(const char *domainId, const char *operation, const 
 // unregisterComponent of the domain manager: ADMINISTRATIVE_EVENT and ComponentChangeEventType
 // REMOVED on ODM_Channel (SCA195, SCA196).
 void componentUnregistered(const char *domainId, const CF::ComponentType &component) noexcept;
+// WP-G hook: installApplication / uninstallApplication of the domain manager succeeded: one
+// ADMINISTRATIVE_EVENT record (SCA114, SCA123) and one ComponentChangeEventType ADDED / REMOVED on
+// ODM_Channel with the ApplicationFactoryComponent (SCA116, SCA125), producer = the domain manager.
+void applicationInstallation(const char *domainId, bool installed, const CF::ComponentType &factory) noexcept;
+// WP-G hook: installApplication / uninstallApplication failed: one FAILURE_ALARM record (SCA115,
+// SCA124); an invalid file or profile gives the text "installApplication::invalid file is <name>"
+// or "installApplication::invalid Profile is <name>" (SCA119, SCA121).
+void applicationInstallationFailed(const char *domainId, const char *operation, bool invalidFile, bool invalidProfile,
+                                   const char *subject, const char *message) noexcept;
 // A client read the managers, applications, applicationFactories or fileMgr attribute of the
 // domain manager: one ADMINISTRATIVE_EVENT record (SCA179-SCA182).
 void attributeRead(const char *domainId, const char *attribute) noexcept;

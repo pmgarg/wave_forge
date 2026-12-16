@@ -781,6 +781,9 @@ void tear_down(bool installed) {
             why(g_domain.lastError());
         }
         wpa_after_uninstall();   // WP-A hook
+        if (status == CF::FrameworkStatus::OK) {
+            wpg_installation(false, d.applicationIdentifier);   // WP-G hook: SCA123, SCA125
+        }
     }
     for (std::size_t m = g_manager_count; m-- > 0;) {
         fw::DeviceManager &manager = *g_managers[m];
@@ -924,6 +927,7 @@ int run(const Options &opt) {
             return finish(connection_switch);
         }
         wf_log("       application factory %s, name %s", factory_entry.identifier, g_domain.applicationFactory()->name());
+        wpg_installation(true, factory_entry.identifier);   // WP-G hook: SCA114-SCA116, SCA119
     }
     {
         // Declared by SCA 4.1, not possible on a static deployment: each must say so.

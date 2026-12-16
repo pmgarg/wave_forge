@@ -192,3 +192,52 @@ void wpb_after_release(const char *application_name) {
          wf_logsvc_count_level(WF_LOG_FAILURE_ALARM), static_cast<unsigned long long>(idm.pushed),
          static_cast<unsigned long long>(odm_stats.pushed));
 }
+
+// WP-G hook: DomainInstallation records and events. After installApplication / uninstallApplication:
+// the newest ODM_Channel event is a ComponentChangeEventType of the ApplicationFactoryComponent
+// from the domain manager (SCA116, SCA125), and the domain manager's newest ADMINISTRATIVE_EVENT
+// record names the operation (SCA114, SCA123). After the install, a refused installApplication of
+// another file name writes the FAILURE_ALARM "installApplication::invalid file is ..." (SCA115, SCA119).
+void wpg_installation(bool installed, const char *factory_id) {
+    wf_std_event last = {};
+    const bool event = wf_event_channel_last(WF_EVENT_ODM_CHANNEL, 0, &last) == WF_OK
+        && last.kind == WF_EVENT_COMPONENT_CHANGE
+        && last.component_change == (installed ? WF_CC_ADDED : WF_CC_REMOVED)
+        && last.component_type == static_cast<std::uint32_t>(CF::ComponentEnumType::APPLICATION_FACTORY_COMPONENT)
+        && factory_id != nullptr && std::strcmp(last.component_id, factory_id) == 0
+        && std::strcmp(last.producer_id, g_domain.identifier()) == 0;
+    const char *operation = installed ? "installApplication" : "uninstallApplication";
+    if (installed) {
+        CF::ComponentType refused = {};
+        (void)g_domain.installApplication("wpg_no_such_waveform.sad.xml", refused);
+    }
+    wf_log_record records[4];
+    std::uint64_t from = 0;
+    unsigned matching = 0, invalid_file = 0;
+    char newest[WF_LOGSVC_DATA_BYTES] = {};
+    std::uint32_t n = 0;
+    while ((n = wf_logsvc_retrieve_by_producer_id(&from, 4, g_domain.identifier(), records)) > 0) {
+        for (std::uint32_t i = 0; i < n; i++) {
+            if (records[i].level == WF_LOG_ADMINISTRATIVE_EVENT
+                && std::strncmp(records[i].data, operation, std::strlen(operation)) == 0
+                && records[i].data[std::strlen(operation)] == ':') {
+                matching++;
+                (void)std::snprintf(newest, sizeof newest, "%s", records[i].data);
+            }
+            invalid_file += records[i].level == WF_LOG_FAILURE_ALARM
+                && std::strcmp(records[i].data, "installApplication::invalid file is wpg_no_such_waveform.sad.xml") == 0
+                ? 1u : 0u;
+        }
+    }
+    if (newest[0] != '\0') {
+        wf_log("       log: %s", newest);
+    }
+    if (installed) {
+        step(event && matching == 1 && invalid_file == 1,
+             "%s: ODM_Channel ComponentChangeEventType %s %s, %u ADMINISTRATIVE_EVENT record, refused install: "
+             "%u FAILURE_ALARM", operation, event ? "ADDED" : "(missing)", factory_id, matching, invalid_file);
+    } else {
+        step(event && matching == 1, "%s: ODM_Channel ComponentChangeEventType %s %s, %u ADMINISTRATIVE_EVENT record",
+             operation, event ? "REMOVED" : "(missing)", factory_id, matching);
+    }
+}

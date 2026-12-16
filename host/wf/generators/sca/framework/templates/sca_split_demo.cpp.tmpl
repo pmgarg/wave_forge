@@ -16,7 +16,8 @@
 // transports; the heap is frozen after that), the remote agent registers its process, domain
 // and components, one DeviceManager per CPU domain registers with the DomainManager (SCA216),
 // then a RemoteResource proxy drives the remote component @REMOTE_COMPONENT@: initialize, query,
-// configure, query, start, runTest, stop, plus refusals; finally the remote run is ended.
+// configure, query, start, runTest, stop, plus refusals; finally the remote run is ended and the
+// DeviceManager of the remote domain unregisters.
 // Every step prints one line; the last line is SCA_SPLIT_DEMO_RESULT {...}. Exit code 0 when
 // every step passed and the heap guard saw no allocation after the freeze point.
 #include <cstdarg>
@@ -57,6 +58,7 @@ fw::DeviceManager *g_managers[WF_SCA_FW_MAX_MANAGERS];
 std::size_t g_manager_count = 0;
 fw::ControlLink g_links[k_remote_count];
 
+unsigned g_registered_managers = 0;   // DeviceManagers registered while every node was up
 unsigned g_steps = 0;
 unsigned g_failed = 0;
 char g_title[256];
@@ -228,6 +230,7 @@ int wf_main(int argc, char **argv) {
             (void)std::snprintf(names + std::strlen(names), sizeof names - std::strlen(names), "%s%s",
                                 m != 0 ? ", " : "", g_managers[m]->label());
         }
+        g_registered_managers = static_cast<unsigned>(managers.length);
         step(up && managers.length == d.deviceManagerCount && managers.length >= 2,
              "DomainManager has %u DeviceManagers: %s", static_cast<unsigned>(managers.length), names);
     }
@@ -249,13 +252,30 @@ int wf_main(int argc, char **argv) {
             g_links[i].close();
         }
     }
+    // The remote node has left: its DeviceManager unregisters from the DomainManager.
+    for (std::size_t m = 0; m < g_manager_count; m++) {
+        fw::DeviceManager *manager = g_managers[m];
+        const fw::DeviceManagerEntry *entryOf = nullptr;
+        for (std::size_t e = 0; e < d.deviceManagerCount; e++) {
+            if (std::strcmp(d.deviceManagers[e].identifier, manager->identifier()) == 0) {
+                entryOf = &d.deviceManagers[e];
+            }
+        }
+        if (entryOf == nullptr || std::strcmp(entryOf->domain, "@LOCAL_DOMAIN@") == 0) {
+            continue;
+        }
+        const CF::FrameworkStatus status = g_domain.unregisterComponent(manager->identifier());
+        step(status == CF::FrameworkStatus::OK && g_domain.managers().length + 1 == g_registered_managers,
+             "DomainManager.unregisterComponent(DeviceManager %s) after the remote run ended -> %s, %u left",
+             manager->label(), CF::to_string(status), static_cast<unsigned>(g_domain.managers().length));
+    }
     (void)g_node.halt();
 
     const unsigned long long violations = static_cast<unsigned long long>(wf_heap_violations());
     wf_log("SCA_SPLIT_DEMO_RESULT {\"status\": \"%s\", \"steps\": %u, \"failed\": %u, \"device_managers\": %u, "
            "\"remote_processes\": %u, \"heap_guard\": %s, \"heap_violations\": %llu}",
            (g_failed == 0 && violations == 0) ? "ok" : "failed", g_steps, g_failed,
-           static_cast<unsigned>(g_domain.managers().length), static_cast<unsigned>(k_remote_count),
+           g_registered_managers, static_cast<unsigned>(k_remote_count),
            wf_heap_guard_active() ? "true" : "false", violations);
     wf_runtime_shutdown();
     return (g_failed == 0 && violations == 0) ? 0 : 1;
