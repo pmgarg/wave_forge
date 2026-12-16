@@ -163,6 +163,33 @@ def cmake_lines(fw) -> list[str]:
     ]
 
 
+def readme_lines(fw) -> list[str]:
+    """The paragraph of gen/sca/framework/README.md about sca_split_demo (empty when not generated)."""
+    if not enabled(fw):
+        return []
+    remote, comp, prop, _ = _choice(fw)
+    return [
+        "",
+        "### sca_split_demo: the facade drives the other CPU domain (WP-F, host simulation)",
+        "",
+        f"`sca_split_demo` is process `{fw.process_id}` with the facade. It drives the components of the RTOS-simulator "
+        f"process `{remote['id']}` (domain `{remote['domain']}`) over a control link: RPMsg-style request/reply "
+        "messages (`wf/wf_ctl.h` of the runtime) on two shm_ring transports. The remote process registers, one "
+        "DeviceManager per CPU domain registers with the DomainManager (SCA216), the application of this process is "
+        f"created and started through the facade, and `RemoteResource` (`include/wf_sca/RemoteResource.hpp`) calls "
+        f"initialize, configure (`{prop['id']}`), query, start, runTest and stop on `{comp['identifier']}`. "
+        "Start the remote process with `--control` first, under the same `WF_RUN_ID`:",
+        "",
+        "```",
+        f"WF_RUN_ID=demo <build>/wf_{remote['id']} --control &",
+        "WF_RUN_ID=demo <build>/sca/framework/sca_split_demo",
+        "```",
+        "",
+        "On the ZCU102 the link would be an RPMsg endpoint pair (OpenAMP) between the APU and the R5. That "
+        "transport needs the hardware and is not generated.",
+    ]
+
+
 def plan(fw, has_code: bool, make) -> list:
     """The WP-F artifacts; `make(path, text, origin)` builds one."""
     if not has_code or not enabled(fw):

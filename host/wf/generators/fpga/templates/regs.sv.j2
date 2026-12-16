@@ -5,11 +5,19 @@
 //   - AW and W are accepted independently, in either order; one write is in flight at a time.
 //   - BRESP/RRESP are OKAY for every mapped register and SLVERR for an unmapped address
 //     (an unmapped read returns 0, an unmapped write changes nothing).
-//   - WSTRB is honoured byte by byte. Writes to read-only registers are ignored (OKAY).
-//   - The two low address bits are ignored (word-aligned decode). AxPROT is ignored.
-//   - A 64-bit read-only property is read LO word first: that read captures the HI word,
-//     so the pair is consistent. A 64-bit read-write property is written as two
-//     independent words; the core sees the intermediate value.
+{% if c.ro_write_slverr %}
+//   - WSTRB is honoured byte by byte. Writes to read-only registers are ignored and answer
+//     SLVERR (board pack fpga.axi_lite_ro_write_response = "slverr").
+{% else %}
+//   - WSTRB is honoured byte by byte. Writes to read-only registers are ignored and answer
+//     OKAY (board pack fpga.axi_lite_ro_write_response = "okay", the default).
+{% endif %}
+//   - The two low address bits are ignored (word-aligned decode; AXI4-Lite: the data sits on
+//     its byte lanes and WSTRB says which bytes are written). AxPROT is ignored.
+//   - 64-bit properties are atomic (review 05, F-10). Write LO, then HI: the LO write goes
+//     to a shadow register, the HI write commits both words to the core in one cycle, so
+//     the core never sees half of a new value. Read LO, then HI: the LO read captures the
+//     HI word, so the pair read back is one value.
 //
 // Register map (also in {{ c.id }}_regs.md / .json and include/{{ c.id }}_regs.h):
 {% for r in c.regs %}
@@ -71,20 +79,21 @@ module {{ c.id }}_regs
     logic [3:0]       w_strb_q;
     logic             w_pending_q;
     logic             wr_do;
-    logic             wr_mapped;
+    logic             wr_okay;     // OKAY: a mapped register{{ ' that software may write' if c.ro_write_slverr }}
 
     assign s_axi_awready = !aw_pending_q;
     assign s_axi_wready  = !w_pending_q;
     assign wr_do         = aw_pending_q && w_pending_q && !s_axi_bvalid;
 
+{% set okay_regs = c.regs | selectattr('access', 'equalto', 'rw') | list if c.ro_write_slverr else c.regs %}
     always_comb begin
         case (aw_idx_q)
-{% for r in c.regs %}
+{% for r in okay_regs %}
             REG_{{ r.name }}_IDX{{ ',' if not loop.last else ':' }}
 {% endfor %}
-                wr_mapped = 1'b1;
+                wr_okay = 1'b1;
             default:
-                wr_mapped = 1'b0;
+                wr_okay = 1'b0;
         endcase
     end
 
@@ -111,7 +120,7 @@ module {{ c.id }}_regs
                 aw_pending_q <= 1'b0;
                 w_pending_q  <= 1'b0;
                 s_axi_bvalid <= 1'b1;
-                s_axi_bresp  <= wr_mapped ? RESP_OKAY : RESP_SLVERR;
+                s_axi_bresp  <= wr_okay ? RESP_OKAY : RESP_SLVERR;
             end else if (s_axi_bvalid && s_axi_bready) begin
                 s_axi_bvalid <= 1'b0;
             end
@@ -122,6 +131,9 @@ module {{ c.id }}_regs
     logic [1:0] control_q;
 {% for p in c.props if p.rw %}
     logic [{{ p.bits - 1 }}:0] {{ p.sig }}_q;
+{% if p.words == 2 %}
+    logic [31:0] {{ p.sig }}_lo_shadow_q;   // LO word written by software, committed by the HI write
+{% endif %}
 {% endfor %}
 
     always_ff @(posedge clk) begin
@@ -129,6 +141,9 @@ module {{ c.id }}_regs
             control_q <= 2'b00;
 {% for p in c.props if p.rw %}
             {{ p.sig }}_q <= PROP_{{ p.upper }}_RESET;
+{% if p.words == 2 %}
+            {{ p.sig }}_lo_shadow_q <= PROP_{{ p.upper }}_RESET[31:0];
+{% endif %}
 {% endfor %}
         end else if (wr_do) begin
             case (aw_idx_q)
@@ -136,16 +151,27 @@ module {{ c.id }}_regs
                     if (w_strb_q[0]) control_q <= w_data_q[1:0];
                 end
 {% for p in c.props if p.rw %}
-{% for w in range(p.words) %}
-{% set base = 32 * w %}
-{% set wbits = 32 if p.words == 2 else p.bits %}
-                REG_{{ p.reg_names[w] }}_IDX: begin
-{% for lane in range(4) if 8 * lane < wbits %}
-{% set hi = [8 * lane + 7, wbits - 1] | min %}
-                    if (w_strb_q[{{ lane }}]) {{ p.sig }}_q[{{ base + hi }}:{{ base + 8 * lane }}] <= w_data_q[{{ hi }}:{{ 8 * lane }}];
+{% if p.words == 1 %}
+                REG_{{ p.reg_names[0] }}_IDX: begin
+{% for lane in range(4) if 8 * lane < p.bits %}
+{% set hi = [8 * lane + 7, p.bits - 1] | min %}
+                    if (w_strb_q[{{ lane }}]) {{ p.sig }}_q[{{ hi }}:{{ 8 * lane }}] <= w_data_q[{{ hi }}:{{ 8 * lane }}];
 {% endfor %}
                 end
+{% else %}
+                // 64-bit '{{ p.id }}': LO into the shadow only; HI commits shadow and HI together.
+                REG_{{ p.reg_names[0] }}_IDX: begin
+{% for lane in range(4) %}
+                    if (w_strb_q[{{ lane }}]) {{ p.sig }}_lo_shadow_q[{{ 8 * lane + 7 }}:{{ 8 * lane }}] <= w_data_q[{{ 8 * lane + 7 }}:{{ 8 * lane }}];
 {% endfor %}
+                end
+                REG_{{ p.reg_names[1] }}_IDX: begin
+                    {{ p.sig }}_q[31:0] <= {{ p.sig }}_lo_shadow_q;
+{% for lane in range(4) %}
+                    if (w_strb_q[{{ lane }}]) {{ p.sig }}_q[{{ 32 + 8 * lane + 7 }}:{{ 32 + 8 * lane }}] <= w_data_q[{{ 8 * lane + 7 }}:{{ 8 * lane }}];
+{% endfor %}
+                end
+{% endif %}
 {% endfor %}
                 default: ;
             endcase
@@ -163,7 +189,7 @@ module {{ c.id }}_regs
     logic             ar_fire;
     logic [31:0]      rd_value;
     logic             rd_mapped;
-{% for p in c.props if not p.rw and p.words == 2 %}
+{% for p in c.props if p.words == 2 %}
     logic [31:0]      {{ p.sig }}_hi_q;      // HI word captured when LO is read
 {% endfor %}
 
@@ -182,11 +208,8 @@ module {{ c.id }}_regs
 {% if p.words == 1 %}
 {% set src = p.sig ~ ('_q' if p.rw else '_i') %}
             REG_{{ p.reg_names[0] }}_IDX: rd_value = {{ src if p.bits == 32 else '{' ~ (32 - p.bits) ~ "'d0, " ~ src ~ '}' }};
-{% elif p.rw %}
-            REG_{{ p.reg_names[0] }}_IDX: rd_value = {{ p.sig }}_q[31:0];
-            REG_{{ p.reg_names[1] }}_IDX: rd_value = {{ p.sig }}_q[63:32];
 {% else %}
-            REG_{{ p.reg_names[0] }}_IDX: rd_value = {{ p.sig }}_i[31:0];
+            REG_{{ p.reg_names[0] }}_IDX: rd_value = {{ p.sig }}{{ '_q' if p.rw else '_i' }}[31:0];
             REG_{{ p.reg_names[1] }}_IDX: rd_value = {{ p.sig }}_hi_q;
 {% endif %}
 {% endfor %}
@@ -202,15 +225,15 @@ module {{ c.id }}_regs
             s_axi_rvalid <= 1'b0;
             s_axi_rdata  <= 32'd0;
             s_axi_rresp  <= RESP_OKAY;
-{% for p in c.props if not p.rw and p.words == 2 %}
-            {{ p.sig }}_hi_q <= 32'd0;
+{% for p in c.props if p.words == 2 %}
+            {{ p.sig }}_hi_q <= {{ ('PROP_' ~ p.upper ~ '_RESET[63:32]') if p.rw else "32'd0" }};
 {% endfor %}
         end else if (ar_fire) begin
             s_axi_rvalid <= 1'b1;
             s_axi_rdata  <= rd_value;
             s_axi_rresp  <= rd_mapped ? RESP_OKAY : RESP_SLVERR;
-{% for p in c.props if not p.rw and p.words == 2 %}
-            if (ar_idx == REG_{{ p.reg_names[0] }}_IDX) {{ p.sig }}_hi_q <= {{ p.sig }}_i[63:32];
+{% for p in c.props if p.words == 2 %}
+            if (ar_idx == REG_{{ p.reg_names[0] }}_IDX) {{ p.sig }}_hi_q <= {{ p.sig }}{{ '_q' if p.rw else '_i' }}[63:32];
 {% endfor %}
         end else if (s_axi_rvalid && s_axi_rready) begin
             s_axi_rvalid <= 1'b0;

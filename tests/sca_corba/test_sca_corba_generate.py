@@ -26,7 +26,9 @@ HOST_LINUX_FILES = {
     "include/wf_corba/server.hpp", "processes/apu_main/server_main.cpp", "src/property_layouts.cpp",
     "src/servants.cpp", "src/server.cpp",
 }
-OPTIONAL_FILES = {"idl/WFPlaceholders.idl", "idl/RefWaveform_remote.idl"}
+OPTIONAL_FILES = {"idl/WFPlaceholders.idl", "idl/RefWaveform_remote.idl",
+                  # WP-G: when the sca backend writes the framework IDL and file services
+                  "include/wf_corba/framework.hpp", "src/framework.cpp", "client/sca_corba_client_framework.inc"}
 FORBIDDEN_WORDS = re.compile(r"\b(SCA[- ]compliant|compliant|conformant|conformance|certified)\b", re.IGNORECASE)
 
 

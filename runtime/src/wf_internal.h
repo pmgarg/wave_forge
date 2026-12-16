@@ -25,9 +25,16 @@ typedef struct {
 } wf_block_hdr;
 _Static_assert(sizeof(wf_block_hdr) == WF_POOL_BLOCK_OVERHEAD, "block header size");
 
-#define WF_BLOCK_FREE 0x46524545u       /* in the pool */
-#define WF_BLOCK_USED 0x55534544u       /* acquired; held by the caller */
-#define WF_BLOCK_COMMITTED 0x434F4D4Du  /* handed to a connection or ingress */
+/* R14: `state` is one word, (loan tag << 8) | state code. The loan tag (24 bits) goes up by
+ * one every time the block is handed out (acquire, or reuse of an evicted block), so a
+ * wf_loan handle from an earlier loan of the same block no longer matches and its commit,
+ * cancel or release is refused (stale_loan_refused) instead of acting on the new holder. */
+#define WF_BLOCK_FREE 0x46u        /* 'F': in the pool */
+#define WF_BLOCK_USED 0x55u        /* 'U': acquired; held by the caller */
+#define WF_BLOCK_COMMITTED 0x43u   /* 'C': handed to a connection or ingress */
+#define WF_BLOCK_CODE(word) ((word) & 0xFFu)
+#define WF_BLOCK_TAG(word) ((word) >> 8)
+#define WF_BLOCK_WORD(tag, code) ((((tag) & 0xFFFFFFu) << 8) | (code))
 
 static inline wf_block_hdr *wf_block_hdr_of(void *block)
 {
@@ -39,6 +46,15 @@ uint32_t wf_pool_index_(const wf_pool *pool, const void *block);
 void *wf_pool_block_(const wf_pool *pool, uint32_t index);
 /* USED -> COMMITTED; false when the block is not a valid outstanding block. */
 bool wf_pool_mark_committed_(wf_pool *pool, void *block);
+/* R14: as above, but only for the loan `tag`; *stale is set when the block is out on a later loan. */
+bool wf_pool_mark_committed_tag_(wf_pool *pool, void *block, uint32_t tag, bool *stale);
+/* R14: hands an evicted (COMMITTED) block out again as a new loan: USED with the next tag. */
+void wf_pool_reloan_(void *block);
+/* R14: loan tag of a block the caller holds. */
+static inline uint32_t wf_block_loan_tag_(void *block)
+{
+    return WF_BLOCK_TAG(atomic_load_explicit(&wf_block_hdr_of(block)->state, memory_order_acquire));
+}
 /* Releases a COMMITTED (or USED) block. */
 void wf_pool_release_any_(wf_pool *pool, void *block);
 

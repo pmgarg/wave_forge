@@ -47,8 +47,9 @@ public:
     // "<n> pushed, <n> failed, <n> dropped" (for the server's log).
     std::string summary() const;
 
+    struct Impl;   // defined in framework.cpp
+
 private:
-    struct Impl;
     Impl *impl_;
 };
 

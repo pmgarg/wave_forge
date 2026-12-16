@@ -36,6 +36,12 @@ RESOURCE_HPP = r"""// wf_sca/Resource.hpp - adapter from the SCA base applicatio
 #include "CF/CFApplication.hpp"
 #include "wf/wf.h"
 
+// FIX-SCA S-13: longest CF::ComponentIdentifier::identifier an adapter stores, NUL included
+// ("<componentinstantiation id>:<application name>", SCA77). Static storage in the adapter.
+#ifndef WF_SCA_IDENTIFIER_MAX
+#define WF_SCA_IDENTIFIER_MAX 160
+#endif
+
 namespace wf_sca {
 
 // One port of a runtime component.
@@ -80,8 +86,22 @@ class Resource : public CF::ComponentIdentifier,
                  public CF::TestableInterface,
                  public CF::PortAccessor {
 public:
-    // CF::ComponentIdentifier
+    // CF::ComponentIdentifier (SCA6: instance-unique). FIX-SCA S-13: an application component
+    // deployed by ApplicationFactory::create() through its ApplicationComponentFactory gets
+    // "<componentinstantiation id>:<application name>" (SCA77, SCA387); a device keeps its DCD
+    // componentinstantiation id (SCA442, SCA449), which is its runtime instance id. Until an
+    // identifier is assigned, identifier() is the runtime instance id (instanceId()).
     const char *identifier() const noexcept override;
+    // Copies `identifier` into the adapter's own fixed storage (WF_SCA_IDENTIFIER_MAX octets,
+    // no heap). false, nothing changed: null, empty, or too long.
+    bool setIdentifier(const char *identifier) noexcept;
+    // setIdentifier("<instanceId()>:<applicationName>") (SCA77). false when it does not fit.
+    bool assignApplicationIdentifier(const char *applicationName) noexcept;
+    // The runtime instance id (wf_component::identifier, = the componentinstantiation id).
+    const char *instanceId() const noexcept;
+    // True when `id` names this component: its identifier(), its instance id, or
+    // "<instance id>:<anything>" (an SCA77 identifier of any application instance).
+    bool identifiedBy(const char *id) const noexcept;
 
     // CF::LifeCycle. releaseObject stops a started component first.
     // Life-cycle operations (initialize, releaseObject, start, stop, runTest) belong to one
@@ -199,6 +219,7 @@ private:
     wf_status last_status_;
     CF::PortAccessor::ConnectionErrorType invalid_;
     LifecycleCalls calls_ = {0, 0, 0, 0, 0, 0};   // B1
+    char identifier_[WF_SCA_IDENTIFIER_MAX] = {};   // FIX-SCA S-13: assigned identifier, "" = none
 };
 
 // An adapter for any component of a wf_app, by identifier, without the tables generated
@@ -417,11 +438,68 @@ Resource::Resource(wf_app &app, const char *identifier, const PortInfo *ports, s
       connection_count_(connections != nullptr ? connection_count : 0),
       profile_(profile),
       last_status_(WF_OK),
-      invalid_{{nullptr, nullptr}, CF::PortAccessor::ERROR_NONE} {}
+      invalid_{{nullptr, nullptr}, CF::PortAccessor::ERROR_NONE} {
+    // FIX-SCA S-13: "<instance id>:<application name>" (SCA77) names the instance before the ':'.
+    const char *colon = (component_ == nullptr && identifier != nullptr) ? std::strchr(identifier, ':') : nullptr;
+    if (colon != nullptr && static_cast<std::size_t>(colon - identifier) < WF_SCA_IDENTIFIER_MAX) {
+        char instance[WF_SCA_IDENTIFIER_MAX];
+        std::memcpy(instance, identifier, static_cast<std::size_t>(colon - identifier));
+        instance[colon - identifier] = '\0';
+        component_ = wf_app_find(&app, instance);
+        if (component_ != nullptr) {
+            (void)setIdentifier(identifier);
+        }
+    }
+}
 
 // ---- CF::ComponentIdentifier ------------------------------------------------
 const char *Resource::identifier() const noexcept {
+    return identifier_[0] != '\0' ? identifier_ : instanceId();
+}
+
+// FIX-SCA S-13 (SCA6, SCA77, SCA387): the assigned identifier lives in the adapter's own array.
+bool Resource::setIdentifier(const char *identifier) noexcept {
+    if (identifier == nullptr || identifier[0] == '\0') {
+        return false;
+    }
+    const std::size_t len = std::strlen(identifier);
+    if (len >= WF_SCA_IDENTIFIER_MAX) {
+        return false;
+    }
+    std::memcpy(identifier_, identifier, len + 1);
+    return true;
+}
+
+bool Resource::assignApplicationIdentifier(const char *applicationName) noexcept {
+    const char *instance = instanceId();
+    if (applicationName == nullptr || applicationName[0] == '\0' || instance[0] == '\0') {
+        return false;
+    }
+    const std::size_t a = std::strlen(instance);
+    const std::size_t b = std::strlen(applicationName);
+    if (a + 1 + b >= WF_SCA_IDENTIFIER_MAX) {
+        return false;
+    }
+    std::memcpy(identifier_, instance, a);
+    identifier_[a] = ':';
+    std::memcpy(identifier_ + a + 1, applicationName, b + 1);
+    return true;
+}
+
+const char *Resource::instanceId() const noexcept {
     return (component_ != nullptr && component_->identifier != nullptr) ? component_->identifier : "";
+}
+
+bool Resource::identifiedBy(const char *id) const noexcept {
+    if (id == nullptr || id[0] == '\0') {
+        return false;
+    }
+    if (same(id, identifier())) {
+        return true;
+    }
+    const char *instance = instanceId();
+    const std::size_t len = std::strlen(instance);
+    return len > 0 && std::strncmp(id, instance, len) == 0 && (id[len] == '\0' || id[len] == ':');
 }
 
 wf_lifecycle_state Resource::state() const noexcept {
@@ -1147,7 +1225,7 @@ CF::DeviceAttributes::OperationalType Device::operationalState() const noexcept 
     if (!resource_->bound()) {
         return CF::DeviceAttributes::DISABLED;
     }
-    return wf_app_operational_state(&resource_->app(), resource_->identifier()) == WF_OPER_ENABLED
+    return wf_app_operational_state(&resource_->app(), resource_->instanceId()) == WF_OPER_ENABLED
                ? CF::DeviceAttributes::ENABLED
                : CF::DeviceAttributes::DISABLED;
 }
@@ -1157,7 +1235,7 @@ CF::AdministratableInterface::AdminType Device::adminState() const noexcept {
     if (!resource_->bound()) {
         return CF::AdministratableInterface::LOCKED;
     }
-    switch (wf_app_admin_state(&resource_->app(), resource_->identifier())) {
+    switch (wf_app_admin_state(&resource_->app(), resource_->instanceId())) {
     case WF_ADMIN_UNLOCKED: return CF::AdministratableInterface::UNLOCKED;
     case WF_ADMIN_SHUTTING_DOWN: return CF::AdministratableInterface::SHUTTING_DOWN;
     case WF_ADMIN_LOCKED: break;
@@ -1174,7 +1252,7 @@ CF::Status Device::adminState(CF::AdministratableInterface::AdminType state) noe
         last_status_ = WF_INVALID;   // a transitional state: it cannot be requested
         return CF::Status::INVALID_STATE;
     }
-    last_status_ = wf_app_set_admin_state(&resource_->app(), resource_->identifier(),
+    last_status_ = wf_app_set_admin_state(&resource_->app(), resource_->instanceId(),
                                           state == CF::AdministratableInterface::LOCKED ? WF_ADMIN_LOCKED
                                                                                         : WF_ADMIN_UNLOCKED);
     return last_status_ == WF_OK ? CF::Status::OK : CF::Status::INVALID_STATE;
@@ -1185,7 +1263,7 @@ CF::CapacityManagement::UsageType Device::usageState() const noexcept {
     if (!resource_->bound()) {
         return CF::CapacityManagement::IDLE;
     }
-    switch (wf_app_usage_state(&resource_->app(), resource_->identifier())) {
+    switch (wf_app_usage_state(&resource_->app(), resource_->instanceId())) {
     case WF_USAGE_ACTIVE: return CF::CapacityManagement::ACTIVE;
     case WF_USAGE_BUSY: return CF::CapacityManagement::BUSY;
     case WF_USAGE_IDLE: break;
@@ -1205,7 +1283,7 @@ CF::Status Device::allocateCapacity(CF::Properties &capacities, bool &allocated)
         return CF::Status::INVALID_CAPACITY;
     }
     wf_app *app = &resource_->app();
-    const char *id = resource_->identifier();
+    const char *id = resource_->instanceId();
     for (std::size_t n = 0; n < capacities.length; ++n) {
         CF::DataType &entry = capacities.items[n];
         std::uint64_t amount = 0;
@@ -1254,7 +1332,7 @@ CF::Status Device::deallocateCapacity(CF::Properties &capacities) noexcept {
         std::uint64_t amount = 0;
         wf_status st = WF_INVALID;
         if (amountOf(entry, amount)) {
-            st = wf_app_deallocate_capacity(&resource_->app(), resource_->identifier(), entry.id, amount);
+            st = wf_app_deallocate_capacity(&resource_->app(), resource_->instanceId(), entry.id, amount);
         }
         entry.invalid = (st != WF_OK);
         if (st != WF_OK) {
@@ -1518,7 +1596,7 @@ const char *ApplicationManager::componentIdentifier(std::size_t index) const noe
 
 Resource *ApplicationManager::adapter(const char *identifier) const noexcept {
     for (std::size_t i = 0; i < adapter_count_; ++i) {
-        if (adapters_[i] != nullptr && same(adapters_[i]->identifier(), identifier)) {
+        if (adapters_[i] != nullptr && adapters_[i]->identifiedBy(identifier)) {   // FIX-SCA S-13
             return adapters_[i];
         }
     }
@@ -1965,7 +2043,9 @@ CF::Status ApplicationManager::getComponents(CF::Components &components) const n
     for (std::size_t i = 0; i < count; ++i) {
         const wf_component *component = app_->components[i];
         const Resource *known = component != nullptr ? adapter(component->identifier) : nullptr;
-        components.items[i].identifier = component != nullptr ? component->identifier : nullptr;
+        // FIX-SCA S-13: CF::ComponentIdentifier::identifier of the adapter when there is one.
+        components.items[i].identifier = known != nullptr ? known->identifier()
+                                         : (component != nullptr ? component->identifier : nullptr);
         components.items[i].profile = known != nullptr ? known->profile() : nullptr;
         components.items[i].type = detail::componentType(component != nullptr ? component->kind : WF_KIND_APPLICATION);
         components.items[i].componentObject = component;

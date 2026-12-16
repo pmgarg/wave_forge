@@ -31,6 +31,11 @@ DESCRIPTIONS = {
                           "file operations and refused escapes",
     "DomainManager.spd.xml": "Software Package Descriptor of the facade's domain manager (referenced by the DMD)",
     "DeviceManager.spd.xml": "Software Package Descriptor of the facade's device manager",
+    # WP-F: multi-node control plane (host simulation)
+    "RemoteResource.hpp": "`ControlLink` and `RemoteResource`: the components of another CPU domain behind the "
+                          "CF interfaces, over the RPMsg-style control link of the runtime (`wf/wf_ctl.h`)",
+    "RemoteResource.cpp": "Their implementation: one request per operation, static buffers, no heap",
+    "sca_split_demo.cpp": "Program in which the facade drives the RTOS-simulator process over the control link",
 }
 
 
@@ -304,6 +309,9 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
           f"({', '.join('`' + p['id'] + '`' for p in ir['processes'])}), and the demo runs the whole waveform in one "
           "Linux process on the build machine. Generate a one-process Linux deployment of the same model to run it."
           + (" The library `wf_sca_framework` is still built." if fw.process_id else ""))
+        from wf.generators.sca.framework.split import readme_lines   # WP-F hook: sca_split_demo
+        for line in readme_lines(fw):
+            w(line)
     w("")
     w("## The descriptors of this sub-package")
     w("")

@@ -44,6 +44,13 @@
 #include "CF_device.hh"
 #endif
 #include "WFRemote.hh"
+#if WF_CORBA_HAS_FRAMEWORK
+#include <condition_variable>
+#include <mutex>
+#include "CF_framework.hh"      // WP-G: CF::FileManager, CF::EventChannelRegistry
+#include "CF_StandardEvent.hh"
+#include "CosEventComm.hh"
+#endif
 
 namespace {
 
@@ -662,6 +669,11 @@ void connectionSteps(WFRemote::WaveformApplication_ptr app, bool reconnect)
 #endif
 }
 
+#if WF_CORBA_HAS_FRAMEWORK
+// WP-G: steps on the server's CF::FileManager and CF::EventChannelRegistry.
+#include "sca_corba_client_framework.inc"
+#endif
+
 // ---------------------------------------------------------------------------- scenarios
 
 // True when the value read back is the value written. A struct may be written field by field:
@@ -714,9 +726,15 @@ void applySets(std::vector<Component> &components, const Options &opt)
 
 void scenarioFull(WFRemote::WaveformApplication_ptr app, std::vector<Component> &components, const Options &opt)
 {
+#if WF_CORBA_HAS_FRAMEWORK
+    frameworkBegin(opt);   // WP-G hook: file manager steps, consumers on ODM_Channel and IDM_Channel
+#endif
     if (!step("application.initialize", [&]() { app->initialize(); return std::string(); })) {
         return;
     }
+#if WF_CORBA_HAS_FRAMEWORK
+    frameworkInitialized(app, opt);   // WP-G hook: ComponentChangeEventType ADDED on ODM_Channel
+#endif
     for (Component &c : components) {
         step("query " + c.id, [&]() { return showProperties(queryAll(c)); });
     }
@@ -764,6 +782,9 @@ void scenarioFull(WFRemote::WaveformApplication_ptr app, std::vector<Component> 
         });
     }
     deviceSteps(components);
+#if WF_CORBA_HAS_FRAMEWORK
+    frameworkDeviceEvents(components, opt);   // WP-G hook: StateChangeEventType on IDM_Channel
+#endif
     connectionSteps(app, false);
     if (!step("application.start", [&]() {
             app->start();
@@ -776,6 +797,9 @@ void scenarioFull(WFRemote::WaveformApplication_ptr app, std::vector<Component> 
             }
             return text;
         })) {
+#if WF_CORBA_HAS_FRAMEWORK
+        frameworkEnd();   // WP-G hook
+#endif
         step("application.releaseObject", [&]() { app->releaseObject(); return std::string("the server ends"); });
         return;
     }
@@ -788,6 +812,9 @@ void scenarioFull(WFRemote::WaveformApplication_ptr app, std::vector<Component> 
         }
         return std::string();
     });
+#if WF_CORBA_HAS_FRAMEWORK
+    frameworkEnd();   // WP-G hook: leave the event channels
+#endif
     step("application.releaseObject", [&]() { app->releaseObject(); return std::string("the server ends"); });
 }
 

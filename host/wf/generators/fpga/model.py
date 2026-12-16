@@ -104,6 +104,7 @@ def build_component(comp: dict, ir: dict, instances: list[str]) -> dict:
     if not 4 <= addr_bits <= 32:
         raise FpgaBackendError(f"board '{ir['board']['id']}': fpga.axi_lite_addr_bits is {addr_bits}; "
                                "it must be between 4 (the standard registers) and 32")
+    ro_write_response = ro_write_response_of(ir["board"]["id"], fpga)
     interfaces = {i["id"]: i for i in ir["interfaces"]}
     messages = {m["id"]: m for m in ir["messages"]}
     cid = comp["id"]

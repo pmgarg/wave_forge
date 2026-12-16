@@ -670,6 +670,8 @@ def plan(ir: dict) -> list[Artifact]:
     out += [
         _art("client/sca_corba_client.cpp", _client(p), origin),
     ]
+    if p.has_framework:   # WP-G: the client's steps on the framework objects
+        out.append(_art("client/sca_corba_client_framework.inc", _static(p, "client_framework.inc.tmpl"), origin))
     if p.placeholders:
         out.append(_art("idl/WFPlaceholders.idl", _placeholders_idl(p), "standard:sca"))
     if p.remote_components():

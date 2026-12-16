@@ -127,6 +127,23 @@ def test_full_scenario_2000_pdus_verified_through_corba(corba_build, tmp_path):
                                         "c_mac_app->app.rx"])
     assert log["resolve components"][1] == ("phy (PhyLoopback, device), app (AppSource, application), "
                                             "mac (MacScheduler, application)")
+    # WP-G: the facade's file manager and event channel registry, served next to the application
+    if "#define WF_CORBA_HAS_FRAMEWORK 1" in features:
+        assert log["resolve framework objects"][1] == "fileManager, eventChannelRegistry"
+        assert log["FileManager.getMounts"][1] == "/domain"
+        assert re.fullmatch(r"RefWaveform\.sad\.xml \(PLAIN, \d+ octets\)", log["FileManager.list /domain/*.sad.xml"][1])
+        assert re.fullmatch(r"/domain/RefWaveform\.sad\.xml: \d+ octets, <softwareassembly> found, closed",
+                            log["FileManager.open+read the SAD"][1])
+        assert log["FileManager.open /domain/../x"][1].startswith("refused as expected: CF::InvalidFileName")
+        assert log["FileManager.remove in /domain"][1] == "refused as expected: CF::FileException: read-only file system"
+        assert log["register again on IDM_Channel"][1].endswith("CF::EventChannelRegistry::AlreadyConnected")
+        assert log["register on NO_Channel"][1].endswith("CF::EventChannelRegistry::InvalidEventChannelName")
+        assert log["ODM_Channel event"][1] == ("ComponentChangeEventType ADDED RefWaveform.apu_main "
+                                               "from RefWaveform.apu_main")
+        assert log["IDM_Channel event"][1] == "StateChangeEventType ADMINISTRATIVE_STATE_EVENT phy -> LOCKED from phy"
+        assert log["unregister again from IDM_Channel"][1].endswith("CF::EventChannelRegistry::NotConnected")
+        assert re.search(r"event channels: [1-9]\d* event\(s\) pushed to remote consumers, 0 failed",
+                         server.output())
 
     # the server: same result line as the native process, plus the transfer mechanism
     assert code == 0, server.output()

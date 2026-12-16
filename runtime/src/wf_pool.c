@@ -24,6 +24,7 @@ typedef struct {
     _Atomic uint32_t in_use;
     _Atomic uint32_t high_water;
     _Atomic uint64_t acquired, released, exhausted, invalid_release;
+    _Atomic uint64_t stale_loan_refused; /* R14: wf_loan handles of an earlier loan, refused */
 } wf_pool_impl;
 
 WF_STATIC_ASSERT_FITS(wf_pool_impl, wf_pool);
@@ -75,6 +76,7 @@ wf_status wf_pool_init(wf_pool *pool, void *storage, size_t storage_bytes, uint3
     atomic_init(&p->released, 0u);
     atomic_init(&p->exhausted, 0u);
     atomic_init(&p->invalid_release, 0u);
+    atomic_init(&p->stale_loan_refused, 0u);
     p->magic = WF_POOL_MAGIC;
     return WF_OK;
 }
@@ -138,7 +140,9 @@ wf_status wf_pool_acquire(wf_pool *pool, void **block)
         }
     }
     wf_block_hdr *h = hdr_at(p, index);
-    atomic_store_explicit(&h->state, WF_BLOCK_USED, memory_order_release);
+    /* R14: a new loan, a new tag (only this caller can touch the block now). */
+    uint32_t word = atomic_load_explicit(&h->state, memory_order_relaxed);
+    atomic_store_explicit(&h->state, WF_BLOCK_WORD(WF_BLOCK_TAG(word) + 1u, WF_BLOCK_USED), memory_order_release);
     uint32_t used = atomic_fetch_add_explicit(&p->in_use, 1u, memory_order_relaxed) + 1u;
     uint32_t hw = atomic_load_explicit(&p->high_water, memory_order_relaxed);
     while (used > hw &&
@@ -168,6 +172,34 @@ static void push_free(wf_pool_impl *p, uint32_t index)
     atomic_fetch_add_explicit(&p->released, 1u, memory_order_relaxed);
 }
 
+/* State change from code `from` to code `to`, keeping the loan tag. With check_tag, only when
+ * the block carries `tag`; *stale tells a block that is out on another loan (same state code,
+ * other tag) from one that is not on loan at all. */
+static bool transition(_Atomic uint32_t *state, uint32_t from, uint32_t to, bool check_tag, uint32_t tag,
+                       bool *stale)
+{
+    uint32_t word = atomic_load_explicit(state, memory_order_acquire);
+    for (;;) {
+        if (WF_BLOCK_CODE(word) != from) {
+            if (stale != NULL) {
+                /* not on loan in that state: a handle of an earlier loan when the tag differs */
+                *stale = check_tag && WF_BLOCK_TAG(word) != (tag & 0xFFFFFFu);
+            }
+            return false;
+        }
+        if (check_tag && WF_BLOCK_TAG(word) != (tag & 0xFFFFFFu)) {
+            if (stale != NULL) {
+                *stale = true;
+            }
+            return false;
+        }
+        if (atomic_compare_exchange_weak_explicit(state, &word, WF_BLOCK_WORD(WF_BLOCK_TAG(word), to),
+                                                  memory_order_acq_rel, memory_order_acquire)) {
+            return true;
+        }
+    }
+}
+
 wf_status wf_pool_release(wf_pool *pool, void *block)
 {
     if (pool == NULL) {
@@ -182,9 +214,7 @@ wf_status wf_pool_release(wf_pool *pool, void *block)
         return WF_INVALID;
     }
     uint32_t index = wf_pool_index_(pool, block);
-    uint32_t expected = WF_BLOCK_USED;
-    if (!atomic_compare_exchange_strong_explicit(&hdr_at(p, index)->state, &expected, WF_BLOCK_FREE,
-                                                 memory_order_acq_rel, memory_order_relaxed)) {
+    if (!transition(&hdr_at(p, index)->state, WF_BLOCK_USED, WF_BLOCK_FREE, false, 0u, NULL)) {
         atomic_fetch_add_explicit(&p->invalid_release, 1u, memory_order_relaxed);
         return WF_INVALID;
     }
@@ -192,21 +222,85 @@ wf_status wf_pool_release(wf_pool *pool, void *block)
     return WF_OK;
 }
 
+/* R14: the same as wf_pool_release, for one loan only. A handle of an earlier loan of the
+ * block (the block was committed or released and handed out again since) is refused and
+ * counted in stale_loan_refused; the current holder keeps its block. */
+wf_status wf_pool_release_loan(wf_pool *pool, wf_loan loan)
+{
+    if (pool == NULL) {
+        return WF_INVALID;
+    }
+    wf_pool_impl *p = impl(pool);
+    if (p->magic != WF_POOL_MAGIC) {
+        return WF_INVALID;
+    }
+    if (!wf_pool_contains_(pool, loan.msg)) {
+        atomic_fetch_add_explicit(&p->invalid_release, 1u, memory_order_relaxed);
+        return WF_INVALID;
+    }
+    uint32_t index = wf_pool_index_(pool, loan.msg);
+    bool stale = false;
+    if (!transition(&hdr_at(p, index)->state, WF_BLOCK_USED, WF_BLOCK_FREE, true, loan.tag, &stale)) {
+        if (stale) {
+            atomic_fetch_add_explicit(&p->stale_loan_refused, 1u, memory_order_relaxed);
+        } else {
+            atomic_fetch_add_explicit(&p->invalid_release, 1u, memory_order_relaxed);
+        }
+        return WF_INVALID;
+    }
+    push_free(p, index);
+    return WF_OK;
+}
+
+wf_status wf_pool_acquire_loan(wf_pool *pool, wf_loan *loan)
+{
+    if (loan == NULL) {
+        return WF_INVALID;
+    }
+    loan->msg = NULL;
+    loan->tag = 0u;
+    wf_status st = wf_pool_acquire(pool, &loan->msg);
+    if (st == WF_OK) {
+        loan->tag = wf_block_loan_tag_(loan->msg);
+    }
+    return st;
+}
+
+void wf_pool_count_stale_(wf_pool *pool)
+{
+    atomic_fetch_add_explicit(&impl(pool)->stale_loan_refused, 1u, memory_order_relaxed);
+}
+
 bool wf_pool_mark_committed_(wf_pool *pool, void *block)
 {
     if (!wf_pool_contains_(pool, block)) {
         return false;
     }
-    uint32_t expected = WF_BLOCK_USED;
-    return atomic_compare_exchange_strong_explicit(&wf_block_hdr_of(block)->state, &expected, WF_BLOCK_COMMITTED,
-                                                   memory_order_acq_rel, memory_order_relaxed);
+    return transition(&wf_block_hdr_of(block)->state, WF_BLOCK_USED, WF_BLOCK_COMMITTED, false, 0u, NULL);
+}
+
+bool wf_pool_mark_committed_tag_(wf_pool *pool, void *block, uint32_t tag, bool *stale)
+{
+    if (!wf_pool_contains_(pool, block)) {
+        return false;
+    }
+    return transition(&wf_block_hdr_of(block)->state, WF_BLOCK_USED, WF_BLOCK_COMMITTED, true, tag, stale);
+}
+
+void wf_pool_reloan_(void *block)
+{
+    wf_block_hdr *h = wf_block_hdr_of(block);
+    uint32_t word = atomic_load_explicit(&h->state, memory_order_relaxed);
+    atomic_store_explicit(&h->state, WF_BLOCK_WORD(WF_BLOCK_TAG(word) + 1u, WF_BLOCK_USED), memory_order_release);
 }
 
 void wf_pool_release_any_(wf_pool *pool, void *block)
 {
     wf_pool_impl *p = impl(pool);
     uint32_t index = wf_pool_index_(pool, block);
-    atomic_store_explicit(&hdr_at(p, index)->state, WF_BLOCK_FREE, memory_order_release);
+    wf_block_hdr *h = hdr_at(p, index);
+    uint32_t word = atomic_load_explicit(&h->state, memory_order_relaxed);
+    atomic_store_explicit(&h->state, WF_BLOCK_WORD(WF_BLOCK_TAG(word), WF_BLOCK_FREE), memory_order_release);
     push_free(p, index);
 }
 
@@ -230,4 +324,5 @@ void wf_pool_get_stats(const wf_pool *pool, wf_pool_stats *out)
     out->released = atomic_load_explicit(&p->released, memory_order_relaxed);
     out->exhausted = atomic_load_explicit(&p->exhausted, memory_order_relaxed);
     out->invalid_release = atomic_load_explicit(&p->invalid_release, memory_order_relaxed);
+    out->stale_loan_refused = atomic_load_explicit(&p->stale_loan_refused, memory_order_relaxed);
 }

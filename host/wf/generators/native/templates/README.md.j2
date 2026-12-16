@@ -146,7 +146,7 @@ the newlib of a bare-metal tool chain): `strtod`, `strtoll`, `strtoull` (`--set`
 start-up, before the heap freeze point), `snprintf` with `%g` (floating-point values in the result
 report, after the stop), `snprintf` and `vsnprintf` without floating-point conversions (context
 descriptions and `wf_log`), `getenv` (`WF_RUN_ID`, at start-up), and `memcpy`, `memset`, `memchr`,
-`strcmp`, `strchr`, `strlen`. In newlib, `strtod` and the floating-point conversions of `printf`
+`strcmp`, `strncmp` (event channel and log producer names), `strchr`, `strlen`. In newlib, `strtod` and the floating-point conversions of `printf`
 can allocate (`_Balloc`, through `_malloc_r`), which the heap guard does not see. "No heap after the
 freeze point" therefore holds for these calls only as long as no floating-point value is printed
 while the waveform runs; a `wf_log` call with `%f` or `%g` in user code breaks it.
