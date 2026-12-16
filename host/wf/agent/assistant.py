@@ -414,9 +414,11 @@ def run_loop(kernel: ToolKernel, provider: Provider, question: str, budgets: Bud
                         and payload["id"] not in proposals:
                     proposals.append(payload["id"])
             content = wrap_tool_result(name, ok, payload)
-            step_bytes -= len(_json_data(payload))
+            used = len(_json_data(payload))
+            if ok:
+                step_bytes -= used       # refusals and errors are short fixed notices and are not charged
             record["ok"] = ok
-            record["bytes"] = len(content.encode("utf-8"))
+            record["result_bytes"] = used
             if not ok:
                 record["error_code"] = payload["error"]["code"]
                 if name not in allowed or payload["error"]["code"] in ("unknown_tool", "not_permitted"):

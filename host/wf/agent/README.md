@@ -186,7 +186,7 @@ code 3 and writes nothing.
 | cumulative output tokens | 8000 | `WF_AGENT_MAX_OUTPUT_TOKENS` |
 | output tokens of one request | 4096 | `WF_AGENT_STEP_OUTPUT_TOKENS` |
 | wall time | 120 s | `WF_AGENT_WALL_TIME_S` |
-| tool-result bytes returned per step | 8000 | `WF_AGENT_MAX_TOOL_RESULT_BYTES` |
+| tool-result bytes returned per step (errors and refusals add a short fixed notice each) | 8000 | `WF_AGENT_MAX_TOOL_RESULT_BYTES` |
 | tool calls run per step | 4 | `WF_AGENT_MAX_TOOL_CALLS` |
 | draft repair rounds | 2 | `WF_AGENT_REPAIR_ROUNDS` |
 
