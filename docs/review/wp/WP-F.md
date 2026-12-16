@@ -108,7 +108,7 @@ Spec: docs/review/06-sca41-gap-analysis.md section 4, WP-F; rows 43 and 93; Medi
   the run. The release at the end touches only what the framework has not released already
   (`ctl_release_rest`).
 - **`sca_split_demo`** now uses the library: `attachRemoteProcesses` and the library's proxies,
-  with no links of its own. Showcase `host_split` has 28 steps, including:
+  with no links of its own. Showcase `host_split` has 27 steps, including:
   - create initializes `modem` through its proxy;
   - configure and query, and query of every property (8 properties; 112 bytes of room asked
     on the first call), with room for one, and refused on a component the remote process does not host;
@@ -117,6 +117,18 @@ Spec: docs/review/06-sca41-gap-analysis.md section 4, WP-F; rows 43 and 93; Medi
   - runTest, then `ApplicationManager.stop` (every component stopped);
   - `releaseObject` (modem released through its proxy);
   - detach, and the DeviceManager unregisters (2 -> 1).
+
+Showcase `host_split` output (abridged):
+```
+[ 9] ApplicationFactory.create initialized modem through its RemoteResource proxy: remote state initialized OK
+[14] RemoteResource(modem).query() every property -> OK (first INSUFFICIENT_CAPACITY: 112 byte(s) of room asked), 8 properties, total_frames = 401 OK
+[16] ApplicationManager.start -> OK: components of apu_main RUNNING, modem RUNNING in rpu_main (one call, start order) OK
+[17] traffic across the domains: modem.frames_ok 0 -> 401 (queried over the control link) OK
+[20] ApplicationManager.stop -> OK: every component stopped, modem stopped over the link (reverse start order) OK
+[24] ApplicationManager.releaseObject -> OK: modem released through its proxy         OK
+[27] DomainManager.unregisterComponent(DeviceManager host_sim_rpu) after the remote run ended -> OK, 1 left OK
+SCA_SPLIT_DEMO_RESULT {"status": "ok", "steps": 27, "failed": 0, "device_managers": 2, "remote_processes": 1, "heap_guard": true, "heap_violations": 0}
+```
 
 ## Requirement ids / gap rows
 

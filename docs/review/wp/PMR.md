@@ -2,8 +2,8 @@
 
 Requirement: plan item REQ-07 (docs/plan/plan.json), RTM row WF-MEM-06 ("C++ polymorphic memory
 resources"), review 04 finding M5. Owner wording: "zero dynamic memory: static pools in C, PMR for STL".
-Status: implemented and tested on the host, on the FreeRTOS simulator and as an arm-none-eabi
-(Cortex-R5) cross compile check. Work in progress notes are kept below; see "Test results".
+Status: done. Implemented and tested on the host, on the FreeRTOS simulator and as an arm-none-eabi
+(Cortex-R5) cross compile check plus link test; see "Test results".
 
 ## What was implemented
 
@@ -77,14 +77,35 @@ Edited (small, marked "PMR hook (REQ-07)" / "PMR (REQ-07)"): `runtime/CMakeLists
 `host/wf/generators/native/__init__.py`, `.../view.py`, `.../templates/CMakeLists.txt.j2`,
 `.../templates/README.md.j2`, `host/wf/buildsys.py`.
 
-## Test results
-See the final section (updated at the end of the work).
+## Test results (final, Linux host, 4 shared cores)
+- `pytest tests/native/test_cpp_pmr.py -q`: 46 passed. Covers generation (header, skeleton, defaults, hooks API
+  unchanged, CMake flags, shared flag, hygiene/determinism of the 3 demo deployments, warning-free
+  skeleton, clear compile errors for a missing handler / wrong base), model rules (7 invalid cases,
+  E-EXEC-07 and schema), C++ heap guard (vector, std::string inside libstdc++, new/delete, aligned,
+  nothrow, map, pmr without resource: counted; the malloc wrappers alone count 0 for all of them),
+  pmr on an arena and nested pmr containers: 0, exhaustion (abort + log without exceptions, bad_alloc
+  with), handler, forbidden default resource, pool reuse vs monotonic exhaustion, statistics,
+  shared arena under TSan (and the race without the lock), Cortex-R5 link of wf_pmr.hpp, demo
+  `host_linux` and `host_split` (FreeRTOS sim) `wf test --strict` PASS with 0 violations and 600 with
+  `stats.heap_probe=true`, a 1 KiB arena aborting at start-up with the message, `zcu102_r5` cross
+  compile check with arm-none-eabi-g++, missing C++ cross compiler failing clearly, demo under ASan+UBSan
+  and TSan (component tests and process).
+- `pytest tests/native -q`: 197 passed, 1 skipped, 1 failed: `test_relay_chain[cpp]` once reported
+  `full: 1` on connection c_src_r1 (two C components in apu_main) at load average ~20; re-run twice:
+  3/3 passed both times. Timing under load, not the C++ change.
+- `pytest tests/core -q`: green (368) after adding `heap_guard_cxx` to `FIXED_BUILD_TARGETS`.
+- `wf test --strict` spot check: examples/sca_showcase host_linux PASS (0 heap violations), unchanged.
+- Runtime standalone configure + `test_heap_guard` ctest: pass. `pytest tests/runtime` has 4 failures
+  from other packages' new runtime tests (`test_conn_retarget`, `test_ctl` not in the expected lists;
+  `test_time_shared` estimator under qemu); none touches files of this package.
 
 ## Remaining / limits
 - No hardware run on the R5 (compile check + link test only). On a target there is no heap guard:
   the forbidden default resource and the absence of any heap in the arena path are the protection.
 - The component tests are written in C (they drive the C++ class through its C hooks); a C++ user test
   file (`test_<C>.cpp`) is not supported.
+- The studio and the agent model-edit tools do not offer `cpp_api` / `memory` yet (edit model.json).
+- docs/plan/plan.json REQ-07 and the RTM row WF-MEM-06 still say "deferred": for the coordinator to update.
 - `kSlots` = number of instances of the variant in the model: a process holds the arena of every instance
   of the variant even when only some of them run in it.
 - The pool resource does not reuse blocks larger than its largest pool block (1/32 of the arena, at most

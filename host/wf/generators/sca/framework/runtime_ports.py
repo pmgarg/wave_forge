@@ -41,20 +41,20 @@ CF::PortAccessor::ConnectionType entry(const char *id, const char *port, const C
     return e;
 }
 
-CF::Status connect(wf_sca::Resource &r, const char *id, const char *port, const CF::PortAccessor::PortReference &ref) {
+CF::Status connect(::wf_sca::Resource &r, const char *id, const char *port, const CF::PortAccessor::PortReference &ref) {
     CF::PortAccessor::ConnectionType e = entry(id, port, ref);
     const CF::PortAccessor::Connections list = {&e, 1, 1};
     return static_cast<CF::PortAccessor &>(r).connectUsesPorts(list);
 }
 
-CF::Status disconnect(wf_sca::Resource &r, const char *id, const char *port) {
+CF::Status disconnect(::wf_sca::Resource &r, const char *id, const char *port) {
     const CF::PortAccessor::ConnectionIdType e = {id, port};
     const CF::PortAccessor::Disconnections list = {&e, 1};
     return static_cast<CF::PortAccessor &>(r).disconnectPorts(list);
 }
 
 // The reference getProvidesPorts gives for one provides port (handle null when refused).
-CF::PortAccessor::PortReference reference(wf_sca::Resource &r, const char *port, CF::Status &status) {
+CF::PortAccessor::PortReference reference(::wf_sca::Resource &r, const char *port, CF::Status &status) {
     CF::PortAccessor::ConnectionType e = {};
     e.portConnectionId.portName = port;
     CF::PortAccessor::Connections list = {&e, 1, 1};
@@ -62,7 +62,7 @@ CF::PortAccessor::PortReference reference(wf_sca::Resource &r, const char *port,
     return status == CF::Status::OK ? e.portReference : CF::PortAccessor::PortReference{nullptr, nullptr, nullptr};
 }
 
-bool refused_with(CF::Status status, const wf_sca::Resource &r, std::uint16_t code) {
+bool refused_with(CF::Status status, const ::wf_sca::Resource &r, std::uint16_t code) {
     return status == CF::Status::INVALID_PORT && r.lastInvalidConnection().errorCode == code;
 }
 
@@ -74,8 +74,8 @@ void adapter_runtime_connection() {
         step(true, "PortAccessor at run time: no uses port of this process can take another provides port of its interface");
         return;
     }
-    wf_sca::Resource *uses = g_assembly->find(k_uses[0]);
-    wf_sca::Resource *target = g_assembly->find(k_target[0]);
+    ::wf_sca::Resource *uses = g_assembly->find(k_uses[0]);
+    ::wf_sca::Resource *target = g_assembly->find(k_target[0]);
     if (!step(uses != nullptr && target != nullptr && uses->bound() && target->bound(),
               "PortAccessor at run time: %s.%s (model connection %s) and %s.%s are in this process", k_uses[0], k_uses[1],
               k_connection, k_target[0], k_target[1])) {
@@ -107,7 +107,7 @@ void adapter_runtime_connection() {
         return;
     }
     if (k_other[0] != nullptr) {
-        wf_sca::Resource *owner = g_assembly->find(k_other[0]);
+        ::wf_sca::Resource *owner = g_assembly->find(k_other[0]);
         CF::Status other_got = CF::Status::OK;
         const CF::PortAccessor::PortReference wrong =
             owner != nullptr ? reference(*owner, k_other[1], other_got) : CF::PortAccessor::PortReference{};
@@ -127,8 +127,8 @@ void adapter_runtime_connection() {
               "%s(%s).connectUsesPorts(%s -> %s.%s) -> %s: both ends report it, %s now posts to %s.%s, a send is "
               "accepted (%s); %u of %u run-time slot(s) used", cls, k_uses[0], k_id, k_target[0], k_target[1],
               CF::to_string(made), k_connection, k_target[0], k_target[1], wf_status_str(probe),
-              static_cast<unsigned>(wf_sca::Resource::runtimeConnectionsInUse()),
-              static_cast<unsigned>(wf_sca::Resource::runtimeConnectionSlots()))) {
+              static_cast<unsigned>(::wf_sca::Resource::runtimeConnectionsInUse()),
+              static_cast<unsigned>(::wf_sca::Resource::runtimeConnectionSlots()))) {
         adapter_why(*uses);
         return;
     }
@@ -141,7 +141,7 @@ void adapter_runtime_connection() {
     }
     const CF::Status ended = disconnect(*target, k_id, k_target[1]);   // from the provides end
     const bool home = row != nullptr && row->conn != nullptr && !wf_conn_retargeted(row->conn) && !wf_conn_external(row->conn);
-    if (!step(ended == CF::Status::OK && !uses->connected(k_id) && home && wf_sca::Resource::runtimeConnectionsInUse() == 0,
+    if (!step(ended == CF::Status::OK && !uses->connected(k_id) && home && ::wf_sca::Resource::runtimeConnectionsInUse() == 0,
               "%s(%s).disconnectPorts(%s on %s) -> %s: ended from the provides end, %s points at its model destination again",
               adapter_class(k_target[0]), k_target[0], k_id, k_target[1], CF::to_string(ended), k_connection)) {
         adapter_why(*target);
