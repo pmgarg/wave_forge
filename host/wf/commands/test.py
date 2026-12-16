@@ -16,9 +16,9 @@ def cmd_test(args) -> int:
         print(f"wf test: {exc}", file=sys.stderr)
         return exc.code
     if args.json:
-        print(json.dumps(report, indent=2))
+        buildsys.emit(lambda: print(json.dumps(report, indent=2)))
     else:
-        buildsys.print_test(report)
+        buildsys.emit(lambda: buildsys.print_test(report))
     return code
 
 

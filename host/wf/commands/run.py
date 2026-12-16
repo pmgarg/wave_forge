@@ -16,9 +16,9 @@ def cmd_run(args) -> int:
         print(f"wf run: {exc}", file=sys.stderr)
         return exc.code
     if args.json:
-        print(json.dumps(report, indent=2))
+        buildsys.emit(lambda: print(json.dumps(report, indent=2)))
     else:
-        buildsys.print_run(report)
+        buildsys.emit(lambda: buildsys.print_run(report))
     return code
 
 

@@ -47,6 +47,18 @@ class BuildsysError(Exception):
         self.code = code
 
 
+def emit(write) -> None:
+    """Print a report with `write()`; a reader that closed the pipe (`wf run OUT | head`) is not an error."""
+    try:
+        write()
+        sys.stdout.flush()
+    except BrokenPipeError:
+        try:
+            sys.stdout = open(os.devnull, "w")   # keep the interpreter from complaining again at exit
+        except OSError:
+            pass
+
+
 # --------------------------------------------------------------------------- output directory
 
 @dataclass
