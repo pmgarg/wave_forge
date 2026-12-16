@@ -1282,6 +1282,10 @@ def print_run(report: dict, stream=None) -> None:
     if late:
         print(f"  scheduling: {len(late)} of {len(s['contexts'])} context(s) did not get the priority or affinity "
               f"the model requests, for example {late[0]} (every context: --json, key \"sched\")", file=stream)
+    for name, ctx in s["contexts"].items():
+        if ctx.get("sched") and ctx.get("sched_as_requested") is False:
+            # requested priority or CPU affinity that the system did not apply
+            print(f"  context {name}: scheduling not as requested: {ctx['sched']}", file=stream)
     if s["dropped"]:
         print(f"  dropped: {s['dropped_reliable']} on return_full connections (these fail the run), "
               f"{s['dropped_lossy']} on connections whose overflow policy allows loss (reported only)", file=stream)

@@ -139,7 +139,8 @@ def test_ctest_registration_is_opt_in():
     cmake = plan_files(REF_MODEL, "host_linux")["framework/CMakeLists.txt"]
     assert 'option(WF_SCA_DEMO_CTEST' in cmake and " OFF)" in cmake[cmake.index("option(WF_SCA_DEMO_CTEST"):]
     head, tail = cmake.split("if(WF_SCA_DEMO_CTEST)", 1)
-    assert "add_test(" not in head and tail.count("add_test(") == 2
+    assert "add_test(" not in head and tail.count("add_test(") == 3
+    assert "sca_demo_symbols" in tail and "-e wf_sca -e CF::" in tail
 
 
 # --------------------------------------------------------------------------- wording and README

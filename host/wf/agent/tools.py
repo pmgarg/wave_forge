@@ -118,6 +118,23 @@ def _out(properties: dict, required: tuple = ()) -> dict:
     return {"type": "object", "properties": {**properties, **PAGE_OUT}, "required": list(required)}
 
 
+# What the proposal tools cover, stated once and shown wherever a model or a client reads about them, so that
+# a request outside it is answered with "no tool does that" instead of a search for one.
+EDIT_SCOPE = (
+    "What the proposal tools can change: instances and their property overrides (add_instance, remove_instance, "
+    "set_property); connections and their delivery settings (connect_ports, disconnect, set_connection_qos); "
+    "placement and transport binding per deployment (place_instance, bind_transport); a new deployment "
+    "(add_deployment); a component copied from the catalogue (add_component_from_library); the contexts of an "
+    "implementation and which context runs each port handler and timer (add_context, set_handler_context, "
+    "set_timer_context, remove_context); and a user source file by patch (propose_user_patch). "
+    "What they cannot change: messages, interfaces, the ports and property declarations of a component, timer "
+    "periods and overrun policy, adding or removing timers, memory profile and language of an implementation, "
+    "removing a component or a deployment, board packs, generated code, and anything outside this project. "
+    "If a request needs one of these, say that no tool covers it and describe the manual edit; do not look "
+    "for another tool."
+)
+
+
 # An instance override: scalar, string, sequence (list of scalars) or struct (object of scalars and strings).
 # The compiler checks it against the property's declaration; the schema only bounds its size and shape.
 PROPERTY_VALUE = {"anyOf": [
@@ -911,22 +928,6 @@ def _model_edit(op: str):
         return _proposal_view(k.proposals.propose_model_edit(op, args, args.get("proposal_id"), caller))
     return handler
 
-
-# What the proposal tools cover, stated once and shown wherever a model or a client reads about them, so that
-# a request outside it is answered with "no tool does that" instead of a search for one.
-EDIT_SCOPE = (
-    "What the proposal tools can change: instances and their property overrides (add_instance, remove_instance, "
-    "set_property); connections and their delivery settings (connect_ports, disconnect, set_connection_qos); "
-    "placement and transport binding per deployment (place_instance, bind_transport); a new deployment "
-    "(add_deployment); a component copied from the catalogue (add_component_from_library); the contexts of an "
-    "implementation and which context runs each port handler and timer (add_context, set_handler_context, "
-    "set_timer_context, remove_context); and a user source file by patch (propose_user_patch). "
-    "What they cannot change: messages, interfaces, the ports and property declarations of a component, timer "
-    "periods and overrun policy, adding or removing timers, memory profile and language of an implementation, "
-    "removing a component or a deployment, board packs, generated code, and anything outside this project. "
-    "If a request needs one of these, say that no tool covers it and describe the manual edit; do not look "
-    "for another tool."
-)
 
 _PROPOSE_NOTE = (" Returns a proposal (id, diff, diagnostics before and after, new_errors); nothing is written to "
                  "the model. new_errors lists compiler errors the edit introduces so you can repair it by passing "

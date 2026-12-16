@@ -4,14 +4,18 @@
     "catalogue.py": "e28e22528acbc79b5279cb5180b9e3638fff3cd2b1183942b4f9eea779afbbe0",
     "jsonfmt.py": "7b9c6e029ca5156963d263844d3261fe8688491983c27cd80515527fa8526050",
     "project.py": "750663e3c265a9ca4e2e9d6f48b74bf06f37d38b78c5cc4a99fc05606cc4fbe5",
-    "proposals.py": "af24376902de566260b8fe7859a5e9cdeaa9e759c373a5ba39a2568b27e51dc1",
-    "tools.py": "44ea19acb6b400fde17b84f2efcd98f7bbb10558927a0027455493ee2563190f"
+    "proposals.py": "7b080bf6bac54db365a3ca6ee3fb0e108269ab7ca4a2ee0d382d0b453158e7c8",
+    "tools.py": "c315112c80738837c59607b41bfc51dbb7bac927dba10e0646891ac974228a14"
   },
   "note": "Pinned sha256 of each tool's definition (name, effect, description, input and output schema) and of the source files that hold the handlers. Regenerate with `wf agent manifest --write` after a reviewed change.",
   "tools": {
     "add_component_from_library": {
       "effect": "propose",
       "sha256": "4af4921fb3ade669a37e0a1977c7d7f3a79943d3f098bf070337c9ed59c63fa2"
+    },
+    "add_context": {
+      "effect": "propose",
+      "sha256": "24a49997f8f78fc26d0ee648817f09cdf94c23cf5ad22b560376e164950a7bc8"
     },
     "add_deployment": {
       "effect": "propose",
@@ -83,7 +87,7 @@
     },
     "project_summary": {
       "effect": "read",
-      "sha256": "7eca33b9f1d3e3bc866bd2057c6744c965e3bc621648fc867ce0b1613d1fb0b5"
+      "sha256": "69333ffc6eec9c376d77bb304b9267909a850e71849876bee8f1d698a2d4cc9c"
     },
     "proposal_get": {
       "effect": "read",
@@ -101,6 +105,10 @@
       "effect": "read",
       "sha256": "c9328a686f9aaa9e7a122bb31a4fd6a7a8ff0f2aed5b73ac8e97e1cc0b9d76cd"
     },
+    "remove_context": {
+      "effect": "propose",
+      "sha256": "066c6791a35b90334150c1c9b6c4caf2fd6ed617840cf23d5860a21db585e13e"
+    },
     "remove_instance": {
       "effect": "propose",
       "sha256": "8585a9ebd531e43124dcdf4afd9fc6efa8fa3b81c04b52debfe61535447ed7e5"
@@ -117,9 +125,17 @@
       "effect": "propose",
       "sha256": "270285fbd66d6005da28ea61cef135ef35612bf9672b9a1e41bd27f0b37f95d8"
     },
+    "set_handler_context": {
+      "effect": "propose",
+      "sha256": "05cde20d02abc670f40615ef426091e563b165c1634e616d60ad639ea570dcd8"
+    },
     "set_property": {
       "effect": "propose",
       "sha256": "6ec61a7ec31ba947abc59aeccca5a200573230acfc170c9b61af5a375b2957b7"
+    },
+    "set_timer_context": {
+      "effect": "propose",
+      "sha256": "094ef3bbf8dee17fab64f5e7f34e143f4c725429be584e499f878d1346025ec5"
     },
     "validate": {
       "effect": "compute",

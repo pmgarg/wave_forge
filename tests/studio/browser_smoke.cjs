@@ -283,7 +283,8 @@ async function main() {
       await waitCount("count-errors", "==", 0, "0 errors after moving mac to the RTOS lane");
       await settle();
       await tid("fit-view").click();
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(1200);
+      for (const id of ["apu", "rpu", "pl"]) expect(await tid(`lane-${id}`).isVisible(), `lane ${id} should still be shown`);
       await shot("studio-lanes.png");
       await tid("btn-undo").click();
       await waitAttr("node-mac", "data-domain", "apu");
@@ -479,6 +480,7 @@ async function main() {
       expect(diff.includes("deadline_us"), `the proposal should show the diff, got: ${diff.slice(0, 200)}`);
       // Nothing is applied until the user approves.
       expect((await session()).model.assembly.connections.filter((c) => c.deadline_us !== undefined).length === before, "a proposal alone must not change the model");
+      await tid("proposal-card").scrollIntoViewIfNeeded();
       await settle();
       await shot("studio-checks.png");
       await tid("proposal-apply").click();

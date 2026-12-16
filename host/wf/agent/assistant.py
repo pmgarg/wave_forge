@@ -24,7 +24,7 @@ from .catalogue import Catalogue, default_library_dirs
 from .project import PathRejected, append_audit, pretty_json, validate_model_obj
 from .proposals import Editor, OpError
 from .providers import Provider, ProviderError, provider_from_env, share_source_from_env
-from .tools import SAFE_EFFECTS, ToolKernel
+from .tools import EDIT_SCOPE, SAFE_EFFECTS, ToolKernel
 
 MAX_QUESTION_BYTES = 4000
 MAX_DESCRIPTION_BYTES = 8000
@@ -204,6 +204,11 @@ compiler's diagnostics before and after; the engineer reviews it and applies it 
 approval outside this conversation. There is no tool here that applies a proposal, runs a build, \
 reads arbitrary files or reaches the network, so do not attempt those; tell the engineer the command \
 instead (`wf agent apply MODEL ID --approve`).
+- {edit_scope}
+- Findings may carry a ready change in evidence.proposal: a tool name and its arguments, sometimes \
+followed by further steps under "then" that take the proposal_id returned by the step before. When \
+the engineer asks you to fix such a finding, call exactly those tools rather than designing a change \
+of your own.
 - Components, boards and transports come from the catalogue. Select them by id with \
 catalogue_search and catalogue_get. If nothing in the catalogue fits, say so; never make up a \
 component, port, board or transport.
@@ -216,7 +221,8 @@ question (model_slice over a full dump, a deployment argument when one is known)
 you need the rest.
 
 When you finish, answer the engineer's question directly and briefly in plain text. If you created \
-proposals, list their ids and say what each changes and whether it introduces new errors."""
+proposals, list their ids and say what each changes and whether it introduces new errors.""".replace(
+    "{edit_scope}", EDIT_SCOPE)
 
 DRAFT_SELECT_SYSTEM = """\
 You help draft a new WaveForge model from an engineer's prose description. This is step 1 of 2: \

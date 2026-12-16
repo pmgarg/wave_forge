@@ -386,6 +386,37 @@ def _timers(impl: dict | None, context: str | None = None) -> list[dict]:
     return [t for t in timers if context is None or t["context"] == context]
 
 
+def _split_context_steps(comp_id: str, impl: dict, ctx: dict, sources: list[dict]) -> list[dict]:
+    """Typed edits that give every source but one its own context (the ready change of A-ARCH-06).
+
+    The source that stays is a timer when there is one (timers usually own the context), otherwise the
+    first port. Each other source moves to a new context with the priority and stack of the shared one.
+    Returns [] when nothing can be proposed (duplicate sources, no free id).
+    """
+    keep = next((s for s in sources if s["kind"] == "timer"), sources[0])
+    taken = {c.get("id") for c in impl.get("contexts", [])}
+    steps: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for src in sources:
+        key = (src["kind"], src["id"])
+        if src is keep or key in seen:
+            continue
+        seen.add(key)
+        base = f"{src['id']}_ctx"[:60]
+        name = next((n for n in [base] + [f"{base}{i}" for i in range(2, 10)] if n not in taken), None)
+        if name is None:
+            return []
+        taken.add(name)
+        create = {"priority": ctx["priority"], "stack_bytes": ctx["stack_bytes"]}
+        if ctx.get("affinity") is not None:
+            create["affinity"] = list(ctx["affinity"])
+        tool = "set_timer_context" if src["kind"] == "timer" else "set_handler_context"
+        steps.append({"tool": tool, "arguments": {
+            "component": comp_id, "implementation": impl["id"],
+            ("timer" if src["kind"] == "timer" else "port"): src["id"], "context": name, "create_context": create}})
+    return steps
+
+
 def _arch_deployment_rules(view: dict, th: dict) -> list[Finding]:
     out: list[Finding] = []
     dep = view["deployment"]
@@ -528,11 +559,26 @@ def _arch_deployment_rules(view: dict, th: dict) -> list[Finding]:
                         fast.append({"kind": "port", "id": c["to_port"], "period_us": period, "connection": c["id"]})
             if len(fast) >= th["shared_high_rate_min"]:
                 desc = ", ".join(f"{s['kind']} '{s['id']}' ({s['period_us']} us)" for s in fast)
+                evidence = {"deployment": dep, "sources": fast, "high_rate_period_us": th["high_rate_period_us"],
+                            "note": "a port's rate is taken from the fastest timer of the component that feeds it"}
+                comp_id = (p.get("component") or {}).get("id")
+                steps = _split_context_steps(comp_id, impl, ctx, fast) if comp_id else []
+                suggestion = None
+                if steps:
+                    evidence["proposal"] = {**steps[0], **({"then": steps[1:]} if steps[1:] else {}),
+                                            "note": "each later step takes the proposal_id returned by the step before; "
+                                                    "contexts of one component run concurrently, so state shared by "
+                                                    "the separated handlers needs protection in user code"}
+                    moved = ", ".join(f"{s['arguments'].get('port') or s['arguments'].get('timer')} -> "
+                                      f"{s['arguments']['context']}" for s in steps)
+                    suggestion = (f"Give each high-rate source its own context in {comp_id}/{impl['id']} ({moved}; tools "
+                                  f"{', '.join(dict.fromkeys(s['tool'] for s in steps))}, see evidence.proposal), "
+                                  "or confirm the worst-case sum of the handlers fits the shortest period. Handlers "
+                                  "on separate contexts run concurrently: protect the state they share.")
                 out.append(_finding(
                     "A-ARCH-06", subject,
                     f"{len(fast)} high-rate sources share context '{inst_id}.{ctx['id']}': {desc}",
-                    {"deployment": dep, "sources": fast, "high_rate_period_us": th["high_rate_period_us"],
-                     "note": "a port's rate is taken from the fastest timer of the component that feeds it"}))
+                    evidence, suggestion=suggestion))
 
     # A-ARCH-07 MANAGED upstream of a strict instance
     downstream: dict[str, list[tuple[str, str]]] = {}

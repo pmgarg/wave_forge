@@ -227,8 +227,9 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
           "stop; default 10000), `--traffic-ms N` (give up waiting for the first traffic, default 3000), "
           "`--connection ID` (the connection to disconnect and reconnect; default: the first one that carried "
           "traffic), `--live-switch`, `--fail-initialize INSTANCE`, `--quiet`. The last line is "
-          "`SCA_DEMO_RESULT {...}` with the status, the number of steps, the heap-guard state and the number of "
-          "heap violations after the freeze point.")
+          "`SCA_DEMO_RESULT {...}` with the status, the number of steps, the run verdict the components reported "
+          "(`wf_app_report_result`: `ok`, `failed` or `none`; a failed verdict is a failed step), the heap-guard "
+          "state and the number of heap violations after the freeze point.")
         w("")
         w("The connection is disconnected and reconnected after the application finished its run: one send is "
           "tried while it is disconnected (refused with `WF_ERR_NOT_CONNECTED`, counted in `wf_conn_stats.refused`) "
@@ -245,7 +246,9 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
         w("")
         w("`sca_demo` is built by `wf build` together with the SCA adapter library; when that library is not built "
           "(no C++ compiler) neither is the demo. To run it as a ctest test, configure the build tree with "
-          "`-DWF_SCA_DEMO_CTEST=ON` and run `ctest -R sca_demo`.")
+          "`-DWF_SCA_DEMO_CTEST=ON` and run `ctest -R sca_demo`: three tests, the sequence, the failure path of "
+          "`create()` (expected to fail) and `sca_demo_symbols`, which counts the `wf_sca` and `CF::` symbols of "
+          "the program (`nm -C sca_demo | grep -c -i -e wf_sca -e CF::`).")
     else:
         w(f"No `sca_demo` is generated for this deployment: it has {len(ir['processes'])} process(es) "
           f"({', '.join('`' + p['id'] + '`' for p in ir['processes'])}), and the demo runs the whole waveform in one "

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 
 import pytest
@@ -31,6 +32,7 @@ SEQUENCE = [
     r"ApplicationManager\.disconnect\(\w+\) -> OK: a send is refused \(not_connected\)",
     r"ApplicationManager\.connect\(\w+\) -> OK: a send is accepted again",
     r"ApplicationManager\.stop -> OK",
+    r"run verdict of the application: (ok|none)",
     r"ApplicationManager\.releaseObject -> OK",
     r"DomainManager\.uninstallApplication\(DCE:[0-9a-f-]+\) -> OK",
     r"DeviceManager\(\w+\)\.unregisterDevice\(\w+\) -> OK",
@@ -84,6 +86,8 @@ def assert_complete_run(built: dict) -> list[str]:
     assert result["status"] == "ok" and result["failed"] == 0 and result["failed_step"] == ""
     assert result["steps"] == len(found)
     assert result["connection_switch"] == "ok"
+    assert result["verdict"] in ("ok", "none"), "the components' own verdict of the run (wf_app_report_result)"
+    assert any(re.search(r"run verdict of the application: (ok|none)", title) and ok for _n, title, ok in found)
     assert result["heap_guard"] is True, "the strict build must run with the heap guard"
     assert result["heap_violations"] == 0
     # Without --quiet every runtime call the facade made is traced; the order is the SCA order.
@@ -132,6 +136,30 @@ def test_ref_demo_is_built_by_wf_build(ref):
     log = (ref["build"] / "wf-build-host.log").read_text()
     mine = [line for line in log.splitlines() if "warning:" in line and "/sca/framework/" in line]
     assert not mine, "the facade must build without warnings:\n" + "\n".join(mine)
+
+
+def sca_symbols(exe) -> list[str]:
+    """`nm -C <exe> | grep -i "wf_sca\\|CF::"`: the facade and the CF interfaces linked into the program."""
+    if shutil.which("nm") is None:
+        pytest.skip("nm is not installed")
+    proc = subprocess.run(["nm", "-C", str(exe)], capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    return [line for line in proc.stdout.splitlines() if re.search(r"wf_sca|CF::", line, re.I)]
+
+
+def assert_runs_through_sca(built: dict) -> None:
+    symbols = sca_symbols(built["exe"])
+    assert symbols, "sca_demo holds no wf_sca or CF:: symbol: the waveform would not be driven through SCA"
+    text = "\n".join(symbols)
+    for name in ("wf_sca::framework::DomainManager::installApplication", "wf_sca::framework::ApplicationFactory::create",
+                 "wf_sca::framework::Application::start", "wf_sca::framework::Application::releaseObject",
+                 "wf_sca::framework::DeviceManager::registerDevice"):
+        assert name in text, f"{name} is not linked into sca_demo"
+    assert re.search(r"\bCF::\w+", text), "no CF:: symbol in sca_demo"
+
+
+def test_ref_demo_contains_the_sca_symbols(ref):
+    assert_runs_through_sca(ref)
 
 
 def test_ref_complete_sequence(ref):
@@ -183,7 +211,7 @@ def test_ref_bad_arguments(ref):
 
 
 def test_ref_demo_as_ctest(ref):
-    """Opt-in registration: two tests, the sequence and the failure path (which must fail)."""
+    """Opt-in registration: the sequence, the failure path (which must fail) and the symbol count."""
     build = ref["build"]
     proc = subprocess.run(["cmake", "-DWF_SCA_DEMO_CTEST=ON", str(build)], capture_output=True, text=True, timeout=300)
     assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
@@ -191,12 +219,16 @@ def test_ref_demo_as_ctest(ref):
         proc = subprocess.run(["ctest", "--test-dir", str(build), "-R", "sca_demo", "--timeout", "120"],
                               capture_output=True, text=True, timeout=400)
         assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-2000:]
-        assert "100% tests passed, 0 tests failed out of 2" in proc.stdout, proc.stdout[-2000:]
+        assert "100% tests passed, 0 tests failed out of 3" in proc.stdout, proc.stdout[-2000:]
     finally:
         subprocess.run(["cmake", "-DWF_SCA_DEMO_CTEST=OFF", str(build)], capture_output=True, text=True, timeout=300)
 
 
 # --------------------------------------------------------------------------- SCA showcase
+
+def test_showcase_demo_contains_the_sca_symbols(showcase):
+    assert_runs_through_sca(showcase)
+
 
 def test_showcase_complete_sequence(showcase):
     lines = assert_complete_run(showcase)

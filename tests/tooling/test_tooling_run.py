@@ -154,6 +154,30 @@ def test_interrupted_build_stops_the_compiler(tmp_path):
     assert _alive(kids) == [], "cmake or ninja kept running"
 
 
+def test_a_process_that_ignores_the_stop_request_is_ended_and_cleaned_up(tmp_path):
+    """SIGTERM, a second SIGTERM after the grace period (the runtime then ends without clean-up),
+    SIGKILL as the last resort; the shared memory of the run is removed by wf in every case."""
+    need_runtime()
+    user = tmp_path / "user"
+    shutil.copytree(RELAY_USER, user)
+    source = user / "Relay" / "Relay_linux_c.c"
+    text = source.read_text()
+    marker = "wf_status Relay_on_stop(Relay *self)\n{\n"
+    assert marker in text
+    source.write_text(text.replace(marker, marker + "    for (volatile int spin = 1; spin != 0;) { }\n", 1))
+    out = built(tmp_path, RELAY_MODEL, "split", user)
+    started = time.monotonic()
+    proc = wf("run", out, "--json")
+    report = json.loads(proc.stdout)
+    assert proc.returncode == 1 and report["ok"] is False
+    stuck = [p for p in report["processes"].values() if p["problem"] and "second" in p["problem"]]
+    assert stuck and all(p["stopped_by"] == "sigterm" for p in stuck), json.dumps(
+        {k: v["problem"] for k, v in report["processes"].items()})
+    assert time.monotonic() - started < 60
+    assert [n for n in os.listdir("/dev/shm") if report["run_id"] in n] == []
+    assert subprocess.run(["pgrep", "-f", str(out / "build")], capture_output=True).stdout == b""
+
+
 # --------------------------------------------------------------------------- stop order and acceptance (F-02)
 
 def test_reference_three_process_run_stays_clean(ref_full):

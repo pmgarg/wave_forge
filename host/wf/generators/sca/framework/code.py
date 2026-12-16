@@ -242,6 +242,10 @@ def cmakelists(fw: FwView) -> str:
         "  add_test(NAME sca_demo_create_failure COMMAND sca_demo --fail-initialize "
         + (fw.application[-1]["identifier"] if fw.application else "none") + ")",
         "  set_tests_properties(sca_demo_create_failure PROPERTIES WILL_FAIL TRUE)",
+        "  # The program runs the waveform through the facade and the CF interfaces: its symbol table",
+        "  # shows both (grep -c exits with 1 when it counts nothing).",
+        '  add_test(NAME sca_demo_symbols COMMAND sh -c',
+        '    "${CMAKE_NM} -C $<TARGET_FILE:sca_demo> | grep -c -i -e wf_sca -e CF::")',
         "endif()",
         "",
     ]
