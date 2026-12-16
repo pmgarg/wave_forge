@@ -358,7 +358,8 @@ static void test_remote_return_full(void)
     CHECK_ST(wf_conn_flush(&g_conn), WF_FULL);
     wf_conn_stats st;
     wf_conn_get_stats(&g_conn, &st);
-    CHECK_EQ(st.sent, 2);
+    CHECK_EQ(st.sent, 2u + DEPTH); /* accepted: the same count a local connection reports */
+    CHECK_EQ(st.delivered, 2);     /* taken by the transport so far */
     CHECK_EQ(st.full, 1);
     CHECK_EQ(st.dropped, 0);
 
@@ -438,7 +439,8 @@ static void test_remote_drop_oldest(void)
     wf_conn_stats st;
     wf_conn_get_stats(&g_conn, &st);
     CHECK_EQ(st.dropped, 3);
-    CHECK_EQ(st.sent, 5);
+    CHECK_EQ(st.sent, 8);          /* all eight were accepted ... */
+    CHECK_EQ(st.delivered, 5);     /* ... sent == delivered + evicted, as on a local connection */
 }
 
 static void test_remote_keep_latest(void)
@@ -454,7 +456,8 @@ static void test_remote_keep_latest(void)
     wf_conn_stats st;
     wf_conn_get_stats(&g_conn, &st);
     CHECK_EQ(st.dropped, 4);
-    CHECK_EQ(st.sent, 2);
+    CHECK_EQ(st.sent, 6);
+    CHECK_EQ(st.delivered, 2);
 }
 
 /* A message committed from a context while the transport is full is retried by that
