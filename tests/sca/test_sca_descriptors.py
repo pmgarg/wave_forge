@@ -132,7 +132,7 @@ def model_connections(ir: dict) -> dict[str, dict]:
 def validate_against_dtds(files: dict[str, str], helpers) -> int:
     directory = helpers.dtd_dir()
     if directory is None:
-        pytest.skip("no SCA 4.1 DTD directory (set WF_SCA_DTD_DIR)")
+        pytest.skip("no SCA 4.1 DTD directory: run third_party/fetch_sca41_reference.sh, or set WF_SCA_DTD_DIR")
     checked = 0
     for name, root in xml_files(files).items():
         dtd_file = directory / helpers.DTD_OF_ROOT[root.tag]

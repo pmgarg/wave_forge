@@ -28,8 +28,11 @@ DEPLOYMENTS = ("host_linux", "host_split", "host_full", "zcu102")
 SHOWCASE_DEPLOYMENTS = ("host_linux", "host_split")
 
 # A copy of the SCA 4.1 DTDs. WF_SCA_DTD_DIR names a directory with <name>.4.1.dtd files (the
-# official ones, when available); the default is a third-party copy outside the repository.
-THIRD_PARTY_DTD_DIR = Path("/home/user/geontech/sca-jtnc/xml/dtd")
+# official ones, when available). The default is the third-party copy (Geontech/sca-jtnc at
+# 9059fc2, not the official distribution) that third_party/fetch_sca41_reference.sh puts in the
+# git-ignored directory third_party/sca41/.
+THIRD_PARTY_DTD_DIR = repo_root() / "third_party" / "sca41" / "dtd"
+FETCH_HINT = "run third_party/fetch_sca41_reference.sh, or set WF_SCA_DTD_DIR"
 DTD_OF_ROOT = {"softpkg": "softpkg.4.1.dtd", "softwarecomponent": "softwarecomponent.4.1.dtd",
                "properties": "properties.4.1.dtd", "softwareassembly": "softwareassembly.4.1.dtd",
                "deviceconfiguration": "deviceconfiguration.4.1.dtd"}
