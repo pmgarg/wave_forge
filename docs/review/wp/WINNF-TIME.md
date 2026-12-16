@@ -1,9 +1,10 @@
 # WINNF-TIME: Time Service, package 1 (status)
 
-Status: items 1–7 of the package are implemented and tested on the host (last update 20:05 UTC).
+Status: items 1–7 of the package plus compiler rule W-TIME-01 are implemented and tested on the
+host (last update 20:25 UTC). Done.
 Spec: docs/review/07-winnf-facilities-gap-analysis.md §6 "Package 1", gap rows S1–S13 in §3.2.
 The design follows WInnForum TS-3004 concepts (Time Service Facility PIM) with WaveForge names.
-WaveForge is TS-3004-aligned in these areas; nothing here is a conformance claim.
+WaveForge is TS-3004-aligned in these areas; no third party has checked it against the specification.
 
 ## What was implemented
 
@@ -43,6 +44,13 @@ WaveForge is TS-3004-aligned in these areas; nothing here is a conformance claim
    `.oneshot = true` in the timer config, one-shots not started with the component and stopped
    at deactivate, `<Comp>_<timer>_start_at(self, const wf_time *)`, `<Comp>_<timer>_cancel`,
    `<COMP>_TIMER_<ID>_TIMEBASE`. A model without the new keys generates no new code.
+6b. **Pack to runtime and compiler** (P3 items done early): the IR carries `board.timebases`
+   when the pack declares them; the generated `wf_main` calls
+   `wf_time_set_rate_uncertainty_ppb(N)` when the domain's terminal timebase states a rate
+   (all four packs say null, so no generated output changes); compiler warning **W-TIME-01**
+   (`host/wf/resolve.py`) when a connection with a deadline crosses domains that share no
+   declared timebase (not judged when the pack has no `timebases`); explanation in
+   `host/wf/agent/checks.py`, mention in `docs/design.md`.
 7. **Library (stretch)**: `library/components/time_service.json` (`TimeService`, service;
    provides `references`, optional uses `notify`, interface `TimeReferences`) and
    `library/components/sim_gnss_source.json` (`SimGnssSource`, host simulation only), with
@@ -62,7 +70,7 @@ WaveForge is TS-3004-aligned in these areas; nothing here is a conformance claim
 | S8 accuracy reporting | FULL (host) | uncertainty model with reserved codes and saturation |
 | S9 timers on terminal time | FULL | one-shot, `start_at`, model `mode`/`timebase` |
 | S10 monotonic vs time of day | FULL | separate ids; conversion only through `wf_time_convert`; timers convert once when armed |
-| S11 multiple time domains | PARTIAL | pack `timebases[].readable_from`; compiler rule W-TIME-01 not done |
+| S11 multiple time domains | PARTIAL | pack `timebases[].readable_from`, compiler warning W-TIME-01; domains are still separate clocks on a board |
 | S12 distribution / PS–PL sync | MISSING | hardware (UG1085 check, offset/rate estimation by MMIO reads) |
 | S13 FPGA delivery of terminal time | PARTIAL | counter RTL + Verilator TB; not yet wired to generated cores (`time_ns` input, `tuser` stamps) |
 
@@ -82,20 +90,36 @@ Edited (small marked blocks): `runtime/include/wf/wf.h`, `runtime/include/wf/wf_
 `packs/boards/{host_sim,zcu102,zcu111,linux_fpga_generic}.json`,
 `host/wf/generators/native/view.py`, native templates `component.h.j2`,
 `component_internal.h.j2`, `component_gen.c.j2`, `assembly.c.j2`,
+`host/wf/generators/native/templates/wf_main.c.j2`, `host/wf/resolve.py`,
+`host/wf/agent/checks.py`, `docs/design.md`, `docs/contracts.md`,
 `tests/fpga/test_fpga_generate.py`, `tests/fpga/test_fpga_sim.py`, `tests/packs/test_validate.py`,
-`tests/packs/test_new.py`, `tests/runtime/test_runtime.py`.
+`tests/packs/test_new.py`, `tests/runtime/test_runtime.py`. New test file `tests/core/test_time_rules.py`.
 
-## Tests run (host)
+## Tests run (host, 19:40–20:25 UTC)
 
-See the final section "Results" below for the exact commands and outcomes.
+| Command | Result |
+|---|---|
+| `cmake -S runtime -B <scratch> && make -j2 && ctest -j2` | 28/28 passed (incl. `test_time`, `test_time_freertos`, `test_context`) |
+| same build with `-DWF_SANITIZE=thread`, `tests/test_time`, `tests/test_context` | 207 / 1256 checks, 0 failures, 0 TSan warnings |
+| `make -C hdl/tb OBJ_DIR=<scratch>` (VFLAGS `-j 2`) | 4 PASS lines, `tb_wf_time_counter: cycles=151274 latch_pairs=400 rate_changes=200 pps=20 strobes=50 alarms=20 errors=0` |
+| `wf pack validate host_sim / zcu102 / zcu111 / linux_fpga_generic` | all exit 0 (linux_fpga_generic keeps its existing P-032 placeholder warning) |
+| `pytest tests/core tests/packs tests/docs` | 598 passed, 1 skipped |
+| `pytest tests/fpga` | 81 passed |
+| `pytest tests/sca tests/sca_framework` | 682 passed |
+| `pytest tests/studio tests/agent` | 366 passed (one earlier transient build failure of the sca_showcase template passed on rerun) |
+| `pytest tests/native` | 136 passed, 1 skipped, 1 failed: `test_readme_names_the_c_library_calls_of_rtos_targets` wants `strncmp` named in the README; `strncmp` comes from `runtime/src/wf_event.c` / `wf_logsvc.c` (WP-B), not from this package |
+| `pytest tests/runtime` | 8 passed, 3 failed: only because `test_events` (WP-B) is not yet in the expected test set of `tests/runtime/test_runtime.py`; `test_time` passes in the POSIX, ASan/UBSan and TSan configurations |
+| `pytest tests/native/test_time_timers.py tests/core/test_time_rules.py` | 6 + 4 passed |
+| `wf test OUT --strict`, ref_waveform host_linux | PASS, heap violations 0 |
+| `wf test OUT --strict`, sca_showcase host_linux | PASS, heap violations 0 |
+| `wf test OUT --strict`, tests/native/fixtures/time_alarm one | PASS, al.fired=3, al.early=0, heap violations 0 |
 
 ## What remains
 
 - Hardware-dependent: PPS/GNSS/PTP sources, PS–PL time synchronisation, a terminal time
   shared by A53/R5/PL (reading the PL counter by MMIO), measured rate uncertainty and stamping
   latency on a board. Nothing of this is simulated as if it were real.
-- Not done for time: compiler rule W-TIME-01 (deadline across domains without a shared
-  timebase); the FPGA wrapper option that feeds `time_ns` into generated cores; drift
+- Not done for time: the FPGA wrapper option that feeds `time_ns` into generated cores; drift
   simulation hook per domain; a `time` field type; a step in the generated `sca_demo`
   (no SCA-facing time API exists yet, so there is nothing honest to show there).
 - `TimeService` is per process (the time table is process memory); a shared-memory table
@@ -115,3 +139,5 @@ See the final section "Results" below for the exact commands and outcomes.
 > `TimeService` (feeds references into the runtime) and `SimGnssSource` (a host-only stand-in
 > for a GNSS receiver). Real PPS, GNSS and PTP inputs need hardware and are not part of the
 > host simulation; `hdl/wf_time_counter.sv` is the PL time counter, simulated in Verilator.
+> The compiler warns (`W-TIME-01`) when a connection with a deadline crosses domains that share
+> no timebase declared in the board pack.
