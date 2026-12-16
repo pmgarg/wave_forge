@@ -36,8 +36,12 @@ list(APPEND WF_PORTABLE_TESTS test_time)
 list(APPEND WF_PORTABLE_TESTS test_events)   # WP-B: event channels and log service
 list(APPEND WF_PORTABLE_TESTS test_ctl)   # WP-F: control-message codec, agent, link
 list(APPEND WF_PORTABLE_TESTS test_loan_tag)   # FIX-RT R14: stale loan handles are refused
+list(APPEND WF_PORTABLE_TESTS test_conn_retarget)   # FIX-SCA S-08: connections made at run time
 set(WF_TIMING_TESTS test_context test_conn)
 list(APPEND WF_TIMING_TESTS test_time)   # WINNF-TIME
+# WINNF-TIME2: nanosecond send stamps (frame header flag, wf_time_msg_stamp); timing-sensitive.
+list(APPEND WF_PORTABLE_TESTS test_time_stamps)
+list(APPEND WF_TIMING_TESTS test_time_stamps)
 
 foreach(t IN LISTS WF_PORTABLE_TESTS)
     if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${t}.c)
@@ -130,7 +134,9 @@ if(WF_SANITIZE STREQUAL "" AND TARGET wf_platform_baremetal_sim)
     # test_review02_local is left out: its handlers wait on a gate that wf_main opens later. With
     # one stack wf_main cannot go on while a handler waits above it, so that test needs threads.
     set(WF_BAREMETAL_PORTABLE_TESTS test_pool test_context test_conn test_ingress test_app test_sca
-                                    test_time test_events test_ctl test_loan_tag)
+                                    test_time test_events test_ctl test_loan_tag
+                                    test_time_stamps   # WINNF-TIME2
+                                    test_conn_retarget)   # FIX-SCA S-08
     foreach(t IN LISTS WF_BAREMETAL_PORTABLE_TESTS)
         if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${t}.c)
             wf_test_target(${t}_baremetal ${t}.c wf_platform_baremetal_sim)

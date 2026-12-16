@@ -49,6 +49,17 @@ public:
         /* TODO: handle msg. */
         (void)msg;
     }
+{% if p.ranged %}
+
+    /* A {{ p.message }} on `{{ p.id }}` with field `field` outside its declared range: called instead of
+     * on_{{ p.id }}. Answer an operation request here so the caller is not left waiting. */
+    void on_{{ p.id }}_out_of_range(const {{ p.message }} &msg, const char *field) noexcept
+    {
+        /* TODO: report or answer. */
+        (void)msg;
+        (void)field;
+    }
+{% endif %}
 {% endfor %}
 {% for t in c.timers %}
 

@@ -43,7 +43,7 @@ def errors(items, rule: str | None = None):
     return [d for d in items if d.severity == "error" and (rule is None or d.rule_id == rule)]
 
 
-@pytest.mark.parametrize("deployment", ["host_baremetal", "zcu102_baremetal"])
+@pytest.mark.parametrize("deployment", ["host_baremetal", "host_baremetal_full", "zcu102_baremetal"])
 def test_example_deployments_are_clean(tmp_path, deployment):
     items = check(tmp_path, model(), deployment)
     assert not errors(items), [d.format() for d in items]
@@ -160,7 +160,33 @@ def test_unsupported_transport_is_refused(tmp_path):
     d = found[0]
     assert d.path == "/deployments/0/bindings/1"
     assert "'c_mac_phy' is bound to 'unix_socket'" in d.message and "bare-metal domain 'rpu_bm'" in d.message
+    assert "socket layer of an operating system" in d.message
     assert "shm_ring" in d.hint
+
+
+def test_rpmsg_is_refused_on_a_baremetal_domain(tmp_path):
+    pack = load_json(BOARDS / "zcu102_baremetal.json")
+    link = next(lk for lk in pack["links"] if {lk["a"], lk["b"]} == {"apu", "rpu_bm"})
+    link["transports"].append({"id": "rpmsg", "classes": ["control", "data", "event"], "qualification": "illustrative",
+                               "max_payload_bytes": 496, "implementation": "openamp", "scope": "any"})
+    packs = tmp_path / "packs"
+    packs.mkdir()
+    (packs / "zcu102_baremetal.json").write_text(json.dumps(pack))
+    m = model()
+    dep = next(d for d in m["deployments"] if d["id"] == "zcu102_baremetal")
+    dep["bindings"][0]["transport"] = "rpmsg"           # c_app_mac, Linux to the bare-metal R5
+    found = errors(check(tmp_path, m, "zcu102_baremetal", [packs]), "E-BM-03")
+    assert len(found) == 1 and "OpenAMP with libmetal" in found[0].message
+
+
+def test_axi_links_to_the_fpga_are_allowed(tmp_path):
+    for dep in ("host_baremetal_full", "zcu102_baremetal"):
+        items = check(tmp_path, model(), dep)
+        assert not errors(items), [d.format() for d in items]
+    ir, diags = compiler.compile_file(BM_MODEL, "host_baremetal_full")
+    assert ir is not None, [d.format() for d in diags.items]
+    kinds = {p["id"]: (p["kind"], p["execution"]) for p in ir["processes"]}
+    assert kinds["rpu_bm_main"] == ("baremetal", "baremetal_host_sim") and kinds["pl_sim"][0] == "fpga"
 
 
 def test_rules_do_not_touch_other_kinds(tmp_path):

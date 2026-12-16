@@ -24,7 +24,9 @@
  *   wf_bm_port_irq_save()    mask interrupts, return the previous mask (default: CPSR I bit on
  *   wf_bm_port_irq_restore() ARMv7-R/A, nothing elsewhere)
  *   wf_bm_port_idle(ticks)   nothing to do for up to `ticks` ticks (default: return at once;
- *                            a port may execute WFI once its tick interrupt is running)
+ *                            a port may execute WFI once its tick interrupt is running: any
+ *                            interrupt ends the idle, so an event signalled by an ISR is seen
+ *                            at the latest one tick later). It may return early at any time.
  *   wf_bm_port_console_write() bytes of wf_log (default: discarded; a port writes a UART)
  *   wf_bm_port_termination_requested()  host: SIGINT/SIGTERM seen; target: false
  *

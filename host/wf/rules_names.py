@@ -75,6 +75,7 @@ FIXED_BUILD_TARGETS = {
     "gen_test": "the library of the generated component tests",
     "runtime": "the WaveForge runtime library",
     "heap_guard": "the heap guard of strict builds",
+    "heap_guard_cxx": "the C++ heap guard of strict builds",                     # PMR (REQ-07)
     "platform_posix": "the POSIX platform of the runtime",
     "platform_freertos_sim": "the FreeRTOS simulator platform of the runtime",
     "platform_freertos_sim_obj": "the FreeRTOS simulator platform of the runtime",
@@ -82,6 +83,8 @@ FIXED_BUILD_TARGETS = {
     "osal_posix_obj": "the POSIX layer of the runtime",
     "main_posix_obj": "the POSIX entry point of the runtime",
     "freertos_kernel": "the FreeRTOS kernel library",
+    "platform_baremetal_sim": "the bare-metal host platform of the runtime",        # BAREMETAL
+    "platform_baremetal_sim_obj": "the bare-metal host platform of the runtime",    # BAREMETAL
     "sca_adapters": "the library of generated SCA adapters",
 }
 

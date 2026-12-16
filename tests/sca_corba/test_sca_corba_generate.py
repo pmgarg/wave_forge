@@ -29,7 +29,10 @@ HOST_LINUX_FILES = {
 OPTIONAL_FILES = {"idl/WFPlaceholders.idl", "idl/RefWaveform_remote.idl",
                   # WP-G: when the sca backend writes the framework IDL and file services
                   "include/wf_corba/framework.hpp", "src/framework.cpp", "client/sca_corba_client_framework.inc",
-                  "idl/WFLog.idl"}
+                  "idl/WFLog.idl", "idl/CosEventChannelAdmin.idl",
+                  # WP-G: when the facade also has the application manager (the domain server)
+                  "idl/WFDomain.idl", "include/wf_corba/domain.hpp", "src/domain.cpp",
+                  "processes/apu_main/domain_main.cpp", "client/sca_corba_client_domain.inc"}
 FORBIDDEN_WORDS = re.compile(r"\b(SCA[- ]compliant|compliant|conformant|conformance|certified)\b", re.IGNORECASE)
 
 

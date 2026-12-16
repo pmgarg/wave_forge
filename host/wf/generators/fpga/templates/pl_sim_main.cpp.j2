@@ -309,6 +309,7 @@ bool pump_rx(Link &l) {
 }
 
 // ------------------------------------------------------------------ AXI4-Lite command mailbox (FPGA-XCVR)
+void frame_tx(Link &l, const std::vector<uint8_t> &packet, bool truncated);
 // The accessors of the instance's component header: <Component>_mbox_post (0 posted, 1 busy,
 // -1 too long), _mbox_take_reply and _mbox_free_reply.
 struct MboxOps {
@@ -666,6 +667,35 @@ extern "C" int wf_main(int argc, char **argv) {
     reg_ports[{{ loop.index0 }}].master = &axil_{{ i.id }};
     reg_io[{{ loop.index0 }}] = wf_reg_io{reg_read32, reg_write32, &reg_ports[{{ loop.index0 }}]};
 {% endfor %}
+    // FPGA-XCVR: mailbox accessors per instance (null for an instance without a mailbox)
+    MboxOps mbox_ops[{{ d.instances | length }}] = {
+{% for i in d.instances %}
+{% if i.component.mbox %}
+        {{ '{' }}{{ i.component.id }}_mbox_post, {{ i.component.id }}_mbox_take_reply, {{ i.component.id }}_mbox_free_reply},
+{% else %}
+        {nullptr, nullptr, nullptr},
+{% endif %}
+{% endfor %}
+    };
+    (void)mbox_ops;
+{% if d.time %}
+    // PL time counter (WINNF-TIME S13): its own AXI4-Lite slave, coupled to the host terminal time
+    wfsim::AxilMaster<wfsim::sig_t<decltype(Top::time_s_axi_awaddr)>> axil_time{
+        top.time_s_axi_awaddr, top.time_s_axi_awprot, top.time_s_axi_awvalid, top.time_s_axi_awready,
+        top.time_s_axi_wdata, top.time_s_axi_wstrb, top.time_s_axi_wvalid, top.time_s_axi_wready,
+        top.time_s_axi_bresp, top.time_s_axi_bvalid, top.time_s_axi_bready,
+        top.time_s_axi_araddr, top.time_s_axi_arprot, top.time_s_axi_arvalid, top.time_s_axi_arready,
+        top.time_s_axi_rdata, top.time_s_axi_rresp, top.time_s_axi_rvalid, top.time_s_axi_rready};
+    h.add(&axil_time);
+    RegPort time_port;
+    time_port.harness = &h;
+    time_port.master = &axil_time;
+    const wf_reg_io time_io{reg_read32, reg_write32, &time_port};
+    TimeCoupler<wfsim::sig_t<decltype(Top::time_adv_ns)>> coupler{top.time_adv_ns};
+    h.add(&coupler);
+    top.time_pps = 0;
+    int64_t time_offset_ns = 0;
+{% endif %}
 
     std::vector<Link> rx_links({{ d.ext_in | length }}), tx_links({{ d.ext_out | length }});
 {% for c in d.ext_in %}
@@ -683,6 +713,28 @@ extern "C" int wf_main(int argc, char **argv) {
     h.add(&snk_{{ c.id }});
     tx_links[{{ loop.index0 }}].desc = LinkDesc{{ '{' }}{{ c.id | c_str }}, {{ c.message | c_str }}, 0x{{ '%08X' % c.type_hash32 }}u, {{ c.max_bytes }}u, {{ c.queue_depth }}u, {{ c.deadline_us }}ull};
     tx_links[{{ loop.index0 }}].sink = &snk_{{ c.id }};
+{% endfor %}
+{% for c in d.ext_out if c.stamp %}
+    StampCheck<wfsim::sig_t<decltype(Top::{{ c.sig }}_tuser)>, wfsim::sig_t<decltype(Top::{{ c.sig }}_tvalid)>> stamp_{{ c.id }}{
+        top.{{ c.sig }}_tuser, top.{{ c.sig }}_tvalid, top.{{ c.sig }}_tready, top.{{ c.sig }}_tlast, &tx_links[{{ d.ext_out.index(c) }}]};
+    h.add(&stamp_{{ c.id }});
+{% endfor %}
+    // FPGA-XCVR: connections carried by the AXI4-Lite command mailbox
+    std::vector<Link> mb_rx_links({{ d.mbox_in | length }}), mb_tx_links({{ d.mbox_out | length }});
+    uint64_t mbox_bad_replies = 0;
+{% set inst_index = {} %}
+{% for i in d.instances %}{% set _ = inst_index.update({i.id: loop.index0}) %}{% endfor %}
+{% for c in d.mbox_in %}
+    // {{ c.id }}: {{ c.from }} -> {{ c.to }} (CPU -> FPGA, mailbox command op {{ c.op }}, message {{ c.message }})
+    mb_rx_links[{{ loop.index0 }}].desc = LinkDesc{{ '{' }}{{ c.id | c_str }}, {{ c.message | c_str }}, 0x{{ '%08X' % c.type_hash32 }}u, {{ c.max_bytes }}u, {{ c.queue_depth }}u, {{ c.deadline_us }}ull};
+    mb_rx_links[{{ loop.index0 }}].mbox_inst = {{ inst_index[c.instance] }};
+    mb_rx_links[{{ loop.index0 }}].mbox_op = {{ c.op }}u;
+{% endfor %}
+{% for c in d.mbox_out %}
+    // {{ c.id }}: {{ c.from }} -> {{ c.to }} (FPGA -> CPU, mailbox reply {{ c.op }}, message {{ c.message }})
+    mb_tx_links[{{ loop.index0 }}].desc = LinkDesc{{ '{' }}{{ c.id | c_str }}, {{ c.message | c_str }}, 0x{{ '%08X' % c.type_hash32 }}u, {{ c.max_bytes }}u, {{ c.queue_depth }}u, {{ c.deadline_us }}ull};
+    mb_tx_links[{{ loop.index0 }}].mbox_inst = {{ inst_index[c.instance] }};
+    mb_tx_links[{{ loop.index0 }}].mbox_op = {{ c.op }}u;
 {% endfor %}
     for (Link &l : tx_links) {
         Link *lp = &l;
@@ -732,9 +784,40 @@ extern "C" int wf_main(int argc, char **argv) {
         if (!link_init(l, true)) fail("link", std::string(l.desc.id) + ": cannot create the ring");
     for (Link &l : rx_links)
         if (!link_init(l, false)) fail("link", std::string(l.desc.id) + ": cannot set up the ring");
+    for (Link &l : mb_tx_links)
+        if (!link_init(l, true)) fail("link", std::string(l.desc.id) + ": cannot create the ring");
+    for (Link &l : mb_rx_links)
+        if (!link_init(l, false)) fail("link", std::string(l.desc.id) + ": cannot set up the ring");
     for (Link &l : tx_links) link_try_start(l);
+    for (Link &l : mb_tx_links) link_try_start(l);
+{% if d.time %}
+    // PL time: load the host terminal time while the counter is stopped, then couple and start it.
+    if (failed_step.empty()) {
+        const uint32_t version = time_io.read32(time_io.ctx, 0x34u);
+        if (version != 0x57540001u) {
+            char msg[96];
+            std::snprintf(msg, sizeof msg, "PL time counter VERSION is 0x%08X, expected 0x57540001", version);
+            fail("time", msg);
+        }
+        const uint64_t t0 = host_terminal_ns();
+        time_io.write32(time_io.ctx, 0x10u, static_cast<uint32_t>(t0));          // LOAD_LO
+        time_io.write32(time_io.ctx, 0x14u, static_cast<uint32_t>(t0 >> 32));    // LOAD_HI
+        time_io.write32(time_io.ctx, 0x0Cu, 0x2u);                                 // CTRL.LOAD (counter stopped)
+        coupler.start(t0);
+        time_io.write32(time_io.ctx, 0x0Cu, 0x1u);                                 // CTRL.ENABLE
+        uint64_t pl = time_io.read32(time_io.ctx, 0x00u);                          // TIME_LO latches TIME_HI
+        pl |= static_cast<uint64_t>(time_io.read32(time_io.ctx, 0x04u)) << 32;
+        time_offset_ns = static_cast<int64_t>(host_terminal_ns()) - static_cast<int64_t>(pl);
+        if (time_port.errors != 0) fail("time", "PL time counter register access failed");
+        else if (pl < t0) fail("time", "the PL time counter did not load the host terminal time");
+        else note("PL time coupled to the host terminal time (offset %lld ns)", static_cast<long long>(time_offset_ns));
+    }
+{% endif %}
     if (failed_step.empty()) {
 {% for i in d.instances %}
+{% if i.component.mbox %}
+        {{ i.component.id }}_mbox_irq_enable(&reg_io[{{ loop.index0 }}], {{ i.component.upper }}_MBOX_IRQ_EN_REPLY);
+{% endif %}
         {{ i.component.id }}_regs_enable(&reg_io[{{ loop.index0 }}], true);
 {% endfor %}
     }
@@ -761,8 +844,17 @@ extern "C" int wf_main(int argc, char **argv) {
             if (!l.started && (look_for_peers || (h.cycles & 0x3FFu) == 0)) link_try_start(l);
             moved |= pump_rx(l);
         }
+        for (Link &l : mb_rx_links) {
+            if (!l.started && (look_for_peers || (h.cycles & 0x3FFu) == 0)) link_try_start(l);
+            moved |= pump_mbox_rx(l, reg_io[l.mbox_inst], mbox_ops[l.mbox_inst], h.cycles);
+        }
         look_for_peers = false;
+{% for i in d.instances if i.component.mbox and i.component.mbox.reps %}
+        moved |= pump_mbox_tx(mb_tx_links, {{ loop.index0 }}, reg_io[{{ loop.index0 }}], mbox_ops[{{ loop.index0 }}], top.{{ i.irq }} != 0,
+                              &mbox_bad_replies);
+{% endfor %}
         for (Link &l : tx_links) moved |= pump_tx(l);
+        for (Link &l : mb_tx_links) moved |= pump_tx(l);
         h.tick();
         const uint64_t beats = beats_now();
         if (moved || beats != last_beats) {
@@ -775,6 +867,8 @@ extern "C" int wf_main(int argc, char **argv) {
         bool quiescent = true;      // nothing waiting to enter the FPGA, no packet half way out
         for (const Link &l : rx_links) quiescent = quiescent && l.source->idle();
         for (const Link &l : tx_links) quiescent = quiescent && !l.pending && !l.sink->in_packet();
+        for (const Link &l : mb_rx_links) quiescent = quiescent && !l.mbox_waiting;
+        for (const Link &l : mb_tx_links) quiescent = quiescent && !l.pending;
         if (idle_cycles >= (quiescent ? kQuietCyclesBeforeSleep : kStuckCyclesBeforeSleep) && (idle_cycles % kIdleBurstCycles) == 0) {
             wf_sleep_us(sleeps_in_a_row < kLongIdleAfterSleeps ? kIdleSleepUs : kLongIdleSleepUs);
             sleeps++;
@@ -797,6 +891,18 @@ extern "C" int wf_main(int argc, char **argv) {
         for (Link &l : tx_links) {
             pump_tx(l);
             busy |= l.pending || l.sink->in_packet();
+        }
+        for (Link &l : mb_rx_links) {
+            busy |= pump_mbox_rx(l, reg_io[l.mbox_inst], mbox_ops[l.mbox_inst], h.cycles);
+            busy |= l.mbox_waiting;
+        }
+{% for i in d.instances if i.component.mbox and i.component.mbox.reps %}
+        busy |= pump_mbox_tx(mb_tx_links, {{ loop.index0 }}, reg_io[{{ loop.index0 }}], mbox_ops[{{ loop.index0 }}], top.{{ i.irq }} != 0,
+                             &mbox_bad_replies);
+{% endfor %}
+        for (Link &l : mb_tx_links) {
+            pump_tx(l);
+            busy |= l.pending;
         }
         h.tick();
         const uint64_t beats = beats_now();
@@ -869,13 +975,57 @@ extern "C" int wf_main(int argc, char **argv) {
         const uint64_t unsent = l.pending ? 1 : 0, partial = l.sink->in_packet() ? 1 : 0;
         abandoned_note(l, unsent, "framed packet(s) never handed to the ring (ring full)");
         abandoned_note(l, partial, "packet(s) the RTL had started but not finished");
+        if (l.stamp_errors) fail("time", std::string(l.desc.id) + ": TUSER time stamps out of order or later than the PL time");
         connections_json += (connections_json.empty() ? "" : ", ") + json_string(l.desc.id) + ": {\"role\": \"tx\", \"link\": " +
                             json_string(link_state_name(l)) + ", " +
                             counter("sent", l.sent) + counter("delivered", l.sent) + counter("full", l.full) +
                             counter("dropped", l.dropped) + counter("errors", l.send_errors) +
                             counter("high_water", ts.high_water) + counter("unsent", unsent) + counter("partial", partial) +
+                            (l.stamps || l.stamp_errors ? counter("stamps", l.stamps) + counter("stamp_errors", l.stamp_errors) : std::string()) +
                             counter("abandoned", unsent + partial) + counter("beats", l.sink->beats, false) + "}";
     }
+    // FPGA-XCVR: mailbox connections. A command posted but not yet taken by the core, like a beat
+    // inside the RTL, is not counted as abandoned (it is reported as "held").
+    for (Link &l : mb_rx_links) {
+        if (l.malformed || l.version_mismatch || l.recv_errors)
+            fail("link", std::string(l.desc.id) + ": malformed or mismatching frames were received");
+        if (l.mismatch) fail("link", std::string(l.desc.id) + ": the ring of the sending process does not match this process");
+        l.ring_left = count_ring_left(l);
+        const uint64_t undelivered = l.mbox_waiting ? 1 : 0;
+        abandoned_note(l, l.ring_left, "frame(s) left unread in the ring");
+        abandoned_note(l, undelivered, "command(s) read but never posted to the mailbox (core busy)");
+        connections_json += (connections_json.empty() ? "" : ", ") + json_string(l.desc.id) + ": {\"role\": \"rx\", \"via\": \"axi_lite_mailbox\", \"link\": " +
+                            json_string(link_state_name(l)) + ", " +
+                            counter("received", l.received) + counter("delivered", l.mbox_posted) +
+                            counter("dropped", l.malformed + l.version_mismatch) + counter("deadline_miss", l.deadline_miss) +
+                            counter("malformed", l.malformed) + counter("version_mismatch", l.version_mismatch) +
+                            counter("seq_gaps", l.seq_gaps) + counter("busy_retries", l.mbox_busy) +
+                            counter("undelivered", undelivered) + counter("ring_left", l.ring_left) +
+                            counter("abandoned", undelivered + l.ring_left) + counter("beats", 0, false) + "}";
+    }
+    for (Link &l : mb_tx_links) {
+        wf_transport_stats ts;
+        std::memset(&ts, 0, sizeof ts);
+        if (l.initialised && wf_transport_shm_ring.stats) (void)wf_transport_shm_ring.stats(&l.state, &ts);
+        if (l.dropped || l.send_errors) fail("link", std::string(l.desc.id) + ": replies from the FPGA were dropped");
+        if (l.mismatch) fail("link", std::string(l.desc.id) + ": the receiving process attached with another ring geometry");
+        const uint64_t unsent = l.pending ? 1 : 0;
+        abandoned_note(l, unsent, "framed reply(ies) never handed to the ring (ring full)");
+        connections_json += (connections_json.empty() ? "" : ", ") + json_string(l.desc.id) + ": {\"role\": \"tx\", \"via\": \"axi_lite_mailbox\", \"link\": " +
+                            json_string(link_state_name(l)) + ", " +
+                            counter("sent", l.sent) + counter("delivered", l.sent) + counter("full", l.full) +
+                            counter("dropped", l.dropped) + counter("errors", l.send_errors) +
+                            counter("high_water", ts.high_water) + counter("unsent", unsent) + counter("partial", 0) +
+                            counter("abandoned", unsent) + counter("beats", 0, false) + "}";
+    }
+    if (mbox_bad_replies != 0)
+        fail("link", std::to_string(mbox_bad_replies) + " mailbox reply(ies) with an unknown id or too long were discarded");
+{% for i in d.instances if i.component.mbox and i.component.mbox.reps %}
+    if (top.{{ i.irq }} != 0) {
+        abandoned_total++;
+        abandoned_text += std::string(abandoned_text.empty() ? "" : "; ") + "instance {{ i.id }}: a reply held in the mailbox at stop";
+    }
+{% endfor %}
     if (abandoned_total != 0) fail("stop", std::to_string(abandoned_total) + " frame(s) abandoned at stop: " + abandoned_text);
 {% for i in d.instances %}
     protocol_errors += axil_{{ i.id }}.protocol_errors;
@@ -891,6 +1041,12 @@ extern "C" int wf_main(int argc, char **argv) {
             (void)wf_transport_shm_ring.stop(&l.state);
             (void)wf_transport_shm_ring.release(&l.state);
         }
+    for (std::vector<Link> *v : {&mb_rx_links, &mb_tx_links})
+        for (Link &l : *v)
+            if (l.initialised) {
+                (void)wf_transport_shm_ring.stop(&l.state);
+                (void)wf_transport_shm_ring.release(&l.state);
+            }
 
     const bool ok = failed_step.empty();
     std::string result = std::string("{\"process\": ") + json_string(kProcess) + ", \"status\": " + (ok ? "\"ok\"" : "\"failed\"") +
@@ -901,6 +1057,9 @@ extern "C" int wf_main(int argc, char **argv) {
     result += ", \"instances\": {" + instances_json + "}, \"connections\": {" + connections_json + "}, \"contexts\": {}, \"sim\": {" +
               counter("cycles", h.cycles) + counter("idle_sleeps", sleeps) + counter("protocol_errors", protocol_errors) +
               counter("abandoned", abandoned_total) +
+{% if d.time %}
+              "\"time_coupling\": \"host_terminal\", \"time_offset_ns\": " + std::to_string(time_offset_ns) + ", " +
+{% endif %}
               counter("wall_ms", (wf_now_us() - t_start) / 1000ull, false) + "}}";
     std::printf("WF_RESULT %s\n", result.c_str());
     std::fflush(stdout);

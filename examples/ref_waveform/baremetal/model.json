@@ -215,7 +215,7 @@
   {
    "id": "PhyLoopback",
    "kind": "device",
-   "description": "Loops every transmitted burst back to the receiver (software model on Linux).",
+   "description": "Loops every transmitted burst back to the receiver. Software model on Linux, RTL wrapper on the FPGA.",
    "ports": [
     {
      "id": "tx",
@@ -262,6 +262,12 @@
        "context": "phy"
       }
      ]
+    },
+    {
+     "id": "fpga_sv",
+     "target_kind": "fpga",
+     "language": "sv",
+     "memory_profile": "STATIC_ONLY"
     }
    ]
   }
@@ -365,9 +371,9 @@
    ]
   },
   {
-   "id": "zcu102_baremetal",
-   "board": "zcu102_baremetal",
-   "description": "Illustrative target split: application and PHY model on the A53 cores (Linux), MAC on one R5 core without an operating system. Generation and cross-compilation only; not run on hardware.",
+   "id": "host_baremetal_full",
+   "board": "host_sim_baremetal",
+   "description": "Three domains on the host: application on Linux, MAC on the bare-metal simulator, PHY as a Verilated FPGA model.",
    "placements": [
     {
      "instance": "app",
@@ -381,8 +387,8 @@
     },
     {
      "instance": "phy",
-     "domain": "apu",
-     "implementation": "linux_c"
+     "domain": "pl",
+     "implementation": "fpga_sv"
     }
    ],
    "bindings": [
@@ -392,11 +398,51 @@
     },
     {
      "connection": "c_mac_phy",
-     "transport": "shm_ring"
+     "transport": "axi_stream"
     },
     {
      "connection": "c_phy_mac",
+     "transport": "axi_stream"
+    },
+    {
+     "connection": "c_mac_app",
      "transport": "shm_ring"
+    }
+   ]
+  },
+  {
+   "id": "zcu102_baremetal",
+   "board": "zcu102_baremetal",
+   "description": "Illustrative target split on a Zynq UltraScale+ board: application on the A53 cores (Linux), MAC on one R5 core without an operating system, PHY in the programmable logic. Generation and cross-compilation only; not run on hardware.",
+   "placements": [
+    {
+     "instance": "app",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "mac",
+     "domain": "rpu_bm",
+     "implementation": "baremetal_c"
+    },
+    {
+     "instance": "phy",
+     "domain": "pl",
+     "implementation": "fpga_sv"
+    }
+   ],
+   "bindings": [
+    {
+     "connection": "c_app_mac",
+     "transport": "shm_ring"
+    },
+    {
+     "connection": "c_mac_phy",
+     "transport": "axi_stream"
+    },
+    {
+     "connection": "c_phy_mac",
+     "transport": "axi_stream"
     },
     {
      "connection": "c_mac_app",

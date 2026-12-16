@@ -156,6 +156,9 @@ void {{ c.id }}_harness_reset(void)
     atomic_store(&uut_data.calls_in_progress, 0u);
     atomic_store(&uut_data.calls, 0u);
     atomic_store(&uut_data.refused_messages, 0u);
+{% if c.has_ranged %}
+    atomic_store(&uut_data.out_of_range_messages, 0u);
+{% endif %}
     atomic_store(&uut_data.skipped_timer_calls, 0u);
 {% for p in c.uses %}
     uut.port_{{ p.id }} = &conn_{{ p.id }};
@@ -296,6 +299,13 @@ uint64_t {{ c.id }}_harness_refused_messages(void)
 {
     return atomic_load(&uut_data.refused_messages);
 }
+{% if c.has_ranged %}
+
+uint64_t {{ c.id }}_harness_out_of_range_messages(void)
+{
+    return atomic_load(&uut_data.out_of_range_messages);
+}
+{% endif %}
 
 uint64_t {{ c.id }}_harness_skipped_timer_calls(void)
 {

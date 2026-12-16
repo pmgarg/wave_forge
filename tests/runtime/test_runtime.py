@@ -23,9 +23,13 @@ FREERTOS = REPO / "third_party" / "freertos"
 PORTABLE_TESTS = {"test_pool", "test_context", "test_conn", "test_ingress", "test_app", "test_sca", "test_verdict"}
 PORTABLE_TESTS |= {"test_time"}   # WINNF-TIME: time service and one-shot / absolute timers
 PORTABLE_TESTS |= {"test_events"}   # WP-B: event channels and log service
+PORTABLE_TESTS |= {"test_time_stamps"}   # WINNF-TIME2: nanosecond send stamps
+PORTABLE_TESTS |= {"test_loan_tag"}   # FIX-RT R14: stale loan handles refused
 # test_verdict reports a failed run: its process must exit with 1 although wf_main returns 0.
 EXPECTED_EXIT = {"test_verdict": 1}
 POSIX_TESTS = PORTABLE_TESTS | {"test_shm_ring", "test_unix_socket", "test_sca_remote", "test_heap_guard", "test_signal"}
+POSIX_TESTS |= {"test_time_shared"}   # WINNF-TIME2: time table shared between processes (fork), sync estimator
+POSIX_TESTS |= {"test_peer_liveness", "test_log_console"}   # FIX-RT: R20 peer liveness, n5 log console
 FREERTOS_TESTS = {f"{name}_freertos" for name in PORTABLE_TESTS} | {"test_freertos_sim", "test_signal_freertos"}
 # Regression tests for the findings of docs/review/02 are added by their own work package.
 REVIEW_PREFIX = "test_review02_"

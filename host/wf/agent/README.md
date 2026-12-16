@@ -42,7 +42,7 @@ language model.
 | Part | What it is | Command | Uses a language model |
 |---|---|---|---|
 | 1 | Deterministic analysers (architecture and code rules) | `wf agent check`, `wf agent rules` | no |
-| 2 | Tool kernel: typed, project-confined, audited tools | `wf agent tools`, `wf agent call`, `wf agent proposals`, `wf agent show`, `wf agent apply`, `wf agent manifest` | no |
+| 2 | Tool kernel: typed, project-confined, audited tools | `wf agent tools`, `wf agent call`, `wf agent proposals`, `wf agent show`, `wf agent apply`, `wf agent manifest`, `wf agent audit verify` | no |
 | 3 | MCP server over stdio | `wf mcp MODEL` | the client's, if any |
 | 4 | Bounded assistant | `wf agent ask`, `wf agent draft` | only if `WF_AGENT_PROVIDER` is set |
 
@@ -163,7 +163,7 @@ input and output, an effect class and a handler.
 | `compute` | runs the compiler or the analysers | always |
 | `propose` | writes a proposal under `.wf/proposals`, never the model or a user file | unless `--read-only` |
 | `apply` | changes the model or a user file after approval | only `wf agent apply --approve` and the Studio |
-| `job` | `generate`, `build`, `run` (shells out to `wf build` / `wf run` with a fixed argument list) | only `wf agent call ... --approve` and the Studio |
+| `job` | `generate`, `build`, `run` (`wf build` / `wf run` in the isolated tool runner, see "Isolated tool runner") | only `wf agent call ... --approve` and the Studio |
 
 Tools: `project_summary`, `catalogue_search`, `catalogue_get`, `model_slice`, `validate`,
 `plan_summary`, `list_transports`, `run_checks`, `explain_rule`, `list_user_files`,
@@ -226,13 +226,16 @@ Every call is:
 - recorded in `<project>/.wf/audit.jsonl`: time, tool, effect, caller, SHA-256 of the arguments and
   of the result, outcome, and for proposals the id and the approver. Apply and job calls also
   record `approval_source`: `cli` or `studio`. A provider run adds one line of its own
-  (`assistant.ask` or `assistant.draft`, see "Token usage").
+  (`assistant.ask` or `assistant.draft`, see "Token usage"), every request to a provider one
+  `assistant.prompt` line (SHA-256 and size of what was sent, never the text), and every approval
+  one `approval` line. The log is tamper-evident (see "Audit log").
 
 **Proposals.** A proposal is `{id, base_model_digest, operations[], resulting_model, diff,
 diagnostics_before, diagnostics_after, new_errors, status}`. Edits compose by passing
 `proposal_id` to the next edit. `apply_proposal` refuses a stale proposal (the model changed since),
 refuses a proposal file that was modified after creation, re-validates, refuses new compiler errors
 unless `accept_new_errors` is given, keeps a backup under `.wf/backups/` and writes atomically.
+Every proposal result carries `content_sha256`, the hash a person's approval is bound to.
 
 **Applying keeps the layout of the model file** (`jsonfmt.py`). Values that did not change are
 copied character for character; objects keep the order of their keys (new keys go after the
@@ -251,7 +254,8 @@ compiler checks the value against the property's declaration.
 wf agent call MODEL connect_ports '{"from": "mac.to_phy", "to": "phy.tx"}'
 wf agent proposals MODEL
 wf agent show MODEL p0123456789ab
-wf agent apply MODEL p0123456789ab --approve [--by NAME]
+wf agent apply MODEL p0123456789ab --approve [--by NAME] [--content-sha256 HASH]
+wf agent audit verify MODEL [--expect-head HASH] [--json]
 wf agent call MODEL build '{"deployment": "host_linux"}' --approve     # job tools: generate, build, run
 ```
 
@@ -267,9 +271,47 @@ assistant loop refuses to run on one. `wf agent call` never applies a proposal, 
 boundary: other Python code in the same process can construct the kernel with the same arguments.
 
 For the Studio: `ToolKernel(model_path, allow_apply=True, approval_source="studio", caller="studio")`,
-built in the request handler of the button, then
-`call("apply_proposal", {"id": pid, "approved_by": name})`. Use a kernel without `allow_apply` for
-everything else, including anything the assistant drives.
+built in the request handler of the button, then `approvals.grant(kernel.project, proposal, name,
+"studio", content_sha256_from_the_card)` and `call("apply_proposal", {"id": pid, "approved_by": name})`.
+Use a kernel without `allow_apply` for everything else, including anything the assistant drives.
+
+**No self-approval (WF-SEC-06, `approvals.py`).** Applying needs more than an apply-capable kernel:
+an approval record `.wf/approvals/<id>.json` bound to the proposal's `content_sha256` (its id,
+revision, operations, base digests and resulting model or file content). `ProposalStore.apply`
+refuses without one (`not_approved`) and when the proposal changed after the approval
+(`stale_approval`: another operation added, the file edited); an approval is used once. Only
+`approvals.grant` creates one, and only the two human front ends call it: `wf agent apply --approve`
+(with `--content-sha256` it approves exactly the content `wf agent show` printed) and the Studio's
+Apply button (which sends the hash of the card the user saw). No tool creates an approval. `grant`
+refuses, and `apply` refuses, inside an agent context: assistant provider requests and tool calls,
+the deterministic router, every MCP tool call, and any process that serves `wf mcp`. It also refuses
+an approver named like an agent (`assistant`, `mcp`, `agent`, `model`, ...), a source other than
+`cli` / `studio`, a proposal that is not pending and a hash other than the reviewed one. Like the
+rest of this section it is enforced in the code paths of this package, not by a privilege boundary:
+code in the same process can call `grant` outside an agent context.
+
+**Audit log (WF-SEC-05, `audit.py`).** Each record carries `seq`, `prev` (the previous record's
+hash) and `hash = sha256(prev + "\n" + canonical JSON of the record without hash)`; `.wf/audit.head`
+holds the last `seq` and `hash`. `wf agent audit verify MODEL` (exit 0 intact, 2 otherwise) reports
+modified, deleted, inserted, replayed and reordered records, a truncated tail, a deleted log and a
+missing head file. A writer of the project directory could rebuild the whole chain; keep the printed
+head hash elsewhere and pass `--expect-head HASH` to detect that. Records written before the chain
+existed are accepted only as a prefix, bound by the first chained record. Before a record is written,
+anything that looks like an API key or token, the values of secret-named environment variables, and
+secret-named fields are replaced by `[redacted]`.
+
+**Isolated tool runner (WF-SEC-02, `runner.py`, `_sandbox_exec.py`).** The agent layer starts other
+programs only through the runner: the `build` and `run` job tools and the analysers' `cppcheck`
+(`run_checks`, which the assistant and MCP clients can call). The runner allows only `wf build`,
+`wf run` and `cppcheck`, passes an argument list to `execve` (no shell), confines the working
+directory and every absolute or `..` path argument to `<project>/out` (jobs) or the user and include
+directories (cppcheck), gives a minimal environment (no secret-named variables, no `WF_AGENT_*`, no
+proxy settings; `HOME` and `TMPDIR` are the working directory), sets CPU, address-space, file-size,
+process-count and open-file limits and no core files, kills the whole process group at the time
+limit, and runs the program in a private network namespace with only loopback. If the kernel refuses
+the namespace the run fails closed (exit 126; the tool says so) unless `WF_AGENT_RUNNER_NETWORK=allow`.
+Not covered without root or a container engine: read-only mounts, seccomp, cgroup accounting; the
+process-count limit does not apply to root.
 
 **`interface_diff`.** Compares this model with another model file of the same project. The other
 file must be a `.json` file that loads and passes the WaveForge model schema; anything else is
@@ -288,8 +330,8 @@ when either differs:
    **tampering with tool descriptions and schemas**: a changed description cannot reach a client
    unreviewed, and a tool cannot be added, removed or change effect class silently.
 2. The SHA-256 of the source of the modules that hold the handlers and what they rely on:
-   `tools.py`, `proposals.py`, `project.py`, `catalogue.py` and `jsonfmt.py` (line endings
-   normalised). A changed handler module is detected at start-up even when every description
+   `tools.py`, `proposals.py`, `project.py`, `catalogue.py`, `jsonfmt.py`, `approvals.py`,
+   `audit.py`, `runner.py` and `_sandbox_exec.py` (line endings normalised). A changed handler module is detected at start-up even when every description
    stayed the same.
 
 What it does not cover: the other modules of this package (`checks.py`, `cscan.py`, `aep.py`,
@@ -480,6 +522,9 @@ assistant at a provider that must not see your model file.
 | `proposals.py` | typed model edits, unified-diff patches, proposal store, apply |
 | `jsonfmt.py` | layout-preserving rewrite of the model file on apply |
 | `tools.py`, `tools.manifest.json` | tool registry, kernel, pinned manifest |
+| `approvals.py` | human approvals bound to proposal content (WF-SEC-06) |
+| `audit.py` | hash-chained, scrubbed audit log and its verifier (WF-SEC-05) |
+| `runner.py`, `_sandbox_exec.py` | isolated tool runner and its launcher (WF-SEC-02) |
 | `mcp_server.py` | MCP front end |
 | `providers.py`, `assistant.py` | providers, router, tool-use loop, draft flow |
 

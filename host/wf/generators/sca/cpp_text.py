@@ -642,8 +642,10 @@ public:
     // The IDL member is an object reference. This mapping has no object references: a
     // provides port is named by its interface repository id, an opaque handle of the
     // component that provides it (the runtime's wf_component) and its port name.
-    // getProvidesPorts fills all three; connectUsesPorts checks handle and portName
-    // against the peer the model declares for the connection when they are not null.
+    // getProvidesPorts fills all three. connectUsesPorts with a connection of the model
+    // checks handle and portName against the peer the model declares, when they are not
+    // null; with a new connectionId it connects the uses port to the provides port they
+    // name (FIX-SCA S-08: any provides port of the same interface in the process).
     struct PortReference {
         const char *interfaceRepId;
         const void *handle;
@@ -662,16 +664,21 @@ public:
         const ConnectionIdType *items;
         std::size_t length;
     };
-    // Member of the InvalidPort exception: the first rejected entry and why. The error
-    // codes are this mapping's (the specification leaves them to the implementation):
+    // Member of the InvalidPort exception: the first rejected entry and why. FIX-SCA S-08:
+    // codes 1 to 4 are the ones SCA 4.1 section 3.1.3.2.1.2.3.6 defines; 5 and 6 are this
+    // mapping's, for errors that list does not name.
     enum : std::uint16_t {
         ERROR_NONE = 0,
-        ERROR_UNKNOWN_PORT = 1,        // the component has no port of that name
-        ERROR_WRONG_DIRECTION = 2,     // connectUsesPorts on a provides port, getProvidesPorts on a uses port
-        ERROR_UNKNOWN_CONNECTION = 3,  // the model has no such connection on that port
-        ERROR_REFERENCE_MISMATCH = 4,  // the port reference is not the peer the model declares
-        ERROR_REFUSED = 5,             // the runtime refused (an end is not initialised)
-        ERROR_BAD_ARGUMENT = 6         // null span or length above capacity
+        ERROR_INVALID_REFERENCE = 1,   // the provides port reference is not one this port can use
+        ERROR_INVALID_CONNECTION = 2,  // the connectionId is invalid: unknown on that port, empty or in use
+        ERROR_UNKNOWN_PORT = 3,        // no port of that name, or not of the direction the operation needs
+        ERROR_MAX_CONNECTIONS = 4,     // the port carries its one connection, or no run-time slot is free
+        ERROR_REFUSED = 5,             // mapping-specific: the runtime refused (an end is not initialised)
+        ERROR_BAD_ARGUMENT = 6,        // mapping-specific: null span or length above capacity
+        // Names used before FIX-SCA S-08; same meaning, now with the specification's values.
+        ERROR_WRONG_DIRECTION = ERROR_UNKNOWN_PORT,
+        ERROR_UNKNOWN_CONNECTION = ERROR_INVALID_CONNECTION,
+        ERROR_REFERENCE_MISMATCH = ERROR_INVALID_REFERENCE
     };
     struct ConnectionErrorType {
         ConnectionIdType portConnectionId;

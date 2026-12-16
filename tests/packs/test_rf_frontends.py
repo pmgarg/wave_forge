@@ -55,6 +55,10 @@ def test_host_frontend_matches_the_library_transceiver_defaults():
     fragment = json.loads((BOARDS.parents[1] / "library" / "components" / "transceiver.json").read_text(encoding="utf-8"))
     defaults = {p["id"]: p.get("default") for p in fragment["component"]["properties"]}
     host = json.loads((BOARDS / "host_sim.json").read_text(encoding="utf-8"))["rf_frontends"][0]
-    for key in ("tx_channels", "rx_channels", "full_duplex", "min_carrier_hz", "max_carrier_hz", "max_sample_rate_hz",
+    for key in ("full_duplex", "min_carrier_hz", "max_carrier_hz", "max_sample_rate_hz",
                 "min_gain_mdb", "max_gain_mdb", "tuning_duration_ns"):
         assert host[key] == defaults[key], key
+    # channel counts are configure properties (WINNF-XCVR2): the pack gives the most the model takes
+    ranges = {p["id"]: p.get("range") for p in fragment["component"]["properties"]}
+    for key in ("tx_channels", "rx_channels"):
+        assert host[key] == ranges[key]["max"], key

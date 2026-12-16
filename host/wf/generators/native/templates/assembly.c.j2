@@ -331,6 +331,24 @@ static wf_connection app_connections[] = {
 {% endfor %}
 };
 {% endif %}
+{% if p.ports %}
+
+/* FIX-SCA S-08: every port of the components of this process. A uses port with a local queued
+ * connection can be pointed at run time at any provides port of the same interface listed
+ * here (wf_app_connect_ports); its own connection carries the messages. */
+static const wf_port_entry app_ports[] = {
+{% for e in p.ports %}
+{% if e.provides %}
+    {.instance = "{{ e.instance }}", .port = "{{ e.port }}", .provides = true, .interface_id = "{{ e.interface }}",
+     .msg_bytes = (uint32_t)sizeof({{ e.message }}), .ctx = {{ "&" ~ e.ctx if e.ctx else "NULL" }},
+     .handler = {{ e.handler }}, .dst_instance = &{{ e.dst_instance }}},
+{% else %}
+    {.instance = "{{ e.instance }}", .port = "{{ e.port }}", .provides = false, .interface_id = "{{ e.interface }}",
+     .msg_bytes = (uint32_t)sizeof({{ e.message }}), .conn = {{ "&" ~ e.conn if e.conn else "NULL" }}, .kind = {{ e.kind }}},
+{% endif %}
+{% endfor %}
+};
+{% endif %}
 
 wf_app wf_assembly_app = {
     .name = WF_MODEL_ID "." WF_PROCESS_ID,
@@ -340,6 +358,10 @@ wf_app wf_assembly_app = {
 {% if p.connections %}
     .connections = app_connections,
     .connection_count = (uint32_t)COUNT_OF(app_connections),
+{% endif %}
+{% if p.ports %}
+    .ports = app_ports,   /* FIX-SCA S-08 */
+    .port_count = (uint32_t)COUNT_OF(app_ports),
 {% endif %}
 };
 {% if p.other_instances %}

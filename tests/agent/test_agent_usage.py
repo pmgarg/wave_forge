@@ -183,8 +183,12 @@ def test_draft_prints_and_records_usage_also_when_it_fails(tmp_path: Path, monke
     printed = capsys.readouterr().out
     assert "usage: mock/mock: 2 step(s), 2200 input tokens, 320 output tokens, as reported by the provider" in printed
     records = audit(good)
-    assert [(r["tool"], r["ok"], r["steps"], r["input_tokens"], r["output_tokens"]) for r in records] == [
+    # Each request is recorded as a digest of what was sent (WF-SEC-05), then the run's usage.
+    assert [(r["tool"], r.get("kind")) for r in records] == [
+        ("assistant.prompt", "draft"), ("assistant.prompt", "draft"), ("assistant.draft", None)]
+    assert [(r["tool"], r["ok"], r["steps"], r["input_tokens"], r["output_tokens"]) for r in records[2:]] == [
         ("assistant.draft", True, 2, 2200, 320)]
+    assert all(len(r["prompt_sha256"]) == 64 for r in records[:2])
     assert DESCRIPTION[:20] not in json.dumps(records)
 
     # A draft that fails after a request was sent still says what it used; nothing but the log is written.
@@ -197,7 +201,8 @@ def test_draft_prints_and_records_usage_also_when_it_fails(tmp_path: Path, monke
     assert "not a JSON object" in err
     assert "[mock/mock: 1 step(s), 650 input tokens, 4 output tokens, as reported by the provider; nothing was written]" in err
     assert not (bad / "never.json").exists()
-    assert [(r["tool"], r["ok"], r["input_tokens"]) for r in audit(bad)] == [("assistant.draft", False, 650)]
+    assert [(r["tool"], r["ok"], r.get("input_tokens")) for r in audit(bad)] == [
+        ("assistant.prompt", True, None), ("assistant.draft", False, 650)]
 
     # Refused before any request (the file exists): no usage, no log.
     quiet = tmp_path / "quiet"

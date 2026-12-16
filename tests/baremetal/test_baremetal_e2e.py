@@ -276,3 +276,27 @@ def test_wf_run_sca_controls_the_baremetal_process(built_bm):
     facade = next(p for p in report["processes"].values() if p["result"] and "sca" in p["result"])
     calls = facade["result"]["sca"]["adapter_calls"]
     assert calls["mac"] == {"adapter": True, "remote": True, "initialize": 1, "start": 1, "stop": 1, "release": 1}
+
+
+# --------------------------------------------------------------------------- three domains: Linux, bare metal, FPGA
+
+def test_host_baremetal_full_with_verilated_phy(tmp_path):
+    """The MAC on the bare-metal simulator talks AXI4-Stream (Verilated bridge) to the PHY in the PL model."""
+    need_tools("gcc", "g++", "cmake", "ninja", "verilator")
+    out, user = tmp_path / "out", tmp_path / "user"
+    shutil.copytree(BM_USER, user)
+    proc = wf("generate", BM_MODEL, "--deployment", "host_baremetal_full", "--out", out, "--user-dir", user)
+    assert proc.returncode == 0, out_text(proc)
+    proc = wf("test", out, "--strict", "--json", "-j", "2", timeout=1200)
+    assert proc.returncode == 0, out_text(proc, 120)
+    report = json.loads(proc.stdout)
+    run_report = report["system"]["run"]
+    procs = run_report["processes"]
+    assert procs["rpu_bm_main"]["execution"] == "baremetal_host_sim"
+    assert procs["pl_sim"]["execution"] == "verilated_process"
+    assert all(p["ok"] for p in procs.values())
+    conns = run_report["summary"]["connections"]
+    assert conns["c_mac_phy"]["sent"] == conns["c_mac_phy"]["delivered"] == 2000
+    assert conns["c_phy_mac"]["sent"] == conns["c_phy_mac"]["delivered"] == 2000
+    props = {i: v["properties"] for i, v in run_report["summary"]["instances"].items()}
+    assert props["app"]["pdus_ok"] == props["app"]["total_pdus"] == 2000

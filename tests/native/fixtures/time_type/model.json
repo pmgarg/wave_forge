@@ -1,0 +1,57 @@
+{
+  "schema_version": "0.2.0",
+  "id": "TimeType",
+  "description": "Test model of the model type time (WINNF-TIME2): a time message field and time properties.",
+  "standard": {"name": "sca", "version": "4.1", "profile": "lightweight"},
+  "messages": [
+    {"id": "Stamp", "version": "1.0.0", "description": "A sequence number and the terminal time it was sent at",
+     "fields": [{"id": "seq", "type": "u32"}, {"id": "at", "type": "time"}, {"id": "mark", "type": "u8"}]}
+  ],
+  "interfaces": [
+    {"id": "StampPush", "version": "1.0.0", "style": "push", "message": "Stamp"}
+  ],
+  "components": [
+    {"id": "Stamper", "kind": "application",
+     "description": "Sends a Stamp every 5 ms with the terminal time and its uncertainty.",
+     "ports": [{"id": "out", "direction": "uses", "interface": "StampPush"}],
+     "properties": [
+       {"id": "epoch", "type": "time", "access": "readwrite", "description": "A configured time of day",
+        "default": {"ns": 123456789, "timebase": "tai", "uncertainty_ns": 1000}},
+       {"id": "sent", "type": "u32", "default": 0, "access": "readonly"}],
+     "implementations": [
+       {"id": "linux_c", "target_kind": "linux", "language": "c", "memory_profile": "STATIC_ONLY",
+        "contexts": [{"id": "main", "priority": 20, "stack_bytes": 65536}],
+        "timers": [{"id": "beat", "period_us": 5000, "overrun": "skip", "context": "main"}],
+        "handlers": []}]},
+    {"id": "Checker", "kind": "application",
+     "description": "Checks every Stamp: terminal timebase, stated uncertainty, sent before it arrived, in order.",
+     "ports": [{"id": "in", "direction": "provides", "interface": "StampPush"}],
+     "properties": [
+       {"id": "rounds", "type": "u32", "default": 20, "access": "readwrite"},
+       {"id": "checked", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "bad", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "last", "type": "time", "access": "readonly", "description": "The time of the last Stamp"}],
+     "implementations": [
+       {"id": "rtos_c", "target_kind": "rtos", "language": "c", "memory_profile": "STATIC_ONLY",
+        "contexts": [{"id": "main", "priority": 5, "stack_bytes": 16384}],
+        "timers": [], "handlers": [{"port": "in", "context": "main"}]},
+       {"id": "linux_c", "target_kind": "linux", "language": "c", "memory_profile": "STATIC_ONLY",
+        "contexts": [{"id": "main", "priority": 20, "stack_bytes": 65536}],
+        "timers": [], "handlers": [{"port": "in", "context": "main"}]}]}
+  ],
+  "assembly": {
+    "instances": [{"id": "st", "component": "Stamper", "properties": {"epoch": {"ns": -5, "timebase": "utc"}}},
+                  {"id": "ck", "component": "Checker"}],
+    "connections": [{"id": "c_stamp", "from": "st.out", "to": "ck.in", "class": "data", "queue_depth": 8, "overflow": "drop_new"}]
+  },
+  "deployments": [
+    {"id": "one", "board": "host_sim", "description": "One Linux process.",
+     "placements": [{"instance": "st", "domain": "apu", "implementation": "linux_c"},
+                    {"instance": "ck", "domain": "apu", "implementation": "linux_c"}],
+     "bindings": [{"connection": "c_stamp", "transport": "local_queue"}]},
+    {"id": "split", "board": "host_sim", "description": "Stamper on Linux, Checker on the RTOS simulator: the time crosses the wire.",
+     "placements": [{"instance": "st", "domain": "apu", "implementation": "linux_c"},
+                    {"instance": "ck", "domain": "rpu", "implementation": "rtos_c"}],
+     "bindings": [{"connection": "c_stamp", "transport": "shm_ring"}]}
+  ]
+}

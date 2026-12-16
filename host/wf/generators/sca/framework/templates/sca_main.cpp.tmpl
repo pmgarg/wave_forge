@@ -30,6 +30,7 @@ extern "C" {
 #include "wf_sca/Framework.hpp"
 #include "wf_sca/ProcessAdapters.hpp"
 #include "wf_sca/RemoteControl.hpp"   // WP-F hook: components of other processes, over the control link
+#include "wf_sca/PlatformDeployment.hpp"   // SCA-REST hook: platform devices with execute parameters (SCA442)
 
 namespace fw = wf_sca::framework;
 
@@ -315,6 +316,14 @@ int run(const Options &opt, const char *run_id) {
         fw::DeviceManager *manager = new (g_manager_storage + m * sizeof(fw::DeviceManager))
             fw::DeviceManager(g_node, d.deviceManagers[m]);
         g_managers[g_manager_count++] = manager;
+        {   // SCA-REST hook: the platform devices of the manager's DCD, started with their execute
+            // parameters (SCA442) and registered with it, before the devices deployed on them
+            const char *failed = nullptr;
+            CF::Status status = CF::Status::OK;
+            ok = step("DeviceManager.deployPlatformDevices",
+                      fw::platform::deployDevices(*manager, failed, status) == CF::FrameworkStatus::OK, WF_STATE,
+                      "a platform device of the DCD did not start with its execute parameters");
+        }
         for (std::size_t i = 0; ok && i < d.componentCount; i++) {
             const fw::ComponentEntry &entry = d.components[i];
             if (entry.deviceManager != nullptr && std::strcmp(entry.deviceManager, manager->identifier()) == 0) {
@@ -324,6 +333,12 @@ int run(const Options &opt, const char *run_id) {
         }
         ok = ok && step("DomainManager.registerComponent", g_domain.lastError(),
                         g_domain.registerComponent(manager->componentType()) == CF::FrameworkStatus::OK);
+    }
+    if (ok && fw::platform::active()) {   // SCA-REST hook: executable devices of CPU domains without a DCD
+        const char *failed = nullptr;
+        CF::Status status = CF::Status::OK;
+        ok = step("platform.deployUndeclared", fw::platform::deployUndeclared(failed, status) == CF::FrameworkStatus::OK,
+                  WF_STATE, "an executable device without a DCD did not start with its execute parameters");
     }
     CF::ComponentType factory_entry = {};
     bool installed = false;

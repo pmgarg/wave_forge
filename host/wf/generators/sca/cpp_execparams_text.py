@@ -60,7 +60,7 @@ struct DeviceRegistrar {
 class ObjectReferences {
 public:
     static constexpr std::size_t CAPACITY = 16;
-    static constexpr std::size_t NAME_MAX = 64;           // characters of a name, NUL excluded
+    static constexpr std::size_t NAME_CHARS_MAX = 64;           // characters of a name, NUL excluded
     static constexpr std::size_t REFERENCE_BYTES = 96;    // "wfref:<kind>:<name>" and its NUL
 
     // Binds `object` (a CF::AggregateDevice * or a DeviceRegistrar *, as `kind` says) under `name`.
@@ -133,7 +133,7 @@ namespace {
 struct Binding {
     ReferenceKind kind;
     void *object;
-    char name[ObjectReferences::NAME_MAX + 1];
+    char name[ObjectReferences::NAME_CHARS_MAX + 1];
 };
 
 Binding g_bindings[ObjectReferences::CAPACITY] = {};
@@ -185,8 +185,7 @@ const char *stringParameter(const CF::Properties &parameters, const char *id, bo
 
 // ======================================================================= ObjectReferences
 bool ObjectReferences::bind(ReferenceKind kind, const char *name, void *object) noexcept {
-    if (object == nullptr || name == nullptr || name[0] == '\0' || std::strlen(name) > NAME_MAX
-        || std::strchr(name, ':') != nullptr) {
+    if (object == nullptr || name == nullptr || name[0] == '\0' || std::strlen(name) > NAME_CHARS_MAX) {
         return false;
     }
     const Binding *byName = findName(name);

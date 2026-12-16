@@ -220,6 +220,17 @@ COMPILER_RULES: dict[str, tuple[str, str]] = {
     "E-TIME-02": ("A deployment asks for a shared time table (time.shared) but a process runs on a target; the table "
                   "lives in host shared memory and exists only in host simulation (WINNF-TIME2).",
                   "Remove time.shared from this deployment; on a board every domain reads the PL time counter."),
+    "E-XCVR-01": ("A transceiver instance declares more than the board's RF front end offers: more channels, a "
+                  "carrier or gain range reaching outside it, a higher sample rate, or full duplex on a "
+                  "half-duplex front end (WINNF-XCVR2).",
+                  "Lower the instance's property in the assembly, or deploy on a board whose rf_frontends entry "
+                  "covers it."),
+    "E-MSG-01": ("A message field declares a range that cannot be honoured: on a bool or bytes field, min above "
+                 "max, or a bound outside the field's type (WINNF-XCVR2).",
+                 "Declare ranges on numeric fields (or arrays of them) only, with min <= max inside the type."),
+    "I-XCVR-01": ("The board pack has several RF front ends and none is on the transceiver's domain, so its "
+                  "properties are not checked against one (WINNF-XCVR2).",
+                  "Set control_domain or stream_domain of the front end the transceiver uses to its domain."),
     "E-PROP-03": ("A property declaration has a key that its type needs and lacks, or a key that does not apply "
                   "(max_length, fields, elem, max_count, range, default).",
                   "A string needs max_length, a sequence elem and max_count, a struct fields; scalars need default."),
@@ -228,6 +239,10 @@ COMPILER_RULES: dict[str, tuple[str, str]] = {
                   "Change the type or access, or remove the kind."),
     "E-PROP-06": ("A component with an FPGA implementation has a string, struct or sequence property.",
                   "Keep the property scalar (it becomes a register) or use software implementations only."),
+    "E-PROP-07": ("A time property or time value cannot be lowered: the value is not {ns, timebase, uncertainty_ns}, "   # WINNF-TIME2
+                  "ns is not a 64-bit integer, the timebase is unknown, or the declaration has range, units or similar keys.",
+                  "Write {\"ns\": <integer>, \"timebase\": \"tai\"}; timebases: monotonic, terminal, tai, utc, "
+                  "specific0..15, xcvr0..15."),
     "E-IFACE-01": ("An interface has a key that does not belong to its style, or lacks one the style needs.",
                    "push: message. request_reply: request and reply. operations: operations."),
     "E-IFACE-02": ("An operation names an unknown request or reply message.", "Use a message id from the model."),

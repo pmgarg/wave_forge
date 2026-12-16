@@ -22,7 +22,9 @@ RESOURCE_HPP = r"""// wf_sca/Resource.hpp - adapter from the SCA base applicatio
 //   LifeCycle, ControllableInterface   wf_app_component_initialize / _release / _start / _stop
 //   PropertySet                        wf_app_configure / wf_app_query
 //   TestableInterface                  wf_app_component_run_test
-//   PortAccessor                       wf_app_connect / wf_app_disconnect on the connection table
+//   PortAccessor                       wf_app_connect / wf_app_disconnect on the connection table;
+//                                      wf_app_connect_ports / wf_app_disconnect_port for the
+//                                      connections made at run time (FIX-SCA S-08)
 // so the manager's life-cycle state and connection state stay right whether a component is
 // driven through an adapter, through wf_app_* directly, or both.
 //
@@ -52,6 +54,20 @@ RESOURCE_HPP = r"""// wf_sca/Resource.hpp - adapter from the SCA base applicatio
 // ("<componentinstantiation id>:<application name>", SCA77). Static storage in the adapter.
 #ifndef WF_SCA_IDENTIFIER_MAX
 #define WF_SCA_IDENTIFIER_MAX 160
+#endif
+
+// FIX-SCA S-08: connections made at run time (connectUsesPorts with a new connectionId) are
+// recorded in one static table of the process with this many slots. The generated CMake sets
+// it to the number of uses ports of the busiest process that can take such a connection (each
+// uses port carries one connection at a time); override it with -DWF_SCA_RUNTIME_CONNECTIONS=n.
+#ifndef WF_SCA_RUNTIME_CONNECTIONS
+#define WF_SCA_RUNTIME_CONNECTIONS 8
+#endif
+static_assert(WF_SCA_RUNTIME_CONNECTIONS >= 1, "WF_SCA_RUNTIME_CONNECTIONS must be 1 or more");
+// How long connectUsesPorts / disconnectPorts wait for messages that are still queued for the
+// previous destination of a uses port before they give up (ERROR_REFUSED; nothing changed).
+#ifndef WF_SCA_DRAIN_TIMEOUT_US
+#define WF_SCA_DRAIN_TIMEOUT_US 1000000u
 #endif
 
 namespace wf_sca {
@@ -149,18 +165,29 @@ public:
     // is read back with query: that is how the results are returned (SCA21).
     CF::Status runTest(std::uint32_t testid, CF::Properties &testValues) noexcept override;
 
-    // CF::PortAccessor. The set of possible connections is the model's (static storage, no
-    // allocation); what these operations change is whether each one is connected.
-    //   connectUsesPorts   each entry names a uses port of this component and a connection
-    //                      of the model on it. All entries are checked first; if one is
-    //                      refused, the connections this call made are disconnected again.
+    // CF::PortAccessor (SCA7, SCA519, SCA8, SCA10 to SCA14). No allocation: the model's
+    // connections are static tables, and a connection made at run time uses the uses port's
+    // own sending connection and one slot of a static table (WF_SCA_RUNTIME_CONNECTIONS).
+    //   connectUsesPorts   each entry names a uses port of this component and a connectionId.
+    //                      A connection of the model is connected again; the reference, when
+    //                      given, must name the peer the model declares. FIX-SCA S-08: any
+    //                      other connectionId makes a new connection to the provides port the
+    //                      reference names (from getProvidesPorts of any component of this
+    //                      process): same interface, and the uses port's sending end must be
+    //                      in this process (a local queue, or a direct call to its own peer).
+    //                      A uses port carries one connection at a time (the specification
+    //                      leaves fan-out to the component): disconnect the one it has first.
+    //                      All entries are checked first; if one is refused, the connections
+    //                      this call made are disconnected again (SCA519).
     //   disconnectPorts    each entry names a port (uses or provides) and a connection on
-    //                      it; a zero-length sequence disconnects every connection of the
-    //                      component. While a connection is disconnected the sender's
-    //                      loan / commit / send are refused and counted (wf_conn_stats.refused).
+    //                      it, of the model or made at run time; a zero-length sequence
+    //                      disconnects every connection of the component, at both ends. While
+    //                      a connection is disconnected the sender's loan / commit / send are
+    //                      refused and counted (wf_conn_stats.refused).
     //   getProvidesPorts   fills the reference of each named provides port.
     // Ports and connections can be named as written in the model or by their runtime
-    // (lowered) ids.
+    // (lowered) ids. InvalidPort errorCode: CF::PortAccessor::ERROR_* (1 to 4 as SCA 4.1
+    // section 3.1.3.2.1.2.3.6 defines them); lastInvalidReason() says why in words.
     // STATICALLY_CONNECTED (a success, see CF::succeeded) is returned instead of OK when
     // the request was valid but did not switch traffic in this process:
     //   - a named connection has its sending end in another process: the state is recorded
@@ -190,6 +217,13 @@ public:
     bool serialised() const noexcept { return gate_ok_; }
     // Member of the last InvalidPort: the entry that was rejected and why.
     const CF::PortAccessor::ConnectionErrorType &lastInvalidConnection() const noexcept { return invalid_; }
+    // FIX-SCA S-08: the reason of the last InvalidPort in words ("" when there was none).
+    const char *lastInvalidReason() const noexcept { return invalid_reason_ != nullptr ? invalid_reason_ : ""; }
+    // FIX-SCA S-08: slots of the process's table of connections made at run time, and how
+    // many of them hold a connection now (also one that a release has ended but that still
+    // waits for its messages to drain).
+    static std::size_t runtimeConnectionSlots() noexcept { return WF_SCA_RUNTIME_CONNECTIONS; }
+    static std::size_t runtimeConnectionsInUse() noexcept;
     // B1: how often each life-cycle operation was called on this adapter (also the calls that
     // did nothing or failed), and the process-wide sequence number of the last start and stop
     // call (1, 2, ... over every adapter of the process; 0: never called). The framework facade
@@ -232,7 +266,15 @@ private:
     std::size_t countRows(const char *port, bool by_source, const char *connection_id) const noexcept;
     bool isStaticConnection(const char *port, const char *connection_id) const noexcept;
     bool hasTable() const noexcept;
-    CF::Status invalidPort(const CF::PortAccessor::ConnectionIdType &id, std::uint16_t code) noexcept;
+    CF::Status invalidPort(const CF::PortAccessor::ConnectionIdType &id, std::uint16_t code,
+                           const char *reason = nullptr) noexcept;
+    // FIX-SCA S-08: connections made at run time (Resource.cpp).
+    const wf_port_entry *runtimePort(const char *port) const noexcept;
+    const wf_port_entry *referencedPort(const CF::PortAccessor::PortReference &ref) const noexcept;
+    CF::Status checkNewConnection(const CF::PortAccessor::ConnectionType &entry, const NamedPort &named,
+                                  const wf_port_entry *const *planned, std::size_t planned_count,
+                                  const wf_port_entry **uses, const wf_port_entry **target) noexcept;
+    void endRuntimeConnectionsOfThis() noexcept;
     CF::Status staticCheck(const CF::PortAccessor::ConnectionIdType &id, bool uses_only) noexcept;
 
     wf_app *app_;
@@ -244,6 +286,7 @@ private:
     const char *profile_;
     wf_status last_status_;
     CF::PortAccessor::ConnectionErrorType invalid_;
+    const char *invalid_reason_ = nullptr;          // FIX-SCA S-08: static text
     LifecycleCalls calls_ = {0, 0, 0, 0, 0, 0};   // B1
     char identifier_[WF_SCA_IDENTIFIER_MAX] = {};   // FIX-SCA S-13: assigned identifier, "" = none
     // FIX-SCA S-12: the gate (static storage of the adapter).
@@ -460,6 +503,160 @@ CF::ComponentInfo::Type componentType(wf_component_kind kind) noexcept {
 
 using detail::same;
 
+// ---- FIX-SCA S-08: connections made at run time -----------------------------------------
+// SCA7 lets the caller name the connection and the provides port. Such a connection uses the
+// uses port's own sending connection (wf_app_connect_ports points it at the provides port) and
+// one slot of g_runtime: the table is process-wide so that both ends (the uses and the provides
+// adapter) know the connectionId. g_port_gate serialises everything that reads or changes the
+// table or a run-time connection, in all adapters of the process; it is taken inside an
+// adapter's own gate, never the other way round.
+namespace {
+
+struct RuntimeSlot {
+    const wf_app *app;
+    const wf_port_entry *uses;     // the uses port the connection leaves from
+    const wf_port_entry *target;   // the provides port it goes to
+    char id[WF_SCA_IDENTIFIER_MAX];
+    bool used;
+};
+
+RuntimeSlot g_runtime[WF_SCA_RUNTIME_CONNECTIONS];
+
+class PortGate {
+public:
+    PortGate() noexcept {
+        ok_ = wf_osal_lock_init(&lock_) == WF_OK;
+        if (ok_ && wf_osal_event_init(&event_) != WF_OK) {
+            wf_osal_lock_destroy(&lock_);
+            ok_ = false;
+        }
+    }
+    void enter() noexcept {
+        if (!ok_) {
+            return;
+        }
+        for (;;) {
+            wf_osal_lock_acquire(&lock_);
+            if (!busy_) {
+                busy_ = true;
+                wf_osal_lock_release(&lock_);
+                return;
+            }
+            wf_osal_lock_release(&lock_);
+            (void)wf_osal_event_wait(&event_, 1000u);
+        }
+    }
+    void leave() noexcept {
+        if (!ok_) {
+            return;
+        }
+        wf_osal_lock_acquire(&lock_);
+        busy_ = false;
+        wf_osal_lock_release(&lock_);
+        wf_osal_event_signal(&event_);
+    }
+
+private:
+    wf_osal_lock lock_;
+    wf_osal_event event_;
+    bool busy_ = false;
+    bool ok_ = false;
+};
+
+PortGate g_port_gate;   // never destroyed: adapters may still be used while the process exits
+
+class PortScope {
+public:
+    PortScope() noexcept { g_port_gate.enter(); }
+    ~PortScope() { g_port_gate.leave(); }
+    PortScope(const PortScope &) = delete;
+    PortScope &operator=(const PortScope &) = delete;
+};
+
+// A slot whose connection the runtime has ended completely (a release, or wf_app_release) is
+// free again. Called under g_port_gate.
+void collectEnded() noexcept {
+    for (RuntimeSlot &s : g_runtime) {
+        if (s.used && !wf_conn_external(s.uses->conn)) {
+            s.used = false;
+        }
+    }
+}
+
+RuntimeSlot *slotById(const wf_app *app, const char *id) noexcept {
+    for (RuntimeSlot &s : g_runtime) {
+        if (s.used && s.app == app && same(s.id, id)) {
+            return &s;
+        }
+    }
+    return nullptr;
+}
+
+RuntimeSlot *slotFrom(const wf_app *app, const wf_port_entry *uses) noexcept {
+    for (RuntimeSlot &s : g_runtime) {
+        if (s.used && s.app == app && s.uses == uses) {
+            return &s;
+        }
+    }
+    return nullptr;
+}
+
+std::size_t freeSlots() noexcept {
+    std::size_t n = 0;
+    for (const RuntimeSlot &s : g_runtime) {
+        n += s.used ? 0u : 1u;
+    }
+    return n;
+}
+
+RuntimeSlot *claimSlot(const wf_app *app, const wf_port_entry *uses, const wf_port_entry *target,
+                       const char *id) noexcept {
+    for (RuntimeSlot &s : g_runtime) {
+        if (!s.used) {
+            s.app = app;
+            s.uses = uses;
+            s.target = target;
+            const std::size_t len = std::strlen(id);   // checked: < WF_SCA_IDENTIFIER_MAX
+            std::memcpy(s.id, id, len + 1);
+            s.used = true;
+            return &s;
+        }
+    }
+    return nullptr;
+}
+
+// The connection carries traffic to its provides port now.
+bool slotLive(const RuntimeSlot &s) noexcept {
+    return wf_conn_external(s.uses->conn) && wf_conn_enabled(s.uses->conn) && wf_conn_targets(s.uses->conn, s.target);
+}
+
+bool slotTouches(const RuntimeSlot &s, const char *instance) noexcept {
+    return same(s.uses->instance, instance) || same(s.target->instance, instance);
+}
+
+// `port` of `instance` is an end of the slot (by the runtime port id; a run-time connection is
+// never on a request/reply port, whose model name differs).
+bool slotEndIs(const RuntimeSlot &s, const char *instance, const char *port) noexcept {
+    return (same(s.uses->instance, instance) && same(s.uses->port, port)) ||
+           (same(s.target->instance, instance) && same(s.target->port, port));
+}
+
+// Ends the connection of a slot; frees the slot once the runtime has pointed the uses port back.
+wf_status endSlot(wf_app *app, RuntimeSlot &s) noexcept {
+    const wf_status st = wf_app_disconnect_port(app, s.uses->instance, s.uses->port, WF_SCA_DRAIN_TIMEOUT_US);
+    if (st == WF_OK) {
+        s.used = false;
+    }
+    return st;
+}
+
+bool liveState(const wf_component *c) noexcept {
+    const wf_lifecycle_state s = wf_component_state(c);
+    return c != nullptr && (s == WF_STATE_INITIALIZED || s == WF_STATE_RUNNING || s == WF_STATE_STOPPED);
+}
+
+}  // namespace
+
 Resource::Resource(wf_app &app, const char *identifier, const PortInfo *ports, std::size_t port_count,
                    const StaticConnection *connections, std::size_t connection_count, const char *profile) noexcept
     : app_(&app),
@@ -632,7 +829,15 @@ CF::Status Resource::releaseObject() noexcept {
             return CF::Status::RELEASE_ERROR;
         }
     }
-    last_status_ = wf_app_component_release(app_, component_->identifier);
+    {
+        // FIX-SCA S-08: under the port gate, so that no connection is made into the component
+        // while it is released; then the slots of its run-time connections are freed.
+        const PortScope port_scope;
+        last_status_ = wf_app_component_release(app_, component_->identifier);
+        if (last_status_ == WF_OK) {
+            endRuntimeConnectionsOfThis();
+        }
+    }
     return last_status_ == WF_OK ? CF::Status::OK : CF::Status::RELEASE_ERROR;
 }
 
@@ -843,7 +1048,14 @@ Resource::NamedPort Resource::resolvePort(const char *name) const noexcept {
         }
         return {false, false, false, nullptr};
     }
-    // No generated table: the port is known if the runtime's connection table names it.
+    // No generated table: the port is known if the runtime's port table (FIX-SCA S-08) or its
+    // connection table names it.
+    if (component_ != nullptr) {
+        const wf_port_entry *e = wf_app_find_port(app_, component_->identifier, name);
+        if (e != nullptr) {
+            return {true, e->provides, false, nullptr};
+        }
+    }
     if (hasTable() && component_ != nullptr) {
         for (std::uint32_t i = 0; i < app_->connection_count; ++i) {
             const wf_connection &row = app_->connections[i];
@@ -918,9 +1130,11 @@ bool Resource::isStaticConnection(const char *port, const char *connection_id) c
     return false;
 }
 
-CF::Status Resource::invalidPort(const CF::PortAccessor::ConnectionIdType &id, std::uint16_t code) noexcept {
+CF::Status Resource::invalidPort(const CF::PortAccessor::ConnectionIdType &id, std::uint16_t code,
+                                 const char *reason) noexcept {
     invalid_.portConnectionId = id;
     invalid_.errorCode = code;
+    invalid_reason_ = reason;   // FIX-SCA S-08
     return CF::Status::INVALID_PORT;
 }
 
@@ -929,28 +1143,123 @@ CF::Status Resource::invalidPort(const CF::PortAccessor::ConnectionIdType &id, s
 CF::Status Resource::staticCheck(const CF::PortAccessor::ConnectionIdType &id, bool uses_only) noexcept {
     const NamedPort named = resolvePort(id.portName);
     if (!named.found) {
-        return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT);
+        return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT, "the component has no port of that name");
     }
     if (uses_only && named.provides) {
-        return invalidPort(id, CF::PortAccessor::ERROR_WRONG_DIRECTION);
+        return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT, "not a uses port");
     }
     if (!isStaticConnection(id.portName, id.connectionId)) {
-        return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_CONNECTION);
+        return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION, "no connection of that id on the port");
     }
     return CF::Status::STATICALLY_CONNECTED;
 }
 
+
+std::size_t Resource::runtimeConnectionsInUse() noexcept {
+    const PortScope ports;
+    collectEnded();
+    return WF_SCA_RUNTIME_CONNECTIONS - freeSlots();
+}
+
+const wf_port_entry *Resource::runtimePort(const char *port) const noexcept {
+    return component_ != nullptr ? wf_app_find_port(app_, component_->identifier, port) : nullptr;
+}
+
+// The provides port a reference names: a component of this process (its wf_component, as
+// getProvidesPorts hands it out) and one of its provides ports.
+const wf_port_entry *Resource::referencedPort(const CF::PortAccessor::PortReference &ref) const noexcept {
+    if (ref.handle == nullptr || ref.portName == nullptr || app_->components == nullptr) {
+        return nullptr;
+    }
+    for (std::uint32_t i = 0; i < app_->count; ++i) {
+        const wf_component *c = app_->components[i];
+        if (c != nullptr && c == ref.handle) {
+            const wf_port_entry *e = wf_app_find_port(app_, c->identifier, ref.portName);
+            return (e != nullptr && e->provides) ? e : nullptr;
+        }
+    }
+    return nullptr;
+}
+
+// Checks one entry that names no connection of the model; on success *uses / *target are the
+// two ends. `planned` are the uses ports that earlier entries of the request connect.
+CF::Status Resource::checkNewConnection(const CF::PortAccessor::ConnectionType &entry, const NamedPort &named,
+                                        const wf_port_entry *const *planned, std::size_t planned_count,
+                                        const wf_port_entry **uses, const wf_port_entry **target) noexcept {
+    const CF::PortAccessor::ConnectionIdType &id = entry.portConnectionId;
+    const CF::PortAccessor::PortReference &ref = entry.portReference;
+    if (named.by_source) {
+        return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION,
+                           "a request/reply port takes only the connections of the model");
+    }
+    const wf_port_entry *u = runtimePort(id.portName);
+    if (u == nullptr || u->conn == nullptr || u->kind == WF_CONN_REMOTE) {
+        return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION,
+                           "the port has no sending end in this process: it takes only the connections of the model");
+    }
+    if (std::strlen(id.connectionId) >= WF_SCA_IDENTIFIER_MAX) {
+        return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION, "connectionId longer than WF_SCA_IDENTIFIER_MAX");
+    }
+    if (ref.handle == nullptr && ref.portName == nullptr) {
+        return invalidPort(id, CF::PortAccessor::ERROR_INVALID_REFERENCE,
+                           "a new connection needs the provides port reference (getProvidesPorts)");
+    }
+    const wf_port_entry *t = referencedPort(ref);
+    if (t == nullptr) {
+        return invalidPort(id, CF::PortAccessor::ERROR_INVALID_REFERENCE,
+                           "the reference names no provides port of a component of this process");
+    }
+    const PortInfo *info = findPort(id.portName);
+    if (!same(t->interface_id, u->interface_id) || t->msg_bytes != u->msg_bytes ||
+        (ref.interfaceRepId != nullptr && info != nullptr && info->repid != nullptr && !same(ref.interfaceRepId, info->repid))) {
+        return invalidPort(id, CF::PortAccessor::ERROR_INVALID_REFERENCE, "the provides port has another interface");
+    }
+    if (u->kind == WF_CONN_DIRECT && !wf_conn_targets(u->conn, t)) {
+        return invalidPort(id, CF::PortAccessor::ERROR_INVALID_REFERENCE,
+                           "a direct connection calls the peer of its model connection only");
+    }
+    if (u->kind == WF_CONN_LOCAL_QUEUE && t->ctx == nullptr) {
+        return invalidPort(id, CF::PortAccessor::ERROR_INVALID_REFERENCE, "the provides port has no context to queue into");
+    }
+    bool model_connected = false;
+    for (std::uint32_t i = 0; i < app_->connection_count; ++i) {
+        model_connected = model_connected || (app_->connections[i].conn == u->conn && app_->connections[i].connected);
+    }
+    if (slotFrom(app_, u) != nullptr || model_connected || wf_conn_enabled(u->conn) || wf_conn_external(u->conn)) {
+        return invalidPort(id, CF::PortAccessor::ERROR_MAX_CONNECTIONS,
+                           "the port carries its one connection already: disconnect it first");
+    }
+    for (std::size_t k = 0; k < planned_count; ++k) {
+        if (planned[k] == u) {
+            return invalidPort(id, CF::PortAccessor::ERROR_MAX_CONNECTIONS, "the request connects the port twice");
+        }
+    }
+    if (planned_count >= freeSlots()) {
+        return invalidPort(id, CF::PortAccessor::ERROR_MAX_CONNECTIONS,
+                           "no free slot for a connection made at run time (WF_SCA_RUNTIME_CONNECTIONS)");
+    }
+    if (!liveState(component_) || !liveState(static_cast<const wf_component *>(ref.handle))) {
+        last_status_ = WF_STATE;
+        return invalidPort(id, CF::PortAccessor::ERROR_REFUSED, "an end is not initialised (or is released)");
+    }
+    *uses = u;
+    *target = t;
+    return CF::Status::OK;
+}
+
 CF::Status Resource::connectUsesPorts(const CF::PortAccessor::Connections &portConnections) noexcept {
     const Gate gate(*this);   // FIX-SCA S-12
+    const PortScope port_scope;   // FIX-SCA S-08
     static const CF::PortAccessor::ConnectionIdType k_none = {nullptr, nullptr};
     invalid_ = {k_none, CF::PortAccessor::ERROR_NONE};
+    invalid_reason_ = nullptr;
     last_status_ = WF_OK;
     if (component_ == nullptr) {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
     }
     if (portConnections.length > 0 && portConnections.items == nullptr) {
-        return invalidPort(k_none, CF::PortAccessor::ERROR_BAD_ARGUMENT);
+        return invalidPort(k_none, CF::PortAccessor::ERROR_BAD_ARGUMENT, "null sequence");
     }
     if (!hasTable()) {
         for (std::size_t n = 0; n < portConnections.length; ++n) {
@@ -960,87 +1269,163 @@ CF::Status Resource::connectUsesPorts(const CF::PortAccessor::Connections &portC
         }
         return CF::Status::STATICALLY_CONNECTED;
     }
+    collectEnded();
     // 1. Check every entry before anything is changed.
+    const wf_port_entry *planned[WF_SCA_RUNTIME_CONNECTIONS] = {};
+    std::size_t planned_count = 0;
     for (std::size_t n = 0; n < portConnections.length; ++n) {
         const CF::PortAccessor::ConnectionType &entry = portConnections.items[n];
         const CF::PortAccessor::ConnectionIdType &id = entry.portConnectionId;
         const NamedPort named = resolvePort(id.portName);
         if (!named.found) {
-            return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT);
+            return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT, "the component has no port of that name");
         }
         if (named.provides) {
-            return invalidPort(id, CF::PortAccessor::ERROR_WRONG_DIRECTION);
+            return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT, "not a uses port");
         }
-        if (id.connectionId == nullptr || countRows(id.portName, named.by_source, id.connectionId) == 0) {
-            return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_CONNECTION);
+        if (id.connectionId == nullptr || id.connectionId[0] == '\0') {
+            return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION, "empty connectionId");
         }
-        // The peer is fixed by the model: a port reference, when given, must be that peer.
+        for (std::size_t k = 0; k < n; ++k) {
+            const CF::PortAccessor::ConnectionIdType &earlier = portConnections.items[k].portConnectionId;
+            if (same(earlier.connectionId, id.connectionId) && !same(earlier.portName, id.portName)) {
+                return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION,
+                                   "the request uses the connectionId on two ports");
+            }
+        }
         const CF::PortAccessor::PortReference &ref = entry.portReference;
-        if (ref.handle == nullptr && ref.portName == nullptr) {
+        if (countRows(id.portName, named.by_source, id.connectionId) > 0) {
+            // A connection of the model.
+            const wf_port_entry *u = named.by_source ? nullptr : runtimePort(id.portName);
+            if (u != nullptr && slotFrom(app_, u) != nullptr) {
+                return invalidPort(id, CF::PortAccessor::ERROR_MAX_CONNECTIONS,
+                                   "the port carries a connection made at run time: disconnect it first");
+            }
+            // The peer is fixed by the model: a port reference, when given, must be that peer.
+            if (ref.handle == nullptr && ref.portName == nullptr) {
+                continue;
+            }
+            bool peer_ok = false;
+            for (std::uint32_t i = 0; i < app_->connection_count && !peer_ok; ++i) {
+                const wf_connection &row = app_->connections[i];
+                if (!rowMatches(row, true, id.portName, named.by_source, id.connectionId)) {
+                    continue;
+                }
+                const wf_component *peer = wf_app_find(app_, row.to_instance);
+                const bool handle_ok = ref.handle == nullptr || peer == nullptr || ref.handle == peer;
+                bool name_ok = ref.portName == nullptr || same(ref.portName, row.to_port);
+                if (!name_ok && row.to_port != nullptr) {
+                    // A request/reply port named as written in the model: "<port>_<operation>".
+                    const std::size_t len = std::strlen(ref.portName);
+                    name_ok = std::strncmp(row.to_port, ref.portName, len) == 0 && row.to_port[len] == '_';
+                }
+                peer_ok = handle_ok && name_ok;
+            }
+            if (!peer_ok) {
+                return invalidPort(id, CF::PortAccessor::ERROR_INVALID_REFERENCE,
+                                   "the reference is not the peer the model declares for this connection");
+            }
             continue;
         }
-        bool peer_ok = false;
-        for (std::uint32_t i = 0; i < app_->connection_count && !peer_ok; ++i) {
-            const wf_connection &row = app_->connections[i];
-            if (!rowMatches(row, true, id.portName, named.by_source, id.connectionId)) {
-                continue;
+        if (RuntimeSlot *slot = slotById(app_, id.connectionId)) {
+            // Made at run time already: the same request again does nothing (SCA7).
+            const wf_port_entry *u = named.by_source ? nullptr : runtimePort(id.portName);
+            const bool same_target = (ref.handle == nullptr && ref.portName == nullptr) || referencedPort(ref) == slot->target;
+            if (u != slot->uses || !same_target) {
+                return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION,
+                                   "the connectionId names another connection");
             }
-            const wf_component *peer = wf_app_find(app_, row.to_instance);
-            const bool handle_ok = ref.handle == nullptr || peer == nullptr || ref.handle == peer;
-            bool name_ok = ref.portName == nullptr || same(ref.portName, row.to_port);
-            if (!name_ok && row.to_port != nullptr) {
-                // A request/reply port named as written in the model: "<port>_<operation>".
-                const std::size_t len = std::strlen(ref.portName);
-                name_ok = std::strncmp(row.to_port, ref.portName, len) == 0 && row.to_port[len] == '_';
+            if (!slotLive(*slot)) {
+                last_status_ = WF_STATE;
+                return invalidPort(id, CF::PortAccessor::ERROR_REFUSED,
+                                   "the runtime ended the connection (an end was released): disconnect it first");
             }
-            peer_ok = handle_ok && name_ok;
+            continue;
         }
-        if (!peer_ok) {
-            return invalidPort(id, CF::PortAccessor::ERROR_REFERENCE_MISMATCH);
+        const wf_port_entry *uses = nullptr;
+        const wf_port_entry *target = nullptr;
+        if (checkNewConnection(entry, named, planned, planned_count, &uses, &target) != CF::Status::OK) {
+            return CF::Status::INVALID_PORT;
         }
+        planned[planned_count++] = uses;
     }
-    // 2. Connect. `made` remembers the table rows this call connected (the first 256 rows).
+    // 2. Connect. `made` remembers the table rows this call connected (the first 256 rows) and
+    // `made_slots` the connections it made at run time.
     std::uint32_t made[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    RuntimeSlot *made_slots[WF_SCA_RUNTIME_CONNECTIONS] = {};
+    std::size_t made_count = 0;
     bool recorded_only = false;   // a row whose sending end is in another process
-    for (std::size_t n = 0; n < portConnections.length; ++n) {
-        const CF::PortAccessor::ConnectionIdType &id = portConnections.items[n].portConnectionId;
-        const NamedPort named = resolvePort(id.portName);
-        for (std::uint32_t i = 0; i < app_->connection_count; ++i) {
-            const wf_connection &row = app_->connections[i];
-            if (!rowMatches(row, true, id.portName, named.by_source, id.connectionId) &&
-                !rowMatches(row, false, id.portName, named.by_source, id.connectionId)) {
-                continue;
-            }
-            const bool was_connected = row.connected;
-            last_status_ = wf_app_connect(app_, row.id);
-            if (last_status_ != WF_OK) {
-                for (std::uint32_t k = 0; k < app_->connection_count && k < 256u; ++k) {
-                    if ((made[k / 32u] & (1u << (k % 32u))) != 0u) {
-                        (void)wf_app_disconnect(app_, app_->connections[k].id);
-                    }
-                }
-                return invalidPort(id, CF::PortAccessor::ERROR_REFUSED);
-            }
-            if (!was_connected && i < 256u) {
-                made[i / 32u] |= (1u << (i % 32u));
-            }
-            recorded_only = recorded_only || row.conn == nullptr;
+    auto undo = [&]() noexcept {   // SCA519
+        for (std::size_t k = made_count; k > 0; --k) {
+            (void)endSlot(app_, *made_slots[k - 1]);
         }
+        for (std::uint32_t k = 0; k < app_->connection_count && k < 256u; ++k) {
+            if ((made[k / 32u] & (1u << (k % 32u))) != 0u) {
+                (void)wf_app_disconnect(app_, app_->connections[k].id);
+            }
+        }
+    };
+    for (std::size_t n = 0; n < portConnections.length; ++n) {
+        const CF::PortAccessor::ConnectionType &entry = portConnections.items[n];
+        const CF::PortAccessor::ConnectionIdType &id = entry.portConnectionId;
+        const NamedPort named = resolvePort(id.portName);
+        if (countRows(id.portName, named.by_source, id.connectionId) > 0) {
+            for (std::uint32_t i = 0; i < app_->connection_count; ++i) {
+                const wf_connection &row = app_->connections[i];
+                if (!rowMatches(row, true, id.portName, named.by_source, id.connectionId) &&
+                    !rowMatches(row, false, id.portName, named.by_source, id.connectionId)) {
+                    continue;
+                }
+                const bool was_connected = row.connected;
+                last_status_ = wf_app_connect(app_, row.id);
+                if (last_status_ != WF_OK) {
+                    undo();
+                    return invalidPort(id, CF::PortAccessor::ERROR_REFUSED,
+                                       "the runtime refused: an end is not initialised");
+                }
+                if (!was_connected && i < 256u) {
+                    made[i / 32u] |= (1u << (i % 32u));
+                }
+                recorded_only = recorded_only || row.conn == nullptr;
+            }
+            continue;
+        }
+        if (slotById(app_, id.connectionId) != nullptr) {
+            continue;   // connected already (checked above)
+        }
+        const wf_port_entry *uses = runtimePort(id.portName);
+        const wf_port_entry *target = referencedPort(entry.portReference);
+        RuntimeSlot *slot = claimSlot(app_, uses, target, id.connectionId);   // free: checked above
+        last_status_ = slot == nullptr ? WF_EXHAUSTED
+                                       : wf_app_connect_ports(app_, uses->instance, uses->port, target->instance,
+                                                              target->port, WF_SCA_DRAIN_TIMEOUT_US);
+        if (last_status_ != WF_OK) {
+            if (slot != nullptr) {
+                slot->used = false;
+            }
+            undo();
+            return invalidPort(id, CF::PortAccessor::ERROR_REFUSED,
+                               last_status_ == WF_TIMEOUT ? "messages for the previous destination are still queued"
+                                                          : "the runtime refused the connection");
+        }
+        made_slots[made_count++] = slot;
     }
     return recorded_only ? CF::Status::STATICALLY_CONNECTED : CF::Status::OK;
 }
 
 CF::Status Resource::disconnectPorts(const CF::PortAccessor::Disconnections &portDisconnections) noexcept {
     const Gate gate(*this);   // FIX-SCA S-12
+    const PortScope port_scope;   // FIX-SCA S-08
     static const CF::PortAccessor::ConnectionIdType k_none = {nullptr, nullptr};
     invalid_ = {k_none, CF::PortAccessor::ERROR_NONE};
+    invalid_reason_ = nullptr;
     last_status_ = WF_OK;
     if (component_ == nullptr) {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
     }
     if (portDisconnections.length > 0 && portDisconnections.items == nullptr) {
-        return invalidPort(k_none, CF::PortAccessor::ERROR_BAD_ARGUMENT);
+        return invalidPort(k_none, CF::PortAccessor::ERROR_BAD_ARGUMENT, "null sequence");
     }
     if (!hasTable()) {
         for (std::size_t n = 0; n < portDisconnections.length; ++n) {
@@ -1050,21 +1435,51 @@ CF::Status Resource::disconnectPorts(const CF::PortAccessor::Disconnections &por
         }
         return CF::Status::STATICALLY_CONNECTED;
     }
+    collectEnded();
+    const char *me = component_->identifier;
     for (std::size_t n = 0; n < portDisconnections.length; ++n) {
         const CF::PortAccessor::ConnectionIdType &id = portDisconnections.items[n];
         const NamedPort named = resolvePort(id.portName);
         if (!named.found) {
-            return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT);
+            return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT, "the component has no port of that name");
+        }
+        const RuntimeSlot *slot = slotById(app_, id.connectionId);
+        if (slot != nullptr && slotEndIs(*slot, me, id.portName)) {
+            continue;
         }
         if (countRows(id.portName, named.by_source, id.connectionId) == 0) {
-            return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_CONNECTION);
+            return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION, "no connection of that id on the port");
         }
     }
     CF::Status result = CF::Status::OK;
     const bool all = portDisconnections.length == 0;   // zero length: every connection of this component
+    if (all) {
+        for (RuntimeSlot &slot : g_runtime) {
+            if (slot.used && slot.app == app_ && slotTouches(slot, me)) {
+                const wf_status st = endSlot(app_, slot);
+                if (st != WF_OK) {
+                    last_status_ = st;
+                    result = invalidPort(k_none, CF::PortAccessor::ERROR_REFUSED,
+                                         "messages for a connection made at run time are still queued");
+                }
+            }
+        }
+    }
     const std::size_t rounds = all ? 1 : portDisconnections.length;
     for (std::size_t n = 0; n < rounds; ++n) {
         const CF::PortAccessor::ConnectionIdType &id = all ? k_none : portDisconnections.items[n];
+        if (!all) {
+            RuntimeSlot *slot = slotById(app_, id.connectionId);
+            if (slot != nullptr && slotEndIs(*slot, me, id.portName)) {
+                const wf_status st = endSlot(app_, *slot);
+                if (st != WF_OK) {
+                    last_status_ = st;
+                    result = invalidPort(id, CF::PortAccessor::ERROR_REFUSED,
+                                         "messages for the provides port are still queued: disconnected, call again");
+                }
+                continue;
+            }
+        }
         const NamedPort named = all ? NamedPort{true, false, false, nullptr} : resolvePort(id.portName);
         for (std::uint32_t i = 0; i < app_->connection_count; ++i) {
             const wf_connection &row = app_->connections[i];
@@ -1075,7 +1490,7 @@ CF::Status Resource::disconnectPorts(const CF::PortAccessor::Disconnections &por
             const wf_status st = wf_app_disconnect(app_, row.id);
             if (st != WF_OK) {
                 last_status_ = st;
-                result = invalidPort(id, CF::PortAccessor::ERROR_REFUSED);
+                result = invalidPort(id, CF::PortAccessor::ERROR_REFUSED, "the runtime refused");
             } else if (row.conn == nullptr && result == CF::Status::OK) {
                 result = CF::Status::STATICALLY_CONNECTED;   // recorded here; the sending process cuts the traffic
             }
@@ -1086,14 +1501,16 @@ CF::Status Resource::disconnectPorts(const CF::PortAccessor::Disconnections &por
 
 CF::Status Resource::getProvidesPorts(CF::PortAccessor::Connections &portConnections) noexcept {
     const Gate gate(*this);   // FIX-SCA S-12
+    const PortScope port_scope;   // FIX-SCA S-08
     static const CF::PortAccessor::ConnectionIdType k_none = {nullptr, nullptr};
     invalid_ = {k_none, CF::PortAccessor::ERROR_NONE};
+    invalid_reason_ = nullptr;
     if (component_ == nullptr) {
         return CF::Status::INVALID_OBJECT_REFERENCE;
     }
     if (portConnections.length > portConnections.capacity ||
         (portConnections.capacity > 0 && portConnections.items == nullptr)) {
-        return invalidPort(k_none, CF::PortAccessor::ERROR_BAD_ARGUMENT);
+        return invalidPort(k_none, CF::PortAccessor::ERROR_BAD_ARGUMENT, "length above capacity, or null sequence");
     }
     if (portConnections.length == 0) {
         // An empty request asks for every provides port, named as written in the model.
@@ -1122,21 +1539,25 @@ CF::Status Resource::getProvidesPorts(CF::PortAccessor::Connections &portConnect
         }
         portConnections.length = count;
     }
+    collectEnded();
     for (std::size_t n = 0; n < portConnections.length; ++n) {
         CF::PortAccessor::ConnectionType &entry = portConnections.items[n];
         const CF::PortAccessor::ConnectionIdType &id = entry.portConnectionId;
         const NamedPort named = resolvePort(id.portName);
         if (!named.found) {
-            return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT);
+            return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT, "the component has no port of that name");
         }
         if (!named.provides) {
-            return invalidPort(id, CF::PortAccessor::ERROR_WRONG_DIRECTION);
+            return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT, "not a provides port");
         }
         if (id.connectionId != nullptr) {
-            const bool known = hasTable() ? countRows(id.portName, named.by_source, id.connectionId) > 0
-                                          : isStaticConnection(id.portName, id.connectionId);
+            const RuntimeSlot *slot = hasTable() ? slotById(app_, id.connectionId) : nullptr;
+            const bool runtime = slot != nullptr && same(slot->target->instance, component_->identifier) &&
+                                 same(slot->target->port, id.portName);
+            const bool known = runtime || (hasTable() ? countRows(id.portName, named.by_source, id.connectionId) > 0
+                                                      : isStaticConnection(id.portName, id.connectionId));
             if (!known) {
-                return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_CONNECTION);
+                return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION, "no connection of that id on the port");
             }
         }
         entry.portReference.interfaceRepId = named.repid;
@@ -1161,7 +1582,25 @@ bool Resource::connected(const char *connectionId) const noexcept {
             ++rows;
         }
     }
-    return rows > 0;
+    if (rows > 0) {
+        return true;
+    }
+    // FIX-SCA S-08: a connection made at run time, seen from either end.
+    const PortScope port_scope;
+    const RuntimeSlot *slot = slotById(app_, connectionId);
+    return slot != nullptr && slotTouches(*slot, component_->identifier) && slotLive(*slot);
+}
+
+// FIX-SCA S-08: after this component was released, free the slots of the connections the
+// runtime ended (waits for their messages to drain, up to WF_SCA_DRAIN_TIMEOUT_US each). The
+// caller holds g_port_gate (releaseObject).
+void Resource::endRuntimeConnectionsOfThis() noexcept {
+    for (RuntimeSlot &slot : g_runtime) {
+        if (slot.used && slot.app == app_ && slotTouches(slot, component_->identifier)) {
+            (void)endSlot(app_, slot);
+        }
+    }
+    collectEnded();
 }
 
 }  // namespace wf_sca

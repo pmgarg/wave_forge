@@ -27,3 +27,17 @@ target_link_libraries(probe_guard PRIVATE wf_heap_guard_cxx wf_runtime wf_osal_p
 add_executable(probe_wrap_only probe.cpp)
 target_compile_options(probe_wrap_only PRIVATE ${PROBE_FLAGS} $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
 target_link_libraries(probe_wrap_only PRIVATE wf_heap_guard wf_runtime wf_osal_posix)
+
+# Thread sanitizer: a shared arena (wf_osal_lock) used by two threads at once.
+include(CheckCXXSourceCompiles)
+set(CMAKE_REQUIRED_FLAGS -fsanitize=thread)
+set(CMAKE_REQUIRED_LINK_OPTIONS -fsanitize=thread)
+check_cxx_source_compiles("int main() { return 0; }" WF_PROBE_HAVE_TSAN)
+unset(CMAKE_REQUIRED_FLAGS)
+unset(CMAKE_REQUIRED_LINK_OPTIONS)
+if(WF_PROBE_HAVE_TSAN)
+  add_executable(probe_tsan probe.cpp)
+  target_compile_options(probe_tsan PRIVATE ${PROBE_FLAGS} $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions> -fsanitize=thread -g)
+  target_link_options(probe_tsan PRIVATE -fsanitize=thread)
+  target_link_libraries(probe_tsan PRIVATE wf_runtime wf_osal_posix)
+endif()

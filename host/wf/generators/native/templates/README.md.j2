@@ -75,6 +75,28 @@ implementation, `<Component>_<implementation>.c`. Do not copy the logic into bot
 Shared code sees the same API as the hooks (`#include "<Component>.h"`) and the same rules: no
 blocking, no heap. Keep what really differs (a driver call, a section attribute) in the
 implementation files.
+{% set cpp_class = m.variants | selectattr("cpp_class") | list %}
+{% if cpp_class %}{# PMR hook (REQ-07) #}
+
+### C++ components (class API, std::pmr)
+
+{% for c in cpp_class %}
+- `{{ c.id }}` / `{{ c.impl }}`: class `{{ c.id }}_{{ c.impl }}` in `{{ c.user_source }}` derives from
+  `wf_gen::{{ c.id }}_base` (`{{ c.dir }}/{{ c.id }}.hpp`); arena of {{ c.pmr_bytes }} bytes per instance
+  ({{ c.pmr_resource }} resource).
+{% endfor %}
+
+One object of your class exists per instance: built (placement new) at initialize, destroyed at
+release, with its own `std::pmr::memory_resource` over a static buffer, `mr()`. Give it to every
+container: `std::pmr::vector<int32_t> v{mr()};`. A plain `std::vector`, `std::string` or `new`
+uses the global heap: with `--strict` the replacement `operator new`/`delete` of the heap guard
+count it as a violation after start-up. A `std::pmr` container without a resource is refused (the
+default resource is switched off). C++ files are compiled with `-fno-exceptions -fno-rtti`; an
+exhausted arena logs `wf: pmr: <instance> refused a request ...` and aborts. Reserve capacity in
+`on_initialize`: the `monotonic` resource never reuses freed memory, and blocks above the largest
+pool size of the `pool` resource are not reused either. In `on_configure(prop_index, next)`,
+`next.get_<property>()` is the candidate value.
+{% endif %}
 
 ## Processes
 

@@ -98,6 +98,8 @@ def plan(view: View, backend_artifacts: list[Artifact]) -> list[Artifact]:
     out += split.plan(fw, has_code, lambda path, text, origin: _art(path, text, origin))   # WP-F hook
     from wf.generators.sca.framework import event_conns   # SCA-REST hook: SAD/DCD event-channel connections
     out += event_conns.plan(fw, has_code, by_path, lambda path, text, origin: _art(path, text, origin))
+    from wf.generators.sca.framework import platform_deploy   # SCA-REST hook: platform devices, exec params
+    out += platform_deploy.plan(fw, has_code, by_path, lambda path, text, origin: _art(path, text, origin))
     out.append(_art("framework/README.md", readme.readme(fw, [a.path for a in out], skipped, REFERENCE), model))
     return out
 

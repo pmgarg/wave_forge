@@ -113,6 +113,37 @@ class Plan:
         self.servers: list[dict] = []
         self.other_processes: list[dict] = []
         self._find_servers()
+        # WP-G: the facade's DomainManager, DeviceManagers, ApplicationFactory and ApplicationManager
+        # are served by a domain server when the sca backend wrote the facade for a served process.
+        self.domain = self._find_domain()
+
+    # -- WP-G: the facade library and the process it runs ------------------------------------
+    def _find_domain(self) -> dict | None:
+        """The domain server: the process of gen/sca/framework/main/<process>_sca_main.cpp, the
+        sources and compile definitions of wf_sca_framework (gen/sca/framework/CMakeLists.txt)."""
+        cmake = self.sca.get("gen/sca/framework/CMakeLists.txt")
+        if not self.has_framework or not self.has_application_manager or cmake is None:
+            return None
+        m = re.search(r"add_library\(wf_sca_framework\s+STATIC\s+([^)]*)\)", cmake.content)
+        sources = [s for s in m.group(1).split() if s.endswith(".cpp")] if m else []
+        m = re.search(r"target_compile_definitions\(wf_sca_framework\s+PUBLIC\s+([^)]*)\)", cmake.content)
+        definitions = m.group(1).split() if m else []
+        mains = [PurePosixPath(p).name[:-len("_sca_main.cpp")] for p in self.sca
+                 if p.startswith("gen/sca/framework/main/") and p.endswith("_sca_main.cpp")]
+        servers = [srv for srv in self.servers if srv["process"] in mains]
+        if not sources or len(servers) != 1 or not all(f"gen/sca/framework/{s}" in self.sca for s in sources):
+            return None
+        server = servers[0]
+        own = {PurePosixPath(s).name for s in self.framework_sources}
+        return {
+            "process": server["process"],
+            "exe": f"{self.model.lower()}_corba_domain",
+            "cmake_dir": server["cmake_dir"],
+            "libraries": server["libraries"],
+            # FileServices.cpp and framework_files.cpp are in wf_corba_file_services already
+            "sources": [f"framework/{s}" for s in sources if PurePosixPath(s).name not in own],
+            "definitions": definitions,
+        }
 
     # -- the sca backend's adapter library -------------------------------------------------
     def _adapter_library(self) -> tuple[list[str], list[str]]:
@@ -121,13 +152,17 @@ class Plan:
         sources: list[str] = []
         includes: list[str] = []
         if cmake is not None:
-            m = re.search(r"add_library\(wf_sca_adapters\s+STATIC\s+([^)]*)\)", cmake.content)
+            text = re.sub(r"#[^\n]*", "", cmake.content)
+            m = re.search(r"add_library\(wf_sca_adapters\s+STATIC\s+([^)]*)\)", text)
             if m:
                 sources = [s for s in m.group(1).split() if s.endswith(".cpp")]
-            m = re.search(r"target_include_directories\(wf_sca_adapters\s+PUBLIC\s+([^)]*)\)", cmake.content)
-            if m:
-                prefix = "${CMAKE_CURRENT_SOURCE_DIR}/"
-                includes = [s[len(prefix):] for s in m.group(1).split() if s.startswith(prefix)]
+                # WP-G: sources and include directories added to the library further down (the platform
+                # devices, execute parameters) belong to it as well.
+                for extra in re.findall(r"target_sources\(wf_sca_adapters\s+PRIVATE\s+([^)]*)\)", text):
+                    sources += [s for s in extra.split() if s.endswith(".cpp") and s not in sources]
+            prefix = "${CMAKE_CURRENT_SOURCE_DIR}/"
+            for found in re.findall(r"target_include_directories\(wf_sca_adapters\s+PUBLIC\s+([^)]*)\)", text):
+                includes += [s[len(prefix):] for s in found.split() if s.startswith(prefix) and s[len(prefix):] not in includes]
         if not sources:   # the library is described differently: fall back to the file layout
             sources = sorted(p[len("gen/sca/"):] for p in self.sca
                              if p.endswith(".cpp") and (p.startswith("gen/sca/src/") or p.startswith("gen/sca/components/")))
@@ -330,6 +365,10 @@ def _features_hpp(plan: Plan) -> str:
         "// 1: the framework IDL and the facade's file services exist (gen/sca/framework): the server",
         "//    also serves CF::FileManager (/domain, read-only) and CF::EventChannelRegistry (WP-G).",
         f"#define WF_CORBA_HAS_FRAMEWORK {1 if plan.has_framework else 0}",
+        "",
+        "// 1: the facade's DomainManager, DeviceManagers, ApplicationFactory and ApplicationManager are",
+        "//    served by the domain server (include/wf_corba/domain.hpp, idl/WFDomain.idl; WP-G).",
+        f"#define WF_CORBA_HAS_DOMAIN {1 if plan.domain else 0}",
         "",
         "#endif  // WF_CORBA_IDL_FEATURES_HPP",
         "",
@@ -554,6 +593,8 @@ def _cmakelists(plan: Plan) -> str:
     if plan.has_framework:
         idl += ['  "${CMAKE_CURRENT_SOURCE_DIR}/idl/WFLog.idl"',
                 '  "${CMAKE_CURRENT_SOURCE_DIR}/idl/CosEventChannelAdmin.idl"']
+    if plan.domain:
+        idl += ['  "${CMAKE_CURRENT_SOURCE_DIR}/idl/WFDomain.idl"']
     if plan.placeholders and not plan.has_framework:
         idl += ['  "${CMAKE_CURRENT_SOURCE_DIR}/idl/WFPlaceholders.idl"']
     if plan.remote_components():
@@ -588,6 +629,9 @@ def _cmakelists(plan: Plan) -> str:
         ]
     products = [f"#   {s['exe']:<28} process {s['process']} of the deployment behind CORBA objects"
                 for s in plan.servers]
+    if plan.domain:
+        products.append(f"#   {plan.domain['exe']:<28} process {plan.domain['process']} under the core framework "
+                        "facade, its DomainManager behind CORBA objects")
     text = _template("CMakeLists.txt.tmpl")
     return (text.replace("@TOOL@", plan.tool).replace("@MODEL@", plan.model)
             .replace("@DEPLOYMENT@", plan.deployment)
@@ -598,7 +642,7 @@ def _cmakelists(plan: Plan) -> str:
             .replace("@ADAPTER_INCLUDES@",
                      "\n".join(f'  "${{WF_CORBA_SCA_DIR}}/{s}"' for s in plan.adapter_includes))
             .replace("@FRAMEWORK@\n", _framework_cmake(plan))
-            .replace("@SERVERS@\n", "\n".join(servers)))
+            .replace("@SERVERS@\n", "\n".join(servers) + _domain_cmake(plan)))
 
 
 def _framework_cmake(plan: Plan) -> str:
@@ -626,9 +670,93 @@ endif()
 """
 
 
+def _domain_cmake(plan: Plan) -> str:
+    """WP-G: the facade (lightweight CF renamed WFCF) and the domain server of its process."""
+    d = plan.domain
+    if not d:
+        return ""
+    sources = "\n".join(f'  "${{WF_CORBA_SCA_DIR}}/{s}"' for s in d["sources"])
+    definitions = "\n".join(f"  {x}" for x in d["definitions"])
+    libraries = "\n".join(f"  {lib}" for lib in d["libraries"])
+    exe = d["exe"]
+    assembly = f'${{CMAKE_CURRENT_SOURCE_DIR}}/../{d["cmake_dir"]}'
+    return f"""# ---- WP-G: the core framework facade, served: {exe} ----
+# The facade of gen/sca/framework (wf_sca_framework of the SCA backend) compiled a second time with
+# the lightweight namespace renamed, as the adapters are, and the domain server of process
+# {d['process']}: DomainManager, DeviceManagers, ApplicationFactory and ApplicationManager over CORBA.
+# See include/wf_corba/domain.hpp.
+add_library(wf_corba_facade STATIC
+{sources}
+)
+target_compile_definitions(wf_corba_facade PRIVATE CF=WFCF)
+target_compile_definitions(wf_corba_facade PUBLIC
+{definitions}
+)
+target_link_libraries(wf_corba_facade PUBLIC wf_corba_file_services wf_corba_adapters wf_runtime)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  # The product rule of the facade: no exceptions, no RTTI, no heap.
+  target_compile_options(wf_corba_facade PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra)
+endif()
+add_executable({exe}
+  processes/{d['process']}/domain_main.cpp
+  src/domain.cpp
+  "{assembly}/assembly.c"
+)
+target_include_directories({exe} PRIVATE "{assembly}")
+target_link_libraries({exe} PRIVATE wf_corba_servants wf_corba_framework wf_corba_facade
+{libraries}
+  wf_gen_common wf_runtime wf_osal_posix)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  set_source_files_properties(processes/{d['process']}/domain_main.cpp src/domain.cpp
+                              PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+endif()
+if(WF_STRICT)
+  target_link_libraries({exe} PRIVATE wf_heap_guard)
+endif()
+
+"""
+
+
+def _domain_main(plan: Plan) -> str:
+    d = plan.domain
+    return "\n".join([
+        f"// domain_main.cpp - {d['exe']}: process {d['process']} of model {plan.model} under the core framework",
+        "// facade, its DomainManager, DeviceManagers, ApplicationFactory and ApplicationManager over CORBA.",
+        "//",
+        f"// Generated by WaveForge {plan.tool} (sca_corba backend) for deployment {plan.deployment}.",
+        "// Do not edit: change the model. The work is in wf_corba/domain.hpp.",
+        '#include "wf_corba/domain.hpp"',
+        "",
+        "int main(int argc, char **argv)",
+        "{",
+        "    wf_corba::DomainServer server(argc, argv);",
+        "    return server.run();",
+        "}",
+        "",
+    ])
+
+
+def _domain_client(plan: Plan) -> str:
+    """The domain scenario of the client, with the writable scalar properties of the process."""
+    server = next(srv for srv in plan.servers if srv["process"] == plan.domain["process"])
+    rows = []
+    application = ""
+    for inst in server["instances"]:
+        if inst["kind"] == "application" and not application:
+            application = inst["id"]
+        for prop in plan.components[inst["component"]]["properties"]:
+            if prop["type"] in SCALAR_BYTES and prop["access"] != "readonly":
+                rows.append(f"    {{{_c_string(inst['id'] + '.' + prop['id'])}, {_c_string(prop['type'])}}},")
+    return (_static(plan, "client_domain.inc.tmpl")
+            .replace("@DOMAIN_PROPERTIES@\n", "".join(r + "\n" for r in rows))
+            .replace("@DOMAIN_APP_INSTANCE@", application))
+
+
 def _static(plan: Plan, name: str) -> str:
     usage = plan.servers[0]["exe"] if len(plan.servers) == 1 else f"{plan.model.lower()}_corba_server_<process>"
-    return _template(name).replace("@TOOL@", plan.tool).replace("@SERVER_USAGE@", usage)
+    domain = plan.domain["exe"] if plan.domain else f"{plan.model.lower()}_corba_domain"
+    return (_template(name).replace("@TOOL@", plan.tool).replace("@SERVER_USAGE@", usage)
+            .replace("@DOMAIN_EXE@", domain))
 
 
 def served_domains(ir: dict) -> list[str]:
@@ -672,11 +800,20 @@ def plan(ir: dict) -> list[Artifact]:
             _art("idl/WFLog.idl", _static(p, "WFLog.idl.tmpl"), "standard:sca"),
             _art("idl/CosEventChannelAdmin.idl", _static(p, "CosEventChannelAdmin.idl.tmpl"), "standard:sca"),
         ]
+    if p.domain:   # WP-G: the domain server
+        out += [
+            _art("idl/WFDomain.idl", _static(p, "WFDomain.idl.tmpl"), "standard:sca"),
+            _art("include/wf_corba/domain.hpp", _static(p, "domain.hpp.tmpl"), "standard:sca"),
+            _art("src/domain.cpp", _static(p, "domain.cpp.tmpl"), "standard:sca"),
+            _art(f"processes/{p.domain['process']}/domain_main.cpp", _domain_main(p), f"process:{p.domain['process']}"),
+        ]
     out += [
         _art("client/sca_corba_client.cpp", _client(p), origin),
     ]
     if p.has_framework:   # WP-G: the client's steps on the framework objects
         out.append(_art("client/sca_corba_client_framework.inc", _static(p, "client_framework.inc.tmpl"), origin))
+    if p.domain:   # WP-G: the client's steps on the domain server
+        out.append(_art("client/sca_corba_client_domain.inc", _domain_client(p), origin))
     if p.placeholders:
         out.append(_art("idl/WFPlaceholders.idl", _placeholders_idl(p), "standard:sca"))
     if p.remote_components():

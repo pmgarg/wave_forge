@@ -169,7 +169,8 @@ def run_intent(kernel: ToolKernel, intent: dict, deployment: str | None) -> dict
         tool_name, args = "run_checks", _deployment_args(deployment)
     else:
         tool_name, args = "project_summary", {}
-    out = kernel.call_safe(tool_name, args, caller="assistant-router", effects=SAFE_EFFECTS)
+    with approvals.agent_context():         # WF-SEC-06: the assistant's router cannot approve either
+        out = kernel.call_safe(tool_name, args, caller="assistant-router", effects=SAFE_EFFECTS)
     if not out["ok"]:
         return {"answer": f"{tool_name} failed: {out['error']['message']}", "tool": tool_name, "ok": False}
     result = out["result"]
@@ -506,14 +507,15 @@ def record_usage(root: Path, kind: str, provider: Provider, usage: dict, ok: boo
     return True
 
 
-def _record_prompt(root: Path, provider: Provider, step: int, messages: list) -> None:
+def _record_prompt(root: Path, provider: Provider, step: int, messages: list, system: str = SYSTEM_PROMPT,
+                   kind: str = "ask") -> None:
     """Audit one request to a provider: a digest of what is sent and its size, never the text (WF-SEC-05)."""
     try:
-        blob = json.dumps({"system": SYSTEM_PROMPT, "messages": messages}, sort_keys=True, default=str).encode("utf-8")
+        blob = json.dumps({"system": system, "messages": messages}, sort_keys=True, default=str).encode("utf-8")
     except (TypeError, ValueError):
         blob = repr(messages).encode("utf-8")
     record = {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds"),
-              "tool": "assistant.prompt", "effect": "provider", "caller": "assistant", "ok": True,
+              "tool": "assistant.prompt", "effect": "provider", "caller": "assistant", "ok": True, "kind": kind,
               "provider": str(provider.name)[:40], "model": str(provider.model)[:120],
               "provider_host": getattr(provider, "host", None), "step": int(step),
               "prompt_sha256": hashlib.sha256(blob).hexdigest(), "prompt_bytes": len(blob),
@@ -900,8 +902,10 @@ def _draft(description: str, out: Path, provider: Provider, budgets: Budgets, me
         why = meter.blocked(system, [], messages)
         if why:
             raise DraftError(f"budget exhausted before the draft was complete ({_STOP_TEXT.get(why, why)})")
+        _record_prompt(out.parent, provider, meter.steps + 1, messages, system, "draft")     # WF-SEC-05
         try:
-            response = meter.request(provider, system, [], messages, json_schema=schema)
+            with approvals.agent_context():          # WF-SEC-06
+                response = meter.request(provider, system, [], messages, json_schema=schema)
         except ProviderError as exc:
             raise DraftError(f"provider request failed: {exc}") from None
         if response.stop_reason == "refusal":

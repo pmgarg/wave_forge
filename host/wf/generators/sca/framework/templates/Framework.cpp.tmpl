@@ -12,6 +12,7 @@
 #include "wf_sca/AdapterControl.hpp"     // B1 hook: the life cycle goes through the per-component adapters
 #include "wf_sca/RemoteControl.hpp"      // WP-F hook: components of other processes, through their proxies
 #include "wf_sca/EventConnections.hpp"   // SCA-REST hook: event-channel connections (SCA88, SCA89)
+#include "wf_sca/PlatformDeployment.hpp"   // SCA-REST hook: platform devices, execute parameters (SCA442)
 
 #include <cstring>
 
@@ -222,7 +223,7 @@ wf_status Node::configureFromTable(const ComponentEntry &entry, std::size_t &cou
 // ====================================================================== DeviceManager
 DeviceManager::DeviceManager(Node &node, const DeviceManagerEntry &entry) noexcept
     : node_(&node), entry_(&entry), domain_(nullptr), components_{{}, 0},
-      error_{nullptr, nullptr, WF_OK, nullptr} {}
+      error_{nullptr, nullptr, WF_OK, nullptr}, devices_view_{{}, 0} {}
 
 const char *DeviceManager::identifier() const noexcept {
     return entry_->identifier;
@@ -241,6 +242,16 @@ CF::FrameworkStatus DeviceManager::registerDevice(const char *identifier) noexce
     if (isRegistered(identifier)) {
         error_ = {"registerDevice", identifier, WF_STATE, "already registered"};
         return CF::FrameworkStatus::REGISTER_ERROR;
+    }
+    {   // SCA-REST hook: the DCD's deployondevice names a device that must be deployed first
+        const char *on = nullptr;
+        if (!platform::deployedOnReady(identifier, on)) {
+            error_ = {"registerDevice", identifier, WF_STATE, "the device of its deployondevice is not deployed"};
+            return CF::FrameworkStatus::REGISTER_ERROR;
+        }
+        if (on != nullptr) {
+            node_->trace("deployondevice", identifier, WF_OK, on);
+        }
     }
     wf_component *component = node_->runtimeComponent(*entry);
     if (entry->local) {
@@ -278,12 +289,14 @@ CF::FrameworkStatus DeviceManager::registerDevice(const char *identifier) noexce
 
 CF::FrameworkStatus DeviceManager::registerComponent(const CF::ComponentType &registeringComponent) noexcept {
     const ComponentEntry *entry = node_->findComponent(registeringComponent.identifier);
-    if (entry == nullptr || !same(entry->deviceManager, entry_->identifier)) {
+    // SCA-REST hook: a platform device of this manager's DCD (board aggregate, executable device)
+    const bool platformDevice = entry == nullptr && platform::belongsTo(entry_->identifier, registeringComponent.identifier);
+    if (!platformDevice && (entry == nullptr || !same(entry->deviceManager, entry_->identifier))) {
         error_ = {"registerComponent", registeringComponent.identifier, WF_INVALID,
                   "a static deployment registers only the components of its device configuration"};
         return CF::FrameworkStatus::REGISTER_ERROR;
     }
-    if (entry->local && registeringComponent.componentObject == nullptr) {
+    if ((platformDevice || entry->local) && registeringComponent.componentObject == nullptr) {
         error_ = {"registerComponent", registeringComponent.identifier, WF_INVALID, "null component object"};
         return CF::FrameworkStatus::INVALID_OBJECT_REFERENCE;
     }
@@ -341,11 +354,26 @@ CF::FrameworkStatus DeviceManager::unregisterComponent(const char *identifier) n
     if (domain_ != nullptr) {
         (void)domain_->unregisterComponent(identifier);
     }
+    if (entry == nullptr) {   // SCA-REST hook: a platform device is released too (SCA152; a parent: SCA238)
+        if (platform::releaseUnregistered(identifier)) {
+            node_->trace("releaseObject", identifier, WF_OK, "platform device");
+        }
+    }
     return result;
 }
 
 CF::ComponentSequence DeviceManager::deployedComponents() const noexcept {
     return {components_.items, components_.length};
+}
+
+CF::ComponentSequence DeviceManager::registeredDevices() noexcept {   // SCA-REST
+    devices_view_.length = 0;
+    for (std::size_t i = 0; i < components_.length; i++) {
+        if (components_.items[i].type == CF::ComponentEnumType::DEVICE_COMPONENT) {
+            (void)devices_view_.push(components_.items[i]);
+        }
+    }
+    return {devices_view_.items, devices_view_.length};
 }
 
 CF::FrameworkStatus DeviceManager::shutdown() noexcept {
@@ -354,6 +382,18 @@ CF::FrameworkStatus DeviceManager::shutdown() noexcept {
         return CF::FrameworkStatus::INVALID_STATE;
     }
     CF::FrameworkStatus result = CF::FrameworkStatus::OK;
+    {   // SCA-REST hook: a parent device first, so that its releaseObject releases its children (SCA152, SCA238)
+        const platform::Tables &pt = platform::tables();
+        for (std::size_t i = 0; i < pt.deviceCount; i++) {
+            if (pt.devices[i].aggregate && same(pt.devices[i].deviceManager, entry_->identifier)
+                && isRegistered(pt.devices[i].identifier)) {
+                const CF::FrameworkStatus status = unregisterComponent(pt.devices[i].identifier);
+                if (status != CF::FrameworkStatus::OK) {
+                    result = status;
+                }
+            }
+        }
+    }
     while (components_.length > 0) {
         const CF::FrameworkStatus status = unregisterComponent(components_.items[components_.length - 1].identifier);
         if (status != CF::FrameworkStatus::OK) {
@@ -374,6 +414,9 @@ CF::FrameworkStatus DeviceManager::shutdown() noexcept {
 
 CF::FrameworkStatus DeviceManager::deviceAttributes(const char *identifier, DeviceAttributes &attributes) noexcept {
     const ComponentEntry *entry = node_->findComponent(identifier);
+    if (entry == nullptr && platform::attributes(entry_->identifier, identifier, isRegistered(identifier), attributes)) {
+        return CF::FrameworkStatus::OK;   // SCA-REST hook: a platform device of this manager's DCD
+    }
     if (entry == nullptr || !same(entry->deviceManager, entry_->identifier)) {
         error_ = {"deviceAttributes", identifier, WF_INVALID, "not a device or service of this device manager"};
         return CF::FrameworkStatus::INVALID_IDENTIFIER;
@@ -1235,7 +1278,13 @@ CF::FrameworkStatus DomainManager::registerComponent(const CF::ComponentType &re
         return CF::FrameworkStatus::OK;
     }
     const ComponentEntry *entry = node_->findComponent(registeringComponent.identifier);
-    if (entry == nullptr || !isPlatform(*entry)) {
+    const platform::DeviceEntry *platformDevice = entry == nullptr   // SCA-REST hook: board, executable devices
+        ? platform::findEntry(registeringComponent.identifier) : nullptr;
+    if (platformDevice != nullptr && registeringComponent.componentObject == nullptr) {
+        return refuse(CF::FrameworkStatus::INVALID_OBJECT_REFERENCE, "registerComponent",
+                      registeringComponent.identifier, "null platform device object");
+    }
+    if (platformDevice == nullptr && (entry == nullptr || !isPlatform(*entry))) {
         return refuse(CF::FrameworkStatus::REGISTER_ERROR, "registerComponent", registeringComponent.identifier,
                       "not a device or service of this deployment");
     }

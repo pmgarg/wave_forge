@@ -57,7 +57,9 @@ LIBRARY = ("framework/CMakeLists.txt", "framework/include/wf_sca/Framework.hpp",
            # WP-F: the life cycle of components in other processes (stubs when there are none)
            "framework/include/wf_sca/RemoteControl.hpp", "framework/src/remote_control.cpp",
            # SCA-REST: event-channel connections of the SAD and DCDs (SCA88, SCA89)
-           "framework/include/wf_sca/EventConnections.hpp", "framework/src/EventConnections.cpp")
+           "framework/include/wf_sca/EventConnections.hpp", "framework/src/EventConnections.cpp",
+           # SCA-REST: the platform devices of the DCDs deployed with execute parameters (SCA442)
+           "framework/include/wf_sca/PlatformDeployment.hpp", "framework/src/PlatformDeployment.cpp")
 DEMO = ("framework/demo/sca_demo.cpp", "framework/demo/sca_demo_factories.inc",
         "framework/demo/sca_demo_files.inc",   # WP-E
         "framework/demo/sca_demo_events.inc",  # WP-B

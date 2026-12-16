@@ -16,6 +16,8 @@ typedef struct {
 {% for f in msg.fields %}
 {% if f.kind == "scalar" %}
     {{ f.c_type }} {{ f.id }};
+{% elif f.kind == "time" %}
+    wf_time {{ f.id }};   /* a time: ns, uncertainty_ns, timebase (tb), flags (WINNF-TIME2) */
 {% elif f.kind == "bytes" %}
     uint16_t {{ f.id }}_len;   /* bytes used in {{ f.id }}, at most {{ f.max_bytes }} */
     uint8_t {{ f.id }}[{{ f.max_bytes }}];
@@ -40,6 +42,18 @@ wf_status {{ msg.name }}_encode(const void *msg, uint8_t *buf, size_t cap, size_
  * a length above the field maximum or a bool that is not 0 or 1. On failure the
  * content of *msg is unspecified. */
 wf_status {{ msg.name }}_decode(const uint8_t *buf, size_t len, void *msg);
+{% if msg.ranged %}
+
+/* WINNF-XCVR2: declared field ranges. NULL when every field with a range holds a value inside
+ * it, else the id of the first field that does not. The generated receive shim of every
+ * provides port that carries {{ msg.name }} calls it before the user handler; a sender may call
+ * it too. Ranges:
+{% for f in msg.fields if f.range_checks %}
+ *   {{ f.id }}{{ "[]" if f.kind == "array" else "" }}: {{ f.range_min if f.range_min is not none else "-" }} .. {{ f.range_max if f.range_max is not none else "-" }}
+{% endfor %}
+ */
+const char *{{ msg.name }}_range_violation(const {{ msg.name }} *m);
+{% endif %}
 
 #ifdef __cplusplus
 }

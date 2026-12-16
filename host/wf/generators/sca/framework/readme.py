@@ -18,6 +18,10 @@ DESCRIPTIONS = {
                             "made by `create()`, broken by `releaseObject()`",
     "EventConnections.cpp": "Their table, read back from the generated SAD and DCDs, and the connect / disconnect code",
     "sca_demo_screst.inc": "The steps of `sca_demo` for the event-channel connections and the child-device exec params",
+    "PlatformDeployment.hpp": "The platform devices of the DCDs (board aggregate, executable devices), started by the "
+                              "DeviceManagers with the execute parameters DEVICE_ID, COMPOSITE_DEVICE_IOR and "
+                              "COMPONENT_REGISTRY_IOR (SCA442); deployondevice of the model's components",
+    "PlatformDeployment.cpp": "Their tables, read back from the generated DCDs, and the deployment and release code",
     "CFFramework.hpp": "SCA 4.1 framework control interfaces as C++ abstract classes (namespace `CF`)",
     "Framework.hpp": "The facade classes: `Node`, `DeviceManager`, `DomainManager`, `ApplicationFactory`, `Application`",
     "Framework.cpp": "Their implementation over the runtime's `wf_app_*` functions",

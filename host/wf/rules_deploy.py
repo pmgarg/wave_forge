@@ -17,6 +17,7 @@ Rules
   W-EXEC-01  CPU affinity names a CPU the board pack's domain does not have
   E-NAME-06  process id that collides with a fixed build target (wf.rules_names)
   E-NAME-07  generated variables of one process that collide (wf.rules_names)
+  E-XCVR-01  transceiver properties beyond the board's RF front end (wf.rules_xcvr, WINNF-XCVR2)
 
 Why ``direct`` is restricted (E-LINK-04, E-LINK-05). ``local_queue`` hands a message to the
 execution context of the receiving port, so everything a component does in one context runs in
@@ -29,6 +30,7 @@ from __future__ import annotations
 
 from wf import rules_baremetal   # BAREMETAL hook
 from wf import rules_names
+from wf import rules_xcvr   # WINNF-XCVR2 hook
 from wf.diagnostics import Diagnostics
 
 SOFTWARE_KINDS = ("linux", "rtos", "baremetal")   # BAREMETAL: baremetal added
@@ -321,6 +323,7 @@ def check_deployment(model: dict, dep: dict, dpath: str, pack: dict, placed: dic
     _affinity_rules(pack, placed, ppaths, dpath, diags)
     rules_names.check_deployment_names(model, dep, dpath, placed, connections, ppaths, diags)
     rules_baremetal.check(dep, dpath, placed, connections, diags)   # BAREMETAL hook: E-BM-01..03
+    rules_xcvr.check(model, dep, dpath, pack, placed, ppaths, diags)   # WINNF-XCVR2 hook: E-XCVR-01, I-XCVR-01
 
 
 __all__ = ["check_deployment", "direct_diagnostics"]

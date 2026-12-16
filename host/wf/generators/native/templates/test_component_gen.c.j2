@@ -26,6 +26,11 @@ static void fill_{{ msg.name }}({{ msg.name }} *m, uint32_t seed)
 {% for f in msg.fields %}
 {% if f.kind == "scalar" %}
     m->{{ f.id }} = {{ value(f.elem, loop.index) }};
+{% elif f.kind == "time" %}
+    m->{{ f.id }}.ns = -(int64_t)(seed * 1000000007u + {{ loop.index }}u);
+    m->{{ f.id }}.uncertainty_ns = seed * 1000u + {{ loop.index }}u;
+    m->{{ f.id }}.tb = (wf_timebase)((seed % 2u == 0u) ? WF_TB_TAI : WF_TB_SPECIFIC0 + seed);
+    m->{{ f.id }}.flags = (uint16_t)seed;
 {% elif f.kind == "bytes" %}
     m->{{ f.id }}_len = {{ f.max_bytes }}u;
     for (size_t i = 0; i < {{ f.max_bytes }}u; i++) {
@@ -38,6 +43,83 @@ static void fill_{{ msg.name }}({{ msg.name }} *m, uint32_t seed)
 {% endif %}
 {% endfor %}
 }
+
+{% if msg.ranged %}
+/* WINNF-XCVR2: every field with a declared range moved inside it (to its nearest bound). */
+static void into_range_{{ msg.name }}({{ msg.name }} *m)
+{
+{% for f in msg.fields if f.range_checks %}
+{% if f.kind == "array" %}
+    for (size_t i = 0; i < {{ f.count }}u; i++) {
+{% if f.nan_fix is not none %}
+        if (m->{{ f.id }}[i] != m->{{ f.id }}[i]) {   /* NaN */
+            m->{{ f.id }}[i] = {{ f.nan_fix }};
+        }
+{% endif %}
+{% if f.range_min is not none %}
+        if (m->{{ f.id }}[i] < {{ f.range_min }}) {
+            m->{{ f.id }}[i] = {{ f.range_min }};
+        }
+{% endif %}
+{% if f.range_max is not none %}
+        if (m->{{ f.id }}[i] > {{ f.range_max }}) {
+            m->{{ f.id }}[i] = {{ f.range_max }};
+        }
+{% endif %}
+    }
+{% else %}
+{% if f.nan_fix is not none %}
+    if (m->{{ f.id }} != m->{{ f.id }}) {   /* NaN */
+        m->{{ f.id }} = {{ f.nan_fix }};
+    }
+{% endif %}
+{% if f.range_min is not none %}
+    if (m->{{ f.id }} < {{ f.range_min }}) {
+        m->{{ f.id }} = {{ f.range_min }};
+    }
+{% endif %}
+{% if f.range_max is not none %}
+    if (m->{{ f.id }} > {{ f.range_max }}) {
+        m->{{ f.id }} = {{ f.range_max }};
+    }
+{% endif %}
+{% endif %}
+{% endfor %}
+}
+
+/* WINNF-XCVR2: {{ msg.name }}_range_violation names the field that leaves its declared range. */
+static void test_range_{{ msg.name }}(void)
+{
+    static {{ msg.name }} m;
+
+    for (uint32_t seed = 0; seed < 4u; seed++) {
+        fill_{{ msg.name }}(&m, seed);
+        into_range_{{ msg.name }}(&m);
+        WF_TEST_CHECK({{ msg.name }}_range_violation(&m) == NULL);
+    }
+{% for f in msg.fields if f.outside is not none %}
+    fill_{{ msg.name }}(&m, 1u);
+    into_range_{{ msg.name }}(&m);
+{% if f.range_min is not none %}
+    m.{{ f.id }}{{ "[" ~ (f.count - 1) ~ "]" if f.kind == "array" else "" }} = {{ f.range_min }};   /* the bound itself is inside */
+    WF_TEST_CHECK({{ msg.name }}_range_violation(&m) == NULL);
+{% endif %}
+{% if f.range_max is not none %}
+    m.{{ f.id }}{{ "[" ~ (f.count - 1) ~ "]" if f.kind == "array" else "" }} = {{ f.range_max }};
+    WF_TEST_CHECK({{ msg.name }}_range_violation(&m) == NULL);
+{% endif %}
+    m.{{ f.id }}{{ "[" ~ (f.count - 1) ~ "]" if f.kind == "array" else "" }} = {{ f.outside }};   /* just outside */
+    WF_TEST_CHECK({{ msg.name }}_range_violation(&m) != NULL && strcmp({{ msg.name }}_range_violation(&m), "{{ f.id }}") == 0);
+{% if f.nan_fix is not none %}
+    {
+        volatile double zero = 0.0;   /* a NaN is never inside a range */
+        m.{{ f.id }}{{ "[" ~ (f.count - 1) ~ "]" if f.kind == "array" else "" }} = ({{ "float" if f.elem == "f32" else "double" }})(zero / zero);
+    }
+    WF_TEST_CHECK({{ msg.name }}_range_violation(&m) != NULL && strcmp({{ msg.name }}_range_violation(&m), "{{ f.id }}") == 0);
+{% endif %}
+{% endfor %}
+}
+{% endif %}
 
 /* encode -> decode -> encode gives the same bytes; malformed input is rejected. */
 static void test_codec_{{ msg.name }}(void)
@@ -134,6 +216,19 @@ static void test_wire_{{ msg.name }}(void)
     wire[{{ b.offset }}u] = 2u;   /* `{{ b.id }}`: a bool on the wire is 0 or 1 */
     WF_TEST_STATUS({{ msg.name }}_decode(wire, sizeof golden_{{ msg.name }}, &m), WF_INVALID);
 {% endfor %}
+{% for t in msg.golden.times %}
+
+    /* `{{ t.id }}`: a timebase id must be valid (4..15 are reserved, 48 and up do not exist) */
+    memcpy(wire, golden_{{ msg.name }}, sizeof golden_{{ msg.name }});
+    wire[{{ t.offset }}u] = 4u;
+    wire[{{ t.offset + 1 }}u] = 0u;
+    WF_TEST_STATUS({{ msg.name }}_decode(wire, sizeof golden_{{ msg.name }}, &m), WF_INVALID);
+    wire[{{ t.offset }}u] = 48u;
+    WF_TEST_STATUS({{ msg.name }}_decode(wire, sizeof golden_{{ msg.name }}, &m), WF_INVALID);
+    wire[{{ t.offset }}u] = 47u;
+    WF_TEST_STATUS({{ msg.name }}_decode(wire, sizeof golden_{{ msg.name }}, &m), WF_OK);
+    WF_TEST_CHECK(m.{{ t.id }}.tb == 47u);
+{% endfor %}
 }
 {% endif %}
 {% endfor %}
@@ -156,6 +251,10 @@ static struct {
 {% endif %}
 {% for p in c.provides %}
     uint32_t on_{{ p.id }};
+{% if p.ranged %}
+    uint32_t out_of_range_{{ p.id }};       /* WINNF-XCVR2 */
+    const char *out_of_range_field_{{ p.id }};
+{% endif %}
 {% endfor %}
 {% for t in c.timers %}
     uint32_t timer_{{ t.id }};
@@ -200,6 +299,17 @@ void __wrap_{{ c.id }}_on_{{ p.id }}({{ c.id }} *self, const {{ p.message }} *ms
     spy_{{ p.message }} = *msg;
     __real_{{ c.id }}_on_{{ p.id }}(self, msg);
 }
+{% if p.ranged %}
+
+void __real_{{ c.id }}_on_{{ p.id }}_out_of_range({{ c.id }} *self, const {{ p.message }} *msg, const char *field);
+void __wrap_{{ c.id }}_on_{{ p.id }}_out_of_range({{ c.id }} *self, const {{ p.message }} *msg, const char *field);
+void __wrap_{{ c.id }}_on_{{ p.id }}_out_of_range({{ c.id }} *self, const {{ p.message }} *msg, const char *field)
+{
+    spy.out_of_range_{{ p.id }}++;
+    spy.out_of_range_field_{{ p.id }} = field;
+    __real_{{ c.id }}_on_{{ p.id }}_out_of_range(self, msg, field);
+}
+{% endif %}
 {% endfor %}
 {% if c.tests %}
 
@@ -549,6 +659,44 @@ static void test_configure_candidate(void)
 }
 
 {% endif %}
+{% if c.has_ranged %}
+/* ---- declared field ranges (WINNF-XCVR2) ------------------------------------------- */
+
+/* A message with a field just outside its declared range goes to the port's _out_of_range
+ * hook, with the field's id, and never to the port handler; it is counted. */
+static void test_out_of_range(void)
+{
+{% for name in c.provides | selectattr("ranged") | map(attribute="message") | unique %}
+    static {{ name }} msg_{{ name }};
+{% endfor %}
+    uint64_t counted = 0u;
+
+    if (!WF_TEST_STATUS({{ c.id }}_harness_bring_up(), WF_OK)) {
+        return;
+    }
+    SPY_RESET();
+{% for p in c.provides if p.ranged %}
+{% for msg in msgs if msg.name == p.message %}
+{% for f in msg.fields if f.outside is not none %}
+
+    /* `{{ p.id }}`: field `{{ f.id }}` set to {{ f.outside }} */
+    fill_{{ p.message }}(&msg_{{ p.message }}, 2u);
+    into_range_{{ p.message }}(&msg_{{ p.message }});
+    msg_{{ p.message }}.{{ f.id }}{{ "[0]" if f.kind == "array" else "" }} = {{ f.outside }};
+    {{ c.id }}_harness_inject_{{ p.id }}(&msg_{{ p.message }});
+    counted++;
+    WF_TEST_CHECK({{ c.id }}_harness_out_of_range_messages() == counted);
+    WF_TEST_CHECK({{ c.id }}_out_of_range_messages({{ c.id }}_harness_self()) == counted);
+    SPY_CHECK(spy.on_{{ p.id }} == 0u);
+    SPY_CHECK(spy.out_of_range_{{ p.id }} == {{ loop.index }}u);
+    SPY_CHECK(spy.out_of_range_field_{{ p.id }} != NULL && strcmp(spy.out_of_range_field_{{ p.id }}, "{{ f.id }}") == 0);
+{% endfor %}
+{% endfor %}
+{% endfor %}
+    WF_TEST_CHECK({{ c.id }}_harness_refused_messages() == 0u);
+}
+
+{% endif %}
 /* ---- handlers and timers ---------------------------------------------------------- */
 
 /* Every provides port takes an all-zero and a maximum-size message, every timer takes
@@ -566,11 +714,17 @@ static void test_handlers(void)
     SPY_RESET();
 {% for p in c.provides %}
 
-    /* Each message on `{{ p.id }}` reaches on_{{ p.id }} once, unchanged. */
+    /* Each message on `{{ p.id }}` reaches on_{{ p.id }} once, unchanged{{ " (declared field ranges respected)" if p.ranged else "" }}. */
     memset(&msg_{{ p.message }}, 0, sizeof msg_{{ p.message }});
+{% if p.ranged %}
+    into_range_{{ p.message }}(&msg_{{ p.message }});
+{% endif %}
     {{ c.id }}_harness_inject_{{ p.id }}(&msg_{{ p.message }});
     SPY_CHECK(spy.on_{{ p.id }} == 1u && same_message_{{ p.message }}(&spy_{{ p.message }}, &msg_{{ p.message }}));
     fill_{{ p.message }}(&msg_{{ p.message }}, 0xFFu);
+{% if p.ranged %}
+    into_range_{{ p.message }}(&msg_{{ p.message }});
+{% endif %}
     {{ c.id }}_harness_inject_{{ p.id }}(&msg_{{ p.message }});
     SPY_CHECK(spy.on_{{ p.id }} == 2u && same_message_{{ p.message }}(&spy_{{ p.message }}, &msg_{{ p.message }}));
 {% endfor %}
@@ -640,6 +794,9 @@ static void test_component_stop(void)
             WF_TEST_CHECK({{ c.id }}_is_running({{ c.id }}_harness_self()));
 {% for p in c.provides %}
             memset(&msg_{{ p.message }}, 0, sizeof msg_{{ p.message }});
+{% if p.ranged %}
+            into_range_{{ p.message }}(&msg_{{ p.message }});
+{% endif %}
             {{ c.id }}_harness_inject_{{ p.id }}(&msg_{{ p.message }});
             SPY_CHECK(spy.on_{{ p.id }} == 1u);
 {% endfor %}
@@ -650,6 +807,9 @@ static void test_component_stop(void)
         WF_TEST_CHECK(!{{ c.id }}_is_running({{ c.id }}_harness_self()));
 {% for p in c.provides %}
         memset(&msg_{{ p.message }}, 0, sizeof msg_{{ p.message }});
+{% if p.ranged %}
+        into_range_{{ p.message }}(&msg_{{ p.message }});
+{% endif %}
         {{ c.id }}_harness_inject_{{ p.id }}(&msg_{{ p.message }});
         SPY_CHECK(spy.on_{{ p.id }} == 0u);   /* stopped: the handler is not called */
 {% endfor %}
@@ -754,6 +914,11 @@ int wf_main(int argc, char **argv)
     wf_test_begin(SUITE, "codec_{{ msg.name }}");
     test_codec_{{ msg.name }}();
     (void)wf_test_end();
+{% if msg.ranged %}
+    wf_test_begin(SUITE, "range_{{ msg.name }}");
+    test_range_{{ msg.name }}();
+    (void)wf_test_end();
+{% endif %}
 {% if msg.golden %}
     wf_test_begin(SUITE, "wire_{{ msg.name }}");
     test_wire_{{ msg.name }}();
@@ -766,6 +931,9 @@ int wf_main(int argc, char **argv)
     {{ c.id }}_harness_run("configure_candidate", test_configure_candidate);
 {% endif %}
     {{ c.id }}_harness_run("handlers", test_handlers);
+{% if c.has_ranged %}
+    {{ c.id }}_harness_run("out_of_range", test_out_of_range);
+{% endif %}
     {{ c.id }}_harness_run("component_stop", test_component_stop);
 {% if c.uses %}
     {{ c.id }}_harness_run("connections", test_connections);

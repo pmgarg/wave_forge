@@ -3,8 +3,8 @@
 //
 // AXI4-Lite slave, 32-bit data, {{ c.addr_bits }}-bit address, single clock, synchronous active-low reset.
 //   - AW and W are accepted independently, in either order; one write is in flight at a time.
-//   - BRESP/RRESP are OKAY for every mapped register and SLVERR for an unmapped address
-//     (an unmapped read returns 0, an unmapped write changes nothing).
+//   - BRESP/RRESP are OKAY for every mapped register{{ ' (except a write to a read-only one, below)' if c.ro_write_slverr }}
+//     and SLVERR for an unmapped address (an unmapped read returns 0, an unmapped write changes nothing).
 {% if c.ro_write_slverr %}
 //   - WSTRB is honoured byte by byte. Writes to read-only registers are ignored and answer
 //     SLVERR (board pack fpga.axi_lite_ro_write_response = "slverr").

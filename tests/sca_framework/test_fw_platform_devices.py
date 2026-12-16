@@ -56,7 +56,9 @@ def test_platform_code_has_one_executable_device_per_cpu_domain(case):
         assert f'"{dom["id"]}_executable_device"' in cpp
     for pid in (OS_NAME, PROCESSOR_NAME, LOAD_TYPES):
         assert pid in cpp
-    assert "joinComposite(board_)" in cpp
+    # SCA-REST: the children join the board through their execute parameters (SCA442, SCA458)
+    assert "wf_sca::applyExecParams(*executables_[i], params.properties())" in cpp
+    assert "EXEC_COMPOSITE_DEVICE_IOR" in cpp and "EXEC_DEVICE_ID" in cpp
     fpga = {i["component"] for i in ir["instances"] if i["target_kind"] == "fpga"}
     assert {n.split("/")[1][:-len("_fpga_device.hpp")] for n in case["files"]
             if n.startswith("platform/") and n.endswith("_fpga_device.hpp")} == fpga

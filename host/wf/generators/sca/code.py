@@ -121,6 +121,8 @@ def _idl_message(view: View, msg: dict) -> list[str]:
             taken.add(f"{sname}_{f['id']}_seq".lower())
         elif f["type"] == "array":
             taken.add(f"{sname}_{f['id']}_array".lower())
+        elif f["type"] == "time":   # WINNF-TIME2
+            taken.add(f"{sname}_{f['id']}_time".lower())
     for f in msg["fields"]:
         name = _unique(idl_name(f["id"]), taken)
         taken.add(name.lower())
@@ -132,6 +134,12 @@ def _idl_message(view: View, msg: dict) -> list[str]:
             tname = f"{sname}_{f['id']}_array"
             typedefs.append(f"    typedef {SCALARS[f['elem']][1]} {tname}[{f['count']}];")
             members.append(f"        {tname} {name};   // array of {f['count']} {f['elem']}")
+        elif f["type"] == "time":   # WINNF-TIME2: the model type time is the runtime's wf_time
+            tname = f"{sname}_{f['id']}_time"
+            typedefs += [f"    struct {tname} {{   // a time: ns in timebase tb, its uncertainty, flags (wf_time)",
+                         "        long long ns;", "        unsigned long uncertainty_ns;",
+                         "        unsigned short tb;", "        unsigned short flags;", "    };"]
+            members.append(f"        {tname} {name};   // time")
         else:
             note = "   // model i8: classic IDL has no signed 8-bit integer" if f["type"] == "i8" else ""
             members.append(f"        {SCALARS[f['type']][1]} {name};{note}")
@@ -823,6 +831,30 @@ def assembly(view: View, process: str) -> list[Artifact]:
     ]
 
 
+def runtime_connection_slots(view: View) -> int:
+    """FIX-SCA S-08: uses ports of the busiest process that can take a connection made at run time.
+
+    Such a port has its sending end in the same process (a local queue or a direct call) and is not
+    one of the one-way ports a request/reply port is lowered to. Each carries one connection at a time.
+    """
+    counts: dict[str, int] = {}
+    for conn in view.ir["connections"]:
+        if conn["scope"] == "intra_process" and "lowered_from" not in conn:
+            process = conn["from"]["process"]
+            counts[process] = counts.get(process, 0) + 1
+    return max([1, *counts.values()])
+
+
+def runtime_connection_lines(view: View) -> list[str]:
+    n = runtime_connection_slots(view)
+    return [
+        "# FIX-SCA S-08: slots of the static table of connections made at run time",
+        "# (CF::PortAccessor::connectUsesPorts with a new connectionId); one per uses port that can take one.",
+        f'set(WF_SCA_RUNTIME_CONNECTIONS "{n}" CACHE STRING "Slots for connections made at run time (SCA adapters)")',
+        "target_compile_definitions(wf_sca_adapters PUBLIC WF_SCA_RUNTIME_CONNECTIONS=${WF_SCA_RUNTIME_CONNECTIONS})",
+    ]
+
+
 def cmakelists(view: View) -> Artifact:
     comps = [c["id"] for c in view.software_components()]
     procs = sca_processes(view)
@@ -870,6 +902,7 @@ def cmakelists(view: View) -> Artifact:
         ")",
         "target_link_libraries(wf_sca_adapters PUBLIC wf_runtime)",
     ]
+    lines += runtime_connection_lines(view)   # FIX-SCA S-08
     from wf.generators.sca import platform_devices   # WP-C hook: platform devices, FPGA device adapters
     lines += platform_devices.cmake_lines(view)
     lines += [

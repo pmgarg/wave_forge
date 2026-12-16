@@ -1,6 +1,6 @@
 # FIX-TOOLS: review notes n1, n6 (review 04) and R25 (review 02), host tooling
 
-Status: done, tests green (see "Tests"). Updated 20:40 UTC.
+Status: done (quality pass after the time limit was lifted). Updated 20:55 UTC.
 
 | Note | Was | Now | Closure |
 |---|---|---|---|
@@ -22,7 +22,10 @@ bare metal not in 0.2). The migration implements exactly that mapping.
   pack it names; deterministic; never edits its input; keeps ids (a v0.1 component id becomes both the
   definition id and the instance id, so connection endpoints do not change); reports one line per
   change, including every default it had to insert (kind, priority, stack, overflow, class,
-  transport). What cannot be mapped without guessing stops it with an error (bare-metal targets,
+  transport). A connection that named no plugin gets a transport from the board pack's link between
+  the two domains: `direct` into a passive receiver or `local_queue` on one target, else the first
+  transport of the link that carries the class across processes (e.g. `axi_stream` apu->pl); no such
+  transport stops the migration. What cannot be mapped without guessing stops it with an error (bare-metal targets,
   several boards, unknown keys/values/plugins, undefined messages). `migrate_and_validate()` runs the
   full `wf validate` on the result.
 - `host/wf/commands/migrate.py` (new): `wf migrate <model> [--out FILE | --in-place] [--check] [--json]`.
@@ -53,9 +56,10 @@ bare metal not in 0.2). The migration implements exactly that mapping.
   stored hash is stale; local edits of the copy are reported but are not drift), `wf library list`,
   `wf library stamp [--check]`.
 - Existing models stay valid (field optional); untracked components are listed as such.
-- Known limit: in the Studio, re-adding a library component that is already in the model as an
-  older copy without a record shows the existing "already exists; the model's definition is used"
-  note (mergeLibrary in studio/src compares whole objects). Not changed to avoid rebuilding studio/dist.
+- Studio front end: `studio/src/types.ts` (optional `library` on Component), `studio/src/modelOps.ts`
+  (`mergeLibrary` ignores the record when it compares an existing definition), `studio/dist` rebuilt
+  with `npm run build` (one line of studio.js changed). Tested by running modelOps.ts under node
+  (`tests/studio/test_studio_library_record.py`).
 
 ## R25: shared-memory leftovers
 
@@ -77,17 +81,20 @@ or force-ended and none died from a signal, everything wf had to remove is a lea
 the run report gets `shm_leaked`, `ok` becomes false (so `wf run` exits 1 and `wf test` fails), and
 `wf run` / `wf test` print `SHARED MEMORY LEAK ...`. Leftovers after a kill are still removed and listed
 as before (`leftover_shm_removed`). Tested with interrupted runs (SIGINT and SIGTERM to wf: the
-processes cleaned up themselves, wf removed nothing) and with an object planted during a run that
-then ends cleanly (run fails, object named, object still removed).
+processes cleaned up themselves, wf removed nothing), with an object planted during a run that then
+ends cleanly (`wf run` and `wf test` fail and name it; it is still removed), and with a process killed
+by SIGKILL (its objects are removed and not called a leak).
 
 ## Files changed
 
 New: host/wf/migrate.py, host/wf/commands/migrate.py, host/wf/library.py, host/wf/commands/library.py,
 tests/compiler/test_migrate.py, tests/compiler/test_library_versions.py,
-tests/compiler/fixtures/v01_loopback.model.json, tests/tooling/test_tooling_shm_leak.py.
+tests/compiler/fixtures/v01_loopback.model.json, tests/tooling/test_tooling_shm_leak.py,
+tests/studio/test_studio_library_record.py.
 Edited: host/wf/model.py, schemas/model.schema.json, host/wf/agent/catalogue.py,
 host/wf/agent/proposals.py, host/wf/agent/tools.manifest.json, host/wf/service.py, host/wf/buildsys.py,
-library/components/*.json (10 files: version + hash).
+library/components/*.json (10 files: version + hash), studio/src/types.ts, studio/src/modelOps.ts,
+studio/dist/assets/studio.js.
 
 Note: `tests/compiler` did not exist before; it now holds the n1 and n6 tests.
 

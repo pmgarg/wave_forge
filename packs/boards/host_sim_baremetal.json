@@ -1,8 +1,8 @@
 {
   "pack_version": "0.1.0",
   "id": "host_sim_baremetal",
-  "name": "Host simulation board with a bare-metal domain (Linux + bare-metal superloop simulator)",
-  "description": "Runs every domain as a process on the development host. Linux components run natively; bare-metal components run on the host build of the bare-metal executive (runtime/platform/baremetal): one thread, a cooperative run-to-completion superloop, the POSIX monotonic clock as tick source. Functional evidence only: no timing claim transfers to hardware.",
+  "name": "Host simulation board with a bare-metal domain (Linux + bare-metal superloop simulator + Verilated FPGA)",
+  "description": "Runs every domain as a process on the development host. Linux components run natively; bare-metal components run on the host build of the bare-metal executive (runtime/platform/baremetal): one thread, a cooperative run-to-completion superloop, the POSIX monotonic clock as tick source; FPGA components run as a Verilated model. Functional evidence only: no timing claim transfers to hardware.",
   "soc_family": "host",
   "qualification": "experimental",
   "provenance": "First-party pack; no hardware facts.",
@@ -10,10 +10,12 @@
     {"id": "apu", "kind": "linux", "os": "linux", "cluster": "host", "arch": "host", "cores": 4, "execution": "native_process",
      "toolchain": {"cc": "gcc", "cxx": "g++", "cflags": [], "runner": []}},
     {"id": "rpu_bm", "kind": "baremetal", "os": "none", "cluster": "host", "arch": "host", "cores": 1, "execution": "baremetal_host_sim",
+     "toolchain": {"cc": "gcc", "cxx": "g++", "cflags": [], "runner": []}},
+    {"id": "pl", "kind": "fpga", "os": "none", "cluster": "host", "arch": "verilator", "cores": 0, "execution": "verilated_process",
      "toolchain": {"cc": "gcc", "cxx": "g++", "cflags": [], "runner": []}}
   ],
   "memory_regions": [
-    {"id": "ipc_shm", "size_bytes": 4194304, "base": null, "cache_policy": "host", "shared_by": ["apu", "rpu_bm"]}
+    {"id": "ipc_shm", "size_bytes": 4194304, "base": null, "cache_policy": "host", "shared_by": ["apu", "rpu_bm", "pl"]}
   ],
   "links": [
     {"a": "apu", "b": "apu", "transports": [
@@ -28,9 +30,21 @@
     ]},
     {"a": "apu", "b": "rpu_bm", "transports": [
       {"id": "shm_ring", "classes": ["control", "data", "event"], "qualification": "experimental", "max_payload_bytes": 4096, "implementation": "posix_shm", "scope": "any"}
+    ]},
+    {"a": "apu", "b": "pl", "transports": [
+      {"id": "axi_lite", "classes": ["control"], "qualification": "experimental", "max_payload_bytes": 4096, "implementation": "verilated_bridge", "scope": "any"},
+      {"id": "axi_stream", "classes": ["data", "event"], "qualification": "experimental", "max_payload_bytes": 4096, "implementation": "verilated_bridge", "scope": "any"}
+    ]},
+    {"a": "rpu_bm", "b": "pl", "transports": [
+      {"id": "axi_lite", "classes": ["control"], "qualification": "experimental", "max_payload_bytes": 4096, "implementation": "verilated_bridge", "scope": "any"},
+      {"id": "axi_stream", "classes": ["data", "event"], "qualification": "experimental", "max_payload_bytes": 4096, "implementation": "verilated_bridge", "scope": "any"}
+    ]},
+    {"a": "pl", "b": "pl", "transports": [
+      {"id": "axi_stream", "classes": ["data", "event"], "qualification": "experimental", "max_payload_bytes": 4096, "scope": "any"}
     ]}
   ],
   "timebases": [
-    {"id": "terminal", "kind": "terminal", "source": "host_monotonic", "resolution_ns": 1, "rate_uncertainty_ppb": null, "readable_from": ["apu", "rpu_bm"], "counter_hz": null, "mmio_base": null, "sync": "none"}
-  ]
+    {"id": "terminal", "kind": "terminal", "source": "host_monotonic", "resolution_ns": 1, "rate_uncertainty_ppb": null, "readable_from": ["apu", "rpu_bm", "pl"], "counter_hz": null, "mmio_base": null, "sync": "none"}
+  ],
+  "fpga": {"part": "verilator", "clock_hz": 100000000, "axi_lite_addr_bits": 12, "axi_stream_data_bits": 32}
 }

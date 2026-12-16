@@ -98,7 +98,7 @@ def _last_link(fd: int) -> tuple[int, str]:
     size = os.fstat(fd).st_size
     if size == 0:
         return 0, GENESIS
-    chunk = min(size, 1 << 16)
+    chunk = min(size, 1 << 20)
     os.lseek(fd, size - chunk, os.SEEK_SET)
     tail = os.read(fd, chunk)
     for line in reversed(tail.splitlines()):
@@ -108,7 +108,7 @@ def _last_link(fd: int) -> tuple[int, str]:
         try:
             row = json.loads(line)
         except ValueError:
-            break
+            continue        # a damaged line stays in the log (verify reports it); the chain goes on past it
         if isinstance(row, dict) and isinstance(row.get("seq"), int) and isinstance(row.get("hash"), str):
             return row["seq"], row["hash"]
         break
@@ -138,6 +138,11 @@ def append(state_dir: str | Path, record: dict) -> dict:
             if fcntl is not None:
                 fcntl.flock(fd, fcntl.LOCK_EX)
             seq, prev = _last_link(fd)
+            size = os.fstat(fd).st_size
+            if size:
+                os.lseek(fd, size - 1, os.SEEK_SET)
+                if os.read(fd, 1) != b"\n":
+                    os.write(fd, b"\n")         # never glue a record onto a partly written line
             body["seq"] = seq + 1
             body["prev"] = prev
             body["hash"] = record_hash(prev, body)

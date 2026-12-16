@@ -265,6 +265,12 @@ public:
 
     // CF::DeploymentAttributes: the registered devices and services, in registration order.
     CF::ComponentSequence deployedComponents() const noexcept override;
+    // SCA-REST: the registered components of type DEVICE_COMPONENT, in registration order: the
+    // model's devices and the platform devices of the DCD (board aggregate, executable device),
+    // which wf_sca/PlatformDeployment.hpp deploys with their execute parameters (SCA442). The name
+    // is the SCA 2.2.2 DeviceManager attribute; in SCA 4.1 deployedComponents carries them. The
+    // view is valid until the next call or registration change.
+    CF::ComponentSequence registeredDevices() noexcept;
 
     // CF::ReleasableManager: unregisters every component in reverse order, then this manager
     // from the domain manager.
@@ -295,6 +301,7 @@ private:
     FixedTable<CF::ComponentType, WF_SCA_FW_MAX_COMPONENTS> components_;
     ErrorInfo error_;
     DeviceFileSystem file_system_;   // WP-E
+    FixedTable<CF::ComponentType, WF_SCA_FW_MAX_COMPONENTS> devices_view_;   // SCA-REST: registeredDevices()
 };
 
 // ---- Application: the application manager ---------------------------------------------

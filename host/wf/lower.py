@@ -26,6 +26,7 @@ import copy
 import re
 
 from wf.diagnostics import Diagnostics
+from wf.time_types import lower_time_properties   # WINNF-TIME2
 
 LOWERED_STYLES = ("request_reply", "operations")
 SINGLE_OPERATION = "call"
@@ -331,6 +332,15 @@ def _lower_connection(conn: dict, interface: str, ops: list[dict]) -> list[dict]
 
 
 def lower_model(model: dict, diags: Diagnostics) -> dict | None:
+    """Return the push-only form of a schema-valid model, or None when a lowering rule reports an error.
+
+    WINNF-TIME2: properties of type ``time`` are lowered as well, to their struct form
+    (wf.time_types, rule E-PROP-07); a model without them is unchanged by that step.
+    """
+    return lower_time_properties(_lower_interfaces(model, diags), diags)
+
+
+def _lower_interfaces(model: dict, diags: Diagnostics) -> dict | None:
     """Return the push-only form of a schema-valid model, or None when a lowering rule reports an error.
 
     The input is never changed. A model without request_reply or operations interfaces, and a

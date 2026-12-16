@@ -2,32 +2,32 @@
   "manifest_version": 2,
   "modules": {
     "_sandbox_exec.py": "5f37ad9a3b52d66acfc9ab76c6c22f00d07e33765911c4293a9eb967ef6f9156",
-    "approvals.py": "85c258b23b473578966aab7de8e5374f34b8e99203fd6456d1351f6ae858c81d",
-    "audit.py": "cee00d8b197e6c41c63a55152ad27f43a6b82757ad53415fa5025172d3b5bf1f",
+    "approvals.py": "a17f39368f0bd6597ca1f70aa63e082d80ad5d846b8b8205af58328cf212d0d2",
+    "audit.py": "24f9a0524cd64bb5a094b8eceb3188df5bf87a5231b93cda1613f7ba8042516c",
     "catalogue.py": "a0044942cd014fa33d475acb8008e0a0cc4bd18ccab496fe1a5dfc22421a2cfb",
     "jsonfmt.py": "7b9c6e029ca5156963d263844d3261fe8688491983c27cd80515527fa8526050",
     "project.py": "c42440b9fab4eec698bc0e47f8575f35ae267996af46c362e98a881df51ad5d9",
-    "proposals.py": "ef3f97dcd3625a61eb5e9b57277a994176c419d26fe149ec1cb84aab15976a8d",
-    "runner.py": "c12fd981a9f23f2c810f2b6c282a573856346179424700ea26ddc445e7c4d645",
-    "tools.py": "e90e90fc29e7c4074f2ab8d17a6def56bdb231cb7a03643dd8e84178470bf583"
+    "proposals.py": "d3c4d0c744f3edc352544fee6d3235f389e23218bf2d92616d7a4e20dba14810",
+    "runner.py": "661aa064009fd3c13bff04c9966554e967596076b909cd30668e72c6864ee041",
+    "tools.py": "164eb371a2f518d34802cd6d39e589c957acec9a4e2cf05628123035ee52b9ee"
   },
   "note": "Pinned sha256 of each tool's definition (name, effect, description, input and output schema) and of the source files that hold the handlers. Regenerate with `wf agent manifest --write` after a reviewed change.",
   "tools": {
     "add_component_from_library": {
       "effect": "propose",
-      "sha256": "684dfbcb01b21b29f41d1bad42713cab3227b6869eddb942d20935d414618358"
+      "sha256": "43e0c08850ba394e9cb47028f474a674a543d79ba8e63ee26a4fdf82e1f18d95"
     },
     "add_context": {
       "effect": "propose",
-      "sha256": "b5606202875cde2ecd249b0d2816884d6ce1f74d3e431c3479ff9d0e41bd9c19"
+      "sha256": "e4a598a3d4d905760c1f707ded0b777dae1258c200dd0140def72aee99b332cd"
     },
     "add_deployment": {
       "effect": "propose",
-      "sha256": "9b8f27d21f3e1c7704863b86797b5f466df6d978aeafff39ceefaeaed54adc86"
+      "sha256": "a4c97002ff14c4f3dda9a80ed74338e2763d5bc55cc57b707d2fab591e80f05d"
     },
     "add_instance": {
       "effect": "propose",
-      "sha256": "d7acb6e327e6f7cc4b349bfa3940a46a757e75464206c2968558022e30b34868"
+      "sha256": "633efa7f6f121f531bd68d4cc4ebdad646ae95692be66ed64a0cba6fcd118853"
     },
     "apply_proposal": {
       "effect": "apply",
@@ -35,7 +35,7 @@
     },
     "bind_transport": {
       "effect": "propose",
-      "sha256": "9f27c2db92fac8e03b89f38d31072acde71e5f7f2f9d39f78ed1268be64bbc6e"
+      "sha256": "de00e09f6543d05690ba2533223c05c094601684c8a2430de48b0b51caccc3e7"
     },
     "build": {
       "effect": "job",
@@ -47,15 +47,15 @@
     },
     "catalogue_search": {
       "effect": "read",
-      "sha256": "43394220d7cf5f14e29be29f7294826e26798b09efd1574fe5f82eca49fd0401"
+      "sha256": "870a5a5d26c193d6d9d29f6d50e878630416bfcc40a629c7f73aec50a5f41b97"
     },
     "connect_ports": {
       "effect": "propose",
-      "sha256": "fadcb0ec96f096ca1e67ec08639efb88db2c31ecdaa104bd9da578860418e19b"
+      "sha256": "a74f7df4b659934ed73ade2d0fcdf433f2aba2764f8d2d846f6b35548c3162b7"
     },
     "disconnect": {
       "effect": "propose",
-      "sha256": "ef65bb5dfa64cd45434a80b7f1cf1317004b969af67507c355c86a0fc7742136"
+      "sha256": "65962dd8e665ee338ec693da8c4701122019a7c6c41130ccb18433f8e3d44d17"
     },
     "explain_rule": {
       "effect": "read",
@@ -83,7 +83,7 @@
     },
     "place_instance": {
       "effect": "propose",
-      "sha256": "23fc3d4225c4e339737162623c3c7510008afa191b0517be92370956ce9c60dc"
+      "sha256": "be6029722fabee9d0f4b685cd94a02ff9b65bec5ee961b4a1135b6ce22c92f83"
     },
     "plan_summary": {
       "effect": "compute",
@@ -103,7 +103,7 @@
     },
     "propose_user_patch": {
       "effect": "propose",
-      "sha256": "a47dbc5965efe13887742c0d98e4082bdd2a8af9b7d4e5272623fed214991ab2"
+      "sha256": "d319b6d2fdf98219a1229b8c047f09223d6e3c2fd62bd144ec601a1a30a4c138"
     },
     "read_user_file": {
       "effect": "read",
@@ -111,11 +111,11 @@
     },
     "remove_context": {
       "effect": "propose",
-      "sha256": "844f6e4f9efcf9f53dbf016cf50d89be0503d0b2ede81a5628761125493a2f32"
+      "sha256": "149c2a762315784b19b9c87d85e77ac95a96048a2270484f78ceda2aa5affd89"
     },
     "remove_instance": {
       "effect": "propose",
-      "sha256": "5d1d5fcf1508c8faadc84849cbbde1844350652c876a9f6a4a299b900d5c6c07"
+      "sha256": "4ce73aa377d5b2acf8c891e8a24c773efdd403e4f356d10933ccd5fd918cbfcc"
     },
     "run": {
       "effect": "job",
@@ -127,19 +127,19 @@
     },
     "set_connection_qos": {
       "effect": "propose",
-      "sha256": "0b92f98e3459b2260b902dff5164e0403121d52593e3c80a2f33d8007f5c55d5"
+      "sha256": "325d5fc313a8267cf1116ad745ba74bce0465f88e73da4aa9bc27c6d07c874cf"
     },
     "set_handler_context": {
       "effect": "propose",
-      "sha256": "004124618106edb4372b90e13d679539479ac1f40df3f070437d3b7875f159a3"
+      "sha256": "f5cc390c0b5a3c1f816063e9919e3a4169b7587471b8b7304db7f05e60b6f54e"
     },
     "set_property": {
       "effect": "propose",
-      "sha256": "b83954e6aca48ffbe6378a0305cee885c65a5832a55c9c8b909e5033841c9265"
+      "sha256": "520ce84ea826630ce94ec53e8b8953fce94cb0d2ad9c4b66cc0fe6415f5c902d"
     },
     "set_timer_context": {
       "effect": "propose",
-      "sha256": "ee4f9f21d61627fe4373e596fb98a643300cd2f2e8ca8c3f675b5ed61f392856"
+      "sha256": "d151279663111e424bd1acc19f15338358c12f4791418b3f12b91a1f1d489bef"
     },
     "validate": {
       "effect": "compute",

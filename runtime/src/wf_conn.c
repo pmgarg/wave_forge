@@ -382,7 +382,7 @@ void wf_conn_set_external_(wf_conn *conn, bool external)
     }
 }
 
-bool wf_conn_external_(const wf_conn *conn)
+bool wf_conn_external(const wf_conn *conn)
 {
     return valid_conn(conn) &&
            atomic_load_explicit(&((wf_conn_impl *)(uintptr_t)conn)->external, memory_order_acquire);

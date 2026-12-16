@@ -1005,7 +1005,9 @@ class StudioService:
                                     if isinstance(n, str) and n.startswith("WARNING")), None)
         try:        # AGENT-SEC hook (WF-SEC-06): what a person approves when clicking Apply
             from wf.agent.approvals import content_sha256
-            card["content_sha256"] = content_sha256(proposal)
+            # A stored proposal (it has created_by) is hashed here; a tool result carries the kernel's hash.
+            card["content_sha256"] = (proposal["content_sha256"] if "created_by" not in proposal
+                                      and isinstance(proposal.get("content_sha256"), str) else content_sha256(proposal))
         except Exception:  # noqa: BLE001
             pass
         card["stale"] = bool(current_digest and proposal.get("status") == "pending" and proposal.get("kind") == "model_edit"

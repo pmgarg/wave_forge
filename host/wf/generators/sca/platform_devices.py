@@ -667,9 +667,17 @@ void wpc_state_event(const char *producer, unsigned category, unsigned from, uns
 // domain (SCA313, SCA458), and the D-1 Attachment 1 properties of this process's domain.
 void wpc_platform() {
     wf_sca::PlatformDevice::setStateEventHook(wpc_state_event);
-    g_wpc_platform = new (g_wpc_platform_storage) WfScaPlatform();
+    // SCA-REST hook: when the facade's DeviceManagers deployed the platform devices with their
+    // execute parameters (wf_sca/PlatformDeployment.hpp, SCA442), this is that platform object;
+    // otherwise the platform starts itself (initialize).
+    CF::Status status = CF::Status::OK;
+    if (wf_sca::framework::platform::active()) {
+        g_wpc_platform = &wf_sca::framework::platform::instance();
+    } else {
+        g_wpc_platform = new (g_wpc_platform_storage) WfScaPlatform();
+        status = g_wpc_platform->initialize();
+    }
     WfScaPlatform &platform = *g_wpc_platform;
-    const CF::Status status = platform.initialize();
     const CF::ObjectSequence children = platform.board().devices();
     char names[160] = "";
     for (std::size_t i = 0; i < platform.board().aggregate()->count(); i++) {
@@ -714,13 +722,19 @@ void wpc_release(fw::DeviceManager &manager) {
         return;
     }
     const CF::ComponentSequence deployed = manager.deployedComponents();
-    const std::size_t candidates = deployed.length > 1 ? deployed.length - 1 : deployed.length;
-    for (std::size_t i = 0; i < candidates; i++) {
+    // SCA-REST hook: only the model's device adapters count (not the platform devices of the DCD).
+    std::size_t adapters = 0;
+    for (std::size_t i = 0; i < deployed.length; i++) {
+        adapters += g_assembly->findDevice(deployed.items[i].identifier) != nullptr ? 1u : 0u;
+    }
+    const std::size_t candidates = adapters > 1 ? adapters - 1 : adapters;
+    for (std::size_t i = 0, seen = 0; i < deployed.length && seen < candidates; i++) {
         const char *instance = deployed.items[i].identifier;
         wf_sca::Device *device = g_assembly->findDevice(instance);
         if (device == nullptr) {
             continue;
         }
+        seen++;
         g_wpc_released = true;
         device->setRegistry(wpc_unregister, &manager);
         const CF::AdministratableInterface::AdminType before = device->adminState();
@@ -745,28 +759,40 @@ void wpc_board_release() {
         return;
     }
     WfScaPlatform &platform = *g_wpc_platform;
-    const std::size_t children = platform.board().aggregate()->count();
+    // SCA-REST hook: the board's DeviceManager released it in shutdown (SCA152), parent first; the
+    // facade recorded that release. Otherwise it is released here.
+    const wf_sca::framework::platform::BoardRelease &by_manager = wf_sca::framework::platform::boardRelease();
+    const bool released_by_manager = by_manager.done;
+    std::size_t children = by_manager.children;
+    CF::Status status = by_manager.status;
     wf_event_channel_stats before = {};
-    (void)wf_event_channel_get_stats(WF_EVENT_IDM_CHANNEL, &before);
-    const CF::Status status = platform.board().releaseObject();
+    if (!released_by_manager) {
+        children = platform.board().aggregate()->count();
+        (void)wf_event_channel_get_stats(WF_EVENT_IDM_CHANNEL, &before);
+        status = platform.board().releaseObject();
+    }
     bool locked = platform.board().adminState() == CF::AdministratableInterface::LOCKED;
     for (std::size_t i = 0; i < platform.executableDeviceCount(); i++) {
         locked = locked && platform.executableDevice(i).adminState() == CF::AdministratableInterface::LOCKED &&
                  platform.executableDevice(i).compositeDevice() == nullptr;
     }
     step(status == CF::Status::OK && platform.board().devices().length == 0 && locked,
-         "AggregateDevice(%s).releaseObject -> %s: %u child device(s) released and removed, all LOCKED",
-         platform.board().identifier(), CF::to_string(status), static_cast<unsigned>(children));
+         "AggregateDevice(%s).releaseObject -> %s: %u child device(s) released and removed, all LOCKED%s",
+         platform.board().identifier(), CF::to_string(status), static_cast<unsigned>(children),
+         released_by_manager ? " (by its DeviceManager's shutdown, SCA152)" : "");
     // Each device: adminState UNLOCKED -> LOCKED and operationalState ENABLED -> DISABLED; the
     // board's own operational change comes last.
     wf_event_channel_stats after = {};
     (void)wf_event_channel_get_stats(WF_EVENT_IDM_CHANNEL, &after);
-    wf_std_event last = {};
-    const bool newest = wf_event_channel_last(WF_EVENT_IDM_CHANNEL, 0, &last) == WF_OK &&
+    wf_std_event last = by_manager.last;
+    const bool have_last = released_by_manager ? by_manager.lastValid
+                                               : wf_event_channel_last(WF_EVENT_IDM_CHANNEL, 0, &last) == WF_OK;
+    const bool newest = have_last &&
                         last.kind == WF_EVENT_STATE_CHANGE &&
                         std::strncmp(last.producer_id, platform.board().identifier(), sizeof last.producer_id) == 0 &&
                         last.state_category == WF_SC_OPERATIONAL_STATE_EVENT && last.state_to == WF_SC_DISABLED;
-    const unsigned published = static_cast<unsigned>(after.pushed - before.pushed);
+    const unsigned published = released_by_manager ? static_cast<unsigned>(by_manager.idmPublished)
+                                                   : static_cast<unsigned>(after.pushed - before.pushed);
     step(newest && published == 2u * static_cast<unsigned>(children + 1),
          "IDM_Channel: %u StateChangeEventType(s) from the platform devices, the last %s %s -> %s",
          published, newest ? last.producer_id : "?", newest ? wf_state_category_str(last.state_category) : "?",

@@ -309,6 +309,13 @@ bool {{ c.id }}_is_running(const {{ c.id }} *self)
     }
     return self->component == NULL || wf_component_running(self->component);
 }
+{% if c.has_ranged %}
+
+uint64_t {{ c.id }}_out_of_range_messages(const {{ c.id }} *self)
+{
+    return atomic_load_explicit(&self->d->out_of_range_messages, memory_order_relaxed);
+}
+{% endif %}
 
 /* ---- entry points called by the runtime ---------------------------------- */
 /* Each one passes the stop gate first: the user hook of a stopped component is not called. */
@@ -323,6 +330,19 @@ void {{ c.id }}_handle_{{ p.id }}(void *instance, void *msg, uint64_t arg)
         atomic_fetch_add_explicit(&self->d->refused_messages, 1u, memory_order_relaxed);
         return;
     }
+{% if p.ranged %}
+    {
+        /* WINNF-XCVR2: the declared field ranges of {{ p.message }}; out of range goes to the
+         * _out_of_range hook instead of on_{{ p.id }}. */
+        const char *field = {{ p.message }}_range_violation((const {{ p.message }} *)msg);
+        if (field != NULL) {
+            atomic_fetch_add_explicit(&self->d->out_of_range_messages, 1u, memory_order_relaxed);
+            {{ c.id }}_on_{{ p.id }}_out_of_range(self, (const {{ p.message }} *)msg, field);
+            gate_leave(self);
+            return;
+        }
+    }
+{% endif %}
     {{ c.id }}_on_{{ p.id }}(self, (const {{ p.message }} *)msg);
     gate_leave(self);
 }

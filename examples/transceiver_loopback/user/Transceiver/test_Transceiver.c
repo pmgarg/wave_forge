@@ -135,8 +135,9 @@ static void test_tune_refuses_bad_values(void)
     tune(1u, 0u, 10u, 0, 1000000u, 0u, 0u);                          /* carrier below the range */
     WF_TEST_CHECK(Transceiver_harness_tuning_tune_reply_at(0)->status == XCVR_ST_BAD_PARAM);
     WF_TEST_CHECK(last_error() != NULL && last_error()->code == XCVR_ERR_BAD_PARAM);
-    tune(XCVR_MAX_PRESETS, 0u, 100000000u, 0, 1000000u, 0u, 0u);     /* no such preset */
+    tune(XCVR_MAX_PRESETS, 0u, 100000000u, 0, 1000000u, 0u, 0u);     /* no such preset: declared range 0..7 */
     WF_TEST_CHECK(Transceiver_harness_tuning_tune_reply_at(1)->status == XCVR_ST_BAD_PARAM);
+    WF_TEST_CHECK(Transceiver_harness_out_of_range_messages() == 1u);  /* refused by the generated check */
     tune(1u, 0u, 100000000u, 0, 70000000u, 0u, 0u);                  /* rate above the range */
     WF_TEST_CHECK(Transceiver_harness_tuning_tune_reply_at(2)->status == XCVR_ST_BAD_PARAM);
     WF_TEST_CHECK(events_of(XCVR_EV_TUNED) == 0u);
@@ -440,7 +441,7 @@ static void send_block_on(uint32_t burst_id, uint8_t ch, uint32_t index, int16_t
     for (uint32_t i = 0; i < 512u; i++) {
         blk.iq[i] = (int16_t)((i & 1u) != 0u ? -peak : peak);
     }
-    blk.iq[0] = (int16_t)(1000 + ch);   /* marks the channel (below the peak) */
+    blk.iq[0] = (int16_t)(peak - (int16_t)ch);   /* marks the channel, not above the peak */
     Transceiver_harness_inject_tx0(&blk);
 }
 
@@ -617,8 +618,8 @@ static void test_two_by_two_channels(void)
     const XcvrSampleBlock *a = Transceiver_harness_rx0_at(0);
     const XcvrSampleBlock *b = Transceiver_harness_rx0_at(1);
     WF_TEST_CHECK(a != NULL && b != NULL && a->channel != b->channel);
-    WF_TEST_CHECK(a != NULL && a->time_ns == T0 + 2 * MS + 20 * US && a->iq[0] == (int16_t)(1000 + a->channel));
-    WF_TEST_CHECK(b != NULL && b->time_ns == T0 + 2 * MS + 20 * US && b->iq[0] == (int16_t)(1000 + b->channel));
+    WF_TEST_CHECK(a != NULL && a->time_ns == T0 + 2 * MS + 20 * US && a->iq[0] == (int16_t)(2000 - a->channel));
+    WF_TEST_CHECK(b != NULL && b->time_ns == T0 + 2 * MS + 20 * US && b->iq[0] == (int16_t)(2000 - b->channel));
     WF_TEST_CHECK(a != NULL && b != NULL && ((a->channel == 0u && a->burst_id == 50u) || (a->channel == 1u && a->burst_id == 51u)));
     tick(T0 + 2 * MS + 512 * US);
     WF_TEST_CHECK(Transceiver_get_channel_states(self) == 0x00000000u);
@@ -883,6 +884,60 @@ static void test_agc_limits_disabled_and_per_channel(void)
     WF_TEST_CHECK(last_gain()->gain_mdb == 73000);                        /* clamped at max_gain_mdb */
 }
 
+/* ---- declared field ranges: enforced by the generated receive shim ---------------------- */
+static void test_out_of_range_requests_are_answered(void)
+{
+    XcvrTimeQuery q;
+    XcvrGainLock lock;
+    XcvrStrobe st;
+    static XcvrSampleBlock blk;
+    up();
+    create_on(80u, 2u, 0x01u, XCVR_WHEN_ABSOLUTE, T0 + 5 * MS, 0u, 512u);  /* direction 2: outside 0..1 */
+    WF_TEST_CHECK(Transceiver_harness_out_of_range_messages() == 1u);
+    WF_TEST_CHECK(last_create_ack()->status == XCVR_ST_BAD_PARAM && last_create_ack()->burst_id == 80u);
+    WF_TEST_CHECK(last_error()->code == XCVR_ERR_BAD_PARAM && last_error()->burst_id == 80u);
+    create_on(81u, 0u, 0x10u, XCVR_WHEN_ABSOLUTE, T0 + 5 * MS, 0u, 512u);  /* channel_mask above 15 */
+    create_on(82u, 0u, 0x01u, 4u, T0 + 5 * MS, 0u, 512u);                  /* when 4 */
+    WF_TEST_CHECK(Transceiver_harness_out_of_range_messages() == 3u);
+    WF_TEST_CHECK(Transceiver_harness_burst_create_reply_count() == 3u);
+    WF_TEST_CHECK(last_create_ack()->status == XCVR_ST_BAD_PARAM);
+    create_on(80u, 0u, 0x01u, XCVR_WHEN_ABSOLUTE, T0 + 5 * MS, 0u, 512u);  /* in range: accepted */
+    WF_TEST_CHECK(last_create_ack()->status == 0 && Transceiver_harness_out_of_range_messages() == 3u);
+
+    tune(1u, 3u, 100000000u, 0, 1000000u, 0u, 0u);                       /* apply 3 */
+    WF_TEST_CHECK(Transceiver_harness_tuning_tune_reply_at(0)->status == XCVR_ST_BAD_PARAM);
+    tune(1u, 0u, 100000000u, 0, 0u, 0u, 0u);                             /* sample rate 0 */
+    WF_TEST_CHECK(Transceiver_harness_tuning_tune_reply_at(1)->status == XCVR_ST_BAD_PARAM);
+    WF_TEST_CHECK(events_of(XCVR_EV_TUNED) == 0u && Transceiver_harness_out_of_range_messages() == 5u);
+
+    memset(&q, 0, sizeof q);
+    q.which = 3u;                                                         /* no such time */
+    Transceiver_harness_inject_time_call(&q);
+    WF_TEST_CHECK(Transceiver_harness_time_call_reply_count() == 1u && !Transceiver_harness_time_call_reply_at(0)->valid);
+    WF_TEST_CHECK(Transceiver_harness_time_call_reply_at(0)->which == 3u);
+
+    memset(&lock, 0, sizeof lock);
+    lock.channel_mask = 0x20u;
+    lock.lock = true;
+    Transceiver_harness_inject_tuning_lock_gain(&lock);
+    WF_TEST_CHECK(Transceiver_harness_gain_count() == 0u);               /* nothing locked */
+    memset(&st, 0, sizeof st);
+    st.channel_mask = 0x80u;
+    Transceiver_harness_inject_mgmt_strobe(&st);
+    WF_TEST_CHECK(Transceiver_get_strobes(Transceiver_harness_self()) == 0u);
+
+    memset(&blk, 0, sizeof blk);
+    blk.burst_id = 80u;
+    blk.count = 257u;                                                     /* more than a block holds */
+    Transceiver_harness_inject_tx0(&blk);
+    blk.count = 256u;
+    blk.channel = 4u;                                                     /* channel above 3 */
+    Transceiver_harness_inject_tx0(&blk);
+    WF_TEST_CHECK(Transceiver_get_tx_discarded(Transceiver_harness_self()) == 2u);
+    WF_TEST_CHECK(Transceiver_harness_out_of_range_messages() == 10u);
+    WF_TEST_CHECK(errors_of(XCVR_ERR_BAD_PARAM) == 10u);
+}
+
 void Transceiver_user_tests(void)
 {
     Transceiver_harness_run("tune_quantises_and_applies", test_tune_quantises_and_applies);
@@ -916,4 +971,5 @@ void Transceiver_user_tests(void)
     Transceiver_harness_run("block_level_arithmetic", test_block_level_arithmetic);
     Transceiver_harness_run("agc_attack_decay_and_lock", test_agc_attack_decay_and_lock);
     Transceiver_harness_run("agc_limits_disabled_and_per_channel", test_agc_limits_disabled_and_per_channel);
+    Transceiver_harness_run("out_of_range_requests_are_answered", test_out_of_range_requests_are_answered);
 }

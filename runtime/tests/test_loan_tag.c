@@ -1,6 +1,8 @@
 /* R14: loan ownership. A late commit, cancel or release through the handle of an earlier
  * loan of a block that has since been loaned again is refused and counted
  * (stale_loan_refused); the new holder keeps its block. */
+#include <stdatomic.h>
+
 #include "wf_test.h"
 
 #define BLOCK 32u
@@ -12,15 +14,16 @@ typedef struct {
     uint32_t value;
 } msg_t;
 
-static uint32_t g_received;
-static uint32_t g_last_value;
+/* written by the handler, which runs in a context thread in the eviction test */
+static _Atomic uint32_t g_received;
+static _Atomic uint32_t g_last_value;
 
 static void on_msg(void *instance, void *msg, uint64_t now_us)
 {
     (void)instance;
     (void)now_us;
-    g_received++;
-    g_last_value = ((const msg_t *)msg)->value;
+    atomic_fetch_add(&g_received, 1u);
+    atomic_store(&g_last_value, ((const msg_t *)msg)->value);
 }
 
 static void test_pool_stale_release_refused(void)
@@ -71,19 +74,19 @@ static void test_conn_late_cancel_after_commit(void)
 {
     wf_conn conn;
     direct_conn(&conn);
-    g_received = 0u;
+    atomic_store(&g_received, 0u);
     wf_loan first, second;
     CHECK_ST(wf_conn_loan_tagged(&conn, &first), WF_OK);
     ((msg_t *)first.msg)->value = 1u;
     CHECK_ST(wf_conn_commit_loan(&conn, first), WF_OK);     /* delivered, block back in the pool */
-    CHECK_EQ(g_received, 1);
+    CHECK_EQ(atomic_load(&g_received), 1);
     CHECK_ST(wf_conn_loan_tagged(&conn, &second), WF_OK);   /* another sender gets the same block */
     CHECK(second.msg == first.msg);
     ((msg_t *)second.msg)->value = 2u;
     /* late cancel and late commit through the first handle: refused, counted, block untouched */
     CHECK_ST(wf_conn_cancel_loan(&conn, first), WF_INVALID);
     CHECK_ST(wf_conn_commit_loan(&conn, first), WF_INVALID);
-    CHECK_EQ(g_received, 1);
+    CHECK_EQ(atomic_load(&g_received), 1);
     wf_conn_stats cs;
     wf_conn_get_stats(&conn, &cs);
     CHECK_EQ(cs.stale_loan_refused, 2);
@@ -91,8 +94,8 @@ static void test_conn_late_cancel_after_commit(void)
     /* the second holder still owns its block and its data */
     CHECK_EQ(((msg_t *)second.msg)->value, 2);
     CHECK_ST(wf_conn_commit_loan(&conn, second), WF_OK);
-    CHECK_EQ(g_received, 2);
-    CHECK_EQ(g_last_value, 2);
+    CHECK_EQ(atomic_load(&g_received), 2);
+    CHECK_EQ(atomic_load(&g_last_value), 2);
     wf_conn_get_stats(&conn, &cs);
     CHECK_EQ(cs.sent, 2);
     CHECK_EQ(cs.delivered, 2);
@@ -128,7 +131,7 @@ static void test_plain_pointer_api_unchanged(void)
     CHECK_ST(wf_conn_loan(&conn, &p), WF_OK);
     ((msg_t *)p)->value = 7u;
     CHECK_ST(wf_conn_commit(&conn, p), WF_OK);
-    CHECK_EQ(g_last_value, 7);
+    CHECK_EQ(atomic_load(&g_last_value), 7);
 }
 
 /* drop_oldest hands the oldest waiting block out again as a new loan: the handle the first
@@ -170,11 +173,11 @@ static void test_evicted_block_reloaned_makes_old_handle_stale(void)
     wf_conn_get_stats(&conn, &cs);
     CHECK_EQ(cs.stale_loan_refused, 2);
     /* b is still waiting: start the context, let it be delivered, stop */
-    g_received = 0u;
+    atomic_store(&g_received, 0u);
     CHECK_ST(wf_context_start(&ctx), WF_OK);
-    WAIT_FOR(g_received == 1u, 5000);
-    CHECK_EQ(g_received, 1);
-    CHECK_EQ(g_last_value, 2);
+    WAIT_FOR(atomic_load(&g_received) == 1u, 5000);
+    CHECK_EQ(atomic_load(&g_received), 1);
+    CHECK_EQ(atomic_load(&g_last_value), 2);
     CHECK_ST(wf_context_stop(&ctx, 1000000u), WF_OK);
 }
 

@@ -16,7 +16,7 @@ from pathlib import Path
 from wf.agent import approvals, checks, sharedstate
 from wf.agent.catalogue import Catalogue
 from wf.agent import jsonfmt
-from wf.agent.project import (MAX_USER_FILE_BYTES, Project, atomic_write, digest, sha256_bytes,
+from wf.agent.project import (MAX_USER_FILE_BYTES, PathRejected, Project, atomic_write, digest, sha256_bytes,
                               sorted_json_lines, validate_model_obj)
 from wf.diagnostics import Diagnostics
 from wf.lower import operations_of
@@ -969,7 +969,10 @@ class ProposalStore:
         proposal["approval"] = {"content_sha256": approval["content_sha256"], "approved_by": approval["approved_by"],
                                 "source": approval["source"], "ts": approval.get("ts")}
         self.save(proposal)
-        approvals.consume(self.project, proposal_id)
+        try:
+            approvals.consume(self.project, proposal_id)
+        except (OSError, PathRejected):
+            pass        # the proposal is applied, so the approval cannot be used again anyway
         return {"id": proposal_id, "status": "applied", "approved_by": proposal["approved_by"],
                 "approval_source": approval_source,
                 "backup": self.project.relative(backup) if backup else None, **summary}

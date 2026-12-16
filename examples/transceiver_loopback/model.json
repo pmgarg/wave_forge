@@ -13,7 +13,10 @@
       "fields": [
         {
           "id": "channel",
-          "type": "u8"
+          "type": "u8",
+          "range": {
+            "max": 3
+          }
         },
         {
           "id": "flags",
@@ -37,7 +40,11 @@
         },
         {
           "id": "count",
-          "type": "u16"
+          "type": "u16",
+          "range": {
+            "min": 1,
+            "max": 256
+          }
         },
         {
           "id": "iq",
@@ -58,15 +65,25 @@
         },
         {
           "id": "direction",
-          "type": "u8"
+          "type": "u8",
+          "range": {
+            "max": 1
+          }
         },
         {
           "id": "channel_mask",
-          "type": "u8"
+          "type": "u8",
+          "range": {
+            "min": 1,
+            "max": 15
+          }
         },
         {
           "id": "when",
-          "type": "u8"
+          "type": "u8",
+          "range": {
+            "max": 3
+          }
         },
         {
           "id": "start_ns",
@@ -127,15 +144,25 @@
       "fields": [
         {
           "id": "preset",
-          "type": "u16"
+          "type": "u16",
+          "range": {
+            "max": 7
+          }
         },
         {
           "id": "channel_mask",
-          "type": "u8"
+          "type": "u8",
+          "range": {
+            "min": 1,
+            "max": 15
+          }
         },
         {
           "id": "apply",
-          "type": "u8"
+          "type": "u8",
+          "range": {
+            "max": 2
+          }
         },
         {
           "id": "carrier_hz",
@@ -147,7 +174,10 @@
         },
         {
           "id": "sample_rate_hz",
-          "type": "u32"
+          "type": "u32",
+          "range": {
+            "min": 1
+          }
         },
         {
           "id": "bandwidth_hz",
@@ -201,7 +231,10 @@
       "fields": [
         {
           "id": "channel_mask",
-          "type": "u8"
+          "type": "u8",
+          "range": {
+            "max": 15
+          }
         },
         {
           "id": "lock",
@@ -238,7 +271,10 @@
       "fields": [
         {
           "id": "which",
-          "type": "u8"
+          "type": "u8",
+          "range": {
+            "max": 2
+          }
         }
       ]
     },
@@ -330,7 +366,10 @@
       "fields": [
         {
           "id": "channel_mask",
-          "type": "u8"
+          "type": "u8",
+          "range": {
+            "max": 15
+          }
         },
         {
           "id": "time_ns",

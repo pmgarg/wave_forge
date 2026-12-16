@@ -1,6 +1,6 @@
 # FIX-FPGA: review 05 findings F-10, F-11, F-13 (previously WONT FIX)
 
-Status: DONE (20:45 UTC). Review 05 = `docs/review/05-sca-and-fpga.md`, FPGA notes F-10, F-11 and F-13.
+Status: DONE (20:45 UTC); edge cases and failure tests extended after the time limit was lifted (21:00 UTC). Review 05 = `docs/review/05-sca-and-fpga.md`, FPGA notes F-10, F-11 and F-13.
 
 | Finding | Status | What |
 |---|---|---|
@@ -28,7 +28,14 @@ Status: DONE (20:45 UTC). Review 05 = `docs/review/05-sca-and-fpga.md`, FPGA not
   property in between), writes HI. Seed 1: 2130 writes, 68780 cycles with a LO written and HI
   pending, 321579 core samples, torn=0. Reads of a counter whose HI word changes every cycle,
   with 0..40 cycles between LO and HI: 870 reads, no torn pair. Mutation checks: the old
-  write-through block shows 59561 torn samples (FAIL); a HI read without capture FAILs.
+  write-through block shows torn samples (FAIL); a HI read without capture FAILs.
+- Edge cases in `tb_regs64` (seed 1: 429 strobed writes, 229 HI-only writes, 188 rst_n pulses
+  between LO and HI): random WSTRB on both words (LO strobes merge into the shadow, HI strobes into
+  the committed HI), HI written with no LO before it (commits the shadow = committed LO), and a one-
+  or two-cycle rst_n pulse between LO and HI (core goes to the reset value, never the half-written
+  one; the shadow resets too). Extra mutants: shadow not reset, HI strobes ignored -> both FAIL.
+- Generated testbench mutation: the old write-through block fails `tb_Framer` with
+  "PROP_EPOCH_LO: a LO write alone changed the value".
 
 ## F-13: registered-read FIFO
 
@@ -43,6 +50,8 @@ Status: DONE (20:45 UTC). Review 05 = `docs/review/05-sca-and-fpga.md`, FPGA not
   and early data), counts back-to-back reads, pops when full, pushes when empty; parametrised by
   `-DTB_DEPTH -DTB_REG_READ -DTB_NAME`. `hdl/tb/Makefile`: two more runs, `tb_wf_sync_fifo_reg`
   (DEPTH 8, REG_READ=1) and `tb_wf_sync_fifo_auto` (DEPTH 128, automatic).
+- `REG_READ` outside -1..1 is refused by Verilator, Icarus and Yosys (guard in the style of the
+  DEPTH guard of F-05), tested for each tool.
 - `tests/fpga/test_fpga_fifo.py`: lint -Wall of 7 configurations; both variants and the automatic
   choice at 64 (combinational) and 128 (registered) and DEPTH 2; 3 mutants of the registered read
   (bubble, fetch from empty, wrong level) all FAIL; Yosys 0.33 `synth_xilinx -family xcup`:
@@ -74,6 +83,10 @@ unaligned transfers, write strobes, read/write response structure and the AXI4-L
   validation: `model.ro_write_response_of`). The RTL then answers SLVERR for every read-only
   register (ID, VERSION, STATUS, read-only properties), still ignores the data, and OKAY for the rest.
   `<C>_regs.h` defines `<C>_REGS_RO_WRITE_SLVERR`; regs JSON `bus.read_only_write_response`.
+- The generated testbench now also checks unaligned accesses: each byte lane written through an
+  address with non-zero low bits (only the strobed byte changes, an unaligned read returns the
+  word), and unaligned unmapped accesses answer SLVERR. A mutant that answers SLVERR for an
+  unaligned address fails it.
 - Tests: default OKAY (JSON, header, RTL comment); option SLVERR: RTL decode list, generated
   testbench passes and checks BRESP of every read-only register; a mutant answering OKAY for
   ID/VERSION/STATUS fails it; an unknown value is refused by the schema and the generator.

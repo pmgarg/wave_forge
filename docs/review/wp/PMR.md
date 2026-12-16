@@ -1,0 +1,103 @@
+# PMR: C++ components with std::pmr on static arenas (status)
+
+Requirement: plan item REQ-07 (docs/plan/plan.json), RTM row WF-MEM-06 ("C++ polymorphic memory
+resources"), review 04 finding M5. Owner wording: "zero dynamic memory: static pools in C, PMR for STL".
+Status: implemented and tested on the host, on the FreeRTOS simulator and as an arm-none-eabi
+(Cortex-R5) cross compile check. Work in progress notes are kept below; see "Test results".
+
+## What was implemented
+
+1. **Model** (`schemas/model.schema.json`, implementation object, optional, marked "PMR (REQ-07)"):
+   - `cpp_api`: `hooks` (default, the extern "C" hook file of before, unchanged output) or `class`.
+   - `memory`: `{ "pmr_bytes": 256..256 MiB (default 16384), "pmr_resource": "pool" (default) | "monotonic" }`.
+   - Rule `E-EXEC-07` (`host/wf/resolve.py`, explained in `host/wf/agent/checks.py`): `cpp_api` / `memory`
+     on a non-C++ implementation, or `memory` without `cpp_api: class`.
+   - The IR carries `cpp_api` / `memory` only when the model sets them: the IR of every other model is unchanged.
+2. **Runtime** (`runtime/include/wf/wf_pmr.hpp`, header only, C++17):
+   - `wf::pmr::arena_resource`: a `std::pmr::monotonic_buffer_resource` over a static buffer, optionally
+     with a `std::pmr::unsynchronized_pool_resource` on top (pool options sized to the arena by
+     `pool_options_for()`; the library defaults ask for ~24 KiB in the first chunk). Counts bytes in use,
+     peak and allocations.
+   - Upstream `wf::pmr::exhausted_resource`: never touches the heap. With exceptions: throws
+     `std::bad_alloc` (as `null_memory_resource`). With `-fno-exceptions` (the default for components):
+     calls the exhaustion handler (default: one `wf_log` line naming the instance and the fix) and aborts.
+     `set_exhausted_handler()`, `exhaustion_count()`.
+   - `forbid_default_resource()`: `std::pmr::get_default_resource()` refuses every request, so a pmr
+     container built without `mr()` fails loudly instead of using `new_delete_resource()` (the heap).
+3. **Heap guard for C++** (`runtime/src/wf_heap_guard_cxx.cpp`, CMake target `wf_heap_guard_cxx`):
+   replacement global `operator new`/`delete` (all 20 forms: sized, array, nothrow, `align_val_t`)
+   that allocate through `malloc`/`aligned_alloc`/`free` from the program's own object, so the
+   existing `--wrap` wrappers count them. Replacement operators are also used by libstdc++ itself
+   (for example `std::string`, explicitly instantiated in the shared library), which `--wrap` alone
+   never sees. Generated projects with any C++ component link it in `--strict` builds.
+4. **Generator** (`host/wf/generators/native`):
+   - New generated header `gen/components/<C>/<C>.hpp` (`component.hpp.j2`) for `cpp_api: class`:
+     `wf_gen::<C>_base` (`mr()`, `arena()`, `state()`, `instance_id()`, `request_stop()`,
+     `report_result()`, uses-port `loan/commit/cancel/send`, property getters, setters of read-only
+     properties, absolute-time timer `start_at/cancel`), default life-cycle members, `wf_gen::<C>_view`
+     (the candidate view for `on_configure(prop_index, next)`), the static per-instance slot table
+     (object storage + arena + buffer of `pmr_bytes`) and the macro `<C>_COMPONENT(Class)` that defines
+     the C hooks and forwards them to the class. Instances are found by their state address, so the
+     temporary configure view of the C glue maps to the right object.
+   - New user template `user_impl_class.cpp.j2`: a class skeleton deriving from the base.
+   - `CMakeLists.txt.j2`: with C++ components, user C++ is compiled `-std=c++17 -Wall -Wextra
+     -fno-exceptions -fno-rtti` (as the SCA adapters); strict builds link `wf_heap_guard_cxx`; a file ending
+     with `<C>_COMPONENT(` is recognised as another implementation (not a shared source). C-only models
+     generate exactly the same CMakeLists as before.
+   - `README.md.j2`: a "C++ components" section, only when a class-API component exists.
+5. **Build** (`host/wf/buildsys.py`): the target compile check (RTOS / bare-metal domains) now compiles
+   C++ user implementations with the domain's C++ compiler (`toolchain.cxx`, same flags); a missing C++
+   compiler fails the check with a clear message instead of skipping the component.
+6. **Example** `examples/cpp_pmr_demo`: Sensor (C, Linux and RTOS) sends readings; Stats (C++ class API,
+   Linux `pool` 16 KiB and RTOS `monotonic` 8 KiB) keeps a sliding window in `std::pmr::vector`, computes
+   median (`nth_element` on a pmr scratch vector) and mean, builds the label in a `std::pmr::string`, and
+   answers; Sensor checks every summary against its own reference. Property `stats.heap_probe=true`
+   deliberately copies the window into a plain `std::vector` to show the guard. Deployments:
+   `host_linux`, `host_split` (Stats on the FreeRTOS simulator, shm rings), `zcu102_r5` (both on the R5,
+   cross compile check). User tests in C drive the C++ component through its C hooks (6 + 4 tests).
+
+## Closed
+- REQ-07 / WF-MEM-06: FULL on host Linux and the FreeRTOS simulator (generation, build, run, guard,
+  exhaustion and nested-allocator tests). Cortex-R5: compile check of the C++ component plus a link test
+  of `wf_pmr.hpp` with newlib's libstdc++ (std::pmr present for the hard-float R5 multilib). Running on
+  an R5 needs hardware (as for every RTOS target in WaveForge).
+- Review 04 M5 ("no framework memory resource, no set_default_resource, no exhaustion test"): addressed.
+
+## Files
+New: `runtime/include/wf/wf_pmr.hpp`, `runtime/src/wf_heap_guard_cxx.cpp`,
+`host/wf/generators/native/templates/component.hpp.j2`, `.../user_impl_class.cpp.j2`,
+`examples/cpp_pmr_demo/**`, `tests/native/test_cpp_pmr.py`, `tests/native/fixtures/cpp_pmr/{probe.cpp,CMakeLists.txt}`,
+this file.
+Edited (small, marked "PMR hook (REQ-07)" / "PMR (REQ-07)"): `runtime/CMakeLists.txt` (target
+`wf_heap_guard_cxx`), `schemas/model.schema.json`, `host/wf/resolve.py`, `host/wf/agent/checks.py`,
+`host/wf/generators/native/__init__.py`, `.../view.py`, `.../templates/CMakeLists.txt.j2`,
+`.../templates/README.md.j2`, `host/wf/buildsys.py`.
+
+## Test results
+See the final section (updated at the end of the work).
+
+## Remaining / limits
+- No hardware run on the R5 (compile check + link test only). On a target there is no heap guard:
+  the forbidden default resource and the absence of any heap in the arena path are the protection.
+- The component tests are written in C (they drive the C++ class through its C hooks); a C++ user test
+  file (`test_<C>.cpp`) is not supported.
+- `kSlots` = number of instances of the variant in the model: a process holds the arena of every instance
+  of the variant even when only some of them run in it.
+- The pool resource does not reuse blocks larger than its largest pool block (1/32 of the arena, at most
+  4 KiB): reserve big containers once (documented).
+
+## User guide text (for docs/user-guide.md)
+
+### C++ components with std::pmr
+Set `"language": "cpp", "cpp_api": "class"` on an implementation, and optionally
+`"memory": {"pmr_bytes": 16384, "pmr_resource": "pool"}` (or `"monotonic"`). `wf generate` writes a
+generated base class `wf_gen::<C>_base` in `gen/components/<C>/<C>.hpp` and a user file
+`<C>/<C>_<impl>.cpp` with your class, which ends with `<C>_COMPONENT(<C>_<impl>);`. One object per
+instance is built at initialize and destroyed at release. Its `mr()` is a `std::pmr::memory_resource`
+over a static buffer of `pmr_bytes`: give it to every container (`std::pmr::vector<int32_t> v{mr()};`).
+Plain `std::vector`, `std::string` or `new` use the global heap: `wf test --strict` counts them as heap
+violations after start-up (the guard replaces `operator new`/`delete`). A pmr container without a
+resource is refused. C++ is compiled without exceptions and RTTI; an exhausted arena logs
+`wf: pmr: <instance> refused a request ...` and aborts (with exceptions: `std::bad_alloc`). Reserve
+capacity in `on_initialize`. In `on_configure(prop_index, next)`, `next.get_<prop>()` is the new value.
+Example: `examples/cpp_pmr_demo` (Linux, FreeRTOS simulator, Cortex-R5 cross check).

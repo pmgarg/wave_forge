@@ -161,7 +161,11 @@ static bool run_until(bool (*done)(void *), void *arg, uint64_t until)
         if (wake > now) {
             g_stats.idles++;
             uint64_t hz = wf_bm_port_tick_hz();
-            uint64_t ticks = ((wake - now) * hz + 999999u) / 1000000u;
+            uint64_t span = wake - now;
+            if (span > 1000000u) {
+                span = 1000000u;    /* idle at most 1 s at a time (no overflow below; the loop goes on) */
+            }
+            uint64_t ticks = (span * hz + 999999u) / 1000000u;
             wf_bm_port_idle(ticks == 0u ? 1u : ticks);
         }
     }

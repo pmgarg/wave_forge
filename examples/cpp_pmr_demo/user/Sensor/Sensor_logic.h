@@ -85,12 +85,13 @@ static inline wf_status sensor_configure(Sensor *self, uint32_t prop_index)
     return WF_OK;
 }
 
-/* Every run judges itself: all summaries arrived and matched the reference. */
+/* A finished run judges itself: all summaries arrived and matched the reference. (A stop before
+ * the end, as in the component tests, gives no verdict.) */
 static inline wf_status sensor_stop(Sensor *self)
 {
     const Sensor_state *s = Sensor_state_of(self);
 
-    if (s->ok != Sensor_get_count(self) || s->bad != 0u) {
+    if (s->finished && (s->ok != Sensor_get_count(self) || s->bad != 0u)) {
         Sensor_report_result(self, false, "summaries missing or different from the reference");
     }
     return WF_OK;

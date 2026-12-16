@@ -63,7 +63,7 @@ def _qualify_package(text: str, pkg_text: str, pkg: str) -> str:
     if header not in text:
         return text
     names = sorted(set(re.findall(r"localparam\s+[^=;]*?\b(\w+)\s*=", pkg_text)), key=len, reverse=True)
-    pattern = re.compile(r"(?<![\w:$])(" + "|".join(map(re.escape, names)) + r")\b")
+    pattern = re.compile(r"(?<![\w:$.])(" + "|".join(map(re.escape, names)) + r")\b")
     out = []
     for line in text.replace(header, " (").splitlines(keepends=True):
         code, sep, comment = line.partition("//")

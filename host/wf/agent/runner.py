@@ -29,6 +29,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -75,6 +76,12 @@ class RunResult:
     @property
     def isolation_failed(self) -> bool:
         return self.returncode == EXIT_ISOLATION and b"wf-runner: isolation unavailable" in self.stderr
+
+
+def _tail(handle) -> bytes:
+    size = handle.seek(0, os.SEEK_END)
+    handle.seek(max(0, size - MAX_OUTPUT_BYTES))
+    return handle.read()
 
 
 def network_policy() -> str:
@@ -124,7 +131,11 @@ def check_paths(cwd: Path, args: list[str], roots: list[Path]) -> None:
         if not isinstance(arg, str) or "\x00" in arg:
             raise RunnerError("invalid_input", "arguments must be text without NUL bytes")
         candidate = _PREFIX.sub("", arg, count=1) if arg.startswith("-") else arg
-        if candidate.startswith(("/", "~")) or ".." in Path(candidate).parts:
+        if not candidate:
+            continue
+        # A path argument: absolute, with "..", starting with "~", or naming something that exists (which may
+        # be a symbolic link that leads out of the project).
+        if candidate.startswith(("/", "~")) or ".." in Path(candidate).parts or os.path.lexists(cwd / candidate):
             target = (cwd / candidate).resolve() if not candidate.startswith("~") else None
             if target is None or not _inside(target, roots):
                 raise RunnerError("path_rejected", f"argument {arg[:120]!r} points outside the project")
@@ -153,23 +164,26 @@ def run(program: str, args: list[str], *, cwd: str | Path, confine: str | Path,
             "network": net}
     launcher = [sys.executable, "-I", "-S", str(LAUNCHER), json.dumps(spec)]
     started = time.monotonic()
-    proc = subprocess.Popen(launcher, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            cwd=str(work), env=spec["env"], start_new_session=True, close_fds=True, shell=False)
     timed_out = False
-    try:
-        out, err = proc.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        timed_out = True
+    # Output goes to unnamed temporary files, not pipes: a chatty program cannot fill the parent's memory,
+    # and RLIMIT_FSIZE bounds what it can write there too. Only the tails are kept.
+    with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
+        proc = subprocess.Popen(launcher, stdin=subprocess.DEVNULL, stdout=out_file, stderr=err_file,
+                                cwd=str(work), env=spec["env"], start_new_session=True, close_fds=True, shell=False)
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            proc.kill()
-        out, err = proc.communicate()
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-    return RunResult(returncode=None if timed_out else proc.returncode, stdout=out[-MAX_OUTPUT_BYTES:],
-                     stderr=err[-MAX_OUTPUT_BYTES:], timed_out=timed_out,
+            proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        finally:
+            try:                            # the whole group: children the program started go too
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+        out, err = _tail(out_file), _tail(err_file)
+    return RunResult(returncode=None if timed_out else proc.returncode, stdout=out, stderr=err, timed_out=timed_out,
                      isolation={"network": net, "limits": limits.to_dict(), "cwd": str(work),
                                 "env_names": sorted(spec["env"]), "duration_s": round(time.monotonic() - started, 3)})
 

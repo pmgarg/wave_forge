@@ -650,10 +650,13 @@ wf_status wf_app_disconnect(wf_app *app, const char *connection_id);
  * caller. A commit that passed the enabled check just before the disconnect may still be
  * delivered to the new destination (same message type).
  * wf_conn_retargeted: the connection points elsewhere than its configured destination.
- * wf_conn_targets: it points at `dst` (NULL: its configured destination). */
+ * wf_conn_targets: it points at `dst` (NULL: its configured destination).
+ * wf_conn_external: it carries a connection made by wf_app_connect_ports that has not been
+ * ended yet (by wf_app_disconnect_port, or by a release once its messages have drained). */
 wf_status wf_conn_retarget(wf_conn *conn, const wf_port_entry *dst);
 bool wf_conn_retargeted(const wf_conn *conn);
 bool wf_conn_targets(const wf_conn *conn, const wf_port_entry *dst);
+bool wf_conn_external(const wf_conn *conn);
 
 /* The port `instance`.`port` of wf_app.ports; NULL when not there. */
 const wf_port_entry *wf_app_find_port(const wf_app *app, const char *instance, const char *port);

@@ -8,9 +8,11 @@ from __future__ import annotations
 from wf import __version__
 from wf.diagnostics import Diagnostics
 from wf.lower import lower_model, run_with_source_paths, source_interfaces_ir
+from wf.time_types import TIME_WIRE_BYTES   # WINNF-TIME2: the model type time
 from wf.model import canonical_json, digest
 from wf.rules_deploy import check_deployment        # review 01 rules, see the two hooks below
 from wf.rules_names import check_model_names
+from wf.rules_fields import check_field_ranges   # WINNF-XCVR2
 
 IR_VERSION = "0.2.0"
 
@@ -60,10 +62,16 @@ def message_layout(msg: dict) -> dict:
     for f in msg["fields"]:
         t = f["type"]
         entry = {"id": f["id"], "type": t}
+        if "range" in f:
+            entry["range"] = dict(f["range"])   # WINNF-XCVR2: enforced by the generated receive shim
         if t in SCALAR_BYTES:
             wire = SCALAR_BYTES[t]
             entry["c_type"] = C_TYPES[t]
             c_size += wire
+        elif t == "time":   # WINNF-TIME2: wf_time, i64 ns | u32 uncertainty | u16 timebase | u16 flags
+            wire = TIME_WIRE_BYTES
+            entry["c_type"] = "wf_time"
+            c_size = _align(c_size, 8) + wire
         elif t == "bytes":
             wire = 2 + f["max_bytes"]
             entry["max_bytes"] = f["max_bytes"]
@@ -509,6 +517,7 @@ def _resolve_common(model: dict, diags: Diagnostics) -> dict | None:
     messages = _unique(model["messages"], "/messages", "message", diags)
     for mi, msg in enumerate(model["messages"]):
         _unique(msg["fields"], f"/messages/{mi}/fields", "field", diags)
+    check_field_ranges(model, diags)        # WINNF-XCVR2 hook: E-MSG-01 (wf/rules_fields.py)
     interfaces = _unique(model["interfaces"], "/interfaces", "interface", diags)
     for ii, iface in enumerate(model["interfaces"]):
         if iface["message"] not in messages:

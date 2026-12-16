@@ -55,6 +55,18 @@ def test_library_entry_has_the_transceiver_surface():
         assert capability in props, capability
     assert "allocation" not in props["full_duplex"].get("kinds", []), "allocation needs an integer property"
     assert {i["target_kind"] for i in comp["implementations"]} >= {"linux", "rtos"}
+    # WINNF-XCVR2: strobes, configurable channel counts, reset/strobe timing, error policy, AGC
+    assert [o["id"] for o in interfaces["XcvrManagement"]["operations"]] == ["reset", "silence", "strobe"]
+    for channels in ("tx_channels", "rx_channels"):
+        assert props[channels]["access"] == "readwrite" and props[channels]["default"] == 1
+        assert props[channels]["range"] == {"min": 1, "max": 4} and "configure" in props[channels]["kinds"]
+    for knob in ("reset_duration_ns", "strobe_timeout_ns", "strobe_period_ns", "error_policy", "agc_enabled",
+                 "agc_target_mdbfs", "agc_attack_mdb", "agc_decay_mdb"):
+        assert props[knob]["access"] == "readwrite", knob
+    for counter in ("channel_states", "strobes", "strobe_timeouts", "policy_actions", "agc_changes"):
+        assert props[counter]["access"] == "readonly", counter
+    ranged = {m["id"] for m in fragment["messages"] if any("range" in f for f in m["fields"])}
+    assert {"XcvrSampleBlock", "XcvrBurstReq", "XcvrTuneReq", "XcvrStrobe"} <= ranged
 
 
 def test_example_validates_without_diagnostics():
@@ -111,3 +123,16 @@ def test_bursts_stamps_and_errors_in_the_run(loopback_report):
     assert app["stamp_errors"] == 0, "every receive stamp is planned start + index / rate + loopback delay"
     # absolute bursts and the relative one come back complete (2 blocks each); the probe may lose its first
     assert app["rx_blocks"] >= 2 * (app["bursts"] + 1) and xcvr["rx_overflows"] == 0
+
+
+def test_strobe_states_and_policy_in_the_run(loopback_report):
+    """WINNF-XCVR2: the strobed burst starts at strobe + delay, channel state events are published
+    (including RESETTING during the reset), and the default policy only reports."""
+    instances = loopback_report["system"]["run"]["summary"]["instances"]
+    app, xcvr = instances["app"]["properties"], instances["xcvr"]["properties"]
+    assert app["strobed_ok"] is True, "the strobed burst starts exactly strobe time + delay"
+    assert xcvr["strobes"] == 1 and xcvr["strobe_timeouts"] == 0
+    assert app["state_events_seen"] > 0
+    assert xcvr["policy_actions"] == 0, "error_policy 0 reports and takes no action"
+    assert xcvr["agc_changes"] == 0, "AGC is off by default"
+    assert xcvr["tx_state"] == 0 and xcvr["rx_state"] == 0 and xcvr["channel_states"] == 0, "all idle at the end"

@@ -129,9 +129,14 @@ def grant(project: Project, proposal: dict, approved_by: str, source: str,
               "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds"),
               "consumed": False}
     _dir(project).mkdir(parents=True, exist_ok=True)
-    atomic_write(_path(project, pid), (json.dumps(record, indent=1, sort_keys=True) + "\n").encode("utf-8"))
-    _audit(project, {"tool": "approval", "effect": "approve", "caller": source, "ok": True, "proposal": pid,
-                     "content_sha256": current, "approved_by": who})
+    path = _path(project, pid)
+    atomic_write(path, (json.dumps(record, indent=1, sort_keys=True) + "\n").encode("utf-8"))
+    try:
+        _audit(project, {"tool": "approval", "effect": "approve", "caller": source, "ok": True, "proposal": pid,
+                         "content_sha256": current, "approved_by": who})
+    except BaseException:
+        path.unlink(missing_ok=True)        # an approval that is not in the audit log does not count
+        raise
     return record
 
 

@@ -31,7 +31,7 @@ from jsonschema import Draft202012Validator
 
 from wf import compiler
 from wf.agent import audit as audit_log
-from wf.agent import checks, runner
+from wf.agent import approvals, checks, runner
 from wf.agent.catalogue import Catalogue
 from wf.agent.project import (MAX_USER_FILE_BYTES, STATE_DIR_NAME, USER_FILE_SUFFIXES, PathRejected, Project,
                               canonical_json, digest, sha256_bytes)
@@ -156,6 +156,8 @@ PROPOSAL_OUT = _out({
                      "description": "A-CODE-11: user state that callbacks moved onto different contexts share; "
                                     "they will run concurrently. Applying needs an explicit acknowledgement."},
     "needs_acknowledgement": {"enum": ["shared_state"]},
+    "content_sha256": {"type": "string", "description": "What a person approves (WF-SEC-06): an approval is bound to "
+                                                        "this hash and becomes stale when the proposal changes."},
 }, ("id", "kind", "base_model_digest", "operations", "diff", "new_errors", "status", "ok"))
 PROPOSAL_ELIDE = ("resulting_model", "resulting_content", "diagnostics_before", "resolved_diagnostics",
                   "diagnostics_after", "new_diagnostics", "diff")
@@ -915,6 +917,7 @@ def _proposal_view(proposal: dict) -> dict:
     view["errors_after"] = sum(d["severity"] == "error" for d in proposal["diagnostics_after"])
     view["how_to_apply"] = ("a person reviews the diff and runs `wf agent apply MODEL "
                             f"{proposal['id']} --approve` (not available to the assistant)")
+    view["content_sha256"] = approvals.content_sha256(proposal)
     return view
 
 

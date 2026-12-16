@@ -182,7 +182,7 @@ static inline bool same_id(const char *a, const char *b)
 static void entry_set(wf_connection *e, bool connected)
 {
     /* FIX-SCA S-08: a sending connection that carries a run-time connection is left alone. */
-    if (e->conn != NULL && !wf_conn_external_(e->conn)) {
+    if (e->conn != NULL && !wf_conn_external(e->conn)) {
         (void)wf_conn_set_enabled(e->conn, connected);
     }
     __atomic_store_n(&e->connected, connected, __ATOMIC_RELEASE);
@@ -214,7 +214,7 @@ static void connect_ready(wf_app *app, const wf_component *c)
     }
     for (uint32_t i = 0; i < app->connection_count; i++) {
         wf_connection *e = &app->connections[i];
-        if (entry_touches(e, c) && entry_ends_live(app, e) && (e->conn == NULL || !wf_conn_external_(e->conn))) {
+        if (entry_touches(e, c) && entry_ends_live(app, e) && (e->conn == NULL || !wf_conn_external(e->conn))) {
             entry_set(e, true);
         }
     }
@@ -259,7 +259,7 @@ wf_status wf_app_connect(wf_app *app, const char *connection_id)
     if (!entry_ends_live(app, e)) {
         return WF_STATE;
     }
-    if (e->conn != NULL && wf_conn_external_(e->conn)) {
+    if (e->conn != NULL && wf_conn_external(e->conn)) {
         return WF_STATE; /* FIX-SCA S-08: the uses port is connected elsewhere at run time */
     }
     entry_set(e, true);
@@ -332,7 +332,7 @@ wf_status wf_app_connect_ports(wf_app *app, const char *from_instance, const cha
         return WF_STATE;
     }
     const wf_connection *model = entry_of_conn(app, from->conn);
-    if (wf_conn_external_(from->conn) || wf_conn_enabled(from->conn) ||
+    if (wf_conn_external(from->conn) || wf_conn_enabled(from->conn) ||
         (model != NULL && __atomic_load_n(&model->connected, __ATOMIC_ACQUIRE))) {
         return WF_STATE; /* one connection per uses port: disconnect the one it has first */
     }
@@ -348,7 +348,7 @@ wf_status wf_app_connect_ports(wf_app *app, const char *from_instance, const cha
 /* Ends the run-time connection of `p` (a uses port with a connection); waits up to timeout_us. */
 static wf_status runtime_end(const wf_port_entry *p, uint64_t timeout_us)
 {
-    if (!wf_conn_external_(p->conn)) {
+    if (!wf_conn_external(p->conn)) {
         return WF_OK;
     }
     (void)wf_conn_set_enabled(p->conn, false);
@@ -382,7 +382,7 @@ static void runtime_disconnect_of(wf_app *app, const wf_component *c)
     }
     for (uint32_t i = 0; i < app->port_count; i++) {
         const wf_port_entry *p = &app->ports[i];
-        if (p->provides || p->conn == NULL || !wf_conn_external_(p->conn)) {
+        if (p->provides || p->conn == NULL || !wf_conn_external(p->conn)) {
             continue;
         }
         if (same_id(p->instance, c->identifier) || wf_conn_dst_instance_(p->conn) == c->self) {

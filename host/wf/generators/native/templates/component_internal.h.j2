@@ -27,6 +27,9 @@ typedef struct {
     atomic_uint calls_in_progress;   /* handler and timer calls of this instance inside user code */
     _Atomic uint64_t calls;                 /* handler and timer calls that reached user code */
     _Atomic uint64_t refused_messages;      /* messages not handed to a handler: the gate was closed */
+{% if c.has_ranged %}
+    _Atomic uint64_t out_of_range_messages; /* WINNF-XCVR2: messages outside their declared field ranges */
+{% endif %}
     _Atomic uint64_t skipped_timer_calls;   /* timer calls not handed to a hook: the gate was closed */
     {{ c.id }}_state state;          /* user state, by value */
 } {{ c.id }}_data;

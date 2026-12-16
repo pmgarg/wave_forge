@@ -257,6 +257,13 @@ def wire_rows(msg: dict) -> list[list]:
         elif f["type"] == "array":
             add(f["wire_max_bytes"], f["id"], f"{f['elem']}[{f['count']}]",
                 f"{f['count']} elements, no length prefix")
+        elif f["type"] == "time":   # WINNF-TIME2: wf_time, 16 bytes
+            add(8, f"{f['id']}.ns", "i64", "time in ns, counted in the timebase below")
+            add(4, f"{f['id']}.uncertainty_ns", "u32", "uncertainty in ns; 0xFFFFFFFE: unknown")
+            add(2, f"{f['id']}.tb", "u16",
+                "timebase id (0 monotonic, 1 terminal, 2 TAI, 3 UTC, 16-31 specific, 32-47 transceiver); "
+                "any other value is malformed")
+            add(2, f"{f['id']}.flags", "u16", "WF_TIME_F_* flags")
         else:
             add(f["wire_max_bytes"], f["id"], f["type"],
                 "one byte, 0 or 1; any other value is malformed" if f["type"] == "bool" else "")

@@ -157,9 +157,9 @@ public:
     // that the COMPOSITE_DEVICE_IOR execute parameter names.
     CF::Status joinComposite(CF::AggregateDevice &parent) noexcept;
     // SCA-REST: the identifier attribute from the DEVICE_ID execute parameter (SCA299). The value is
-    // copied (at most IDENTIFIER_MAX - 1 characters). Refused (false) when empty or too long, after
+    // copied (at most IDENTIFIER_BYTES - 1 characters). Refused (false) when empty or too long, after
     // releaseObject, or while the device is a child of a parent or registered with a registry.
-    static constexpr std::size_t IDENTIFIER_MAX = 64;
+    static constexpr std::size_t IDENTIFIER_BYTES = 64;
     bool setIdentifier(const char *identifier) noexcept;
     bool registered() const noexcept { return registry_ != nullptr; }
     // The registry whose unregister operation releaseObject calls (SCA241).
@@ -197,7 +197,7 @@ private:
     void *registry_context_;
     CF::ErrorNumberType last_errno_;
     AggregateDevice children_;
-    char identifier_buffer_[IDENTIFIER_MAX];   // SCA-REST: DEVICE_ID (SCA299)
+    char identifier_buffer_[IDENTIFIER_BYTES];   // SCA-REST: DEVICE_ID (SCA299)
 
     void setAdmin(CF::AdministratableInterface::AdminType state) noexcept;
 };
@@ -328,7 +328,7 @@ bool PlatformDevice::setIdentifier(const char *identifier) noexcept {   // SCA-R
         return false;
     }
     const std::size_t length = std::strlen(identifier);
-    if (length >= IDENTIFIER_MAX) {
+    if (length >= IDENTIFIER_BYTES) {
         return false;
     }
     if (identifier != identifier_buffer_) {

@@ -49,6 +49,10 @@
       {"id": "axi_lite", "classes": ["control"], "qualification": "illustrative", "max_payload_bytes": 4096, "implementation": "mmio", "scope": "any"},
       {"id": "axi_stream", "classes": ["data", "event"], "qualification": "illustrative", "max_payload_bytes": 4096, "implementation": "axi_dma", "scope": "any"}
     ]},
+    {"a": "rpu_bm", "b": "pl", "transports": [
+      {"id": "axi_lite", "classes": ["control"], "qualification": "illustrative", "max_payload_bytes": 4096, "implementation": "mmio", "scope": "any"},
+      {"id": "axi_stream", "classes": ["data", "event"], "qualification": "illustrative", "max_payload_bytes": 4096, "implementation": "axi_dma", "scope": "any"}
+    ]},
     {"a": "pl", "b": "pl", "transports": [
       {"id": "axi_stream", "classes": ["data", "event"], "qualification": "illustrative", "max_payload_bytes": 4096, "scope": "any"}
     ]}

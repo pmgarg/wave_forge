@@ -123,6 +123,18 @@ void {{ c.id }}_on_{{ p.id }}({{ c.id }} *self, const {{ p.message }} *msg)
     (void)self;
     (void)msg;
 }
+{% if p.ranged %}
+
+/* A {{ p.message }} on `{{ p.id }}` with field `field` outside its declared range: called instead of
+ * {{ c.id }}_on_{{ p.id }}. Answer an operation request here so the caller is not left waiting. */
+void {{ c.id }}_on_{{ p.id }}_out_of_range({{ c.id }} *self, const {{ p.message }} *msg, const char *field)
+{
+    /* TODO: report or answer. */
+    (void)self;
+    (void)msg;
+    (void)field;
+}
+{% endif %}
 {% endfor %}
 {% for t in c.timers %}
 

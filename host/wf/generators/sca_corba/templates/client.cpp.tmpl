@@ -17,6 +17,10 @@
 //   per-component   the same life cycle, one component object at a time.
 //   negative        requests that must be refused; passes when every expected CF exception
 //                   reaches this client.
+//   domain          (WP-G; when the domain server is generated) against <model>_corba_domain:
+//                   DomainManager, DeviceManager, ApplicationFactory.create, ApplicationManager
+//                   start / stop / releaseObject, refused requests; ends with
+//                   DeviceManager.shutdown, which ends that server. See sca_corba_client_domain.inc.
 // Prints one line per step and "RESULT ok" or "RESULT failed"; exit code 0 only for ok.
 //
 // SCA 4.1-aligned, draft: the IDL this client is compiled against is unverified against the
@@ -49,8 +53,13 @@
 #include <mutex>
 #include "CF_framework.hh"      // WP-G: CF::FileManager, CF::EventChannelRegistry
 #include "CF_StandardEvent.hh"
+#include "CosEventChannelAdmin.hh"   // WP-G: IDM_Channel, ODM_Channel
 #include "CosEventComm.hh"
 #include "WFLog.hh"
+#endif
+#if WF_CORBA_HAS_DOMAIN
+#include "CF_application.hh"   // WP-G hook: --scenario domain
+#include "WFDomain.hh"
 #endif
 
 namespace {
@@ -363,7 +372,12 @@ std::string describe(const CORBA::Exception &e)
 #endif
     }
     if (const CORBA::SystemException *x = CORBA::SystemException::_downcast(&e)) {
-        return std::string("CORBA::") + x->_name() + " (the server is not reachable or the call was not completed)";
+        // WP-G hook: the reachability hint only where it applies; others name the minor code.
+        const std::string name = x->_name();
+        if (name == "TRANSIENT" || name == "COMM_FAILURE" || name == "TIMEOUT") {
+            return "CORBA::" + name + " (the server is not reachable or the call was not completed)";
+        }
+        return "CORBA::" + name + " (minor " + std::to_string(x->minor()) + ")";
     }
     return std::string("exception ") + e._name();
 }
@@ -673,6 +687,9 @@ void connectionSteps(WFRemote::WaveformApplication_ptr app, bool reconnect)
 #if WF_CORBA_HAS_FRAMEWORK
 // WP-G: steps on the server's CF::FileManager and CF::EventChannelRegistry.
 #include "sca_corba_client_framework.inc"
+#if WF_CORBA_HAS_DOMAIN
+#include "sca_corba_client_domain.inc"   // WP-G hook: --scenario domain
+#endif
 #endif
 
 // ---------------------------------------------------------------------------- scenarios
@@ -1080,9 +1097,11 @@ bool parseOptions(int argc, char **argv, Options &opt)
             return false;
         }
     }
+    const bool domain = WF_CORBA_HAS_DOMAIN && opt.scenario == "domain";   // WP-G hook
     if (opt.scenario != "full" && opt.scenario != "per-component" && opt.scenario != "negative"
-        && opt.scenario != "component-stop") {
-        std::fprintf(stderr, "sca_corba_client: --scenario is full, per-component, component-stop or negative\n");
+        && opt.scenario != "component-stop" && !domain) {
+        std::fprintf(stderr, "sca_corba_client: --scenario is full, per-component, component-stop, negative%s\n",
+                     WF_CORBA_HAS_DOMAIN ? " or domain" : "");
         return false;
     }
     return true;
@@ -1110,6 +1129,17 @@ int main(int argc, char **argv)
     std::printf("sca_corba_client: model %s, scenario %s, references from %s\n", k_model, opt.scenario.c_str(),
                 opt.naming ? "the naming service" : opt.ior_file.c_str());
 
+#if WF_CORBA_HAS_DOMAIN
+    if (opt.scenario == "domain") {   // WP-G hook: the domain server, through the framework interfaces
+        scenarioDomain(orb, opt);
+        std::printf("RESULT %s\n", g_failed ? "failed" : "ok");
+        try {
+            orb->destroy();
+        } catch (const CORBA::Exception &) {
+        }
+        return g_failed ? 1 : 0;
+    }
+#endif
     WFRemote::WaveformApplication_var app;
     std::vector<Component> components;
     const bool resolved = step("resolve application", [&]() {

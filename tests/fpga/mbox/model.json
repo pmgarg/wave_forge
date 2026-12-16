@@ -1,0 +1,310 @@
+{
+ "schema_version": "0.2.0",
+ "id": "MboxDemo",
+ "description": "Test fixture of the AXI4-Lite command mailbox and the PL time (FPGA-XCVR): a Linux application calls an FPGA core through operations bound to axi_lite and receives time-stamped ticks on an AXI4-Stream.",
+ "standard": {
+  "name": "native"
+ },
+ "messages": [
+  {
+   "id": "EchoReq",
+   "version": "0.1.0",
+   "fields": [
+    {
+     "id": "tag",
+     "type": "u32"
+    },
+    {
+     "id": "a",
+     "type": "u32"
+    },
+    {
+     "id": "b",
+     "type": "u64"
+    }
+   ]
+  },
+  {
+   "id": "EchoRep",
+   "version": "0.1.0",
+   "fields": [
+    {
+     "id": "tag",
+     "type": "u32"
+    },
+    {
+     "id": "sum",
+     "type": "u64"
+    },
+    {
+     "id": "time_ns",
+     "type": "u64"
+    }
+   ]
+  },
+  {
+   "id": "Poke",
+   "version": "0.1.0",
+   "fields": [
+    {
+     "id": "count",
+     "type": "u16"
+    }
+   ]
+  },
+  {
+   "id": "Tick",
+   "version": "0.1.0",
+   "fields": [
+    {
+     "id": "seq",
+     "type": "u32"
+    },
+    {
+     "id": "time_ns",
+     "type": "u64"
+    }
+   ]
+  }
+ ],
+ "interfaces": [
+  {
+   "id": "EchoOps",
+   "version": "0.1.0",
+   "style": "operations",
+   "description": "Echo with a reply; poke without",
+   "operations": [
+    {
+     "id": "echo",
+     "request": "EchoReq",
+     "reply": "EchoRep"
+    },
+    {
+     "id": "poke",
+     "request": "Poke"
+    }
+   ]
+  },
+  {
+   "id": "Ticks",
+   "version": "0.1.0",
+   "style": "push",
+   "message": "Tick"
+  }
+ ],
+ "components": [
+  {
+   "id": "EchoCore",
+   "kind": "device",
+   "description": "FPGA core: answers echo requests (sum = a + b * scale, stamped with the PL time) and sends `count` ticks per poke.",
+   "ports": [
+    {
+     "id": "ctl",
+     "direction": "provides",
+     "interface": "EchoOps"
+    },
+    {
+     "id": "ticks",
+     "direction": "uses",
+     "interface": "Ticks"
+    }
+   ],
+   "properties": [
+    {
+     "id": "scale",
+     "type": "u32",
+     "default": 3,
+     "access": "readwrite"
+    },
+    {
+     "id": "delay_cycles",
+     "type": "u32",
+     "default": 40,
+     "access": "readwrite",
+     "description": "Cycles the core waits before it takes a command (makes the mailbox busy)"
+    },
+    {
+     "id": "echoes",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "ticks_sent",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    }
+   ],
+   "implementations": [
+    {
+     "id": "fpga_sv",
+     "target_kind": "fpga",
+     "language": "sv",
+     "memory_profile": "STATIC_ONLY",
+     "fpga_time": {
+      "input": true,
+      "stamp_ports": [
+       "ticks"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "EchoApp",
+   "kind": "application",
+   "description": "Calls EchoCore `rounds` times back to back, then pokes it and checks the ticks.",
+   "ports": [
+    {
+     "id": "ctl",
+     "direction": "uses",
+     "interface": "EchoOps"
+    },
+    {
+     "id": "ticks",
+     "direction": "provides",
+     "interface": "Ticks"
+    }
+   ],
+   "properties": [
+    {
+     "id": "rounds",
+     "type": "u32",
+     "default": 60,
+     "access": "readwrite"
+    },
+    {
+     "id": "scale",
+     "type": "u32",
+     "default": 3,
+     "access": "readwrite",
+     "description": "The core's scale"
+    },
+    {
+     "id": "replies",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "ticks_seen",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "errors",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "max_time_skew_us",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly",
+     "description": "Largest distance of a PL time stamp from the host terminal time"
+    },
+    {
+     "id": "done",
+     "type": "bool",
+     "default": false,
+     "access": "readonly"
+    }
+   ],
+   "implementations": [
+    {
+     "id": "linux_c",
+     "target_kind": "linux",
+     "language": "c",
+     "memory_profile": "STATIC_ONLY",
+     "contexts": [
+      {
+       "id": "main",
+       "priority": 50,
+       "stack_bytes": 65536
+      }
+     ],
+     "timers": [
+      {
+       "id": "step",
+       "period_us": 1000,
+       "overrun": "coalesce",
+       "context": "main"
+      }
+     ],
+     "handlers": [
+      {
+       "port": "ticks",
+       "context": "main"
+      },
+      {
+       "port": "ctl_echo_reply",
+       "context": "main"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "assembly": {
+  "instances": [
+   {
+    "id": "core",
+    "component": "EchoCore"
+   },
+   {
+    "id": "app",
+    "component": "EchoApp"
+   }
+  ],
+  "connections": [
+   {
+    "id": "c_ctl",
+    "from": "app.ctl",
+    "to": "core.ctl",
+    "class": "control",
+    "queue_depth": 8,
+    "overflow": "return_full"
+   },
+   {
+    "id": "c_ticks",
+    "from": "core.ticks",
+    "to": "app.ticks",
+    "class": "data",
+    "queue_depth": 32,
+    "overflow": "return_full"
+   }
+  ]
+ },
+ "deployments": [
+  {
+   "id": "host_full",
+   "board": "host_sim",
+   "description": "Application on Linux, core Verilated in the FPGA domain; control through the AXI4-Lite mailbox.",
+   "placements": [
+    {
+     "instance": "core",
+     "domain": "pl",
+     "implementation": "fpga_sv"
+    },
+    {
+     "instance": "app",
+     "domain": "apu",
+     "implementation": "linux_c"
+    }
+   ],
+   "bindings": [
+    {
+     "connection": "c_ctl",
+     "transport": "axi_lite"
+    },
+    {
+     "connection": "c_ticks",
+     "transport": "axi_stream"
+    }
+   ]
+  }
+ ]
+}

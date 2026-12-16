@@ -52,7 +52,9 @@ def cpp_literal(ptype: str, value) -> str:
 def capacities(fw: FwView) -> dict[str, int]:
     return {
         "WF_SCA_FW_MAX_MANAGERS": max(1, len(fw.device_managers)),
-        "WF_SCA_FW_MAX_COMPONENTS": max(1, len(fw.components)),
+        # SCA-REST: plus the platform devices (board, executable devices) the DeviceManagers register
+        "WF_SCA_FW_MAX_COMPONENTS": max(1, len(fw.components))
+        + __import__("wf.generators.sca.framework.platform_deploy", fromlist=["x"]).device_capacity(fw),
         "WF_SCA_FW_MAX_ALLOCATIONS": max(1, len(fw.capacities)),
         "WF_SCA_FW_MAX_FACTORIES": max(1, len(fw.component_factories)),   # WP-A
     }
@@ -221,6 +223,7 @@ def cmakelists(fw: FwView) -> str:
         "  src/framework_adapters.cpp",      # B1: the process's adapters, used for the life cycle
         *__import__("wf.generators.sca.framework.split", fromlist=["x"]).library_sources(fw),   # WP-F hook
         *__import__("wf.generators.sca.framework.event_conns", fromlist=["x"]).library_sources(fw),   # SCA-REST hook
+        *__import__("wf.generators.sca.framework.platform_deploy", fromlist=["x"]).library_sources(fw),   # SCA-REST
         ")",
         "target_include_directories(wf_sca_framework PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)",
         "target_link_libraries(wf_sca_framework PUBLIC wf_sca_adapters wf_runtime)",

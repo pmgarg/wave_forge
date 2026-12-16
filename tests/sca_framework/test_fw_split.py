@@ -262,10 +262,12 @@ def _remove_shm(run_id):
 
 
 def _long_run(rpu):
-    """The showcase's modem ends the run after total_frames frames: a large total keeps it going."""
-    if "sca_showcase" not in str(rpu):
-        pytest.skip("the long-running set-up uses the showcase's modem.total_frames")
-    return ["--set", "modem.total_frames=100000000"]
+    """A run that does not end on its own: the component that ends it (the showcase's modem in the
+    RTOS process, the reference waveform's app source in the Linux process) gets a huge total.
+    (process, spec): process "rpu" or "facade"."""
+    if "sca_showcase" in str(rpu):
+        return "rpu", "modem.total_frames=100000000"
+    return "facade", "app.total_pdus=100000000"
 
 
 def _start_pair(tmp_path, built):
@@ -274,10 +276,11 @@ def _start_pair(tmp_path, built):
     env = dict(os.environ, WF_RUN_ID=run_id)
     files = {name: tmp_path / f"{name}.out" for name in ("rpu", "facade")}
     handles = {name: open(path, "w") for name, path in files.items()}
-    remote = subprocess.Popen([str(rpu), "--control", *_long_run(rpu)], stdout=handles["rpu"],
-                              stderr=subprocess.STDOUT, env=env, cwd=tmp_path)
-    facade = subprocess.Popen([str(_sca_main_of(out))], stdout=handles["facade"], stderr=subprocess.STDOUT, env=env,
-                              cwd=tmp_path)
+    where, spec = _long_run(rpu)
+    remote = subprocess.Popen([str(rpu), "--control", *(["--set", spec] if where == "rpu" else [])],
+                              stdout=handles["rpu"], stderr=subprocess.STDOUT, env=env, cwd=tmp_path)
+    facade = subprocess.Popen([str(_sca_main_of(out)), *(["--set", spec] if where == "facade" else [])],
+                              stdout=handles["facade"], stderr=subprocess.STDOUT, env=env, cwd=tmp_path)
     return run_id, remote, facade, files, handles
 
 
@@ -315,7 +318,11 @@ def test_facade_fails_cleanly_when_the_remote_process_dies(built, tmp_path):
     assert "remote process is gone" in result["sca"]["reason"]
     (link,) = result["sca"]["remote_processes"].values()
     assert link["lost"] is True and link["peer_state"] == "peer_lost"
-    assert all(inst["state"] == "RELEASED" for inst in result["instances"].values())
+    if _long_run(built[1])[0] == "rpu":
+        # the showcase: the facade's own components stopped and released in order. (The reference
+        # waveform's app source refuses a stop from outside before its last PDU came back: its
+        # on_stop gives the verdict, so it stays RUNNING by design.)
+        assert all(inst["state"] == "RELEASED" for inst in result["instances"].values())
 
 
 def test_remote_process_ends_its_run_when_the_facade_dies(built, tmp_path):
@@ -347,8 +354,8 @@ def test_wf_run_sca_reports_a_remote_process_killed_mid_run(built):
     """`wf run --sca` on host_split, the RTOS-simulator process killed mid-run: the run fails, the facade's
     process still ends in order within the stop grace (not killed), with no heap violation."""
     demo, rpu, out = built
-    long_run = _long_run(rpu)
-    cmd = [sys.executable, "-m", "wf", "run", str(out), "--sca", "--json", "--timeout-s", "120", *long_run]
+    _, spec = _long_run(rpu)   # wf run gives --set to every process; the one that hosts the instance applies it
+    cmd = [sys.executable, "-m", "wf", "run", str(out), "--sca", "--json", "--timeout-s", "120", "--set", spec]
     env = dict(os.environ, PYTHONPATH=str(REPO / "host"))
     runner = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     killed = False

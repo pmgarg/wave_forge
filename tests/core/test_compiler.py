@@ -299,6 +299,16 @@ def test_axi_lite_message_binding_is_flagged(tmp_path: Path, ref: dict) -> None:
     path.write_text(json.dumps(ref))
     _, diags = compiler.validate_model_file(path, "host_full")
     assert "W-LINK-02" in {d.rule_id for d in diags.items}
+    # FPGA-XCVR: the Burst message is larger than the AXI4-Lite command mailbox (256 bytes).
+    warning = next(d for d in diags.items if d.rule_id == "W-LINK-02")
+    assert "256" in warning.message and "AXI4-Stream" in warning.message
+
+
+def test_small_axi_lite_message_uses_the_mailbox_without_warning() -> None:
+    # FPGA-XCVR: a message of at most 256 bytes on axi_lite is carried by the command mailbox.
+    path = Path(__file__).resolve().parents[1] / "fpga" / "mbox" / "model.json"
+    _, diags = compiler.validate_model_file(path, "host_full")
+    assert [d.rule_id for d in diags.items if d.severity in ("error", "warning")] == []
 
 
 # --- untrusted text ----------------------------------------------------------------------------

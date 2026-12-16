@@ -11,6 +11,7 @@
 #include <memory_resource>
 #include <new>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "wf/wf.h"
@@ -208,6 +209,24 @@ int run(const char *mode)
         auto opts = wf::pmr::pool_options_for(sizeof g_buffer);
         report("largest_block", opts.largest_required_pool_block);
         report("blocks_per_chunk", opts.max_blocks_per_chunk);
+        return 0;
+    }
+    if (std::strcmp(mode, "shared_threads") == 0) {   // two contexts, one shared arena
+        static arena_resource arena(g_buffer, sizeof g_buffer, arena_kind::pool, "shared", true);
+        auto work = [] {
+            for (int i = 0; i < 20000; i++) {
+                std::pmr::vector<int> v(&arena);
+                v.reserve(static_cast<std::size_t>(1 + i % 40));
+                g_sink = v.data();
+            }
+        };
+        std::thread a(work);
+        std::thread b(work);
+        a.join();
+        b.join();
+        report("shared", arena.shared() ? 1u : 0u);
+        report("in_use", arena.in_use());
+        report("allocations", arena.allocations());
         return 0;
     }
     std::printf("unknown mode %s\n", mode);

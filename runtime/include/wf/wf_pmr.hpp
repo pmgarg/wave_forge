@@ -28,6 +28,7 @@
 #include <new>
 
 #include "wf/wf.h"
+#include "wf/wf_osal.h"
 
 namespace wf {
 namespace pmr {
@@ -66,7 +67,7 @@ inline exhausted_handler set_exhausted_handler(exhausted_handler h) noexcept
     return detail::handler_slot().exchange(h != nullptr ? h : &detail::default_exhausted);
 }
 
-/* How many times any arena of this process was exhausted. */
+/* How many requests were refused (an exhausted arena or the forbidden default resource). */
 inline std::uint32_t exhaustion_count() noexcept { return detail::exhaustion_counter().load(); }
 
 /* Upstream of every arena: refuses every request and never touches the global heap. */
@@ -137,41 +138,67 @@ inline std::pmr::pool_options pool_options_for(std::size_t bytes) noexcept
 }
 
 /* The memory of one component instance: a static buffer, a monotonic resource over it and,
- * optionally, a pool resource on top. Counts what the component asked for. Not thread-safe:
- * use it from the contexts of its own component (one handler runs at a time per context;
- * give each context its own containers or use one context). */
+ * optionally, a pool resource on top. Counts what the component asked for.
+ * shared = false: no locking; for a component whose hooks all run in one execution context.
+ * shared = true: every request runs under a wf_osal_lock (a priority-inheritance mutex on Linux, a
+ * short critical section on an RTOS), so containers of different contexts may use one arena. The
+ * generated glue passes true when the implementation has more than one context. A single
+ * container used from two contexts at once still needs your own synchronisation. */
 class arena_resource final : public std::pmr::memory_resource {
 public:
-    arena_resource(void *buffer, std::size_t bytes, arena_kind kind, const char *owner) noexcept
+    arena_resource(void *buffer, std::size_t bytes, arena_kind kind, const char *owner, bool shared = false) noexcept
         : terminal_(owner, "the arena of this instance is exhausted: raise memory.pmr_bytes in the model"),
           mono_(buffer, bytes, &terminal_), kind_(kind), capacity_(bytes)
     {
         if (kind_ == arena_kind::pool) {
             pool_ = new (pool_storage_) std::pmr::unsynchronized_pool_resource(pool_options_for(bytes), &mono_);
         }
+        shared_ = shared && wf_osal_lock_init(&lock_) == WF_OK;
     }
     ~arena_resource() override
     {
         if (pool_ != nullptr) {
             pool_->~unsynchronized_pool_resource();
         }
+        if (shared_) {
+            wf_osal_lock_destroy(&lock_);
+        }
     }
     arena_resource(const arena_resource &) = delete;
     arena_resource &operator=(const arena_resource &) = delete;
 
     std::size_t capacity() const noexcept { return capacity_; }
-    std::size_t in_use() const noexcept { return in_use_; }      // bytes held by containers now
-    std::size_t peak() const noexcept { return peak_; }          // most bytes held at once
-    std::uint64_t allocations() const noexcept { return allocations_; }
+    std::size_t in_use() const noexcept { const guard locked(*this); return in_use_; }   // bytes held by containers now
+    std::size_t peak() const noexcept { const guard locked(*this); return peak_; }       // most bytes held at once
+    std::uint64_t allocations() const noexcept { const guard locked(*this); return allocations_; }
     arena_kind kind() const noexcept { return kind_; }
+    bool shared() const noexcept { return shared_; }
 
 private:
     std::pmr::memory_resource &inner() noexcept
     {
         return pool_ != nullptr ? static_cast<std::pmr::memory_resource &>(*pool_) : mono_;
     }
+    struct guard {
+        explicit guard(const arena_resource &a) noexcept : a_(a)
+        {
+            if (a_.shared_) {
+                wf_osal_lock_acquire(&a_.lock_);
+            }
+        }
+        ~guard()
+        {
+            if (a_.shared_) {
+                wf_osal_lock_release(&a_.lock_);
+            }
+        }
+        guard(const guard &) = delete;
+        guard &operator=(const guard &) = delete;
+        const arena_resource &a_;
+    };
     void *do_allocate(std::size_t bytes, std::size_t align) override
     {
+        const guard locked(*this);
         void *p = inner().allocate(bytes, align);
         allocations_++;
         in_use_ += bytes;
@@ -182,6 +209,7 @@ private:
     }
     void do_deallocate(void *p, std::size_t bytes, std::size_t align) override
     {
+        const guard locked(*this);
         inner().deallocate(p, bytes, align);
         in_use_ -= (bytes <= in_use_) ? bytes : in_use_;
     }
@@ -196,6 +224,8 @@ private:
     std::size_t in_use_ = 0;
     std::size_t peak_ = 0;
     std::uint64_t allocations_ = 0;
+    bool shared_ = false;
+    mutable wf_osal_lock lock_{};
 };
 
 }  // namespace pmr

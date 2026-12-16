@@ -11,13 +11,13 @@
       "version": "0.1.0",
       "description": "Block of complex baseband samples of one channel: iq holds count I/Q pairs (16-bit full scale). first_sample is the index of the first sample in its burst; time_ns is the transceiver time of that sample (receive side; ignored on transmit). flags: 1 burst start, 2 burst end, 4 time_ns valid",
       "fields": [
-        {"id": "channel", "type": "u8"},
+        {"id": "channel", "type": "u8", "range": {"max": 3}},
         {"id": "flags", "type": "u8"},
         {"id": "burst_id", "type": "u32"},
         {"id": "block_seq", "type": "u32"},
         {"id": "first_sample", "type": "u64"},
         {"id": "time_ns", "type": "u64"},
-        {"id": "count", "type": "u16"},
+        {"id": "count", "type": "u16", "range": {"min": 1, "max": 256}},
         {"id": "iq", "type": "array", "elem": "i16", "count": 512}
       ]
     },
@@ -27,9 +27,9 @@
       "description": "Create a burst on the channels of channel_mask (bit c: channel c). direction: 0 transmit, 1 receive. when: 0 now (after the minimum lead time), 1 relative (end of the previous burst of that direction plus delay_ns), 2 absolute (at transceiver time start_ns), 3 strobed (at the next strobe on one of its channels plus delay_ns; dropped with error 10 when no strobe comes within strobe_timeout_ns). length_samples 0 keeps the burst open until stop. tuning_preset 65535 keeps the current tuning",
       "fields": [
         {"id": "burst_id", "type": "u32"},
-        {"id": "direction", "type": "u8"},
-        {"id": "channel_mask", "type": "u8"},
-        {"id": "when", "type": "u8"},
+        {"id": "direction", "type": "u8", "range": {"max": 1}},
+        {"id": "channel_mask", "type": "u8", "range": {"min": 1, "max": 15}},
+        {"id": "when", "type": "u8", "range": {"max": 3}},
         {"id": "start_ns", "type": "u64"},
         {"id": "delay_ns", "type": "u64"},
         {"id": "length_samples", "type": "u32"},
@@ -60,12 +60,12 @@
       "version": "0.1.0",
       "description": "Store a tuning preset and apply it. apply: 0 now, 1 at transceiver time apply_at_ns, 2 store only (a burst that names the preset applies it at its start)",
       "fields": [
-        {"id": "preset", "type": "u16"},
-        {"id": "channel_mask", "type": "u8"},
-        {"id": "apply", "type": "u8"},
+        {"id": "preset", "type": "u16", "range": {"max": 7}},
+        {"id": "channel_mask", "type": "u8", "range": {"min": 1, "max": 15}},
+        {"id": "apply", "type": "u8", "range": {"max": 2}},
         {"id": "carrier_hz", "type": "u64"},
         {"id": "gain_mdb", "type": "i32"},
-        {"id": "sample_rate_hz", "type": "u32"},
+        {"id": "sample_rate_hz", "type": "u32", "range": {"min": 1}},
         {"id": "bandwidth_hz", "type": "u32"},
         {"id": "apply_at_ns", "type": "u64"}
       ]
@@ -89,7 +89,7 @@
       "version": "0.1.0",
       "description": "Freeze (lock true) or release the automatic gain control of the receive channels in channel_mask",
       "fields": [
-        {"id": "channel_mask", "type": "u8"},
+        {"id": "channel_mask", "type": "u8", "range": {"max": 15}},
         {"id": "lock", "type": "bool"}
       ]
     },
@@ -114,7 +114,7 @@
       "version": "0.1.0",
       "description": "Which transceiver time to read: 0 now, 1 start of the last burst that started, 2 time of the last strobe",
       "fields": [
-        {"id": "which", "type": "u8"}
+        {"id": "which", "type": "u8", "range": {"max": 2}}
       ]
     },
     {
@@ -158,7 +158,7 @@
       "version": "0.1.0",
       "description": "An application strobe on the channels of channel_mask (0: every channel). time_ns 0: now; otherwise the transceiver time at which an external strobe was captured (not in the future). Starts the strobed bursts waiting on those channels",
       "fields": [
-        {"id": "channel_mask", "type": "u8"},
+        {"id": "channel_mask", "type": "u8", "range": {"max": 15}},
         {"id": "time_ns", "type": "u64"}
       ]
     },

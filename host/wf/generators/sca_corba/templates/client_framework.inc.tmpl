@@ -9,6 +9,8 @@
 //                             on IDM_Channel, receives the ComponentChangeEventType of the
 //                             application and a StateChangeEventType of a device, and leaves both.
 //   WFLog::LogConsumer        the ADMINISTRATIVE_EVENT record the server wrote for initialize.
+//   CosEventChannelAdmin      IDM_Channel: a consumer through a ProxyPushSupplier receives what a
+//                             supplier pushes through a ProxyPushConsumer; refused requests.
 
 // A PushConsumer served by this client: keeps the standard events it receives.
 class EventSink final : public POA_CosEventComm::PushConsumer {
@@ -84,6 +86,57 @@ std::string fwDescribe(const CORBA::Exception &e)
     if (CF::EventChannelRegistry::NotConnected::_downcast(&e) != nullptr) {
         return "CF::EventChannelRegistry::NotConnected";
     }
+    if (CosEventChannelAdmin::AlreadyConnected::_downcast(&e) != nullptr) {
+        return "CosEventChannelAdmin::AlreadyConnected";
+    }
+    if (CosEventComm::Disconnected::_downcast(&e) != nullptr) {
+        return "CosEventComm::Disconnected";
+    }
+    if (CF::FileManager::InvalidFileSystem::_downcast(&e) != nullptr) {
+        return "CF::FileManager::InvalidFileSystem";
+    }
+    if (CF::FileManager::MountPointAlreadyExists::_downcast(&e) != nullptr) {
+        return "CF::FileManager::MountPointAlreadyExists";
+    }
+    if (CF::FileManager::NonExistentMount::_downcast(&e) != nullptr) {
+        return "CF::FileManager::NonExistentMount";
+    }
+    if (CF::InvalidProfile::_downcast(&e) != nullptr) {
+        return "CF::InvalidProfile";
+    }
+    if (const CF::DomainInstallation::ApplicationInstallationError *x =
+            CF::DomainInstallation::ApplicationInstallationError::_downcast(&e)) {
+        return "CF::DomainInstallation::ApplicationInstallationError: " + std::string(x->msg);
+    }
+    if (CF::DomainInstallation::ApplicationAlreadyInstalled::_downcast(&e) != nullptr) {
+        return "CF::DomainInstallation::ApplicationAlreadyInstalled";
+    }
+    if (CF::DomainInstallation::InvalidIdentifier::_downcast(&e) != nullptr) {
+        return "CF::DomainInstallation::InvalidIdentifier";
+    }
+    if (const CF::DomainInstallation::ApplicationUninstallationError *x =
+            CF::DomainInstallation::ApplicationUninstallationError::_downcast(&e)) {
+        return "CF::DomainInstallation::ApplicationUninstallationError: " + std::string(x->msg);
+    }
+    if (const CF::ApplicationFactory::CreateApplicationError *x =
+            CF::ApplicationFactory::CreateApplicationError::_downcast(&e)) {
+        return "CF::ApplicationFactory::CreateApplicationError: " + std::string(x->msg);
+    }
+    if (const CF::ApplicationFactory::CreateApplicationRequestError *x =
+            CF::ApplicationFactory::CreateApplicationRequestError::_downcast(&e)) {
+        std::string text;
+        for (CORBA::ULong n = 0; n < x->invalidAssignments.length(); ++n) {
+            text += (n ? ", " : "") + std::string(x->invalidAssignments[n].componentId.in()) + " -> "
+                    + x->invalidAssignments[n].assignedDeviceId.in();
+        }
+        return "CF::ApplicationFactory::CreateApplicationRequestError [invalidAssignments: "
+               + (text.empty() ? std::string("none") : text) + "]";
+    }
+    if (const CF::ApplicationFactory::InvalidInitConfiguration *x =
+            CF::ApplicationFactory::InvalidInitConfiguration::_downcast(&e)) {
+        return "CF::ApplicationFactory::InvalidInitConfiguration [invalidProperties: "
+               + showProperties(x->invalidProperties) + "]";
+    }
     return describe(e);
 }
 
@@ -128,6 +181,101 @@ CORBA::Object_ptr fwResolve(CORBA::ORB_ptr orb, const Options &opt, const char *
 std::string fileKind(CF::FileSystem::FileType kind)
 {
     return kind == CF::FileSystem::DIRECTORY ? "DIRECTORY" : kind == CF::FileSystem::FILE_SYSTEM ? "FILE_SYSTEM" : "PLAIN";
+}
+
+// CosEventChannelAdmin on IDM_Channel: a consumer connected through a ProxyPushSupplier receives
+// the StateChangeEventType a supplier pushes through a ProxyPushConsumer; refused requests.
+void frameworkChannels(CORBA::ORB_ptr orb, const Options &opt)
+{
+    CosEventChannelAdmin::EventChannel_var channel;
+    CosEventChannelAdmin::ProxyPushSupplier_var to_consumer;
+    CosEventChannelAdmin::ProxyPushConsumer_var from_supplier;
+    EventSink *sink = new EventSink();
+    const bool connected = step("IDM_Channel connect_push_consumer", [&]() {
+        CORBA::Object_var object = fwResolve(orb, opt, "IDM_Channel");
+        channel = CosEventChannelAdmin::EventChannel::_narrow(object);
+        if (CORBA::is_nil(channel)) {
+            throw Failure("the reference is not a CosEventChannelAdmin::EventChannel");
+        }
+        CORBA::Object_var poa_object = orb->resolve_initial_references("RootPOA");
+        PortableServer::POA_var poa = PortableServer::POA::_narrow(poa_object);
+        PortableServer::ObjectId_var oid = poa->activate_object(sink);
+        CORBA::Object_var sink_object = poa->id_to_reference(oid.in());
+        CosEventComm::PushConsumer_var consumer = CosEventComm::PushConsumer::_narrow(sink_object);
+        CosEventChannelAdmin::ConsumerAdmin_var consumers = channel->for_consumers();
+        to_consumer = consumers->obtain_push_supplier();
+        to_consumer->connect_push_consumer(consumer.in());
+        return std::string("for_consumers, obtain_push_supplier, connect_push_consumer");
+    });
+    if (!connected) {
+        return;
+    }
+    fwRefused("connect_push_consumer again", "CosEventChannelAdmin::AlreadyConnected", [&]() {
+        to_consumer->connect_push_consumer(g_fw.idm_ref.in());
+    });
+    fwRefused("connect_push_consumer nil", "CORBA::BAD_PARAM", [&]() {
+        CosEventChannelAdmin::ConsumerAdmin_var consumers = channel->for_consumers();
+        CosEventChannelAdmin::ProxyPushSupplier_var other = consumers->obtain_push_supplier();
+        try {
+            other->connect_push_consumer(CosEventComm::PushConsumer::_nil());
+        } catch (...) {
+            other->disconnect_push_supplier();
+            throw;
+        }
+    });
+    step("IDM_Channel push", [&]() -> std::string {
+        CosEventChannelAdmin::SupplierAdmin_var suppliers = channel->for_suppliers();
+        from_supplier = suppliers->obtain_push_consumer();
+        fwRefused("push before connect_push_supplier", "CosEventComm::Disconnected", [&]() {
+            CORBA::Any any;
+            any <<= static_cast<CORBA::ULong>(7);
+            from_supplier->push(any);
+        });
+        from_supplier->connect_push_supplier(CosEventComm::PushSupplier::_nil());
+        StandardEvent::StateChangeEventType event;
+        event.producerId = CORBA::string_dup("sca_corba_client");
+        event.sourceId = CORBA::string_dup("sca_corba_client.source");
+        event.stateChangeCategory = StandardEvent::OPERATIONAL_STATE_EVENT;
+        event.stateChangeFrom = StandardEvent::ENABLED;
+        event.stateChangeTo = StandardEvent::DISABLED;
+        CORBA::Any any;
+        any <<= event;
+        from_supplier->push(any);
+        const bool got = sink->waitFor(opt.timeout_ms, [&](const std::vector<StandardEvent::StateChangeEventType> &s,
+                                                           const std::vector<StandardEvent::ComponentChangeEventType> &) {
+            for (const auto &e : s) {
+                if (std::string(e.sourceId.in()) == "sca_corba_client.source" && e.stateChangeTo == StandardEvent::DISABLED) {
+                    return true;
+                }
+            }
+            return false;
+        });
+        if (!got) {
+            throw Failure("the pushed event did not come back within " + std::to_string(opt.timeout_ms) + " ms");
+        }
+        return std::string("StateChangeEventType through ProxyPushConsumer -> runtime channel -> ProxyPushSupplier");
+    });
+    if (!CORBA::is_nil(from_supplier)) {
+        fwRefused("push a string", "CORBA::BAD_PARAM", [&]() {
+            CORBA::Any any;
+            any <<= "not an event";
+            from_supplier->push(any);
+        });
+        step("disconnect_push_consumer", [&]() {
+            from_supplier->disconnect_push_consumer();
+            return std::string("the supplier left the channel");
+        });
+        fwRefused("push after disconnect", "CORBA::OBJECT_NOT_EXIST", [&]() {
+            CORBA::Any any;
+            any <<= static_cast<CORBA::ULong>(7);
+            from_supplier->push(any);
+        });
+    }
+    fwRefused("EventChannel.destroy", "CORBA::NO_PERMISSION", [&]() { channel->destroy(); });
+    step("disconnect_push_supplier", [&]() {
+        to_consumer->disconnect_push_supplier();
+        return std::to_string(sink->received()) + " event(s) received";
+    });
 }
 
 // Before application.initialize: resolve the framework objects, use the file manager, register
@@ -256,6 +404,7 @@ void frameworkBegin(const Options &opt)
     fwRefused("register a nil consumer", "CF::InvalidObjectReference", [&]() {
         g_fw.registry->registerWithEventChannel(CORBA::Object::_nil(), "x", "IDM_Channel");
     });
+    frameworkChannels(orb, opt);
 }
 
 // After application.initialize: the application joined the domain (ComponentChangeEventType ADDED).

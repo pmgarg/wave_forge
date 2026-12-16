@@ -223,3 +223,19 @@ def test_generated_testbench_detects_a_non_atomic_64bit_register(synth, tmp_path
     proc = run(["make", "-C", fpga / "sim", "test-Framer", f"OBJ_DIR={tmp_path / 'obj'}", "VWARN=-Wno-fatal",
                 f"USER_DIR={synth['base'] / 'user'}"])
     assert proc.returncode != 0 and "PROP_EPOCH_LO: a LO write alone changed the value" in proc.stdout, proc.stdout[-3000:]
+
+
+@needs_verilator
+def test_generated_testbench_checks_unaligned_accesses(synth, tmp_path):
+    """F-11: the generated testbench writes byte lanes through unaligned addresses; a block that
+    answers SLVERR for an unaligned address (not an AXI4-Lite rule) fails it."""
+    fpga = tmp_path / "fpga"
+    shutil.copytree(synth["fpga"], fpga, ignore=shutil.ignore_patterns("obj_dir"))
+    regs = fpga / "rtl" / "Framer_regs.sv"
+    src = regs.read_text()
+    old = "s_axi_bresp  <= wr_okay ? RESP_OKAY : RESP_SLVERR;"
+    assert old in src
+    regs.write_text(src.replace(old, "s_axi_bresp  <= (wr_okay && s_axi_awaddr[1:0] == 2'b00) ? RESP_OKAY : RESP_SLVERR;"))
+    proc = run(["make", "-C", fpga / "sim", "test-Framer", f"OBJ_DIR={tmp_path / 'obj'}", "VWARN=-Wno-fatal",
+                f"USER_DIR={synth['base'] / 'user'}"])
+    assert proc.returncode != 0 and re.search(r"write of 0x0[0-9A-F]{2} answered BRESP 2", proc.stdout), proc.stdout[-3000:]

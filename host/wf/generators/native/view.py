@@ -173,6 +173,7 @@ def property_shape(comp_id: str, p: dict) -> dict:
                  or "0u",
         "kind_names": list(p.get("kinds", [])), "units": p.get("units", ""), "range": p.get("range"),
         "max_count": 0, "fields": [], "range_checks": [],
+        "time": bool(p.get("time")),   # WINNF-TIME2: a time property, C type wf_time
     }
     if shape == "scalar":
         out.update(c_type=C_TYPES[ptype], decl_fmt=f"{C_TYPES[ptype]} %s",
@@ -281,7 +282,7 @@ def golden_vector(msg: dict) -> dict | None:
     (docs/contracts.md section 4) and not by the generated encoder: the generated codec test
     compares the two. None when the example would be too long to print."""
     wire = bytearray()
-    assigns, checks, bounds, bools = [], [], [], []
+    assigns, checks, bounds, bools, times = [], [], [], [], []
     for k, f in enumerate(msg["fields"], start=1):
         fid, ftype = f["id"], f["type"]
         if ftype == "bytes":
@@ -303,6 +304,14 @@ def golden_vector(msg: dict) -> dict | None:
                 wire += _pack_scalar(f["elem"], value)
                 assigns.append(f"m.{fid}[{i}] = {c_literal(f['elem'], value)};")
                 checks.append(f"m.{fid}[{i}] == {c_literal(f['elem'], value)}")
+        elif ftype == "time":   # WINNF-TIME2: i64 ns | u32 uncertainty_ns | u16 tb | u16 flags
+            parts = (("ns", "i64", _golden_scalar("i64", k)), ("uncertainty_ns", "u32", _golden_scalar("u32", k, 1)),
+                     ("tb", "u16", 16 + k % 16), ("flags", "u16", _golden_scalar("u16", k, 2)))
+            times.append({"id": fid, "offset": len(wire) + 12})
+            for member, mtype, value in parts:
+                wire += _pack_scalar(mtype, value)
+                assigns.append(f"m.{fid}.{member} = {c_literal(mtype, value)};")
+                checks.append(f"m.{fid}.{member} == {c_literal(mtype, value)}")
         else:
             value = _golden_scalar(ftype, k)
             if ftype == "bool":
@@ -315,7 +324,8 @@ def golden_vector(msg: dict) -> dict | None:
     if not wire:
         return None
     rows = [", ".join(f"0x{b:02x}" for b in wire[i:i + 16]) for i in range(0, len(wire), 16)]
-    return {"bytes": len(wire), "rows": rows, "assigns": assigns, "checks": checks, "bounds": bounds, "bools": bools}
+    return {"bytes": len(wire), "rows": rows, "assigns": assigns, "checks": checks, "bounds": bounds, "bools": bools,
+            "times": times}
 
 
 def message_view(msg: dict) -> dict:
@@ -338,10 +348,15 @@ def message_view(msg: dict) -> dict:
             entry["bulk"] = f["elem"] in ("u8", "i8")
             members.append((fid, f"field '{fid}'"))
             fixed_bytes += entry["width"] * f["count"]
+        elif ftype == "time":   # WINNF-TIME2: a wf_time member, 16 bytes on the wire
+            entry.update(kind="time", elem="time", width=16)
+            members.append((fid, f"field '{fid}'"))
+            fixed_bytes += 16
         else:
             entry.update(kind="scalar", elem=ftype, width=SCALAR_BYTES[ftype])
             members.append((fid, f"field '{fid}'"))
             fixed_bytes += entry["width"]
+        entry.update(field_range_view(entry, f.get("range")))   # WINNF-XCVR2: generated range checks
         fields.append(entry)
     _unique_names(members, f"message '{name}'")
     elems = {f["elem"] for f in fields if f["kind"] != "bytes"}
@@ -358,8 +373,45 @@ def message_view(msg: dict) -> dict:
         "has_bool": "bool" in elems,
         "has_loop": any(f["kind"] == "array" and not f["bulk"] for f in fields),
         "has_bytes": any(f["kind"] == "bytes" for f in fields),
+        "has_time": any(f["kind"] == "time" for f in fields),   # WINNF-TIME2
         "golden": golden_vector(msg),
+        "ranged": any(f["range_checks"] for f in fields),   # WINNF-XCVR2
     }
+
+
+def field_range_view(entry: dict, rng: dict | None) -> dict:
+    """WINNF-XCVR2 (gap row T12): the C view of a message field's declared range.
+
+    range_checks: C conditions, on `m->field` (scalar) or `m->field[i]` (array), true when the
+    value is outside the range (a bound equal to the limit of the type is left out);
+    range_min / range_max: the bounds as C literals (None when left out), used by the generated
+    tests to bring a message into range; outside: a value of the type outside the range, or None;
+    nan_fix: for a ranged f32/f64 field, the in-range value a NaN is replaced with by the generated
+    tests (a NaN compares false with both bounds, so it gets its own check: it is never in range)."""
+    elem = entry.get("elem")
+    none = {"range_checks": [], "range_min": None, "range_max": None, "outside": None, "nan_fix": None}
+    if not rng or entry["kind"] not in ("scalar", "array") or elem == "bool":
+        return none
+    var = f"m->{entry['id']}[i]" if entry["kind"] == "array" else f"m->{entry['id']}"
+    checks = _range_checks(elem, rng, var)
+    if not checks:
+        return none
+    has_min = any(c.startswith(f"{var} <") for c in checks)
+    has_max = any(c.startswith(f"{var} >") for c in checks)
+    integer = elem in INT_RANGES
+    outside = None
+    if integer:
+        outside = c_literal(elem, int(rng["min"]) - 1) if has_min else c_literal(elem, int(rng["max"]) + 1)
+    else:
+        # a step that survives rounding to f32 even for large bounds
+        bound = float(rng["min"] if has_min else rng["max"])
+        step = max(1.0, abs(bound) * 1e-3)
+        outside = c_literal(elem, bound - step if has_min else bound + step)
+        checks.append(f"{var} != {var}")   # NaN
+    range_min = c_literal(elem, rng["min"]) if has_min else None
+    range_max = c_literal(elem, rng["max"]) if has_max else None
+    return {"range_checks": checks, "range_min": range_min, "range_max": range_max, "outside": outside,
+            "nan_fix": None if integer else (range_min if has_min else range_max)}
 
 
 # --------------------------------------------------------------------------- components
@@ -398,6 +450,7 @@ def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
         impls_per_component.setdefault(comp, set()).add(impl)
     message_names = {m["c_name"] for m in ir["messages"]}
     message_bytes = {m["id"]: m["struct_bytes_estimate"] for m in ir["messages"]}
+    ranged_messages = {m["id"] for m in ir["messages"] if message_view(m)["ranged"]}   # WINNF-XCVR2
     processes = {p["id"]: p for p in ir["processes"]}
 
     variants = {}
@@ -412,9 +465,12 @@ def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
             raise NativeGenerationError(f"component '{comp_id}': language '{first['language']}' is not a software language")
         definition = next(c for c in ir["components"] if c["id"] == comp_id)
         defaults = {d["id"]: d["default"] for d in definition["properties"]}
+        time_props = {d["id"] for d in definition["properties"] if d.get("time")}   # WINNF-TIME2
         ports = first["ports"]
         provides = [{"id": p["id"], "message": p["message"], "context": first["handlers"][p["id"]],
-                     "origin": port_origin(ir, p)}
+                     "origin": port_origin(ir, p),
+                     # WINNF-XCVR2: the message declares field ranges; the receive shim checks them
+                     "ranged": p["message"] in ranged_messages}
                     for p in ports if p["direction"] == "provides"]
         uses = [{"id": p["id"], "message": p["message"], "optional": p["optional"], "origin": port_origin(ir, p),
                  # the test harness keeps the first messages sent on each uses port (about 1 MiB at most)
@@ -430,7 +486,7 @@ def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
         for p in first["properties"]:
             _check_c_name(p["id"], f"property of component '{comp_id}'")
             default = defaults[p["id"]]
-            shape = property_shape(comp_id, p)
+            shape = property_shape(comp_id, {**p, "time": True} if p["id"] in time_props else p)
             alternate = alternate_property_value(p, default)
             props.append({
                 **shape,
@@ -453,6 +509,8 @@ def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
         names += [(f"{comp_id}_on_{h}", f"lifecycle hook '{h}'")
                   for h in ("initialize", "start", "stop", "release", "configure")]
         names += [(f"{comp_id}_on_{p['id']}", f"provides port '{p['id']}'") for p in provides]
+        names += [(f"{comp_id}_on_{p['id']}_out_of_range", f"provides port '{p['id']}'")
+                  for p in provides if p["ranged"]]   # WINNF-XCVR2
         names += [(f"{comp_id}_on_timer_{t['id']}", f"timer '{t['id']}'") for t in timers]
         names += [(f"{comp_id}_handle_{p['id']}", f"provides port '{p['id']}'") for p in provides]
         names += [(f"{comp_id}_handle_timer_{t['id']}", f"timer '{t['id']}'") for t in timers]
@@ -488,10 +546,12 @@ def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
             "pmr_resource": first.get("memory", {}).get("pmr_resource", "pool"),
             "provides": provides, "uses": uses, "timers": timers, "properties": props,
             "has_rw": any(not p["readonly"] for p in props),
+            "has_ranged": any(p["ranged"] for p in provides),   # WINNF-XCVR2
             # Every hook the generated half calls: the component tests count the calls (linker --wrap).
             "hook_symbols": [f"{comp_id}_on_{h}" for h in ("initialize", "start", "stop", "release")]
                             + ([f"{comp_id}_on_configure"] if any(not p["readonly"] for p in props) else [])
                             + [f"{comp_id}_on_{p['id']}" for p in provides]
+                            + [f"{comp_id}_on_{p['id']}_out_of_range" for p in provides if p["ranged"]]   # WINNF-XCVR2
                             + [f"{comp_id}_on_timer_{t['id']}" for t in timers]
                             + ([f"{comp_id}_test"] if definition.get("tests") else []),   # FIX-SCA S-09
             # FIX-SCA S-09: model-declared tests; runTest(id) calls the user hook <C>_test(self, id).
@@ -565,6 +625,46 @@ def _platform(proc: dict) -> str | None:
     if proc["execution"] == "native_process" or (proc["execution"] == "target" and proc["kind"] == "linux"):
         return "wf_platform_posix"
     return None
+
+
+def _port_table(local: list[dict], msgs: dict, senders: list[dict], port_conn: dict, ctx_var: dict,
+                by_var: dict) -> list[dict]:
+    """FIX-SCA S-08: wf_app.ports, every port of the instances of this process.
+
+    A uses port with a local queued connection can be pointed at run time at any provides port of
+    the same interface here (wf_app_connect_ports). Its queue then posts into that port's context,
+    so every context gets the depth of each such connection that could be pointed into it as
+    extra event-queue capacity: the bound of the context queue holds for every destination.
+    """
+    by_conn = {s["var"]: s for s in senders}
+    ports = []
+    for inst in local:
+        for p in inst["ports"]:
+            entry = {"instance": inst["id"], "port": p["id"], "provides": p["direction"] == "provides",
+                     "interface": p["interface"], "message": msgs[p["message"]]["c_name"],
+                     "conn": None, "kind": "WF_CONN_DIRECT", "ctx": None, "handler": None, "dst_instance": None}
+            if entry["provides"]:
+                handler_ctx = inst["handlers"].get(p["id"])
+                entry.update(ctx=ctx_var.get((inst["id"], handler_ctx)) if handler_ctx else None,
+                             handler=f"{inst['component']}_handle_{p['id']}", dst_instance=f"inst_{inst['id']}")
+            else:
+                conn = port_conn.get((inst["id"], p["id"]))
+                if conn is not None:
+                    entry.update(conn=conn, kind=by_conn[conn]["kind"])
+            ports.append(entry)
+    for s in senders:
+        if s["kind"] != "WF_CONN_LOCAL_QUEUE":
+            continue
+        src = next((e for e in ports if e["conn"] == s["var"]), None)
+        if src is None:
+            continue
+        reached = set()
+        for e in ports:
+            if (e["provides"] and e["interface"] == src["interface"] and e["ctx"] is not None
+                    and e["ctx"] != s["dst_ctx"] and e["ctx"] not in reached):
+                reached.add(e["ctx"])
+                by_var[e["ctx"]]["inbound"].append((f"{s['id']} at run time", s["queue_depth"]))
+    return ports
 
 
 def process_view(ir: dict, proc: dict, variants: dict) -> dict:
@@ -673,6 +773,8 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
                               "dst_handler": f"{dst_inst['component']}_handle_{conn['to']['port']}",
                               "dst_instance": f"inst_{dst_inst['id']}"})
 
+    ports = _port_table(local, msgs, senders, port_conn, ctx_var, by_var)   # FIX-SCA S-08
+
     for c in contexts:
         c["queue_capacity"] = sum(d for _, d in c["inbound"]) + c["timers"] + QUEUE_MARGIN
         c["queue_note"] = " + ".join([f"{d} ({cid})" for cid, d in c["inbound"]]
@@ -754,6 +856,7 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
         # WINNF-TIME2: the deployment's shared time table; None, "owner" or "peer"
         "time_shared": (None if not ir.get("time", {}).get("shared") else
                         "owner" if ir["time"]["owner_process"] == pid else "peer"),
+        "ports": ports,   # FIX-SCA S-08
         "links": links, "connections": table, "instances": inst_views, "start_order": start_order, "variants": used_variants,
         "messages": messages, "external_transports": externals,
         "strict_any": any(c["strict"] for c in contexts),

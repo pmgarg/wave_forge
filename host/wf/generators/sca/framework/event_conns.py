@@ -289,7 +289,10 @@ void screst_after_release() {
 def demo_plan(fw, make) -> list:
     if fw.process is None or not fw.single_process:
         return []
-    return [make(DEMO, DEMO_TEXT.replace("@TOOL@", fw.tool), f"process:{fw.process_id}")]
+    from wf.generators.sca.framework import platform_deploy   # SCA-REST: the platform device steps, same file
+    text = DEMO_TEXT.replace("@TOOL@", fw.tool).rstrip("\n")
+    text = text[:text.rindex("}  // namespace")] + platform_deploy.DEMO_TEXT.lstrip("\n") + "\n}  // namespace\n"
+    return [make(DEMO, text, f"process:{fw.process_id}")]
 
 
 def library_sources(fw) -> list[str]:

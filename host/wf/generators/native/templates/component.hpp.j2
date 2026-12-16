@@ -11,10 +11,12 @@
 #ifndef WF_COMPONENT_{{ c.upper }}_HPP
 #define WF_COMPONENT_{{ c.upper }}_HPP
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory_resource>
 #include <new>
+#include <type_traits>
 #include <utility>
 
 #include "wf/wf_pmr.hpp"
@@ -100,14 +102,31 @@ private:
     wf::pmr::arena_resource *arena_;
 };
 
-/* One object and one arena per instance, in static storage. */
+/* Does the user class define the handler of each provides port and timer? (clear compile errors) */
+{% for p in c.provides %}
+template <class T, class = void>
+struct {{ c.id }}_has_on_{{ p.id }} : std::false_type {};
+template <class T>
+struct {{ c.id }}_has_on_{{ p.id }}<T, std::void_t<decltype(std::declval<T &>().on_{{ p.id }}(std::declval<const {{ p.message }} &>()))>>
+    : std::true_type {};
+{% endfor %}
+{% for t in c.timers %}
+template <class T, class = void>
+struct {{ c.id }}_has_on_timer_{{ t.id }} : std::false_type {};
+template <class T>
+struct {{ c.id }}_has_on_timer_{{ t.id }}<T, std::void_t<decltype(std::declval<T &>().on_timer_{{ t.id }}(uint64_t{}))>>
+    : std::true_type {};
+{% endfor %}
+
+/* One object and one arena per instance, in static storage. A slot is filled at initialize and
+ * emptied at release of its instance, when no hook of that instance runs; hooks of other
+ * instances may look the table up meanwhile, hence the atomic key (published last, cleared first). */
 template <class Impl>
 struct {{ c.id }}_glue {
     static constexpr std::size_t kSlots = {{ [c.instances | length, 1] | max }}u;
     static constexpr std::size_t kArenaBytes = {{ c.pmr_bytes }}u;
     struct slot {
-        const {{ c.id }}_state *key;   /* the instance's state: the same for the instance and its configure views */
-        ::{{ c.id }} *self;
+        std::atomic<const {{ c.id }}_state *> key;   /* the instance's state: the same for the instance and its configure views */
         Impl *obj;
         wf::pmr::arena_resource *arena;
         alignas(Impl) unsigned char obj_storage[sizeof(Impl)];
@@ -120,7 +139,7 @@ struct {{ c.id }}_glue {
     {
         const {{ c.id }}_state *key = {{ c.id }}_state_of(self);
         for (slot &s : slots) {
-            if (s.key == key) {
+            if (s.key.load(std::memory_order_acquire) == key) {
                 return s.obj;
             }
         }
@@ -128,6 +147,7 @@ struct {{ c.id }}_glue {
     }
     static void destroy(slot &s) noexcept
     {
+        s.key.store(nullptr, std::memory_order_release);
         if (s.obj != nullptr) {
             s.obj->~Impl();
         }
@@ -136,20 +156,19 @@ struct {{ c.id }}_glue {
         }
         s.obj = nullptr;
         s.arena = nullptr;
-        s.self = nullptr;
-        s.key = nullptr;
     }
     static wf_status initialize(::{{ c.id }} *self) noexcept
     {
         const {{ c.id }}_state *key = {{ c.id }}_state_of(self);
         slot *use = nullptr;
         for (slot &s : slots) {
-            if (s.key == key) {
+            const {{ c.id }}_state *held = s.key.load(std::memory_order_acquire);
+            if (held == key) {
                 destroy(s);   /* initialized again without release: start afresh */
                 use = &s;
                 break;
             }
-            if (use == nullptr && s.key == nullptr) {
+            if (use == nullptr && held == nullptr && s.obj == nullptr) {
                 use = &s;
             }
         }
@@ -157,18 +176,18 @@ struct {{ c.id }}_glue {
             return WF_EXHAUSTED;
         }
         wf::pmr::forbid_default_resource();   /* a pmr container without mr() fails instead of using the heap */
-        use->key = key;
-        use->self = self;
         use->arena = new (use->arena_storage) wf::pmr::arena_resource(
-            use->buffer, kArenaBytes, wf::pmr::arena_kind::{{ c.pmr_resource }}, {{ c.id }}_instance_id(self));
+            use->buffer, kArenaBytes, wf::pmr::arena_kind::{{ c.pmr_resource }}, {{ c.id }}_instance_id(self),
+            {{ "true" if c.contexts | length > 1 else "false" }});   /* shared: the hooks run in {{ c.contexts | length }} context(s) */
         use->obj = new (use->obj_storage) Impl(self, use->arena);
+        use->key.store(key, std::memory_order_release);
         return use->obj->on_initialize();
     }
     static wf_status release(::{{ c.id }} *self) noexcept
     {
         const {{ c.id }}_state *key = {{ c.id }}_state_of(self);
         for (slot &s : slots) {
-            if (s.key == key) {
+            if (s.key.load(std::memory_order_acquire) == key) {
                 const wf_status st = s.obj->on_release();
                 destroy(s);
                 return st;
@@ -182,6 +201,16 @@ struct {{ c.id }}_glue {
 
 /* Defines the C hooks of {{ c.id }} for class Impl. Use once, at the end of your .cpp file. */
 #define {{ c.upper }}_COMPONENT(Impl) \
+    static_assert(std::is_base_of<::wf_gen::{{ c.id }}_base, Impl>::value, \
+                  "{{ c.upper }}_COMPONENT: the class must derive from wf_gen::{{ c.id }}_base"); \
+{% for p in c.provides %}
+    static_assert(::wf_gen::{{ c.id }}_has_on_{{ p.id }}<Impl>::value, \
+                  "{{ c.upper }}_COMPONENT: define void on_{{ p.id }}(const {{ p.message }} &msg) in the class (provides port {{ p.id }})"); \
+{% endfor %}
+{% for t in c.timers %}
+    static_assert(::wf_gen::{{ c.id }}_has_on_timer_{{ t.id }}<Impl>::value, \
+                  "{{ c.upper }}_COMPONENT: define void on_timer_{{ t.id }}(uint64_t now_us) in the class (timer {{ t.id }})"); \
+{% endfor %}
     extern "C" wf_status {{ c.id }}_on_initialize({{ c.id }} *self) { return ::wf_gen::{{ c.id }}_glue<Impl>::initialize(self); } \
     extern "C" wf_status {{ c.id }}_on_release({{ c.id }} *self) { return ::wf_gen::{{ c.id }}_glue<Impl>::release(self); } \
     extern "C" wf_status {{ c.id }}_on_start({{ c.id }} *self) \
@@ -197,6 +226,10 @@ struct {{ c.id }}_glue {
 {% for p in c.provides %}
     extern "C" void {{ c.id }}_on_{{ p.id }}({{ c.id }} *self, const {{ p.message }} *msg) \
     { Impl *o = ::wf_gen::{{ c.id }}_glue<Impl>::of(self); if (o != nullptr) { o->on_{{ p.id }}(*msg); } } \
+{% if p.ranged %}
+    extern "C" void {{ c.id }}_on_{{ p.id }}_out_of_range({{ c.id }} *self, const {{ p.message }} *msg, const char *field) \
+    { Impl *o = ::wf_gen::{{ c.id }}_glue<Impl>::of(self); if (o != nullptr) { o->on_{{ p.id }}_out_of_range(*msg, field); } } \
+{% endif %}
 {% endfor %}
 {% for t in c.timers %}
     extern "C" void {{ c.id }}_on_timer_{{ t.id }}({{ c.id }} *self, uint64_t now_us) \

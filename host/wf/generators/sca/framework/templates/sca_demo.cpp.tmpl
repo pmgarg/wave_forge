@@ -52,6 +52,7 @@ extern "C" {
 #include "wf_sca/DeploymentPlan.hpp"     // WP-D hook
 #include "wf_sca/ProcessAdapters.hpp"    // B1 hook: the facade's adapters and their call counts
 #include "wf_sca/EventConnections.hpp"   // SCA-REST hook: SAD/DCD event-channel connections
+#include "wf_sca/PlatformDeployment.hpp"   // SCA-REST hook: platform devices and their exec params
 #include "wf_sca_platform.hpp"           // WP-C hook: board aggregate and executable devices (gen/sca/platform)
 #include "@PROCESS@_sca.hpp"
 
@@ -805,10 +806,17 @@ void tear_down(bool installed) {
     for (std::size_t m = g_manager_count; m-- > 0;) {
         fw::DeviceManager &manager = *g_managers[m];
         wpc_release(manager);   // WP-C hook: a device's releaseObject: LOCKED and unregistered (SCA237, SCA241)
-        // The first device explicitly, the others through shutdown().
-        if (manager.deployedComponents().length > 0) {
+        // The first device explicitly, the others through shutdown(). SCA-REST hook: a component of the
+        // model; the platform devices (board, executable devices) go with shutdown().
+        const char *instance = nullptr;
+        {
             const CF::ComponentSequence deployed = manager.deployedComponents();
-            const char *instance = deployed.items[deployed.length - 1].identifier;
+            for (std::size_t i = deployed.length; i-- > 0 && instance == nullptr;) {
+                instance = g_node.findComponent(deployed.items[i].identifier) != nullptr ? deployed.items[i].identifier
+                                                                                         : nullptr;
+            }
+        }
+        if (instance != nullptr) {
             const CF::FrameworkStatus status = manager.unregisterDevice(instance);
             fw::DeviceAttributes attributes{};
             const bool known = manager.deviceAttributes(instance, attributes) == CF::FrameworkStatus::OK;
@@ -897,6 +905,7 @@ int run(const Options &opt) {
         fw::DeviceManager *manager = new (g_manager_storage + m * sizeof(fw::DeviceManager))
             fw::DeviceManager(g_node, d.deviceManagers[m]);
         g_managers[g_manager_count++] = manager;
+        screst_deploy_platform(*manager);   // SCA-REST hook: board and executable devices with their exec params (SCA442)
         for (std::size_t i = 0; i < d.componentCount; i++) {
             const fw::ComponentEntry &entry = d.components[i];
             if (entry.deviceManager == nullptr || std::strcmp(entry.deviceManager, manager->identifier()) != 0) {
@@ -927,6 +936,7 @@ int run(const Options &opt) {
          "DomainManager: managers=%u, registered components=%u", static_cast<unsigned>(g_domain.managers().length),
          static_cast<unsigned>(g_domain.registeredComponents().length));
     wpe_mounts();   // WP-E hook: fileMgr().list("/") shows the mounts
+    screst_platform_registered();   // SCA-REST hook: devices without a DCD, registeredDevices, deployondevice
     wpc_platform();   // WP-C hook: the board aggregate and the executable devices (SCA313, D-1 Attachment 1)
 
     // -- DomainManager installs the application ---------------------------------------------

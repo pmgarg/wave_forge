@@ -54,6 +54,12 @@ wf_status {{ c.id }}_test({{ c.id }} *self, uint32_t test_id);
 
  * It {{ p.origin }}.{% endif %} */
 void {{ c.id }}_on_{{ p.id }}({{ c.id }} *self, const {{ p.message }} *msg);
+{% if p.ranged %}
+/* WINNF-XCVR2: a {{ p.message }} on `{{ p.id }}` with a field outside its declared range (`field` is
+ * its id). The generated code calls this instead of on_{{ p.id }}, in the same context; answer an
+ * operation request here (for example with an error status) so the caller is not left waiting. */
+void {{ c.id }}_on_{{ p.id }}_out_of_range({{ c.id }} *self, const {{ p.message }} *msg, const char *field);
+{% endif %}
 {% endfor %}
 {% for t in c.timers %}
 /* Timer `{{ t.id }}`: every {{ t.period_us }} us in context `{{ t.context }}` (overrun policy: {{ t.overrun }}).
@@ -110,6 +116,17 @@ wf_status {{ c.id }}_{{ p.id }}_cancel_loan({{ c.id }} *self, wf_loan loan);
 {% for p in c.properties if p.shape != "scalar" %}
 {% if p.shape == "string" %}
 #define {{ p.macro_max }} {{ p.max_length }}u   /* characters of `{{ p.id }}`; the value is char[{{ p.cap }}], NUL terminated */
+{% elif p.shape == "struct" and p.time %}
+/* property `{{ p.id }}`: a time (WINNF-TIME2), the runtime's wf_time; its members are the
+ * fields ns, uncertainty_ns, tb and flags of the property, at the same offsets */
+typedef wf_time {{ p.c_type }};
+#ifdef __cplusplus
+static_assert(
+#else
+_Static_assert(
+#endif
+    sizeof({{ p.c_type }}) == 16u && offsetof(wf_time, ns) == 0u && offsetof(wf_time, uncertainty_ns) == 8u &&
+    offsetof(wf_time, tb) == 12u && offsetof(wf_time, flags) == 14u, "wf_time layout");
 {% elif p.shape == "struct" %}
 typedef struct {   /* property `{{ p.id }}` */
 {% for f in p.fields %}
@@ -162,6 +179,12 @@ void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, const {{ p.c_type }} *value);
  * dropped and counted ("refused_while_stopped" in the run report), timer calls are skipped.
  * If on_stop returns an error the instance stays RUNNING and its hooks are called again. */
 bool {{ c.id }}_is_running(const {{ c.id }} *self);
+{% if c.has_ranged %}
+
+/* WINNF-XCVR2: messages that arrived outside their declared field ranges (handed to the
+ * _out_of_range hooks instead of the port handlers). */
+uint64_t {{ c.id }}_out_of_range_messages(const {{ c.id }} *self);
+{% endif %}
 
 /* Ask the application manager to stop the whole assembly. Callable from any hook. */
 void {{ c.id }}_request_stop({{ c.id }} *self);

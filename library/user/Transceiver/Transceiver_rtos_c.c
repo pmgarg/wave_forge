@@ -104,3 +104,36 @@ void Transceiver_on_time_call(Transceiver *self, const XcvrTimeQuery *msg)
 {
     xcvr_on_time(self, msg);
 }
+
+/* Messages outside the field ranges declared in the model: the generated code calls these
+ * instead of the handlers above (see "messages outside their declared field ranges" in
+ * Transceiver_logic.h). */
+void Transceiver_on_tx0_out_of_range(Transceiver *self, const XcvrSampleBlock *msg, const char *field)
+{
+    xcvr_on_tx_out_of_range(self, msg, field);
+}
+
+void Transceiver_on_burst_create_out_of_range(Transceiver *self, const XcvrBurstReq *msg, const char *field)
+{
+    xcvr_on_create_out_of_range(self, msg, field);
+}
+
+void Transceiver_on_tuning_tune_out_of_range(Transceiver *self, const XcvrTuneReq *msg, const char *field)
+{
+    xcvr_on_tune_out_of_range(self, msg, field);
+}
+
+void Transceiver_on_tuning_lock_gain_out_of_range(Transceiver *self, const XcvrGainLock *msg, const char *field)
+{
+    xcvr_on_lock_gain_out_of_range(self, msg, field);
+}
+
+void Transceiver_on_mgmt_strobe_out_of_range(Transceiver *self, const XcvrStrobe *msg, const char *field)
+{
+    xcvr_on_strobe_out_of_range(self, msg, field);
+}
+
+void Transceiver_on_time_call_out_of_range(Transceiver *self, const XcvrTimeQuery *msg, const char *field)
+{
+    xcvr_on_time_out_of_range(self, msg, field);
+}

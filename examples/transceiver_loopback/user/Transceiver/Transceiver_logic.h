@@ -1142,4 +1142,60 @@ static inline void xcvr_on_time(Transceiver *self, const XcvrTimeQuery *req)
     (void)Transceiver_time_call_reply_send(self, &r);
 }
 
+/* ---- messages outside their declared field ranges ------------------------------------ */
+/* The generated receive shim checks the field ranges declared in the model (channel, count,
+ * direction, when, channel_mask, preset, apply, sample_rate_hz, which) before on_<port>; a
+ * message outside them arrives here instead. It is reported as error 8 (bad parameter) and every
+ * request is still answered: status -1 for create and tune, valid false for a time query. */
+static inline void xcvr_out_of_range(Transceiver *self, const char *field, uint8_t mask, uint32_t burst_id)
+{
+    wf_log("%s: message field '%s' outside its declared range", Transceiver_instance_id(self), field);
+    xcvr_error(self, XCVR_ERR_BAD_PARAM, mask, burst_id, xcvr_now(self), 0u);
+}
+
+static inline void xcvr_on_tx_out_of_range(Transceiver *self, const XcvrSampleBlock *blk, const char *field)
+{
+    Transceiver_state *s = Transceiver_state_of(self);
+    s->tx_discarded++;
+    xcvr_out_of_range(self, field, blk->channel < 8u ? (uint8_t)(1u << blk->channel) : 0u, blk->burst_id);
+    xcvr_publish_counters(self);
+}
+
+static inline void xcvr_on_create_out_of_range(Transceiver *self, const XcvrBurstReq *req, const char *field)
+{
+    xcvr_out_of_range(self, field, req->channel_mask, req->burst_id);
+    xcvr_ack(self, true, req->burst_id, XCVR_ST_BAD_PARAM, 0u);
+}
+
+static inline void xcvr_on_tune_out_of_range(Transceiver *self, const XcvrTuneReq *req, const char *field)
+{
+    XcvrTuneAck ack;
+    memset(&ack, 0, sizeof ack);
+    ack.preset = req->preset;
+    ack.status = XCVR_ST_BAD_PARAM;
+    xcvr_out_of_range(self, field, req->channel_mask, 0u);
+    (void)Transceiver_tuning_tune_reply_send(self, &ack);
+}
+
+static inline void xcvr_on_lock_gain_out_of_range(Transceiver *self, const XcvrGainLock *req, const char *field)
+{
+    xcvr_out_of_range(self, field, req->channel_mask, 0u);
+}
+
+static inline void xcvr_on_strobe_out_of_range(Transceiver *self, const XcvrStrobe *req, const char *field)
+{
+    xcvr_out_of_range(self, field, req->channel_mask, 0u);
+}
+
+static inline void xcvr_on_time_out_of_range(Transceiver *self, const XcvrTimeQuery *req, const char *field)
+{
+    XcvrTimeReply r;
+    xcvr_out_of_range(self, field, 0u, 0u);
+    memset(&r, 0, sizeof r);
+    r.which = req->which;
+    r.uncertainty_ns = Transceiver_get_time_uncertainty_ns(self);
+    r.valid = false;   /* no such time */
+    (void)Transceiver_time_call_reply_send(self, &r);
+}
+
 #endif /* TRANSCEIVER_LOGIC_H */

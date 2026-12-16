@@ -66,6 +66,12 @@ wf_status {{ msg.name }}_encode(const void *msg, uint8_t *buf, size_t cap, size_
 {% if f.kind == "scalar" %}
     {{ wr(f.elem, "m->" ~ f.id) }};
     p += {{ f.width }};
+{% elif f.kind == "time" %}
+    wf_wr_u64le(p, (uint64_t)m->{{ f.id }}.ns);
+    wf_wr_u32le(p + 8, m->{{ f.id }}.uncertainty_ns);
+    wf_wr_u16le(p + 12, m->{{ f.id }}.tb);
+    wf_wr_u16le(p + 14, m->{{ f.id }}.flags);
+    p += 16;
 {% elif f.kind == "bytes" %}
     wf_wr_u16le(p, m->{{ f.id }}_len);
     p += 2;
@@ -111,6 +117,19 @@ wf_status {{ msg.name }}_decode(const uint8_t *buf, size_t len, void *msg)
 {% endif %}
     p += {{ f.width }};
     left -= {{ f.width }}u;
+{% elif f.kind == "time" %}
+    if (left < 16u) {
+        return WF_INVALID;
+    }
+    m->{{ f.id }}.ns = (int64_t)wf_rd_u64le(p);
+    m->{{ f.id }}.uncertainty_ns = wf_rd_u32le(p + 8);
+    m->{{ f.id }}.tb = wf_rd_u16le(p + 12);
+    m->{{ f.id }}.flags = wf_rd_u16le(p + 14);
+    if (m->{{ f.id }}.tb >= WF_TB_COUNT || (m->{{ f.id }}.tb > WF_TB_UTC && m->{{ f.id }}.tb < WF_TB_SPECIFIC0)) {
+        return WF_INVALID;   /* not a timebase id (4..15 are reserved) */
+    }
+    p += 16;
+    left -= 16u;
 {% elif f.kind == "bytes" %}
     if (left < 2u) {
         return WF_INVALID;
@@ -154,3 +173,24 @@ wf_status {{ msg.name }}_decode(const uint8_t *buf, size_t len, void *msg)
     }
     return WF_OK;
 }
+{% if msg.ranged %}
+
+/* WINNF-XCVR2: declared field ranges (see the header). */
+const char *{{ msg.name }}_range_violation(const {{ msg.name }} *m)
+{
+{% for f in msg.fields if f.range_checks %}
+{% if f.kind == "array" %}
+    for (size_t i = 0; i < {{ f.count }}u; i++) {
+        if ({{ f.range_checks | join(" || ") }}) {
+            return "{{ f.id }}";
+        }
+    }
+{% else %}
+    if ({{ f.range_checks | join(" || ") }}) {
+        return "{{ f.id }}";
+    }
+{% endif %}
+{% endfor %}
+    return NULL;
+}
+{% endif %}

@@ -1,0 +1,93 @@
+{
+  "schema_version": "0.2.0",
+  "id": "FieldRanges",
+  "description": "Test model of declared message field ranges (WINNF-XCVR2, gap row T12): a driver sends commands, some outside the declared ranges; the checker counts what its receive shim refused, by field.",
+  "standard": {"name": "sca", "version": "4.1", "profile": "lightweight"},
+  "messages": [
+    {"id": "Cmd", "version": "1.0.0", "description": "A command with ranged fields of several types and two fields without a range",
+     "fields": [
+       {"id": "seq", "type": "u32"},
+       {"id": "level", "type": "u8", "range": {"min": 1, "max": 9}},
+       {"id": "trim", "type": "i16", "range": {"min": -100, "max": 100}},
+       {"id": "gain", "type": "f32", "range": {"min": 0.0, "max": 2.0}},
+       {"id": "stamp", "type": "u64", "range": {"min": 1000}},
+       {"id": "taps", "type": "array", "elem": "u16", "count": 3, "range": {"max": 500}},
+       {"id": "wide", "type": "u8", "range": {"min": 0, "max": 255}},
+       {"id": "flag", "type": "bool"},
+       {"id": "note", "type": "bytes", "max_bytes": 8}]},
+    {"id": "Tally", "version": "1.0.0", "description": "The checker's answer to one command; no ranges",
+     "fields": [
+       {"id": "seq", "type": "u32"}, {"id": "accepted", "type": "u32"}, {"id": "rejected", "type": "u32"},
+       {"id": "field", "type": "u8"}]}
+  ],
+  "interfaces": [
+    {"id": "CmdPush", "version": "1.0.0", "style": "push", "message": "Cmd"},
+    {"id": "TallyPush", "version": "1.0.0", "style": "push", "message": "Tally"}
+  ],
+  "components": [
+    {"id": "Driver", "kind": "application",
+     "description": "Sends `count` commands in a cycle of eight cases (two inside, six outside the ranges) and checks every tally.",
+     "ports": [
+       {"id": "out", "direction": "uses", "interface": "CmdPush"},
+       {"id": "back", "direction": "provides", "interface": "TallyPush"}],
+     "properties": [
+       {"id": "count", "type": "u32", "default": 64, "access": "readwrite"},
+       {"id": "tallies", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "mismatches", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "done", "type": "bool", "default": false, "access": "readonly"}],
+     "implementations": [
+       {"id": "linux_c", "target_kind": "linux", "language": "c", "memory_profile": "STATIC_ONLY",
+        "contexts": [{"id": "main", "priority": 20, "stack_bytes": 65536}],
+        "timers": [{"id": "tick", "period_us": 500, "overrun": "skip", "context": "main"}],
+        "handlers": [{"port": "back", "context": "main"}]}]},
+    {"id": "Checker", "kind": "service",
+     "description": "Counts commands accepted and refused by the generated range check, and the field named for each refusal.",
+     "ports": [
+       {"id": "in", "direction": "provides", "interface": "CmdPush"},
+       {"id": "out", "direction": "uses", "interface": "TallyPush"}],
+     "properties": [
+       {"id": "accepted", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "rejected", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "bad_level", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "bad_trim", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "bad_gain", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "bad_stamp", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "bad_taps", "type": "u32", "default": 0, "access": "readonly"}],
+     "implementations": [
+       {"id": "linux_c", "target_kind": "linux", "language": "c", "memory_profile": "NO_HEAP",
+        "contexts": [{"id": "work", "priority": 40, "stack_bytes": 65536}],
+        "timers": [],
+        "handlers": [{"port": "in", "context": "work"}]},
+       {"id": "linux_cpp", "target_kind": "linux", "language": "cpp", "memory_profile": "NO_HEAP",
+        "cpp_api": "class", "memory": {"pmr_bytes": 4096, "pmr_resource": "monotonic"},
+        "contexts": [{"id": "work", "priority": 40, "stack_bytes": 65536}],
+        "timers": [],
+        "handlers": [{"port": "in", "context": "work"}]}]}
+  ],
+  "assembly": {
+    "instances": [
+      {"id": "drv", "component": "Driver"},
+      {"id": "chk", "component": "Checker"}],
+    "connections": [
+      {"id": "c_cmd", "from": "drv.out", "to": "chk.in", "class": "data", "queue_depth": 16, "overflow": "return_full"},
+      {"id": "c_tally", "from": "chk.out", "to": "drv.back", "class": "data", "queue_depth": 16, "overflow": "return_full"}]
+  },
+  "deployments": [
+    {"id": "c", "board": "host_sim",
+     "description": "Both components in C, in one Linux process.",
+     "placements": [
+       {"instance": "drv", "domain": "apu", "implementation": "linux_c"},
+       {"instance": "chk", "domain": "apu", "implementation": "linux_c"}],
+     "bindings": [
+       {"connection": "c_cmd", "transport": "local_queue"},
+       {"connection": "c_tally", "transport": "local_queue"}]},
+    {"id": "cpp", "board": "host_sim",
+     "description": "The checker as a C++ class in its own Linux process: the range check runs on the messages decoded from the ring.",
+     "placements": [
+       {"instance": "drv", "domain": "apu", "implementation": "linux_c"},
+       {"instance": "chk", "domain": "apu", "implementation": "linux_cpp", "process": "apu_aux"}],
+     "bindings": [
+       {"connection": "c_cmd", "transport": "shm_ring"},
+       {"connection": "c_tally", "transport": "shm_ring"}]}
+  ]
+}

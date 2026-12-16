@@ -12,9 +12,11 @@ Rules
            second waiting context could only resume after the first one's wait returned
   E-BM-02  CPU affinity of a bare-metal process that spans more than one core: the executive
            runs on exactly one core
-  E-BM-03  a connection of a bare-metal process bound to a transport the bare-metal runtime does
-           not have (it has direct and local_queue inside the process and shm_ring between
-           processes; no sockets, no RPMsg/OpenAMP, no AXI bridge)
+  E-BM-03  a connection of a bare-metal process bound to a transport the bare-metal platform does
+           not have: unix_socket (needs the socket layer of an operating system) and rpmsg (needs
+           OpenAMP with libmetal and an inter-processor-interrupt driver, which the bare-metal port
+           layer does not include). It has direct and local_queue inside the process, shm_ring
+           between processes and axi_lite / axi_stream to the programmable logic
   E-BM-04  more tasks in a bare-metal process than the executive's static task table holds
            (its contexts plus the generated wf_io poller when the process receives from another)
   I-BM-01  the contexts of a bare-metal process share one stack: their stack_bytes are not
@@ -25,7 +27,12 @@ from __future__ import annotations
 from wf.diagnostics import Diagnostics
 
 KIND = "baremetal"
-SUPPORTED_TRANSPORTS = ("direct", "local_queue", "shm_ring")
+SUPPORTED_TRANSPORTS = ("direct", "local_queue", "shm_ring", "axi_lite", "axi_stream")
+UNSUPPORTED_WHY = {
+    "unix_socket": "needs the socket layer of an operating system",
+    "rpmsg": "needs OpenAMP with libmetal and an inter-processor-interrupt driver, which the bare-metal port "
+             "layer does not include",
+}
 #: WF_BM_MAX_TASKS of runtime/platform/baremetal/wf_bm_port.h
 MAX_TASKS = 64
 
@@ -116,10 +123,11 @@ def check(dep: dict, dpath: str, placed: dict, connections: list[dict], diags: D
         inst_id = here[0]
         diags.error("E-BM-03", bpaths.get(conn["id"], dpath),
                     f"connection '{conn['id']}' is bound to '{tid}', but instance '{inst_id}' runs on bare-metal "
-                    f"domain '{bm[inst_id]['domain']['id']}', whose runtime has no '{tid}' transport (it has "
+                    f"domain '{bm[inst_id]['domain']['id']}': '{tid}' "
+                    f"{UNSUPPORTED_WHY.get(tid, 'is not a transport of the bare-metal platform')} (it has "
                     f"{', '.join(SUPPORTED_TRANSPORTS)})",
-                    "bind the connection to shm_ring between processes, or to local_queue or direct inside "
-                    "the bare-metal process")
+                    "bind the connection to shm_ring between processes (axi_stream to the FPGA), or to "
+                    "local_queue or direct inside the bare-metal process")
 
 
-__all__ = ["check", "KIND", "SUPPORTED_TRANSPORTS"]
+__all__ = ["check", "KIND", "SUPPORTED_TRANSPORTS", "UNSUPPORTED_WHY", "MAX_TASKS"]

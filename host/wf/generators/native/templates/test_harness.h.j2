@@ -44,6 +44,10 @@ bool {{ c.id }}_harness_stop_requested(void);
 wf_status {{ c.id }}_harness_component_stop(void);
 wf_status {{ c.id }}_harness_component_start(void);
 uint64_t {{ c.id }}_harness_refused_messages(void);
+{% if c.has_ranged %}
+/* WINNF-XCVR2: messages handed to an _out_of_range hook (outside a declared field range). */
+uint64_t {{ c.id }}_harness_out_of_range_messages(void);
+{% endif %}
 uint64_t {{ c.id }}_harness_skipped_timer_calls(void);
 {% if c.provides %}
 

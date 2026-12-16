@@ -515,6 +515,17 @@ void XcvrLoopbackApp_on_rx0(XcvrLoopbackApp *self, const XcvrSampleBlock *msg)
     publish(self);
 }
 
+/* A block with a field outside the ranges declared in the model (channel, count): the generated
+ * code calls this instead of on_rx0. The transceiver never sends one. */
+void XcvrLoopbackApp_on_rx0_out_of_range(XcvrLoopbackApp *self, const XcvrSampleBlock *msg, const char *field)
+{
+    char why[96];
+    (void)msg;
+    snprintf(why, sizeof why, "a received block with field %s outside its declared range", field);
+    fail(self, why);
+    publish(self);
+}
+
 void XcvrLoopbackApp_on_errors(XcvrLoopbackApp *self, const XcvrError *msg)
 {
     XcvrLoopbackApp_state *s = XcvrLoopbackApp_state_of(self);

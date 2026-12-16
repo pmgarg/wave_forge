@@ -330,11 +330,13 @@ def build(ir: dict) -> dict | None:
     inst_comp = {i["id"]: i["component"] for i in fpga_instances}
     port_mode: dict[tuple[str, str], set] = {}
     for conn in ir["connections"]:
+        # A connection between two FPGA instances stays an internal AXI4-Stream net.
+        crosses = (conn["from"]["instance"] in fpga_ids) != (conn["to"]["instance"] in fpga_ids)
         for end in ("from", "to"):
             iid = conn[end]["instance"]
             if iid in fpga_ids:
                 key = (inst_comp[iid], conn[end]["port"])
-                port_mode.setdefault(key, set()).add(mailbox_bound(conn, messages))
+                port_mode.setdefault(key, set()).add(crosses and mailbox_bound(conn, messages))
     for (cid, pid), modes in sorted(port_mode.items()):
         if len(modes) > 1:
             raise FpgaBackendError(
