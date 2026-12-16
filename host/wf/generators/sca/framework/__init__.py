@@ -10,6 +10,7 @@ entry module and returns the backend's artifacts plus:
   gen/sca/framework/idl/CF_framework.idl           IDL of the framework control interfaces
   gen/sca/framework/CMakeLists.txt, README.md
   gen/sca/framework/DomainManager.spd.xml, DeviceManager.spd.xml
+  gen/sca/framework/ExecutableDevice.spd.xml, ComponentFactory.spd.xml
   gen/sca/<Board>.dpd.xml, <Model>.dmd.xml, <Board>_<deployment>.pdd.xml, <Model>.add.xml
 
 It also appends an `add_subdirectory(framework)` block to the text of gen/sca/CMakeLists.txt.
@@ -23,7 +24,8 @@ from dataclasses import replace
 from wf.artifacts import Artifact
 from wf.generators.sca.common import View
 from wf.generators.sca.framework import code, descriptors, idl, readme
-from wf.generators.sca.framework.model import FwView
+from wf.generators.sca.framework.model import (COMPONENT_FACTORY_SPD, EXECUTABLE_DEVICE_SPD, FwView,  # noqa: F401
+                                               component_factory_id, executable_device_id)
 
 BACKEND = "sca"
 PREFIX = "gen/sca/"
@@ -45,7 +47,9 @@ def _art(path: str, content: str, origin: str) -> Artifact:
 
 def plan(view: View, backend_artifacts: list[Artifact]) -> list[Artifact]:
     by_path = {a.path: a.content for a in backend_artifacts}
-    fw = FwView(view, by_path.get(PREFIX + view.sad_name()) if view.has_sad else None)
+    dcd_texts = {p[len(PREFIX):]: t for p, t in by_path.items()
+                 if p.endswith(".dcd.xml") and "/" not in p[len(PREFIX):]}
+    fw = FwView(view, by_path.get(PREFIX + view.sad_name()) if view.has_sad else None, dcd_texts)
     backend_idl = {p: t for p, t in by_path.items() if p.startswith(PREFIX + "idl/") and p.endswith(".idl")}
     model = f"model:{view.model}"
     out = [
@@ -54,6 +58,8 @@ def plan(view: View, backend_artifacts: list[Artifact]) -> list[Artifact]:
         _art(fw.pdd_name, descriptors.pdd(fw), f"deployment:{view.deployment}"),
         _art(fw.domain_manager_spd, descriptors.manager_spd(fw, "DomainManager"), "standard:sca"),
         _art(fw.device_manager_spd, descriptors.manager_spd(fw, "DeviceManager"), "standard:sca"),
+        _art(EXECUTABLE_DEVICE_SPD, descriptors.manager_spd(fw, "ExecutableDevice"), "standard:sca"),
+        _art(COMPONENT_FACTORY_SPD, descriptors.manager_spd(fw, "ComponentFactory"), "standard:sca"),
     ]
     if fw.has_application:
         out.append(_art(fw.add_name, descriptors.add(fw), model))

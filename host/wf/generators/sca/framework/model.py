@@ -36,10 +36,51 @@ def xml_name(text: str) -> str:
     return name if re.match(r"[A-Za-z_]", name) else "_" + name
 
 
+# The two static platform objects of the facade that the adapter layer's descriptors refer to
+# (review finding S-03): one executable device per CPU domain, in the DCD of that domain, and
+# one component factory per process, in the SAD. The names are functions so that the adapter
+# layer and the facade cannot disagree.
+EXECUTABLE_DEVICE_SPD = "framework/ExecutableDevice.spd.xml"
+COMPONENT_FACTORY_SPD = "framework/ComponentFactory.spd.xml"
+EXECUTABLE_DEVICE_NAME = "WaveForgeExecutableDevice"
+COMPONENT_FACTORY_NAME = "WaveForgeComponentFactory"
+
+
+def executable_device_id(domain: str) -> str:
+    """componentinstantiation id and usagename of the static executable device of a CPU domain."""
+    return xml_name(f"{domain}_executable_device")
+
+
+def component_factory_id(process: str) -> str:
+    """componentinstantiation id of the static component factory of a process."""
+    return xml_name(f"{process}_component_factory")
+
+
+def instantiations(xml_text: str) -> list[dict]:
+    """The componentinstantiation elements of a DCD or SAD text, in document order:
+    id, usagename, the local file of their component file, the refid of a componentfactoryref."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+    files = {f.get("id"): (f.find("localfile").get("name") if f.find("localfile") is not None else None)
+             for f in root.iter("componentfile")}
+    found = []
+    for placement in root.iter("componentplacement"):
+        ref = placement.find("componentfileref")
+        spd = files.get(ref.get("refid")) if ref is not None else None
+        for inst in placement.findall("componentinstantiation"):
+            factory = inst.find("componentfactoryref")
+            found.append({"id": inst.get("id"), "usagename": inst.findtext("usagename"), "spd": spd,
+                          "factory": factory.get("refid") if factory is not None else None})
+    return found
+
+
 class FwView:
     """The deployment as the facade sees it: one domain, its device managers, one application."""
 
-    def __init__(self, view: View, sad_text: str | None = None):
+    def __init__(self, view: View, sad_text: str | None = None, dcd_texts: dict[str, str] | None = None):
         self.view = view
         ir = view.ir
         self.ir = ir
@@ -107,6 +148,39 @@ class FwView:
         self.by_id = {c["identifier"]: c for c in self.components}
         self.platform = [c for c in self.components if c["device_manager"]]
         self.application = [c for c in self.components if not c["device_manager"]]
+
+        # -- what the adapter layer's descriptors say (they are read, never assumed)
+        self.dcd_instantiations = {name: instantiations(text) for name, text in sorted((dcd_texts or {}).items())}
+        sad_instantiations = instantiations(sad_text) if sad_text else []
+        in_dcd = {i["id"] for found in self.dcd_instantiations.values() for i in found
+                  if i["spd"] == EXECUTABLE_DEVICE_SPD}
+        in_sad = {i["id"] for i in sad_instantiations if i["spd"] == COMPONENT_FACTORY_SPD}
+        factory_refs = {i["id"]: i["factory"] for i in sad_instantiations if i["factory"]}
+
+        # -- static executable devices: one per CPU domain that has a device manager
+        process_domain = self.process["domain"] if self.process else None
+        self.executable_devices = [
+            {"identifier": executable_device_id(m["domain"]), "domain": m["domain"],
+             "device_manager": m["identifier"], "device_manager_label": m["label"], "profile": m["profile"],
+             "registration_name": f"{self.model}/{executable_device_id(m['domain'])}",
+             "local": m["domain"] == process_domain,
+             "in_dcd": executable_device_id(m["domain"]) in in_dcd}
+            for m in self.device_managers]
+
+        # -- static component factories: one per software process that hosts an application component
+        self.component_factories = []
+        for proc in ir["processes"]:
+            hosted = [c["identifier"] for c in self.application if c["process"] == proc["id"] and not c["fpga"]]
+            if proc["kind"] == "fpga" or not hosted:
+                continue
+            ident = component_factory_id(proc["id"])
+            self.component_factories.append({
+                "identifier": ident, "process": proc["id"], "domain": proc["domain"], "components": hosted,
+                "local": proc["id"] == self.process_id, "in_sad": ident in in_sad,
+                "referenced_by": sorted(i for i, ref in factory_refs.items() if ref == ident)})
+        factory_of = {c: f["identifier"] for f in self.component_factories for c in f["components"]}
+        for comp in self.components:
+            comp["component_factory"] = factory_of.get(comp["identifier"])
 
         # -- the application (SAD)
         self.has_application = view.has_sad
