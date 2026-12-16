@@ -243,11 +243,12 @@ CF::FrameworkStatus DeviceManager::registerDevice(const char *identifier) noexce
             error_ = {"registerDevice", identifier, WF_INVALID, "the process has no such component"};
             return CF::FrameworkStatus::REGISTER_ERROR;
         }
-        wf_status st = wf_app_component_initialize(&node_->app(), identifier);
+        // B1 hook: LifeCycle::initialize / releaseObject of the device's Resource adapter.
+        wf_status st = componentLifecycle(node_->app(), identifier, LifecycleOp::INITIALIZE);
         node_->trace("initialize", identifier, st, entry->componentType);
         if (st != WF_OK) {
             if (component->state == WF_STATE_FAILED) {
-                (void)wf_app_component_release(&node_->app(), identifier);
+                (void)componentLifecycle(node_->app(), identifier, LifecycleOp::RELEASE);
             }
             error_ = {"initialize", identifier, st, "LifeCycle::initialize failed"};
             return CF::FrameworkStatus::REGISTER_ERROR;
@@ -257,7 +258,7 @@ CF::FrameworkStatus DeviceManager::registerDevice(const char *identifier) noexce
         st = node_->configureFromTable(*entry, count, failed);
         node_->trace("configure", identifier, st, st == WF_OK ? "values of the device configuration" : failed);
         if (st != WF_OK) {
-            (void)wf_app_component_release(&node_->app(), identifier);
+            (void)componentLifecycle(node_->app(), identifier, LifecycleOp::RELEASE);   // B1 hook
             error_ = {"configure", failed, st, "PropertySet::configure failed"};
             return CF::FrameworkStatus::REGISTER_ERROR;
         }
@@ -265,7 +266,7 @@ CF::FrameworkStatus DeviceManager::registerDevice(const char *identifier) noexce
     const CF::ComponentType registering = {entry->identifier, entry->softwareProfile, entry->type, component};
     const CF::FrameworkStatus status = registerComponent(registering);
     if (status != CF::FrameworkStatus::OK && entry->local) {
-        (void)wf_app_component_release(&node_->app(), identifier);
+        (void)componentLifecycle(node_->app(), identifier, LifecycleOp::RELEASE);   // B1 hook
     }
     return status;
 }
@@ -316,13 +317,15 @@ CF::FrameworkStatus DeviceManager::unregisterComponent(const char *identifier) n
     CF::FrameworkStatus result = CF::FrameworkStatus::OK;
     wf_component *component = entry != nullptr ? node_->runtimeComponent(*entry) : nullptr;
     if (component != nullptr) {
+        // B1 hook: ControllableInterface::stop and the base LifeCycle::releaseObject of the device's
+        // Resource adapter (the device's own releaseObject would unregister it here again).
         if (component->state == WF_STATE_RUNNING) {
-            const wf_status st = wf_app_component_stop(&node_->app(), identifier);
-            node_->trace("stop", identifier, st, "");
+            const wf_status st = componentLifecycle(node_->app(), identifier, LifecycleOp::STOP);
+            node_->trace("stop", identifier, st, "through its Resource adapter");
         }
         if (component->state != WF_STATE_RELEASED && component->state != WF_STATE_NEW) {
-            const wf_status st = wf_app_component_release(&node_->app(), identifier);
-            node_->trace("releaseObject", identifier, st, "");
+            const wf_status st = componentLifecycle(node_->app(), identifier, LifecycleOp::RELEASE);
+            node_->trace("releaseObject", identifier, st, "through its Resource adapter");
             if (st != WF_OK) {
                 error_ = {"releaseObject", identifier, st, "LifeCycle::releaseObject failed"};
                 result = CF::FrameworkStatus::UNREGISTER_ERROR;

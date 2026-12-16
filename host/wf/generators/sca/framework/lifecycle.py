@@ -167,6 +167,63 @@ def source(fw) -> str:
     return "\n".join(lines)
 
 
+def main_target(fw) -> str:
+    return f"wf_{fw.process_id}_sca"
+
+
+def main_path(fw) -> str:
+    return f"framework/main/{fw.process_id}_sca_main.cpp"
+
+
+def cmake_lines(fw) -> list[str]:
+    """The executable wf_<process>_sca: the deployed process under the facade (built when its targets exist)."""
+    if fw.process_id is None or _assembly(fw) is None:
+        return []
+    target = main_target(fw)
+    needed = ["wf_platform_posix", "wf_gen_common"] + fw.process_component_targets()
+    assembly = f"${{CMAKE_CURRENT_SOURCE_DIR}}/../../processes/{fw.process_id}"
+    lines = [
+        f"# ---- B1: {target}, process {fw.process_id} under the SCA framework facade ----",
+        f"# The same assembly, components and user code as wf_{fw.process_id}; the entry point deploys and",
+        "# controls the waveform through DomainManager, ApplicationFactory and ApplicationManager, which",
+        "# drive each component through its Resource adapter. `wf run --sca` runs it in place of",
+        f"# wf_{fw.process_id}.",
+        f"set(WF_SCA_MAIN_NEEDS {' '.join(needed)})",
+        "set(WF_SCA_MAIN_OK TRUE)",
+        "foreach(needed IN LISTS WF_SCA_MAIN_NEEDS)",
+        "  if(NOT TARGET ${needed})",
+        "    set(WF_SCA_MAIN_OK FALSE)",
+        "  endif()",
+        "endforeach()",
+        "if(WF_SCA_MAIN_OK)",
+        f"  add_executable({target}",
+        f"    main/{fw.process_id}_sca_main.cpp",
+        f"    {assembly}/assembly.c",
+        "  )",
+        "  if(DEFINED WF_GEN_FLAGS)",
+        f'    set_source_files_properties({assembly}/assembly.c PROPERTIES COMPILE_OPTIONS "${{WF_GEN_FLAGS}}")',
+        "  endif()",
+        f"  target_include_directories({target} PRIVATE {assembly})",
+        '  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")',
+        f'    set_source_files_properties(main/{fw.process_id}_sca_main.cpp PROPERTIES COMPILE_OPTIONS '
+        '"-fno-exceptions;-fno-rtti;-Wall;-Wextra")',
+        "  endif()",
+        f"  target_link_libraries({target} PRIVATE wf_sca_framework wf_sca_adapters",
+    ]
+    lines += [f"    {t}" for t in fw.process_component_targets()]
+    lines += [
+        "    wf_gen_common wf_runtime wf_platform_posix)",
+        "  if(COMMAND wf_link_strict)",
+        f"    wf_link_strict({target})",
+        "  endif()",
+        "else()",
+        f'  message(STATUS "{target}: a component or platform target is missing; not built")',
+        "endif()",
+        "",
+    ]
+    return lines
+
+
 def plan(fw, has_code: bool, make) -> list:
     """The B1 artifacts; `make(path, text, origin)` builds one."""
     if not has_code:
@@ -174,6 +231,9 @@ def plan(fw, has_code: bool, make) -> list:
     out = [make(HEADER, header(fw), "standard:sca"),
            make(PROCESS_HEADER, process_header(fw), f"process:{fw.process_id}"),
            make(SOURCE, source(fw), f"process:{fw.process_id}")]
+    if _assembly(fw) is not None:
+        out.append(make(main_path(fw), template("sca_main.cpp.tmpl", fw).replace("@PROCESS@", fw.process_id),
+                        f"process:{fw.process_id}"))
     if fw.single_process:
         out.append(make(DEMO, template("sca_demo_lifecycle.inc.tmpl", fw).replace("@PROCESS@", fw.process_id),
                         f"process:{fw.process_id}"))

@@ -237,6 +237,8 @@ def cmakelists(fw: FwView) -> str:
     ]
     from wf.generators.sca.framework.plan import CMAKE_TAIL   # WP-D: deployment plan verifier
     lines += CMAKE_TAIL
+    from wf.generators.sca.framework import lifecycle   # B1 hook: wf_<process>_sca, the process under the facade
+    lines += lifecycle.cmake_lines(fw)
     if not fw.single_process:
         lines += [
             f"# No sca_demo for this deployment: it has {len(fw.ir['processes'])} process(es) and the demo runs the",
