@@ -208,7 +208,17 @@ typedef struct {
 _Static_assert(sizeof(thread_impl) <= sizeof(wf_osal_thread), "thread storage");
 _Static_assert(_Alignof(thread_impl) <= _Alignof(wf_osal_thread), "thread alignment");
 
-#define WF_POSIX_DEFAULT_STACK 262144u
+#define WF_POSIX_DEFAULT_STACK 262144u   /* sanitizer builds only, see wf_osal_thread_create */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define WF_POSIX_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define WF_POSIX_SANITIZED 1
+#endif
+#endif
+#ifndef WF_POSIX_SANITIZED
+#define WF_POSIX_SANITIZED 0
+#endif
 
 static void *thread_entry(void *arg)
 {
@@ -260,8 +270,18 @@ wf_status wf_osal_thread_create(wf_osal_thread *thread, const wf_osal_thread_con
         }
     }
     if (!own_stack) {
-        /* The C library maps the stack; address space is cheap, so be generous. */
-        size_t want = (cfg->stack_bytes > WF_POSIX_DEFAULT_STACK) ? cfg->stack_bytes : WF_POSIX_DEFAULT_STACK;
+        /* The C library maps the stack. Its size is the model's stack_bytes (R11 of review 02),
+         * raised to the same floor as a static stack, so that a context that needs more than
+         * the model declares fails here as it would on a target. Sanitizer builds keep the
+         * generous default: their instrumentation multiplies stack use. A size the library
+         * refuses falls back to its default. */
+        size_t want = (cfg->stack_bytes > floor_bytes) ? (size_t)cfg->stack_bytes : floor_bytes;
+#if WF_POSIX_SANITIZED
+        want = (want > WF_POSIX_DEFAULT_STACK) ? want : WF_POSIX_DEFAULT_STACK;
+#endif
+        long page = sysconf(_SC_PAGESIZE);
+        size_t page_bytes = (size_t)((page > 0) ? page : 4096);
+        want = (want + page_bytes - 1u) / page_bytes * page_bytes;
         (void)pthread_attr_setstacksize(&attr, want);
     }
     int rc = pthread_create(&t->thread, &attr, thread_entry, t);

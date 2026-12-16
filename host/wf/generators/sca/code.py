@@ -176,7 +176,10 @@ def interface_idl(view: View, iface: dict) -> Artifact:
         "// travels over a WaveForge native transport in the WaveForge wire encoding",
         "// (docs/interfaces.md), not over an ORB and not in CDR: this IDL documents the interface,",
         "// it does not describe the bytes on the link. Delivery is asynchronous through a bounded",
-        "// queue; the overflow policy belongs to the connection, so the operation has no result.",
+        "// queue, so the operation is oneway: the sender gets no reply and no result. What happens",
+        "// when the queue is full is the overflow policy of the connection (return_full, drop_new,",
+        "// drop_oldest or keep_latest); with return_full the sender sees the refusal in the status",
+        "// its WaveForge send call returns, which has no form in this IDL.",
         f"// Repository id: {view.interface_repid(iface['id'])}",
     ]
     if iname != iface["id"] or mname != msg["id"]:
@@ -187,7 +190,7 @@ def interface_idl(view: View, iface: dict) -> Artifact:
     lines.extend([
         "",
         f"    interface {iname} {{",
-        f"        void {_operation(view, iname, 'push')}(in {mname} {_param(view, 'message', iname)});",
+        f"        oneway void {_operation(view, iname, 'push')}(in {mname} {_param(view, 'message', iname)});",
         "    };",
         f"#pragma version {iname} {ver}",
         "",

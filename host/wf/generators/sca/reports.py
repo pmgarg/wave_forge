@@ -653,7 +653,7 @@ def mapping(view: View) -> Artifact:
         ["component kind `service`", f"component type `{COMPONENT_TYPE['service']}`; placed by a device configuration descriptor",
          "`<Component>.scd.xml`, `<Board>_<domain>.dcd.xml`; `<Component>_Service`"],
         ["implementation in a domain", "`implementation` with `code`, `os`, `processor`, `compiler`", "`<Component>.spd.xml`"],
-        ["push interface carrying one message", "an interface with one operation, `void push(in <Message> message)`",
+        ["push interface carrying one message", "an interface with one operation, `oneway void push(in <Message> message)`",
          "`idl/<Interface>.idl`; repository id in the SCD"],
         ["request/reply or operations interface", "one interface with one operation per model operation",
          "`idl/<Interface>.idl`; see the section on these interfaces"],

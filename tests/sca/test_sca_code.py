@@ -206,7 +206,7 @@ def test_one_idl_file_per_push_interface_with_every_message_field(ir, files):
         text = strip_comments(files[f"idl/{iface['id']}.idl"])
         msg = messages[iface["message"]]
         block = interface_block(text, iface["id"])
-        assert re.search(rf"void push\(in {msg['id']} \w+\);", block)
+        assert re.search(rf"\boneway void push\(in {msg['id']} \w+\);", block)   # no reply, no result
         struct = re.search(rf"struct {msg['id']} {{(.*?)}};", text, re.S).group(1)
         for field in msg["fields"]:
             assert re.search(rf"\b_?{field['id']}_*;", struct), f"field {field['id']} missing"

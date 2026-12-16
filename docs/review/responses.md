@@ -30,7 +30,7 @@ reading the code shows less, the row says so (S-02, S-03). Test names refer to t
 runs of 16 December 2026, 18:00 to 18:40 UTC, one package at a time; the counts are in
 `docs/status.md`.
 
-Last update: 16 December 2026, 19:20 UTC (m12, R24, S-05, S-07 fixed; S-09 partly fixed).
+Last update: 16 December 2026, 19:25 UTC (m12, R24, S-05, S-07, S-14 fixed; S-09 partly fixed; S-10 push made oneway, still partly fixed).
 
 ## Summary
 
@@ -42,9 +42,9 @@ Last update: 16 December 2026, 19:20 UTC (m12, R24, S-05, S-07 fixed; S-09 partl
 | 04 (blockers and majors) | 6 | 2 | 2 | 1 | 1 | 12 |
 | 04 (minors) | 12 | 1 | 0 | 0 | 0 | 13 |
 | 04 (notes) | 0 | 0 | 0 | 9 | 0 | 9 |
-| 05 (sca) | 10 | 5 | 3 | 4 | 0 | 22 |
+| 05 (sca) | 11 | 5 | 2 | 4 | 0 | 22 |
 | 05 (fpga) | 9 | 1 | 0 | 3 | 0 | 13 |
-| all | 99 | 14 | 5 | 22 | 1 | 141 |
+| all | 100 | 14 | 4 | 22 | 1 | 141 |
 <!-- /summary -->
 
 ## Review 01: new user walkthrough
@@ -204,11 +204,11 @@ REV-S1 and SCA-05 were run the same way at the same time: DONE.
 | S-07 | FIXED | `-fno-rtti` is a PUBLIC usage requirement of `wf_sca_adapters` for C++ files (`$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>`), so a consumer compiled with default flags links. `-fno-exceptions` stays PRIVATE on purpose: a file that includes `wf_sca/Raising.hpp` needs exceptions. The generated `gen/sca/README.md` says so. `gen/sca_corba` compiles the adapter sources itself and is unchanged | `host/wf/generators/sca/code.py`, `reports.py`; `tests/sca/test_sca_integration.py::test_a_consumer_with_default_flags_links_the_adapter_library` (`tests/sca/cpp/sca_rtti_consumer.cpp`, derived from `wf_sca::Resource`; with the old PRIVATE flag it fails with the review's `undefined reference to typeinfo for wf_sca::Resource`); `tests/sca_corba` passed |
 | S-08 | WONT FIX | Static PortAccessor kept: the set of connections is the model's; `query` and `runTest` before `initialize` are refused as documented. To be said in the presentation as "static PortAccessor" | `gen/sca/README.md`; `sca_demo` steps 13 and 14 |
 | S-09 | PARTLY FIXED | Two built-in tests: 0 presence, 1 self check (the stop gate agrees with the life-cycle state, and every scalar property with a declared range holds a value inside it; a failure is `TEST_FAILED`). Both are declared as PRF `test` elements of every component with a software instance (a component without properties now has a PRF for them). Any other id is `UnknownTest` through the adapter. `sca_demo` runs `runTest(1)` and `runTest(99)` on every adapter. Not done: tests are not modelled (no test ids, inputs or results in the model) and there is no user test hook | `host/wf/generators/native/templates/component_gen.c.j2` (`op_run_test`), `sca/descriptors.py` (`BUILTIN_TESTS`), `sca/framework/templates/sca_demo.cpp.tmpl`; `tests/sca/test_sca_descriptors.py::test_prf_declares_the_built_in_tests_of_each_software_component` (DTD-valid); `tests/sca_framework/test_fw_demo.py` (`runTest(1) -> OK (self check)`, `runTest(99) -> UNKNOWN_TEST`); generated component test `run_test(1) == WF_OK`, `run_test(2) == WF_INVALID` |
-| S-10 | PARTLY FIXED | Operations without a reply are `oneway`; the missing `AggregateDeviceAttributes` is documented in the generated header. `push` is still not `oneway` and the transport overflow result has no IDL form | `host/wf/generators/sca/code.py` line 260; `cpp_text.py` lines 198 and 307 |
+| S-10 | PARTLY FIXED | Operations without a reply are `oneway`; the missing `AggregateDeviceAttributes` is documented in the generated header. `push` is now `oneway void push(in <Msg> message)` as well, and the header of each push IDL file says why there is no result: delivery is asynchronous through a bounded queue, the overflow policy belongs to the connection, and a `return_full` refusal reaches the sender only in the status of its WaveForge send call (no IDL form, as a oneway operation has no result). Not changed: `CF::OctetSequence` and `CF::ULongSeq` are still declared as direct sequences, and the declarations of the Appendix C copy that are not generated are not listed in the generated tree | `host/wf/generators/sca/code.py` (`interface_idl` for `push`, `source_interface_idl` for operations without a reply); `cpp_text.py` lines 198 and 307; `tests/sca/test_sca_code.py::test_one_idl_file_per_push_interface_with_every_message_field` (asserts `oneway`); omniidl (`tests/sca_corba`) and the JacORB IDL compiler (`tests/sca_corba/test_jacorb_interop.py`) compile the IDL |
 | S-11 | FIXED | The default test run validates every descriptor against the pinned DTD copy and compiles the IDL with omniidl | REV-05-S11 DONE; `tests/sca/test_sca_descriptors.py::test_descriptors_validate_against_the_sca_4_1_dtd_copy`, `tests/sca/test_sca_code.py::test_all_generated_idl_compiles_with_omniidl` |
 | S-12 | WONT FIX | Adapters are called from one thread, as documented; the CORBA server serialises calls with one lock. The race that needed no second caller is S-01 (fixed) | `gen/sca/README.md`; `gen/sca_corba/README.md` |
 | S-13 | WONT FIX | Identifier equals the instantiation id; acceptable for one static application image and stated so | review 05, S-13 |
-| S-14 | OPEN | No independent CORBA client or second ORB was tried; the generated client passes (`RESULT ok`, 24 steps) | `docs/status.md` CORBA run |
+| S-14 | FIXED | A second, independent ORB was tried: a JacORB 3.9 (Java) client, its stubs compiled from the generated IDL by the JacORB IDL compiler (Maven project `tests/sca_corba/jacorb_client`), reads the IOR file of the omniORB 4.3.2 server of `examples/sca_showcase` and calls identifier, name, components, initialize, query, configure (`modem.total_frames`, read back), start, stop and start of `modem`, stop and releaseObject; three requests are refused with the right CF user exception at the Java side (`CF::PropertySet::InvalidConfiguration`, `CF::UnknownProperties`, `CF::PortAccessor::InvalidPort`); `RESULT ok` in 17 steps and server `WF_RESULT` status ok with 300 of 300 frames. Documented in the generated `gen/sca_corba/README.md` (`host/wf/generators/sca_corba/readme.py`) and `docs/status.md`. No run against a core framework product | `tests/sca_corba/test_jacorb_interop.py::test_jacorb_client_drives_the_omniorb_server` (1 passed; skips without java, mvn or Maven Central; re-run for this file at 19:20 UTC: 1 passed, not skipped) |
 | S-15 | OPEN | Needs the official text: DOCTYPE identifiers, `componenttype` vocabulary, composite interfaces. Listed as uncertain in `gen/sca/README.md` | official files not reachable |
 | S-16 | OPEN | `traceability.csv` stays a starter: `official_tag` empty, every row `UNDETERMINED` / `NOT_RUN`, until the official requirement list is available | `host/wf/generators/sca/reports.py` line 938; RTM row WF-SCA-05 BLOCKED |
 | R-1 | FIXED | Fixed during review 05: every descriptor valid against the 4.1 DTD copy | review 05, 1.6; S-11 tests |

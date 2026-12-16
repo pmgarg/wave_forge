@@ -3,6 +3,7 @@ multi-process run, one acceptance rule, exit codes, option checks and reports
 (review 01: F-02, F-05, F-13, F-23, F-24, F-25, F-34; claims audit M4)."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -237,6 +238,52 @@ def test_drops_are_judged_by_the_declared_policy():
     strict = report({"lossy": 0, "latest": 0, "strict": 1})
     assert strict["summary"]["dropped_reliable"] == 1
     assert buildsys.acceptance_of(strict)["no_drops"] is False
+
+
+def test_cross_process_links_are_reconciled_sent_against_delivered():
+    """F-03 (review 05): the sender's `sent` is compared with the other process's `delivered`."""
+    from wf import buildsys
+    ir = {"connections": [{"id": "rel", "overflow": "return_full", "scope": "x", "transport": {"id": "shm_ring"}},
+                          {"id": "lossy", "overflow": "drop_oldest", "scope": "x", "transport": {"id": "shm_ring"}},
+                          {"id": "ok", "overflow": "return_full", "scope": "x", "transport": {"id": "shm_ring"}}]}
+
+    def report(missing: int, clean: bool) -> dict:
+        def tx(sent):
+            return {"role": "tx", "sent": sent, "delivered": sent, "full": 0, "dropped": 0, "errors": 0}
+
+        def rx(delivered, dropped=0):
+            return {"role": "rx", "received": delivered + dropped, "delivered": delivered, "dropped": dropped,
+                    "malformed": 0, "version_mismatch": 0}
+        procs = {"a": {"ok": True, "result": {"heap_guard": True, "heap_violations": 0,
+                                              "connections": {"rel": tx(10), "lossy": tx(10), "ok": tx(5)}}},
+                 "b": {"ok": True, "result": {"heap_guard": True, "heap_violations": 0,
+                                              "connections": {"rel": rx(10 - missing), "lossy": rx(10 - missing - 2, 2),
+                                                              "ok": rx(5)}}}}
+        summary = buildsys._merge_summary(ir, procs)
+        buildsys.judge_link_balances(summary, clean_stop=clean)
+        return {"processes": procs, "summary": summary}
+
+    balanced = report(0, clean=True)
+    assert {c["reconciliation"]["status"] for c in balanced["summary"]["connections"].values()} == {"balanced"}
+    assert buildsys.acceptance_of(balanced)["no_drops"] is True
+
+    lost = report(3, clean=True)
+    conns = lost["summary"]["connections"]
+    assert conns["rel"]["reconciliation"] == {"sender": "a", "receiver": "b", "sent": 10, "delivered": 7,
+                                              "dropped": 0, "rejected": 0, "gap": 3, "status": "unaccounted"}
+    assert conns["lossy"]["reconciliation"]["status"] == "unaccounted"     # reported ...
+    assert lost["summary"]["unaccounted_reliable"] == 3 and lost["summary"]["unaccounted_lossy"] == 3
+    assert buildsys.acceptance_of(lost)["no_drops"] is False                # ... only the reliable link fails
+    text = io.StringIO()
+    buildsys.print_run({**lost, "ok": False, "run_id": "r", "model": "m", "deployment": "d", "elapsed_s": 0,
+                        "timed_out": False, "processes": {}}, text)
+    assert "unaccounted: 3 message(s) on return_full connections" in text.getvalue()
+    assert "rel (a sent 10, b delivered 7" in text.getvalue()
+
+    stopped = report(3, clean=False)       # a timer stop: messages can be in a ring at that moment
+    assert stopped["summary"]["connections"]["rel"]["reconciliation"]["status"] == "in_flight_at_stop"
+    assert stopped["summary"]["in_flight_at_stop"] == 6 and stopped["summary"]["unaccounted_reliable"] == 0
+    assert buildsys.acceptance_of(stopped)["no_drops"] is True
 
 
 # --------------------------------------------------------------------------- options and exit codes (F-13, F-23)

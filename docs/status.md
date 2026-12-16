@@ -80,6 +80,11 @@ The server publishes its object references in a file; `sca_corba_client --ior-fi
 --expect modem.frames_ok=400` runs the same life cycle over CORBA and ends with `RESULT ok` in
 24 steps. The server ends with status ok, transfer `corba`, heap guard on and 0 violations. The
 messages of the waveform itself still travel over the WaveForge transports, not over CORBA.
+A second, independent ORB was tried: a JacORB 3.9 (Java 21) client built from the same IDL by the
+JacORB IDL compiler (`tests/sca_corba/jacorb_client`) drives this omniORB server through
+identifier, query, configure, start/stop of `modem`, three refused requests
+(`InvalidConfiguration`, `UnknownProperties`, `InvalidPort`) and releaseObject, and ends with
+`RESULT ok` in 17 steps while the server reports status ok (`tests/sca_corba/test_jacorb_interop.py`, 1 passed).
 
 ### Other parts
 

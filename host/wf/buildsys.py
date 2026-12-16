@@ -784,6 +784,10 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
             merged["transport"] = conn["transport"]["id"]
             merged["overflow"] = conn.get("overflow", "return_full")
             merged["lossy"] = merged["overflow"] in LOSSY_POLICIES
+    for merged in connections.values():
+        balance = _link_balance(merged)
+        if balance is not None:
+            merged["reconciliation"] = balance
     dropped_lossy = sum(c["dropped"] for c in connections.values() if c.get("lossy"))
     dropped = sum(c["dropped"] for c in connections.values())
     guard_on = bool(guard) and all(guard)
@@ -806,6 +810,66 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
     }
 
 
+def _link_balance(merged: dict) -> dict | None:
+    """Sender's count against receiver's count on a link whose two ends are in different processes.
+
+    gap = sent (by the sending process) - delivered (by the receiving process) - dropped (either side)
+          - rejected (send errors, malformed and version-mismatched frames, frames abandoned at stop).
+    Each process counts only its own end, so this comparison is the only place where a message
+    that one process sent and the other never saw shows up. None when the two ends are not
+    both reported by different processes (local links, or a process without a result).
+    """
+    tx, rx = merged["sides"].get("tx"), merged["sides"].get("rx")
+    if not tx or not rx or tx.get("process") == rx.get("process"):
+        return None
+
+    def n(side: dict, key: str) -> int:
+        try:
+            return int(side.get(key, 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+    sent, delivered = n(tx, "sent"), n(rx, "delivered")
+    dropped = n(tx, "dropped") + n(rx, "dropped")
+    rejected = (n(tx, "errors") + n(tx, "abandoned") + n(rx, "malformed") + n(rx, "version_mismatch")
+                + n(rx, "abandoned"))
+    return {"sender": tx.get("process"), "receiver": rx.get("process"), "sent": sent, "delivered": delivered,
+            "dropped": dropped, "rejected": rejected, "gap": sent - delivered - dropped - rejected}
+
+
+def judge_link_balances(summary: dict, clean_stop: bool) -> None:
+    """Classify the gap of every cross-process link (F-03 of review 05) and total it in the summary.
+
+    - gap 0: "balanced".
+    - The run did not end cleanly (a timer stop with --duration-ms, a timeout, an interrupt, a
+      process that failed or was killed): the processes stopped independently, so messages can be
+      in a queue or a ring at that moment. "in_flight_at_stop", reported only.
+    - Clean stop (a component requested it, every process ended ok): "unaccounted". On a
+      return_full link this fails the run (acceptance "no_drops"); on a lossy link it is reported.
+      On lossy links the figure is approximate: a drop_new sender counts its drops outside "sent".
+    """
+    summary["clean_stop"] = clean_stop
+    in_flight = unaccounted_reliable = unaccounted_lossy = 0
+    for conn in summary["connections"].values():
+        bal = conn.get("reconciliation")
+        if bal is None:
+            continue
+        gap = bal["gap"]
+        if gap == 0:
+            bal["status"] = "balanced"
+        elif not clean_stop:
+            bal["status"] = "in_flight_at_stop"
+            in_flight += gap
+        else:
+            bal["status"] = "unaccounted"
+            if conn.get("lossy"):
+                unaccounted_lossy += abs(gap)
+            else:
+                unaccounted_reliable += abs(gap)
+    summary["in_flight_at_stop"] = in_flight
+    summary["unaccounted_reliable"] = unaccounted_reliable   # return_full links, clean stop: fails the run
+    summary["unaccounted_lossy"] = unaccounted_lossy         # lossy links: reported only
+
+
 def nothing_moved(summary: dict) -> bool:
     """True when the model has connections and no message crossed any of them."""
     return bool(summary.get("model_connections")) and not summary.get("messages_moved")
@@ -817,12 +881,14 @@ def acceptance_of(report: dict) -> dict:
     A run is accepted when every process reported status ok and exit code 0, no message was
     dropped on a connection whose overflow policy is return_full, and no heap violation was
     counted. Drops on connections declared lossy (drop_new, drop_oldest, keep_latest) are
-    reported and do not fail the run.
+    reported and do not fail the run. "no drop" also covers the messages that one process sent
+    on a return_full link to another process and that the other process neither delivered nor
+    counted as dropped or rejected, after a clean stop (`judge_link_balances`).
     """
     summary = report["summary"]
     return {
         "processes_ok": all(p["ok"] for p in report["processes"].values()),
-        "no_drops": summary["dropped_reliable"] == 0,
+        "no_drops": summary["dropped_reliable"] == 0 and not summary.get("unaccounted_reliable"),
         "no_heap_violations": not summary["heap_violations"],
     }
 
@@ -1234,6 +1300,11 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
         }
         all_ok = all_ok and ok
     summary = _merge_summary(ir, reports)
+    # A clean stop: a component asked for it, no timer, timeout or signal ended the run, and every
+    # process ended ok. Only then must both ends of a link agree (see judge_link_balances).
+    judge_link_balances(summary, clean_stop=bool(requesters) and not duration_ms and not timed_out
+                        and interrupted is None and not killed and not forced
+                        and all(r["ok"] for r in reports.values()))
     report = {
         "ok": False, "model": ir["model_id"], "deployment": ir["deployment"], "run_id": run_id,
         "elapsed_s": round(elapsed, 3), "timed_out": timed_out, "timeout_s": timeout_s,
@@ -1288,7 +1359,8 @@ def print_run(report: dict, stream=None) -> None:
               f"dropped {conn['dropped']}{' (' + conn['overflow'] + ': allowed)' if conn['dropped'] and conn.get('lossy') else ''}, "
               f"deadline misses {conn['deadline_miss']}"
               + (f", refused while disconnected {conn['refused']}" if conn.get("refused") else "")
-              + (f", ABANDONED at stop {conn['abandoned']}" if conn.get("abandoned") else ""), file=stream)
+              + (f", ABANDONED at stop {conn['abandoned']}" if conn.get("abandoned") else "")
+              + _balance_text(conn), file=stream)
     test = s.get("connection_test")
     if test:
         if "passed" in test:
@@ -1319,10 +1391,29 @@ def print_run(report: dict, stream=None) -> None:
     if s["dropped"]:
         print(f"  dropped: {s['dropped_reliable']} on return_full connections (these fail the run), "
               f"{s['dropped_lossy']} on connections whose overflow policy allows loss (reported only)", file=stream)
+    if s.get("unaccounted_reliable"):
+        bad = [f"{cid} ({c['reconciliation']['sender']} sent {c['reconciliation']['sent']}, "
+               f"{c['reconciliation']['receiver']} delivered {c['reconciliation']['delivered']}, "
+               f"dropped {c['reconciliation']['dropped']}, rejected {c['reconciliation']['rejected']})"
+               for cid, c in s["connections"].items()
+               if (c.get("reconciliation") or {}).get("status") == "unaccounted" and not c.get("lossy")]
+        print(f"  unaccounted: {s['unaccounted_reliable']} message(s) on return_full connections between processes "
+              f"were sent and neither delivered nor counted as dropped after a clean stop (this fails the run): "
+              + "; ".join(bad), file=stream)
     if report.get("nothing_moved"):
         print("  no message crossed any connection: this run shows that the processes start and stop, nothing more",
               file=stream)
     print(f"  {heap_text(s)}", file=stream)
+
+
+def _balance_text(conn: dict) -> str:
+    bal = conn.get("reconciliation")
+    if not bal or bal.get("status") in (None, "balanced"):
+        return ""
+    if bal["status"] == "in_flight_at_stop":
+        return f", in flight at stop {bal['gap']} ({bal['sender']} sent, {bal['receiver']} had not delivered)"
+    return (f", UNACCOUNTED {bal['gap']} ({bal['sender']} sent, {bal['receiver']} neither delivered nor dropped"
+            + (": reported, the overflow policy allows loss)" if conn.get("lossy") else ")"))
 
 
 # --------------------------------------------------------------------------- component tests (ctest)
@@ -1514,6 +1605,8 @@ def print_test(report: dict, stream=None) -> None:
                            for iid, inst in summary["instances"].items()
                            for k, v in (inst.get("properties") or {}).items())
         dropped = f"dropped {summary['dropped_reliable']}"
+        if summary.get("unaccounted_reliable"):
+            dropped += f", UNACCOUNTED between processes {summary['unaccounted_reliable']}"
         if summary["dropped_lossy"]:
             dropped += f" (and {summary['dropped_lossy']} on lossy connections: allowed by their overflow policy)"
         state = "passed" if system["ok"] else "FAILED"

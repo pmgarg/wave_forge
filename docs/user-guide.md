@@ -44,6 +44,15 @@ wf test out/host_linux --strict
 `wf run` prints a report. The run passes when `pdus_ok` equals `total_pdus`, no connection dropped
 a message and the heap-violation count is zero.
 
+On a link between two processes each process counts only its own end, so `wf run` also compares
+them: the sender's `sent` minus the receiver's `delivered`, minus what either side dropped or
+rejected (`connections.<id>.reconciliation` in `--json`, with `status` `balanced`,
+`in_flight_at_stop` or `unaccounted`). After a clean stop (a component asked for it, no
+`--duration-ms`, timeout or signal, every process ok) a gap on a `return_full` link fails the run
+("unaccounted: ..."); on a lossy link it is only reported. After any other stop the gap is shown
+as "in flight at stop": the processes stopped independently and messages can still be in a queue
+or a ring.
+
 Or run the whole showcase in one go:
 
 ```
