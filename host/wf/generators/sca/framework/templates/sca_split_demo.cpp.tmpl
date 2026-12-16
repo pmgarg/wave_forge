@@ -269,6 +269,93 @@ void connectionsAcrossProcesses(fw::RemoteResource &remote, fw::Application &app
          "RemoteResource(%s).connectUsesPorts(new id -> @CONN_PEER@.@CONN_PEER_PORT@ of this process) refused -> %s, "
          "errorCode %u (no data path made at run time between processes)", remote.identifier(), CF::to_string(status),
          static_cast<unsigned>(remote.lastInvalidConnection().errorCode));
+
+    // Refusals, each with its InvalidPort errorCode: an unknown port (3), a provides port where a
+    // uses port is needed (3), an empty connectionId (2), a reference that is not the model's peer (1),
+    // an unknown connection (2), a uses port where a provides port is needed (3), a null sequence (6).
+    const char *provides = provided.length != 0 ? ports[0].portConnectionId.portName : "no_provides_port";
+    unsigned codes[7] = {};
+    auto code = [&remote](CF::Status st) {
+        return st == CF::Status::INVALID_PORT ? static_cast<unsigned>(remote.lastInvalidConnection().errorCode) : 0u;
+    };
+    CF::PortAccessor::ConnectionType probe = {{id, "no_such_port"}, {nullptr, nullptr, nullptr}};
+    const CF::PortAccessor::Connections probes = {&probe, 1, 1};
+    codes[0] = code(remote.connectUsesPorts(probes));
+    probe.portConnectionId.portName = provides;
+    codes[1] = code(remote.connectUsesPorts(probes));
+    probe.portConnectionId = {"", "@CONN_USES_PORT@"};
+    codes[2] = code(remote.connectUsesPorts(probes));
+    probe.portConnectionId = {id, "@CONN_USES_PORT@"};
+    probe.portReference = {nullptr, nullptr, "no_such_port"};
+    codes[3] = code(remote.connectUsesPorts(probes));
+    const CF::PortAccessor::ConnectionIdType unknown = {"no_such_connection", "@CONN_USES_PORT@"};
+    codes[4] = code(remote.disconnectPorts({&unknown, 1}));
+    CF::PortAccessor::ConnectionType wrong = {{nullptr, "@CONN_USES_PORT@"}, {nullptr, nullptr, nullptr}};
+    CF::PortAccessor::Connections asked = {&wrong, 1, 1};
+    codes[5] = code(remote.getProvidesPorts(asked));
+    codes[6] = code(remote.connectUsesPorts({nullptr, 1, 1}));
+    static const unsigned k_expected[7] = {3, 3, 2, 1, 2, 3, 6};
+    step(std::memcmp(codes, k_expected, sizeof codes) == 0 && application.connected(id),
+         "RemoteResource(%s) PortAccessor refusals, errorCode: unknown port %u, provides port %u, empty id %u, "
+         "not the peer %u, unknown connection %u, uses port %u, null sequence %u", remote.identifier(), codes[0],
+         codes[1], codes[2], codes[3], codes[4], codes[5], codes[6]);
+
+    // A zero-length disconnectPorts: every connection of the component, at every end; the
+    // application connects them again.
+    status = remote.disconnectPorts({nullptr, 0});
+    const fw::Deployment &d = fw::deployment();
+    unsigned touching = 0;
+    unsigned cut_all = 0;
+    unsigned again_all = 0;
+    for (std::size_t i = 0; i < d.connectionCount; i++) {
+        const fw::ConnectionEntry &c = d.connections[i];
+        if (std::strcmp(c.usesComponent, remote.identifier()) == 0 ||
+            std::strcmp(c.providesComponent, remote.identifier()) == 0) {
+            touching++;
+            cut_all += application.connected(c.id) ? 0u : 1u;
+            again_all += (application.connect(c.id) == CF::Status::OK && application.connected(c.id)) ? 1u : 0u;
+        }
+    }
+    step(status == CF::Status::OK && touching > 0 && cut_all == touching && again_all == touching,
+         "RemoteResource(%s).disconnectPorts() zero length -> %s: %u of %u connection(s) cut at every end, %u "
+         "connected again", remote.identifier(), CF::to_string(status), cut_all, touching, again_all);
+}
+#endif
+
+#define WF_SPLIT_HAS_RUNTIME_PAIR @HAS_RUNTIME_PAIR@
+#if WF_SPLIT_HAS_RUNTIME_PAIR
+// A connection made at run time inside the remote process (both ports there): the uses port of
+// @RT_MODEL@ is pointed at @RT_TO@.@RT_TO_PORT@ through the proxies' PortAccessor (the reference
+// from getProvidesPorts of @RT_TO@'s proxy), then the model's connection is restored.
+void runtimeConnectionInRemoteProcess(fw::Application &application) {
+    fw::RemoteResource *from = fw::remoteProxy("@RT_USES@");
+    fw::RemoteResource *to = fw::remoteProxy("@RT_TO@");
+    if (from == nullptr || to == nullptr) {
+        step(false, "connection made at run time in the remote process: no proxy for @RT_USES@ or @RT_TO@");
+        return;
+    }
+    const char *model = "@RT_MODEL@";
+    const CF::Status freed = application.disconnect(model);
+    CF::PortAccessor::ConnectionType ref = {{nullptr, "@RT_TO_PORT@"}, {nullptr, nullptr, nullptr}};
+    CF::PortAccessor::Connections refs = {&ref, 1, 1};
+    const CF::Status got = to->getProvidesPorts(refs);
+    CF::PortAccessor::ConnectionType made_entry = {{"wf_demo_runtime", "@RT_USES_PORT@"}, ref.portReference};
+    const CF::PortAccessor::Connections make = {&made_entry, 1, 1};
+    const CF::Status made = from->connectUsesPorts(make);
+    const CF::Status again = from->connectUsesPorts(make);   // the same request again changes nothing (SCA7)
+    const CF::Status model_refused = application.connect(model);   // the uses port carries the run-time one
+    step(freed == CF::Status::OK && got == CF::Status::OK && made == CF::Status::OK && again == CF::Status::OK &&
+             model_refused == CF::Status::INVALID_PORT,
+         "RemoteResource(@RT_USES@).connectUsesPorts(wf_demo_runtime: @RT_USES@.@RT_USES_PORT@ -> @RT_TO@.@RT_TO_PORT@, "
+         "both in %s) -> %s, again %s; ApplicationManager.connect(%s) meanwhile -> %s",
+         from->controlLink().remoteProcess(), CF::to_string(made), CF::to_string(again), model,
+         CF::to_string(model_refused));
+    const CF::PortAccessor::ConnectionIdType end = {"wf_demo_runtime", "@RT_USES_PORT@"};
+    const CF::Status ended = from->disconnectPorts({&end, 1});
+    const CF::Status restored = application.connect(model);
+    step(ended == CF::Status::OK && restored == CF::Status::OK && application.connected(model),
+         "RemoteResource(@RT_USES@).disconnectPorts(wf_demo_runtime) -> %s; ApplicationManager.connect(%s) -> %s",
+         CF::to_string(ended), model, CF::to_string(restored));
 }
 #endif
 
@@ -394,7 +481,9 @@ int wf_main(int argc, char **argv) {
         unsigned devices = 0;
         for (std::size_t i = 0; i < d.componentCount; i++) {
             const fw::ComponentEntry &c = d.components[i];
-            if (c.deviceManager != nullptr && c.local && std::strcmp(c.deviceManager, manager->identifier()) == 0) {
+            // a device of this process, or of the remote process that the manager's domain is (its proxy)
+            if (c.deviceManager != nullptr && (c.local || fw::remoteHosts(c.identifier))
+                && std::strcmp(c.deviceManager, manager->identifier()) == 0) {
                 devices += manager->registerDevice(c.identifier) == CF::FrameworkStatus::OK ? 1u : 0u;
             }
         }
@@ -402,7 +491,8 @@ int wf_main(int argc, char **argv) {
         step(status == CF::FrameworkStatus::OK, "DomainManager.registerComponent(DeviceManager %s, domain %s, %s) -> %s",
              manager->label(), entryOf.domain, local ? "this process" : "over the control link", CF::to_string(status));
         if (devices != 0) {
-            wf_log("       %u device(s) of this process registered with %s", devices, manager->label());
+            wf_log("       %u device(s) of %s registered with %s", devices, local ? "this process" : "the remote process",
+                   manager->label());
         }
     }
     {
@@ -434,7 +524,11 @@ int wf_main(int argc, char **argv) {
             CF::ComponentType application_entry = {};
             const CF::FrameworkStatus created = factory.create(name, application_entry);
             application = created == CF::FrameworkStatus::OK ? g_domain.application() : nullptr;
-            step(application != nullptr, "ApplicationFactory.create(%s) -> %s", name, CF::to_string(created));
+            const fw::ErrorInfo &error = factory.lastError();
+            step(application != nullptr, "ApplicationFactory.create(%s) -> %s%s%s%s%s%s%s", name, CF::to_string(created),
+                 application != nullptr ? "" : ": ", application != nullptr ? "" : error.operation,
+                 application != nullptr ? "" : " ", application != nullptr ? "" : error.subject,
+                 application != nullptr ? "" : " ", application != nullptr ? "" : wf_status_str(error.runtime));
         }
     }
     // Links open, application created: from here on an allocation is a heap violation.
@@ -447,6 +541,9 @@ int wf_main(int argc, char **argv) {
         configureRemote(*remote);
 #if WF_SPLIT_HAS_CONNECTION
         connectionsAcrossProcesses(*remote, *application);
+#endif
+#if WF_SPLIT_HAS_RUNTIME_PAIR
+        runtimeConnectionInRemoteProcess(*application);
 #endif
         runAcrossDomains(*rpu, *remote, *application);
     } else {

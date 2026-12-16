@@ -217,6 +217,14 @@ stop that the instance's `on_stop` refuses must leave it started and working; th
 instead. The rest of the process keeps running throughout, so traffic into the stopped instance
 is lost unless the senders retry.
 
+A stop that fails is reported with the instance and the cause, in the `WF_RESULT` field
+`failed_detail` and in the log: `<instance>: on_stop refused the stop (<status>)` when `on_stop`
+returned an error, `<instance>: stop given up: ...` when a handler or timer hook of the instance
+did not return within the drain time. Each instance counts both (`stops_refused`,
+`stop_drain_timeouts`). The instance is released all the same at the end of the run. That a run
+was stopped before it was complete (`--duration-ms`, Ctrl+C) is not a stop failure: components say
+it with `<Component>_report_result`, which the report shows as `result_reason`.
+
 Each process prints one line `WF_RESULT {...}` with its status, the state and properties of its
 instances, the counters of its connections and contexts, and the number of heap violations. The
 exit code is 0 only when the status is `ok` and no strict context called the allocator after

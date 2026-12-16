@@ -177,7 +177,10 @@ void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, const {{ p.c_type }} *value);
  * and no stop is in progress. Handlers and timer hooks of a stopped instance are not called:
  * stop waits for the running ones, then calls on_stop; messages that arrive meanwhile are
  * dropped and counted ("refused_while_stopped" in the run report), timer calls are skipped.
- * If on_stop returns an error the instance stays RUNNING and its hooks are called again. */
+ * If on_stop returns an error the instance stays RUNNING and its hooks are called again; the
+ * stop is reported as refused ("<id>: on_stop refused the stop (<status>)", counter
+ * "stops_refused"), and the instance can still be released. A stop whose running calls do not
+ * return within the drain time is reported as given up ("stop_drain_timeouts"). */
 bool {{ c.id }}_is_running(const {{ c.id }} *self);
 {% if c.has_ranged %}
 
@@ -192,7 +195,10 @@ void {{ c.id }}_request_stop({{ c.id }} *self);
 /* Declare the functional verdict of the run, from any hook or handler: ok = false makes
  * the process report "failed" (and `wf run` / `wf test` fail), whatever the hooks return.
  * A failure is final; `reason` (may be NULL) is shown in the run report. Use this, not an
- * error from on_stop, to say "the run did not do what it should". */
+ * error from on_stop, to say "the run did not do what it should": an error from on_stop
+ * means "this instance cannot stop" and fails the run at step "stop". A run stopped from
+ * outside before it was complete (a duration, Ctrl+C, a client) is best judged in
+ * on_release, as on_stop is also called when the instance is stopped and started again. */
 void {{ c.id }}_report_result({{ c.id }} *self, bool ok, const char *reason);
 
 /* Property indices (the prop_index of on_configure). */

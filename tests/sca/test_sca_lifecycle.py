@@ -149,4 +149,4 @@ def test_application_manager_order_counts_and_rollback(tmp_path):
     lines = run.stdout.strip().splitlines()
     assert run.returncode == 0 and lines[-1] == "RESULT ok", run.stdout + run.stderr
     assert [line for line in lines if not line.startswith("RESULT")] == [
-        "start", "component", "stop", "rollback", "releaseObject"], run.stdout
+        "start", "component", "stop", "rollback", "releaseObject", "refused stop"], run.stdout   # STOP-BUG

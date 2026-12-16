@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re   # SCA-REST hook
 import signal
 import subprocess
 import sys
@@ -93,8 +94,11 @@ def _build(tmp, model):
     return demo[0], rpu[0], out
 
 
-def _run(demo, rpu, *rpu_args):
+def _run(demo, rpu, *rpu_args, remote_log=None):
+    """remote_log: a list that receives the remote process's output lines (phase 3)."""
     env = dict(os.environ, WF_RUN_ID=f"wpf-{uuid.uuid4().hex[:10]}")
+    env.pop("WF_CTL_LOSS_MS", None)   # the defaults
+    env.pop("WF_CTL_ABANDON_MS", None)
     remote = subprocess.Popen([str(rpu), "--control", *rpu_args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, env=env, cwd=rpu.parent)
     try:
@@ -106,6 +110,8 @@ def _run(demo, rpu, *rpu_args):
             remote.kill()
             remote.communicate()
     lines = (proc.stdout + proc.stderr).splitlines()
+    if remote_log is not None:
+        remote_log.extend(remote_out.splitlines())
     results = [ln for ln in lines if ln.startswith("SCA_SPLIT_DEMO_RESULT ")]
     assert len(results) == 1, "\n".join(lines[-40:])
     remote_results = [ln for ln in remote_out.splitlines() if ln.startswith("WF_RESULT ")]
@@ -158,6 +164,16 @@ def test_split_demo_drives_the_remote_component(built):
                    "traffic across the domains", "ApplicationManager.stop", "ApplicationManager.releaseObject",
                    "DomainManager.uninstallApplication"):
         assert has(prefix), prefix
+    # SCA-REST hook: every DeviceManager deploys the platform devices of its DCD (deployPlatformDevices): the
+    # board aggregate once, and each CPU domain's executable device through its platform component factory,
+    # the rpu one as child of the board of the other DCD (Composite_DEVICE_IOR across DeviceManagers)
+    deployed = [re.match(r"DeviceManager\((\w+)\)\.deployPlatformDevices -> OK: registeredDevices (.+)$", t)
+                for t in titles]
+    deployed = {m.group(1): m.group(2).split(", ") for m in deployed if m}
+    assert len(deployed) == 2, titles
+    names = [n for devices in deployed.values() for n in devices]
+    assert sum(n.endswith("_board_device") for n in names) == 1, deployed
+    assert all(any(n.endswith("_executable_device") for n in devices) for devices in deployed.values()), deployed
     # the remote process: ended in order by the framework, no heap violation, the value written
     assert remote_code == 0 and remote["status"] == "ok" and remote["heap_violations"] == 0
     assert remote["heap_guard"] is True
@@ -272,16 +288,22 @@ def _long_run(rpu):
     return "facade", "app.total_pdus=100000000"
 
 
-def _start_pair(tmp_path, built):
+def _start_pair(tmp_path, built, times=None):
+    """Both processes get the --set, as `wf run` gives it: create() configures the remote components with the
+    assembly's values, and the facade then forwards the --set for a remote one through its proxy.
+    times: {"WF_CTL_LOSS_MS": ..., "WF_CTL_ABANDON_MS": ...} for both processes (phase 3)."""
     demo, rpu, out = built
     run_id = f"wpfk{uuid.uuid4().hex[:10]}"
-    env = dict(os.environ, WF_RUN_ID=run_id)
+    env = dict(os.environ, WF_RUN_ID=run_id, **(times or {}))
+    for name in ("WF_CTL_LOSS_MS", "WF_CTL_ABANDON_MS"):
+        if not times or name not in times:
+            env.pop(name, None)
     files = {name: tmp_path / f"{name}.out" for name in ("rpu", "facade")}
     handles = {name: open(path, "w") for name, path in files.items()}
-    where, spec = _long_run(rpu)
-    remote = subprocess.Popen([str(rpu), "--control", *(["--set", spec] if where == "rpu" else [])],
+    _, spec = _long_run(rpu)
+    remote = subprocess.Popen([str(rpu), "--control", "--set", spec],
                               stdout=handles["rpu"], stderr=subprocess.STDOUT, env=env, cwd=tmp_path)
-    facade = subprocess.Popen([str(_sca_main_of(out)), *(["--set", spec] if where == "facade" else [])],
+    facade = subprocess.Popen([str(_sca_main_of(out)), "--set", spec],
                               stdout=handles["facade"], stderr=subprocess.STDOUT, env=env, cwd=tmp_path)
     return run_id, remote, facade, files, handles
 
@@ -296,11 +318,15 @@ def _end_pair(run_id, procs, handles):
     _remove_shm(run_id)
 
 
-def test_facade_fails_cleanly_when_the_remote_process_dies(built, tmp_path):
+SHORT_TIMES = {"WF_CTL_LOSS_MS": "1000", "WF_CTL_ABANDON_MS": "2500"}
+
+
+@pytest.mark.parametrize("times", [None, SHORT_TIMES], ids=["default_times", "short_times"])
+def test_facade_fails_cleanly_when_the_remote_process_dies(built, tmp_path, times):
     """The RTOS-simulator process is killed while the waveform runs: the facade's process notices it
     (no heartbeat on the control link) within seconds, fails the run at the step `wait`, still stops and
     releases its own components, and reports the lost link; no heap violation."""
-    run_id, remote, facade, files, handles = _start_pair(tmp_path, built)
+    run_id, remote, facade, files, handles = _start_pair(tmp_path, built, times)
     try:
         assert _wait_for(files["facade"], "SCA ApplicationManager.start: ok"), files["facade"].read_text()[-3000:]
         time.sleep(0.3)
@@ -313,13 +339,16 @@ def test_facade_fails_cleanly_when_the_remote_process_dies(built, tmp_path):
         _end_pair(run_id, (remote, facade), handles)
     log = files["facade"].read_text(errors="replace")
     assert code == 1, log[-3000:]
-    assert elapsed < 15.0, elapsed   # the heartbeat (2 s) or one call timeout (2 s), not a hang
+    # the heartbeat (WF_CTL_LOSS_MS, 2 s by default) or one call timeout (at least 2 s), not a hang
+    assert elapsed < (15.0 if times is None else 5.0), elapsed
     result = _result(files["facade"])
     assert result["status"] == "failed" and result["failed_step"] == "wait" and result["error"] == "unavailable"
     assert result["heap_guard"] is True and result["heap_violations"] == 0
     assert "remote process is gone" in result["sca"]["reason"]
     (link,) = result["sca"]["remote_processes"].values()
     assert link["lost"] is True and link["peer_state"] == "peer_lost"
+    assert link["loss_ms"] == (2000 if times is None else int(times["WF_CTL_LOSS_MS"]))
+    assert link["call_timeout_ms"] == max(link["loss_ms"], 2000)
     if _long_run(built[1])[0] == "rpu":
         # the showcase: the facade's own components stopped and released in order. (The reference
         # waveform's app source refuses a stop from outside before its last PDU came back: its
@@ -327,11 +356,12 @@ def test_facade_fails_cleanly_when_the_remote_process_dies(built, tmp_path):
         assert all(inst["state"] == "RELEASED" for inst in result["instances"].values())
 
 
-def test_remote_process_ends_its_run_when_the_facade_dies(built, tmp_path):
+@pytest.mark.parametrize("times", [None, SHORT_TIMES], ids=["default_times", "short_times"])
+def test_remote_process_ends_its_run_when_the_facade_dies(built, tmp_path, times):
     """The facade's process is killed while the waveform runs: the remote agent sees the framework's
-    heartbeat stop, ends the run after WF_CTL_ABANDON_MS, stops and releases its components itself and
-    reports the failure; no heap violation."""
-    run_id, remote, facade, files, handles = _start_pair(tmp_path, built)
+    heartbeat stop, ends the run after WF_CTL_ABANDON_MS (10 s by default, or the environment's), stops and
+    releases its components itself and reports the failure; no heap violation."""
+    run_id, remote, facade, files, handles = _start_pair(tmp_path, built, times)
     try:
         assert _wait_for(files["facade"], "SCA ApplicationManager.start: ok"), files["facade"].read_text()[-3000:]
         time.sleep(0.3)
@@ -344,7 +374,12 @@ def test_remote_process_ends_its_run_when_the_facade_dies(built, tmp_path):
         _end_pair(run_id, (remote, facade), handles)
     log = files["rpu"].read_text(errors="replace")
     assert code == 1, log[-3000:]
-    assert 9.0 <= elapsed < 30.0, elapsed   # WF_CTL_ABANDON_MS = 10 s after the last beat
+    if times is None:
+        assert 9.0 <= elapsed < 30.0, elapsed   # WF_CTL_ABANDON_MS = 10 s after the last beat
+        assert "(peer lost after 2000 ms, abandoned after 10000 ms)" in log
+    else:   # 2.5 s after the last beat, well before the default
+        assert 2.2 <= elapsed < 8.0, elapsed
+        assert "(peer lost after 1000 ms, abandoned after 2500 ms)" in log
     assert "the framework's process is gone" in log
     result = _result(files["rpu"])
     assert result["status"] == "failed" and result["failed_step"] == "wait" and result["error"] == "unavailable"

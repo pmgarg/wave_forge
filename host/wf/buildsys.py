@@ -65,6 +65,10 @@ TEST_RESULT_PREFIX = "WF_TEST_RESULT "
 STOP_MARKER = "WF_STOP_REQUESTED"       # printed by a process that decided to stop (see wf_main.c)
 LINGER_OPTION = "--linger-ms"
 CONTROL_OPTION = "--control"   # WP-F: an RTOS-simulator process driven over the control link
+# WP-F phase 3: the liveness times of the control link, set for every process of a `wf run --sca`
+# through the environment (runtime wf_ctl.h: WF_CTL_LOSS_MS_DEFAULT, WF_CTL_ABANDON_MS).
+CONTROL_TIMES = {"loss_ms": ("WF_CTL_LOSS_MS", 2000), "abandon_ms": ("WF_CTL_ABANDON_MS", 10000)}
+CONTROL_MS_MAX = 86_400_000
 LINGER_MS = 20000
 TERMINATE_GRACE_S = 5.0                 # after the first SIGTERM: the process stops in order and cleans up
 SECOND_TERM_GRACE_S = 2.0               # after the second one: the runtime ends the process without clean-up
@@ -1074,6 +1078,48 @@ def duration_ms_arg(text: str) -> int:
     return value
 
 
+def control_ms_arg(text: str) -> int:
+    """argparse type of --control-loss-ms / --control-abandon-ms (WP-F)."""
+    import argparse
+    value = _control_ms(text)
+    if value is None:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a whole number of milliseconds in 1..{CONTROL_MS_MAX}")
+    return value
+
+
+def _control_ms(text) -> int | None:
+    """The value the runtime's wf_ctl_parse_ms accepts (decimal digits only, 1..CONTROL_MS_MAX), or None."""
+    text = str(text)
+    if not text.isascii() or not text.isdigit() or len(text) > 9:
+        return None
+    value = int(text, 10)
+    return value if 1 <= value <= CONTROL_MS_MAX else None
+
+
+def control_times(loss_ms: int | None = None, abandon_ms: int | None = None, environ=None) -> dict[str, int]:
+    """WP-F: the liveness times a `wf run --sca` gives its processes: the option, else the
+    environment variable, else the runtime's default. BuildsysError (usage) for a bad value."""
+    environ = os.environ if environ is None else environ
+    out = {}
+    for key, given in (("loss_ms", loss_ms), ("abandon_ms", abandon_ms)):
+        name, default = CONTROL_TIMES[key]
+        option = "--control-" + key.replace("_ms", "-ms")
+        if given is not None:
+            if _control_ms(given) is None:
+                raise BuildsysError(f"{option} {given}: not a whole number of milliseconds in 1..{CONTROL_MS_MAX}",
+                                    EXIT_USAGE)
+            out[key] = int(given)
+        elif environ.get(name):
+            value = _control_ms(environ[name])
+            if value is None:
+                raise BuildsysError(f"{name}={environ[name]!r} in the environment: not a whole number of "
+                                    f"milliseconds in 1..{CONTROL_MS_MAX}", EXIT_USAGE)
+            out[key] = value
+        else:
+            out[key] = default
+    return out
+
+
 def timeout_s_arg(text: str) -> float:
     """argparse type of --timeout-s."""
     import argparse
@@ -1170,7 +1216,8 @@ def _supports_linger(exe: Path) -> bool:
 
 def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: list[str] | None = None,
         quiet: bool = True, cycle_connection: str | None = None,
-        cycle_component: str | None = None, sca: bool = False) -> tuple[int, dict]:
+        cycle_component: str | None = None, sca: bool = False,
+        control_loss_ms: int | None = None, control_abandon_ms: int | None = None) -> tuple[int, dict]:
     """Launch every process of a host deployment and aggregate the WF_RESULT lines.
 
     Stop order. A process whose component requested stop (or whose duration elapsed) prints
@@ -1186,6 +1233,10 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
         raise BuildsysError(reason + "; `wf run` only runs host deployments", EXIT_MISSING)
     check_run_options(duration_ms, timeout_s)
     check_overrides(o.ir, overrides)
+    if not sca and (control_loss_ms is not None or control_abandon_ms is not None):   # WP-F hook
+        raise BuildsysError("--control-loss-ms / --control-abandon-ms apply to the control link of "
+                            "`wf run --sca` only", EXIT_USAGE)
+    times = control_times(control_loss_ms, control_abandon_ms) if sca else {}   # WP-F hook
     if cycle_connection is not None and cycle_connection not in {c["id"] for c in o.ir["connections"]}:
         raise BuildsysError(f"--cycle-connection {cycle_connection}: no such connection in deployment "
                             f"'{o.ir['deployment']}' (connections: "
@@ -1214,6 +1265,8 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
     run_dir = o.out / "run" / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, WF_RUN_ID=run_id)
+    for key, value in times.items():   # WP-F hook: the control link's liveness times, for every process
+        env[CONTROL_TIMES[key][0]] = str(value)
     args: list[str] = []
     if duration_ms:
         args += ["--duration-ms", str(int(duration_ms))]
@@ -1408,6 +1461,8 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
                                  [children[p].returncode if p in children else None for p in procs]),
         "nothing_moved": nothing_moved(summary),
     }
+    if controlled:   # WP-F hook: the liveness times of the control link(s)
+        report["control"] = {"processes": sorted(controlled), **times}
     report["acceptance"] = acceptance_of(report)
     report["ok"] = all_ok and all(report["acceptance"].values()) and not report["shm_leaked"]
     try:

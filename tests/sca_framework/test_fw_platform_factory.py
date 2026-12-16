@@ -189,8 +189,9 @@ def test_service_is_created_with_service_name(service_demo):
     assert any(re.match(r"DeviceManager\(\w+\) deploys PlatformComponentFactory apu_platform_component_factory with "
                         r"COMPONENT_IDENTIFIER and COMPONENT_REGISTRY_IOR -> identifier apu_platform_component_factory, "
                         r"registered as PLATFORM_COMPONENT_FACTORY_COMPONENT$", t) for t in titles), titles
-    assert any(t.startswith("PlatformComponentFactory(apu_platform_component_factory).createComponent during "
-                            "registerDevice: 1 of 1 component(s)") and t.endswith(": stats") for t in titles)
+    # the board's child (the executable device) at deployPlatformDevices, the service at registerDevice
+    assert any(t.startswith("PlatformComponentFactory(apu_platform_component_factory) created 2 of 2 component(s)")
+               and t.endswith(": apu_executable_device, stats") for t in titles), titles
     assert any(t.startswith("PlatformComponentFactory(apu_platform_component_factory).createComponent(stats) refused")
                for t in titles)
     assert "- createComponent stats: ok (apu_platform_component_factory)" in [line.strip() for line in lines]

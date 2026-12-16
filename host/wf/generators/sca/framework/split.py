@@ -66,8 +66,8 @@ def _choice(fw):
     """(remote process, component entry, property, new value) of the demo, or None."""
     remotes = {p["id"]: p for p in remote_processes(fw)}
     for comp in fw.components:
-        if comp["process"] not in remotes or comp["fpga"] or comp["local"]:
-            continue
+        if comp["process"] not in remotes or comp["fpga"] or comp["local"] or comp["kind"] != "application":
+            continue   # create() drives the application components of a remote process (not its devices)
         for prop in comp["inst"]["properties"]:
             kinds = prop.get("kinds") or (["configure", "query"] if prop["access"] == "readwrite" else ["query"])
             if prop["access"] != "readwrite" or "configure" not in kinds or "query" not in kinds:
@@ -103,6 +103,33 @@ def _connection(fw, comp: dict):
     return None
 
 
+def _runtime_pair(fw):
+    """For the demo of a connection made at run time inside one remote process: a data connection of
+    the model whose two ends are in the same remote process on a local queue, and a provides port of
+    that process with the same interface to point its uses port at (another one than the model's peer
+    when there is one). A dict, or None when the deployment has no such pair."""
+    remotes = {p["id"] for p in remote_processes(fw)}
+    for conn in fw.ir["connections"]:
+        f, t = conn["from"], conn["to"]
+        if conn.get("class") != "data" or (conn.get("transport") or {}).get("id") != "local_queue" \
+                or f.get("process") not in remotes or f.get("process") != t.get("process"):
+            continue
+        targets = []
+        for inst in fw.ir["instances"]:
+            if inst.get("process") != f["process"]:
+                continue
+            handlers = inst.get("handlers") or {}   # provides port -> context
+            handled = set(handlers) if isinstance(handlers, dict) else {h.get("port") for h in handlers}
+            targets += [(inst["id"], port["id"]) for port in inst.get("ports", [])
+                        if port["direction"] == "provides" and port["interface"] == conn["interface"]
+                        and port["id"] in handled]
+        others = [x for x in targets if x != (t["instance"], t["port"])]
+        if others or targets:
+            to, to_port = (others or targets)[0]
+            return {"id": conn["id"], "uses": f["instance"], "uses_port": f["port"], "to": to, "to_port": to_port}
+    return None
+
+
 def enabled(fw) -> bool:
     return _choice(fw) is not None
 
@@ -114,8 +141,15 @@ def demo_cpp(fw) -> str:
     remotes = "\n".join(f"    {{{c_string(p['id'])}, {c_string(p['domain'])}}}," for p in remote_processes(fw))
     counter = _counter(comp) or prop
     conn = _connection(fw, comp) or {}
+    pair = _runtime_pair(fw) or {}
     text = template("sca_split_demo.cpp.tmpl", fw)
     for key, val in {
+        "@HAS_RUNTIME_PAIR@": "1" if pair else "0",
+        "@RT_MODEL@": pair.get("id", ""),
+        "@RT_USES@": pair.get("uses", ""),
+        "@RT_USES_PORT@": pair.get("uses_port", ""),
+        "@RT_TO@": pair.get("to", ""),
+        "@RT_TO_PORT@": pair.get("to_port", ""),
         "@HAS_CONNECTION@": "1" if conn else "0",
         "@CONNECTION@": conn.get("id", ""),
         "@CONN_USES_PORT@": conn.get("uses_port", ""),

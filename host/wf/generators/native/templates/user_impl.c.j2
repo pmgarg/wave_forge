@@ -61,7 +61,9 @@ wf_status {{ c.id }}_on_start({{ c.id }} *self)
  * again; the rest of the process keeps running. An error from here leaves it started.
  * To judge the run (for example "not everything arrived"), call
  * {{ c.id }}_report_result(self, false, "why") here or in any handler: the process then
- * reports "failed". Return an error only when stopping itself went wrong. */
+ * reports "failed". Return an error only when stopping itself went wrong: the run then fails
+ * at step "stop" with "<instance>: on_stop refused the stop", even when stopped by a duration
+ * or Ctrl+C. A run stopped before it was complete is best judged in on_release. */
 wf_status {{ c.id }}_on_stop({{ c.id }} *self)
 {
     (void)self;

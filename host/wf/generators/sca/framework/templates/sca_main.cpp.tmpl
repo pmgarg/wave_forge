@@ -345,6 +345,12 @@ int run(const Options &opt, const char *run_id) {
         wf_log("wf: %s: model %s, deployment %s, run %s, under the SCA framework facade", WF_PROCESS_ID,
                WF_MODEL_ID, WF_MODEL_DEPLOYMENT, run_id);
     }
+    std::uint64_t loss_ms = 0, abandon_ms = 0;   // WP-F hook: a bad control-link time ends the run before any wait
+    if (fw::remoteProcessCount() > 0 &&
+        !step("controlTimes", fw::remoteTimes(loss_ms, abandon_ms) == WF_OK, WF_INVALID,
+              "WF_CTL_LOSS_MS or WF_CTL_ABANDON_MS is not a time in ms (1..86400000)")) {
+        return report(run_id, application_name) ? 0 : 1;
+    }
     if (!step("Node.boot", g_node.lastError(), g_node.boot(WF_PEER_WAIT_MS) == CF::FrameworkStatus::OK)) {
         return report(run_id, application_name) ? 0 : 1;
     }

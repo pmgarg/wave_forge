@@ -195,6 +195,17 @@ component, except `test_*.c` (tests) and the files of other implementations (tho
   the reference `AppSource` reports the PDUs that `mac` dropped while it was stopped. On the
   showcase, `--cycle-component radio` passes: three stop/start rounds, 24 frames refused while
   stopped and counted, and all 400 frames still returned because the modem sends them again.
+- Say whether the run did what it should with `<Component>_report_result(self, false, "why")`,
+  never with an error from `on_stop`. An error from `on_stop` means "this component cannot
+  stop": the run then fails at step `stop` with `<instance>: on_stop refused the stop
+  (<status>)`, the component stays started, and it is released all the same at the end. A run
+  stopped from outside before it was complete (`wf run --duration-ms`, Ctrl+C, a CORBA client's
+  `stop`) is a verdict, best given in `on_release`, because `on_stop` also runs when the component
+  is only stopped and started again. The reference `AppSource` does this: `wf run OUT
+  --duration-ms 100` stops and releases every instance and fails with `app: stopped after 368 of
+  2000 PDUs returned (incomplete run)`. A stop whose running handler or timer hook does not
+  return within the drain time (1 s) fails with `<instance>: stop given up: ...`; each instance
+  counts both kinds in the run report (`stops_refused`, `stop_drain_timeouts`).
 
 Whether `to_phy` is a function call, a queue to another thread, a shared-memory ring to the RTOS
 or an AXI stream to the FPGA is decided by the deployment, not by your code.
@@ -282,11 +293,15 @@ For a link between processes `wf run` compares the sender's `sent` with the rece
 `delivered` (`reconciliation`): `balanced`, `in_flight_at_stop` (the processes stopped on a timer
 or a signal), `unaccounted` (after a clean stop; fails the run on a `return_full` link) or
 `peer_lost`. Each link also reports the liveness of the other process (`links` in `--json`:
-`peer_state` `alive`, `closed`, `waiting`, `peer_lost` or `unsupported`, with `peer_lost`,
+`peer_state` `alive`, `closed`, `waiting` or `peer_lost`, with `peer_lost`, `peer_back`,
 `last_seen_ms` and `timeout_ms`): a process whose heartbeat stopped for longer than
 `WF_PEER_TIMEOUT_MS` (default 2000 ms) while it was still attached, because it was killed or
-hung, is reported lost and the gap of its links is put down to that. This detects a dead or hung
-process; it is not a security check. `heap_calls_seen_by_guard` (older name `heap_allocs`, same
+hung, is reported lost and the gap of its links is put down to that. On a `unix_socket` link a
+killed process is reported at once, without waiting for the timeout (its connection ended
+without the goodbye an orderly stop sends), and a restarted process that connects again counts
+in `peer_back`. Both `shm_ring` and `unix_socket` links have a heartbeat (`unsupported` only
+appears for a plug-in transport without one). This detects a dead or hung process; it is not a
+security check. `heap_calls_seen_by_guard` (older name `heap_allocs`, same
 value) counts the allocator calls the heap guard saw in code linked into the executable, and
 `heap_violations` those made by checked contexts after start-up; the runtime README ("Heap
 guard") lists what the guard cannot see and the `LD_PRELOAD` recorder that counts the whole

@@ -485,7 +485,16 @@ NEW --initialize--> INITIALIZED --start--> RUNNING --stop--> STOPPED --release--
 - A component table with a NULL entry is refused with `WF_INVALID` by `wf_app_initialize`,
   `wf_app_start`, `wf_app_stop` and `wf_app_release`, before any operation is called.
 - `wf_component_state(c)` reads the recorded state from any thread;
-  `wf_component_running(c)` is the same test for `RUNNING`.
+  `wf_component_running(c)` is the same test for `RUNNING`. `wf_component_stop_failed(c)` is
+  true while the component is `RUNNING` because its last stop failed, i.e. while it may be
+  released without a stop; the SCA adapters (`Resource::releaseObject`,
+  `ApplicationManager::releaseObject`) and the CORBA server use it to release such a
+  component instead of refusing the release.
+- A stop operation's error means "this component cannot stop", not "the run failed": a
+  component that wants to fail the run says so with `wf_app_report_result` (see "Verdict of a
+  run" below) and lets the stop succeed. The generated stop operation reports which of the
+  two made a stop fail: the component's `on_stop` refused it, or the drain of its running
+  handlers and timer hooks timed out.
 - **Stop does not gate delivery.** Stopping a component calls its `stop` operation and
   records `STOPPED`; nothing else. Contexts belong to the process, so messages already
   queued or still arriving reach the handlers of a stopped component, and its timers keep
@@ -690,6 +699,23 @@ Whoever looks for a run's objects by name (as `wf run` does when it cleans up) m
   `try_send` returns `WF_FULL` on `EAGAIN` and `WF_UNAVAILABLE` without a peer. When the peer
   disconnects, `resets` is counted and the owner accepts a new connection. Records that were
   sent to a peer which then went away without reading them were counted in `sent`.
+- **Heartbeat (R20).** Each end sends an 8-byte control record to the other, at most every
+  20 ms and only once its previous records have been read (beats never pile up in the
+  socket buffer). The sender's records travel with the data and are skipped by `try_recv`
+  (they never reach the caller and are not counted in `received`); the receiver's travel in
+  the otherwise unused reverse direction and are read by the sender's `heartbeat()`. A data
+  frame counts as a beat of the sender too. `stop()` and `release()` send a goodbye record
+  first, so the other end tells an orderly close (`closed`) from a hang-up (`peer_lost` at
+  once, `heartbeat()` returns `WF_IO`). The sender's `heartbeat()` also accepts (or makes) a
+  new connection while no data is sent, so a restarted receiver is `alive` again
+  (`peer_back`) without waiting for traffic. While records wait unread on the receiving end
+  (its ingress pool is full), `heartbeat()` returns `WF_FULL`: the peer's latest beat may be
+  among them, so the watch gives no verdict and restarts its timeout; a hung sender behind
+  a stalled receiver is reported once the receiver reads again. An 8-byte frame that would
+  read as a control record is refused by `try_send` (`WF_INVALID`); no framed message is
+  that short. A goodbye that cannot be sent because the peer's buffer is full reads as a
+  hang-up. Every use of the socket is under one lock, as `heartbeat()` runs on the thread in
+  `wf_app_wait`, concurrently with the data path.
 - One direction per link, as on the ring: `try_send` on the receiving end and `try_recv` on
   the sending end return `WF_INVALID`.
 - An empty record from a connected peer is not the end of the stream: `try_recv` returns
@@ -752,9 +778,13 @@ malformed frame); they are not a security boundary against a hostile local proce
   `wf run` totals `peer_lost` and puts the gap of a link whose peer was lost down to that
   loss (`reconciliation.status = "peer_lost"`) instead of "unaccounted". This is detection
   of a dead or hung process, **not security**: any local process that can open the ring can
-  keep a beat going. `unix_socket` has no heartbeat (`peer_state` "unsupported"): the kernel
-  closes the connection of a dead process and the data path sees the hang-up. A process
-  stopped in a debugger also stops beating and is reported lost. Supervising processes is
+  keep a beat going. `unix_socket` links are watched the same way (see
+  `wf_transport_unix_socket` above): a hung peer is `peer_lost` after the timeout, and a peer
+  whose connection ends without a goodbye record (end of stream, `ECONNRESET` or `EPIPE`: its
+  process died) is `peer_lost` at once; a restarted peer that connects again is `alive`
+  (`peer_back`). Every built-in transport has a heartbeat; `unsupported` is left for a
+  plug-in transport without one. A process stopped in a debugger also stops beating and is
+  reported lost. Supervising processes is
   still the job of `wf run`, which ends the run when a process exits.
 - **Run id.** Everything is keyed by `WF_RUN_ID`. Two runs with the same id on one machine
   are the "second owner" case above: the second fails to start. In containers with separate
@@ -851,7 +881,7 @@ malformed frame); they are not a security boundary against a hostile local proce
 | `test_freertos_sim` | a FreeRTOS-simulator process and a Linux process exchange 20000 request/response frames over two shm rings; clean exit on a stop request and on SIGTERM |
 | `test_time` (and `test_time_freertos`) | WINNF-TIME: terminal time never decreases over 10^6 reads and matches `wf_now_us`; unknown timebases before the first reference; conversion golden vectors (rate estimate, TAI ↔ terminal ↔ UTC round trips, leap second); uncertainty = base + resolution + ppb × elapsed, saturation; specific and transceiver times advance; one seqlock writer against two readers (20000 writes, no torn read; clean under ThreadSanitizer); one-shot timers, `wf_timer_start_at` before and after the context starts, in the past, and in TAI |
 | `test_loan_tag` (also `_freertos`, `_baremetal`) | R14 of review 02: a late release, commit or cancel through the `wf_loan` handle of an earlier loan of a re-loaned block (pool, DIRECT connection, eviction by `drop_oldest`) is refused and counted in `stale_loan_refused`, the new holder keeps its block; NULL and foreign handles are invalid, not stale; the 24-bit tag wraps after 2^24 loans; the pointer calls are unchanged |
-| `test_peer_liveness` | R20 of review 02 (Linux only): a shm_ring peer that stops beating while attached is `peer_lost` after the timeout and counted once, `alive` again when it beats (`peer_back`), `closed` (not lost) after an orderly stop; a forked peer process killed with SIGKILL is reported lost; a transport without heartbeat is `unsupported` |
+| `test_peer_liveness` | R20 of review 02 (Linux only): a shm_ring peer that stops beating while attached is `peer_lost` after the timeout and counted once, `alive` again when it beats (`peer_back`), `closed` (not lost) after an orderly stop; a forked peer process killed with SIGKILL is reported lost; unix_socket at either end: a hung peer is lost after the timeout and back when it runs again, a data frame counts as a beat, an orderly stop by either end is `closed`, records waiting unread give no verdict, a killed peer process is lost at once (well inside a 30 s timeout) and a restarted one is back (`peer_back`) with no data sent, control records never reach the caller, and heartbeat ticks alongside sending and receiving threads lose or reorder nothing (TSan build); a transport without heartbeat is `unsupported` |
 | `test_log_console` | n5 of review 04 (Linux only): a `wf_logl` console line carries a `[seconds.microseconds]` time stamp and the level; levels above `wf_log_set_level` are not printed but stay in the log service |
 
 ## Limits

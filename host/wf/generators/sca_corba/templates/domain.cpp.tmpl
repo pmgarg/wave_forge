@@ -1354,8 +1354,15 @@ int DomainServer::run()
 bool DomainServer::Impl::report()
 {
     const std::uint64_t violations = wf_heap_violations();
-    const bool passed = failed_step == nullptr;
+    // STOP-BUG: the verdict components declared with <Component>_report_result(), as in the
+    // generated wf_main: a failure fails the run (an incomplete run is a verdict, not a stop error).
+    char reason[WF_RESULT_REASON_MAX] = "";
+    const wf_run_result verdict = runtime_up ? wf_app_result(&wf_assembly_app, reason, sizeof reason) : WF_RESULT_NONE;
+    const bool passed = failed_step == nullptr && verdict != WF_RESULT_FAILED;
     wfgen_json json;
+    if (verdict == WF_RESULT_FAILED) {
+        wf_log("wf: %s: run result failed: %s", WF_PROCESS_ID, reason);
+    }
     wfgen_json_begin(&json, g_result, sizeof g_result);
     wfgen_json_raw(&json, "WF_RESULT ");
     wfgen_json_open(&json);
@@ -1377,7 +1384,13 @@ bool DomainServer::Impl::report()
     wfgen_json_string(&json, WF_MODEL_DEPLOYMENT);
     wfgen_json_key(&json, "run_id");
     wfgen_json_string(&json, wfgen_run_id());
-    if (!passed) {
+    wfgen_json_key(&json, "result");   // STOP-BUG
+    wfgen_json_string(&json, (verdict == WF_RESULT_FAILED) ? "failed" : (verdict == WF_RESULT_OK) ? "ok" : "none");
+    if (verdict != WF_RESULT_NONE && reason[0] != '\0') {
+        wfgen_json_key(&json, "result_reason");
+        wfgen_json_string(&json, reason);
+    }
+    if (failed_step != nullptr) {
         wfgen_json_key(&json, "failed_step");
         wfgen_json_string(&json, failed_step);
         wfgen_json_key(&json, "error");

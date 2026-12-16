@@ -27,7 +27,7 @@ Status: implemented and tested; results at the end of this file.
   waiting message still delivered), NULL / foreign handles (invalid, not stale), tag wrap, pointer
   API unchanged. `tests/native/test_fix_rt.py::test_r14_generated_components_offer_tagged_loans`.
 
-## R20 peer liveness on remote links (review 02): FIXED (shm_ring); unix_socket reports "unsupported"
+## R20 peer liveness on remote links (review 02): FIXED (every link kind: shm_ring and unix_socket)
 
 - Transport op appended to `wf_transport_v1`: `heartbeat(state, &peer_beat)` (optional).
   `shm_ring` implements it: two heartbeat counters in the ring header (`owner_beat`, `peer_beat`;
@@ -37,8 +37,28 @@ Status: implemented and tested; results at the end of this file.
 - `runtime/src/wf_liveness.c`: `wf_link_watch` per link (caller storage, no heap). It notes on its
   own clock when the peer's counter last moved (no shared clock is needed). States `waiting`,
   `alive`, `peer_lost` (attached but no beat for the timeout; counted once per loss, logged once),
-  `closed` (orderly stop: not a loss), `unsupported`; `peer_back` counts recoveries.
+  `closed` (orderly stop: not a loss), `unsupported` (only a plug-in transport without
+  heartbeat; both built-in transports have one); `peer_back` counts recoveries.
   `wf_app_wait` ticks every registered watch on each pass (about every 10 ms).
+- `unix_socket` (follow-up): `wf_unix_socket.c` implements `heartbeat`. Each end sends an 8-byte
+  control record (magic and its complement; shorter than any frame header) at most every 20 ms
+  and only once its previous records were read (`TIOCOUTQ` 0), so beats never fill the socket
+  buffer. The sender's beats travel with the data and are skipped by `try_recv`; the receiver's
+  travel in the unused reverse direction and are read by the sender's `heartbeat`. A data frame
+  also counts as a sender beat. `stop()`/`release()` send a goodbye record first, so the other
+  end tells an orderly close (`closed`) from a hang-up: end of stream, `ECONNRESET` or `EPIPE`
+  without a goodbye. `heartbeat` reports a hang-up as `WF_IO` and the watch goes `peer_lost` at
+  once, without waiting for the timeout; a hung peer (alive socket, no beats) is lost after the
+  timeout. How a connection ended is reported once, with the beats seen until then, even if the
+  data path has connected again meanwhile. Reconnect: the sender's `heartbeat` accepts (or makes)
+  a new connection even while no data is sent, so a restarted peer is `alive` again
+  (`peer_back`). Records waiting unread on the receiving end (ingress pool full) give
+  `WF_FULL`: no verdict, the timeout restarts (the latest beat may be among them). `try_recv`
+  now also reads on after the one `ECONNRESET` the kernel reports ahead of queued records (it
+  used to drop them). `try_send` refuses an 8-byte frame that would read as a control record
+  (`WF_INVALID`). All fd use is under one `wf_osal_lock` (heartbeat runs on the `wf_app_wait`
+  thread). The `heartbeat` contract in wf.h gained `WF_IO` (hang-up) and `WF_FULL` (no
+  verdict); `wf_link_watch_tick` handles them, counting a beat that moved first.
 - Generated code (assembly.c.j2, wf_support.[ch].j2): one watch per link, registered when the link
   starts, unregistered at unlink; WF_RESULT has `links: {<connection>: {peer, transport,
   peer_state, peer_lost, peer_back, beats_seen, last_seen_ms, timeout_ms}}`. Timeout:
@@ -50,12 +70,26 @@ Status: implemented and tested; results at the end of this file.
   "peer lost: N link(s): ... (liveness is detection of a dead or hung process, not security)".
   A lost peer is reported, not judged: the run already fails when a process dies.
 - Trust model kept and extended in runtime/README.md: detection, not security.
-- Tests: `runtime/tests/test_peer_liveness.c` (hung peer lost then back, orderly close is
-  `closed`, a forked peer process killed with SIGKILL is lost, unsupported transport);
+- Tests: `runtime/tests/test_peer_liveness.c` (shm_ring: hung peer lost then back, orderly close
+  is `closed`, a forked peer process killed with SIGKILL is lost; a plug-in transport without
+  heartbeat is `unsupported`; unix_socket: hung receiver and hung sender lost after the timeout
+  and back, data frames count as beats, orderly stop by either end is `closed` (also with
+  unread records, where the kernel reports `ECONNRESET` first), records waiting unread give no
+  verdict, control records reserved and never handed to the caller, a forked receiver killed
+  with SIGKILL is lost at once (30 s timeout) and a restarted one is back with no data sent
+  (twice), a killed forked sender is lost at once, heartbeat ticks alongside a sending and a
+  receiving thread lose or reorder none of 20000 frames: run in the default, ASan and TSan
+  builds);
   `tests/native/test_fix_rt.py`: SIGKILL of `wf_rpu_main` in a running `ref_waveform` host_split
   -> `wf_apu_main` reports every link `peer_lost` 1; SIGSTOP/SIGCONT -> `peer_lost` 1, `peer_back`
   1; healthy `wf run` -> 0 lost, timeout from the environment reaches the processes; invalid
-  timeout keeps 2000 ms; `wf run` reconciliation and text report of a lost peer.
+  timeout keeps 2000 ms; `wf run` reconciliation and text report of a lost peer. unix_socket on
+  the relay fixture's split deployment (`c_r2_src` from `wf_apu_aux` to `wf_apu_main`, 60 s
+  timeout): SIGKILL of `wf_apu_aux` -> `wf_apu_main` reports the unix_socket link `peer_lost` 1
+  at once (the shm_ring link, same timeout, cannot tell yet) and, after a new `wf_apu_aux`
+  starts, `peer_back` 1; SIGKILL of `wf_apu_main` -> `wf_apu_aux` (the sending end) reports
+  `peer_lost` 1; healthy `wf run` -> both ends `alive`/`closed` with beats, 0 lost, no
+  `unsupported`.
 
 ## R11 remainder (review 02): FIXED
 
@@ -113,7 +147,8 @@ Status: implemented and tested; results at the end of this file.
 Runtime: `runtime/include/wf/wf.h` (wf_loan + calls, stale_loan_refused fields, heartbeat op,
 liveness API), `runtime/src/wf_internal.h`, `runtime/src/wf_pool.c`, `runtime/src/wf_conn.c`,
 `runtime/src/wf_mq.c`, `runtime/src/wf_app.c` (one hook line), `runtime/src/wf_heap.c`,
-`runtime/src/wf_logsvc.c`, `runtime/transports/wf_shm_ring.c`, `runtime/CMakeLists.txt`,
+`runtime/src/wf_logsvc.c`, `runtime/transports/wf_shm_ring.c`,
+`runtime/transports/wf_unix_socket.c` (R20 follow-up), `runtime/CMakeLists.txt`,
 `runtime/README.md`; new `runtime/src/wf_liveness.c`, `runtime/tools/wf_alloc_recorder.c`.
 Runtime tests: new `runtime/tests/test_loan_tag.c`, `test_peer_liveness.c`, `test_log_console.c`;
 `runtime/tests/CMakeLists.txt`.

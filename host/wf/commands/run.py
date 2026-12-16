@@ -16,7 +16,9 @@ def cmd_run(args) -> int:
                                         overrides=args.set, quiet=not args.verbose,
                                         cycle_connection=args.cycle_connection,
                                         cycle_component=args.cycle_component,
-                                        sca=args.sca)
+                                        sca=args.sca,
+                                        control_loss_ms=args.control_loss_ms,   # WP-F
+                                        control_abandon_ms=args.control_abandon_ms)
     except buildsys.BuildsysError as exc:
         print(f"wf run: {exc}", file=sys.stderr)
         return exc.code
@@ -64,6 +66,14 @@ def register(subparsers) -> None:
                         "start, stop and releaseObject drive the components through their SCA adapters; an "
                         "RTOS-simulator process of the deployment runs with --control and its components are "
                         "driven over the control link (WP-F)")
+    p.add_argument("--control-loss-ms", type=buildsys.control_ms_arg, default=None, metavar="MS",
+                   help="with --sca: how long a process's heartbeat on the control link may stop before the "
+                        "other side counts it as lost (default: WF_CTL_LOSS_MS of the environment, else 2000); "
+                        "a call over the link waits that long for its reply, at least 2000 ms")
+    p.add_argument("--control-abandon-ms", type=buildsys.control_ms_arg, default=None, metavar="MS",
+                   help="with --sca: how long an RTOS-simulator process under --control waits after the "
+                        "framework's heartbeat stopped before it stops and releases its components itself "
+                        "(default: WF_CTL_ABANDON_MS of the environment, else 10000)")
     p.add_argument("--json", action="store_true", help="print the full merged report as JSON")
     p.add_argument("--verbose", action="store_true", help="do not pass --quiet to the processes")
     p.set_defaults(func=cmd_run)

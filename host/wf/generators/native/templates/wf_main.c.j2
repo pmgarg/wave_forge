@@ -84,13 +84,20 @@ static bool ctl_env_ms(const char *name, uint64_t *ms)
     return false;
 }
 
+static uint64_t g_ctl_loss_ms = WF_CTL_LOSS_MS_DEFAULT;
+static uint64_t g_ctl_abandon_ms = WF_CTL_ABANDON_MS;
+
+/* With the arguments, before anything waits for a peer: a bad value ends the run at once. */
+static bool ctl_times(void)
+{
+    const bool loss = ctl_env_ms("WF_CTL_LOSS_MS", &g_ctl_loss_ms);
+    return ctl_env_ms("WF_CTL_ABANDON_MS", &g_ctl_abandon_ms) && loss;
+}
+
 static wf_status ctl_open(void)
 {
-    uint64_t loss_ms = WF_CTL_LOSS_MS_DEFAULT;
-    uint64_t abandon_ms = WF_CTL_ABANDON_MS;
-    if (!ctl_env_ms("WF_CTL_LOSS_MS", &loss_ms) || !ctl_env_ms("WF_CTL_ABANDON_MS", &abandon_ms)) {
-        return WF_INVALID;
-    }
+    const uint64_t loss_ms = g_ctl_loss_ms;
+    const uint64_t abandon_ms = g_ctl_abandon_ms;
     wf_status st = wf_ctl_agent_init(&g_ctl, &wf_assembly_app, WF_PROCESS_ID, "{{ p.domain }}");
 
     if (st == WF_OK) {
@@ -241,6 +248,9 @@ static wf_status parse_arguments(int argc, char **argv, options *opt)
             opt->cycle_component = argv[++i];
 {% if p.execution in ('freertos_posix_sim', 'baremetal_host_sim') %}        } else if (strcmp(arg, "--control") == 0) {   /* WP-F hook */
             g_ctl_on = true;
+            if (!ctl_times()) {
+                return WF_INVALID;
+            }
 {% endif %}        } else {
             wf_log("wf: %s: unknown or incomplete option '%s'", WF_PROCESS_ID, arg);
             usage();

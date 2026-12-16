@@ -7,7 +7,9 @@
 //     again through their adapters, a component that was already running stays running;
 //   - releaseObject stops and releases through the adapters; a component without a given
 //     adapter goes through a GenericResource (no counts, same runtime effect);
-//   - a stop through one component's adapter changes the runtime state the manager sees.
+//   - a stop through one component's adapter changes the runtime state the manager sees;
+//   - STOP-BUG: a stop that the component refuses does not block releaseObject, of the component
+//     (Resource) or of the application (ApplicationManager); a refused stop is not asked again.
 // Built and run by tests/sca/test_sca_lifecycle.py.
 #include <cstdio>
 #include <cstring>
@@ -32,6 +34,7 @@ struct Fake {
     int stops;
     int releases;
     bool fail_start;
+    bool fail_stop;   // STOP-BUG: the stop operation refuses (as an on_stop returning an error)
 };
 
 wf_status ok(void *) { return WF_OK; }
@@ -44,8 +47,9 @@ wf_status start(void *self) {
     return WF_OK;
 }
 wf_status stop(void *self) {
-    ++static_cast<Fake *>(self)->stops;
-    return WF_OK;
+    Fake *fake = static_cast<Fake *>(self);
+    ++fake->stops;   // every call, also a refused one
+    return fake->fail_stop ? WF_IO : WF_OK;
 }
 wf_status release(void *self) {
     ++static_cast<Fake *>(self)->releases;
@@ -82,6 +86,26 @@ void setUp() {
     g_app.count = 3;
     g_app.connections = g_connections;
     g_app.connection_count = 1;
+}
+
+// STOP-BUG: a second application whose components refuse their stop on demand.
+Fake g2_state[3] = {};
+wf_component g2_comp[3];
+wf_component *g2_components[3] = {&g2_comp[0], &g2_comp[1], &g2_comp[2]};
+wf_app g2_app;
+
+void setUpRefusing() {
+    const char *ids[3] = {"a", "b", "c"};
+    for (int i = 0; i < 3; ++i) {
+        g2_comp[i].identifier = ids[i];
+        g2_comp[i].component_type = ids[i];
+        g2_comp[i].kind = WF_KIND_APPLICATION;
+        g2_comp[i].ops = &k_ops;
+        g2_comp[i].self = &g2_state[i];
+    }
+    g2_app.name = "stop_bug";
+    g2_app.components = g2_components;
+    g2_app.count = 3;
 }
 
 bool all(wf_lifecycle_state state) {
@@ -153,6 +177,33 @@ int main() {
     CHECK(!g_connections[0].connected);
     CHECK(bare.releaseObject() == CF::Status::RELEASE_ERROR && bare.lastRuntimeStatus() == WF_STATE);
     std::printf("releaseObject\n");
+
+    // ---- STOP-BUG: a refused stop does not block releaseObject ---------------------------------
+    setUpRefusing();
+    static wf_sca::GenericResource ra(g2_app, "a");
+    static wf_sca::GenericResource rb(g2_app, "b");
+    static wf_sca::GenericResource rc(g2_app, "c");
+    static wf_sca::Resource *const adapters2[3] = {&ra, &rb, &rc};
+    static wf_sca::ApplicationManager manager2(g2_app, "c", adapters2, 3);
+    CHECK(manager2.initialize() == CF::Status::OK && manager2.start() == CF::Status::OK && manager2.started());
+    // one component: the stop is refused, the component stays started; its release works
+    g2_state[1].fail_stop = true;
+    CHECK(rb.stop() == CF::Status::STOP_ERROR && rb.lastRuntimeStatus() == WF_IO);
+    CHECK(wf_component_state(&g2_comp[1]) == WF_STATE_RUNNING && wf_component_stop_failed(&g2_comp[1]));
+    CHECK(rb.releaseObject() == CF::Status::OK && wf_component_state(&g2_comp[1]) == WF_STATE_RELEASED);
+    CHECK(g2_state[1].stops == 1 && g2_state[1].releases == 1);   // the refused stop is not asked again
+    // releaseObject of a started component whose stop is refused: one stop, then the release
+    g2_state[2].fail_stop = true;
+    CHECK(rc.releaseObject() == CF::Status::OK && wf_component_state(&g2_comp[2]) == WF_STATE_RELEASED);
+    CHECK(g2_state[2].stops == 1 && g2_state[2].releases == 1);
+    // the application: its stop fails, its releaseObject releases everything that is left
+    g2_state[0].fail_stop = true;
+    CHECK(manager2.stop() == CF::Status::STOP_ERROR && manager2.lastRuntimeStatus() == WF_IO);
+    CHECK(wf_component_state(&g2_comp[0]) == WF_STATE_RUNNING);
+    CHECK(manager2.releaseObject() == CF::Status::OK && manager2.lastRuntimeStatus() == WF_OK);
+    CHECK(wf_component_state(&g2_comp[0]) == WF_STATE_RELEASED && g2_state[0].releases == 1);
+    CHECK(g2_state[0].stops == 1);                                 // not asked again
+    std::printf("refused stop\n");
 
     std::printf("RESULT %s\n", g_failures == 0 ? "ok" : "failed");
     return g_failures == 0 ? 0 : 1;

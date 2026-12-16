@@ -36,6 +36,7 @@ list(APPEND WF_PORTABLE_TESTS test_time)
 list(APPEND WF_PORTABLE_TESTS test_events)   # WP-B: event channels and log service
 list(APPEND WF_PORTABLE_TESTS test_ctl)   # WP-F: control-message codec, agent, link
 list(APPEND WF_PORTABLE_TESTS test_loan_tag)   # FIX-RT R14: stale loan handles are refused
+list(APPEND WF_PORTABLE_TESTS test_component_stop)   # STOP-BUG: failed stops, release after one (was never built)
 list(APPEND WF_PORTABLE_TESTS test_conn_retarget)   # FIX-SCA S-08: connections made at run time
 set(WF_TIMING_TESTS test_context test_conn)
 list(APPEND WF_TIMING_TESTS test_time)   # WINNF-TIME
