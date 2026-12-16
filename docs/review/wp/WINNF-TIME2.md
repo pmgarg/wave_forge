@@ -67,7 +67,23 @@ tests/sca_framework/fw_support.py (file sets), docs/contracts.md, docs/user-guid
 
 ## Test results
 
-See the final report of the package (exact commands and counts); updated at the end of the package.
+Host only; nothing needs hardware. Last run of every package that covers the files touched:
+
+- `pytest tests/runtime -q`: 11 passed, run twice (default, FreeRTOS simulator, POSIX-only, ASan+UBSan,
+  TSan, aarch64 cross build run under qemu-aarch64, no-allocator checks). `test_time_shared`: 946 checks,
+  `test_time_stamps`: 78 checks (POSIX, `_freertos`, `_baremetal`); also 8 runs each under qemu-aarch64.
+  The sync checks now use bounds derived from the measured read windows plus injected-stamp cases, so they
+  hold on emulated or loaded machines.
+- `pytest tests/core tests/packs -q`: 617 passed, 1 skipped.
+- `pytest tests/native -q`: 297 passed, 1 skipped, 2 failed in `test_cpp_pmr.py` (another package's
+  template was missing mid-edit); those 2 pass on a rerun. Mine: `test_time_type.py` 80, `test_time_shared.py` 9.
+- `pytest tests/sca tests/docs tests/agent -q`: 752 passed, 4 failed, all on the showcase `Controller`
+  built-in test `tune_in_band` that another package is adding (examples/sca_showcase is being edited);
+  not related to this package. `tests/sca/test_sca_time_type.py`: 9 passed.
+- `pytest tests/sca_framework -q`: 556 passed (`test_fw_time.py` 17, `time_service_check.cpp` 49 checks).
+- `pytest tests/sca_corba -q`: 61 passed.
+- `wf test --strict`: examples/sca_showcase host_linux and host_split, examples/transceiver_loopback
+  host_split: rc 0, heap violations 0, no shared memory left.
 
 ## User-guide text (added to docs/user-guide.md, "Time and transceivers")
 

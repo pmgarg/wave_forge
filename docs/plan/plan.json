@@ -2750,6 +2750,26 @@
      "paths": [
       "docs/review/wp/WINNF-XCVR2.md"
      ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/rules_xcvr.py",
+       "pattern": "E-XCVR-01"
+      },
+      {
+       "file": "host/wf/streams.py",
+       "pattern": "E-STREAM-01"
+      }
+     ]
+    },
+    {
+     "type": "cmd",
+     "slow": true,
+     "timeout": 2400,
+     "run": "python3 -m pytest tests/tooling/test_transceiver_loopback.py tests/core/test_xcvr_rules.py tests/core/test_field_range_rules.py tests/core/test_stream_rules.py tests/native/test_field_ranges.py tests/native/test_streams.py tests/packs/test_rf_frontends.py -q -p no:cacheprovider",
+     "expect": " passed"
     }
    ]
   },
