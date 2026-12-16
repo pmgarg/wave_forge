@@ -8,9 +8,11 @@
  * little endian) in 24-byte-header frames and expects each one back, intact and in order,
  * in a frame with a correct header (type hash, incrementing seq, payload_len, flags 0).
  *
- *   cpu_side <model> <tx connection> <rx connection> <type_hash32> <max_wire_bytes> <queue_depth> <count> [bad]
- * The optional "bad" appends one frame with a wrong type hash and one with a wrong length
- * after the good ones; the FPGA process must count and drop them.
+ *   cpu_side <model> <tx connection> <rx connection> <type_hash32> <max_wire_bytes> <queue_depth> <count> [bad|slowrx]
+ * "bad" appends one frame with a wrong type hash and one with a wrong length after the good
+ * ones; the FPGA process must count and drop them. "slowrx" does not read the return ring
+ * until sending has been stuck for 300 ms (or everything was sent), so the return ring fills
+ * and the FPGA process has to push back into the RTL.
  * Prints one "CPU_RESULT {json}" line; exit code 0 when everything came back intact.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -57,8 +59,8 @@ int wf_main(int argc, char **argv)
     const wf_transport_v1 *t = &wf_transport_shm_ring;
     const char *run_id = getenv("WF_RUN_ID");
     uint32_t type_hash, max_wire, depth, count, sent = 0, received = 0, mismatches = 0, header_errors = 0, bad_left = 0;
-    uint64_t full = 0, t0, deadline;
-    bool rx_up = false, tx_up = false, timed_out = false;
+    uint64_t full = 0, t0, deadline, last_tx_progress;
+    bool rx_up = false, tx_up = false, timed_out = false, slow_rx = false, rx_open = true;
 
     if (argc < 8) {
         fprintf(stderr, "usage: cpu_side <model> <tx conn> <rx conn> <type_hash32> <max_wire> <queue_depth> <count> [bad]\n");
@@ -73,6 +75,10 @@ int wf_main(int argc, char **argv)
     count = (uint32_t)strtoul(argv[7], NULL, 0);
     if (argc > 8 && strcmp(argv[8], "bad") == 0) {
         bad_left = 2;
+    }
+    if (argc > 8 && strcmp(argv[8], "slowrx") == 0) {
+        slow_rx = true;
+        rx_open = false;
     }
     if (max_wire > 4096u || wf_runtime_init() != WF_OK) {
         return 2;
@@ -96,6 +102,7 @@ int wf_main(int argc, char **argv)
 
     t0 = wf_now_us();
     deadline = t0 + 60u * 1000000u;
+    last_tx_progress = t0;
     while (received < count || bad_left > 0u) {
         bool progress = false;
         size_t len = 0;
@@ -119,6 +126,7 @@ int wf_main(int argc, char **argv)
             if (st == WF_OK) {
                 sent++;
                 progress = true;
+                last_tx_progress = wf_now_us();
             } else if (st == WF_FULL) {
                 full++;
             }
@@ -136,7 +144,10 @@ int wf_main(int argc, char **argv)
                 progress = true;
             }
         }
-        if (rx_up) {
+        if (slow_rx && !rx_open && (sent == count || wf_now_us() - last_tx_progress > 300000u)) {
+            rx_open = true;
+        }
+        if (rx_up && rx_open) {
             st = t->try_recv(&rx_state, frame, sizeof frame, &len);
             if (st == WF_OK) {
                 const size_t n = make_burst(received, expect);
@@ -175,9 +186,9 @@ int wf_main(int argc, char **argv)
         const bool ok = !timed_out && sent == count && received == count && mismatches == 0u && header_errors == 0u;
 
         printf("CPU_RESULT {\"status\": \"%s\", \"sent\": %u, \"received\": %u, \"mismatches\": %u, \"header_errors\": %u, "
-               "\"full\": %llu, \"timed_out\": %s, \"elapsed_ms\": %llu}\n",
+               "\"full\": %llu, \"timed_out\": %s, \"slow_rx\": %s, \"elapsed_ms\": %llu}\n",
                ok ? "ok" : "failed", sent, received, mismatches, header_errors, (unsigned long long)full,
-               timed_out ? "true" : "false", (unsigned long long)((wf_now_us() - t0) / 1000u));
+               timed_out ? "true" : "false", slow_rx ? "true" : "false", (unsigned long long)((wf_now_us() - t0) / 1000u));
         fflush(stdout);
         return ok ? 0 : 1;
     }
