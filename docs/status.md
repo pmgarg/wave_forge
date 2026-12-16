@@ -14,12 +14,12 @@ plan item by a check it runs, not by hand.
 
 ### Reference waveform (`examples/ref_waveform`)
 
-Run at 18:01 UTC with `wf generate`, then `wf test OUT --strict`.
+Run at 18:33 UTC with `wf generate`, then `wf test OUT --strict` (the same results at 18:01 UTC, except the deadline-miss counts).
 
 | Deployment | Result |
 |---|---|
-| `host_linux`: application, MAC and PHY model in one Linux process | PASS. 2000 of 2000 PDUs returned intact (`app.pdus_ok=2000`); dropped 0; deadline misses 0; heap violations 0. Component tests: 3 programs, 49 tests, 783 checks, 0 failed |
-| `host_split`: MAC as FreeRTOS tasks on the POSIX simulator, connected by shared-memory rings | PASS. 2000 of 2000 PDUs; dropped 0; heap violations 0. Deadline misses 26 in this run: host timing, reported as informational |
+| `host_linux`: application, MAC and PHY model in one Linux process | PASS. 2000 of 2000 PDUs returned intact (`app.pdus_ok=2000`); dropped 0; heap violations 0. Deadline misses 12 in this run (0 at 18:01): host timing, reported as informational. Component tests: 3 programs, 49 tests, 783 checks, 0 failed |
+| `host_split`: MAC as FreeRTOS tasks on the POSIX simulator, connected by shared-memory rings | PASS. 2000 of 2000 PDUs; dropped 0; heap violations 0. Deadline misses 0 in this run (26 at 18:01): host timing, reported as informational |
 | `host_full`: application on Linux, MAC on the FreeRTOS simulator, PHY as generated RTL in Verilator | PASS. 2000 of 2000 PDUs; `loop_count` read back from the simulated FPGA register is 2000; dropped 0; heap violations 0 |
 | `zcu102`: cross-build | `wf build`: the Linux process is built with `aarch64-linux-gnu-gcc`; the RTOS sources are compiled with `arm-none-eabi-gcc -mcpu=cortex-r5` (compile check only, nothing linked or run); the FPGA part is skipped (vendor flow). Nothing has run on a board |
 | Showcase script `scripts/demo.sh` | Exit code 0, `RESULT: PASS` |
@@ -35,19 +35,19 @@ Three components: `RadioDevice` (a device), `Modem` and `Controller`. Two deploy
 `request_reply` (RadioControl) and `operations` (ModemMgmt). The properties include string,
 struct and sequence types.
 
-Run at 18:00 UTC, deployment `host_linux`:
+Run at 18:33 UTC (first at 18:00 UTC), deployment `host_linux`:
 
 | Check | Command | Result |
 |---|---|---|
 | Strict test | `wf test OUT --strict` | PASS. 3 component test programs (62 tests, 1259 checks, 0 failed); system run with `modem.frames_ok=400`, dropped 0, heap violations 0 |
-| SCA life cycle in the running program | `OUT/build/sca/framework/sca_demo --quiet` (rebuilt and run again at 18:15 UTC) | 42 of 42 steps OK; `SCA_DEMO_RESULT {"status": "ok", "steps": 42, "failed": 0, ...}`, heap violations 0 |
+| SCA life cycle in the running program | `OUT/build/sca/framework/sca_demo --quiet` | 42 of 42 steps OK; `SCA_DEMO_RESULT {"status": "ok", "steps": 42, "failed": 0, ...}`, heap violations 0 |
 | CORBA server and client | see below | client `RESULT ok` after 24 steps; server `WF_RESULT` with `"status": "ok"`, `"transfer": "corba"`, heap violations 0 |
 
 `sca_demo` is built by `wf build` from `gen/sca/framework`, as a separate executable next to
 the process executables. It links the framework facade (`wf_sca::framework`: `DomainManager`,
 `DeviceManager`, `ApplicationFactory`, `Application`) and the generated per-component CF
-adapters into one process with the real waveform components and user code. Rebuilt and run at
-18:15 UTC on the showcase, `host_linux`:
+adapters into one process with the real waveform components and user code. Run at 18:33 UTC
+on the showcase, `host_linux`:
 
 - 42 of 42 steps OK, `SCA_DEMO_RESULT` status ok, heap violations 0.
 - The facade drives install, create, initialize, configure, start, run-time disconnect and
@@ -154,10 +154,11 @@ PASS only when the tests it names passed in these runs. `check_package.py` passe
 - IRSA: not started.
 - The hardware-export and device-tree importers have only been run on synthetic fixtures.
 - LLM assistant: the OpenAI-compatible provider was run live on 16 December against one hosted
-  model through OpenRouter (six runs, about 0.14 US dollars in all; `docs/plan/live-assistant-test.md`).
-  The Anthropic provider has only been run against a fake transport. Six runs with one model say
-  nothing about reliability, and one applied proposal made existing user code unsafe (recorded in
-  the same file).
+  model through OpenRouter (seven runs, about 0.18 US dollars in all; `docs/plan/live-assistant-test.md`).
+  The Anthropic provider has only been run against a fake transport. Seven runs with one model say
+  nothing about reliability. One applied proposal made existing user code unsafe; since then a
+  shared-state check (A-CODE-11) names such a case, and `wf agent apply` refuses the proposal
+  without an acknowledgement (repeated live at 18:20 UTC; recorded in the same file).
 - The RTOS domain is FreeRTOS on its host simulator. There is no Cortex-R5 port and no RPMsg
   transport.
 - The first RTOS is FreeRTOS, because its simulator runs as a host process. Zephyr is a later port.

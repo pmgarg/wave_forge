@@ -36,14 +36,14 @@ STEPS: list[tuple[str, str, int, int]] = [
     ("test_linux", "wf test out/host_linux --strict", 0, 900),
     ("test_linux_json", "wf test out/host_linux --strict --json", 0, 900),
     ("demo", "scripts/demo.sh", 0, 900),
-    ("tree", "ls out/host_linux out/host_linux/gen out/host_linux/gen/components/MacScheduler", 0, 30),
-    ("user_files", "ls examples/ref_waveform/user/MacScheduler", 0, 30),
+    ("tree", "ls -C out/host_linux out/host_linux/gen out/host_linux/gen/components/MacScheduler", 0, 30),
+    ("user_files", "ls -C examples/ref_waveform/user/MacScheduler", 0, 30),
     ("hooks", "grep -n 'MacScheduler_on_\\|MacScheduler_to_phy\\|MacScheduler_get_\\|MacScheduler_state_of' "
               "out/host_linux/gen/components/MacScheduler/MacScheduler.h", 0, 30),
     ("logic_h", "grep -n 'static inline' examples/ref_waveform/user/MacScheduler/MacScheduler_logic.h", 0, 30),
     ("rtos_hooks", "grep -n 'MacScheduler_on_timer_slot' -A 4 examples/ref_waveform/user/MacScheduler/MacScheduler_rtos_c.c", 0, 30),
     ("fetch_sca", "third_party/fetch_sca41_reference.sh", 0, 600),
-    ("sca_files", "ls out/host_linux/gen/sca out/host_linux/gen/sca/idl", 0, 30),
+    ("sca_files", "ls -C out/host_linux/gen/sca out/host_linux/gen/sca/idl", 0, 30),
     ("gen_showcase", "wf generate examples/sca_showcase/model.json --deployment host_linux --out out/showcase", 0, 300),
     ("build_showcase", "wf build out/showcase --strict", 0, 900),
     ("test_showcase", "wf test out/showcase --strict", 0, 900),
@@ -69,7 +69,7 @@ STEPS: list[tuple[str, str, int, int]] = [
     ("plan", "wf plan examples/ref_waveform/model.json --deployment host_linux", 0, 60),
     ("packs", "wf packs", 0, 60),
     ("run_set", "wf run out/host_linux --duration-ms 1000 --set app.total_pdus=500", 0, 300),
-    ("cycle", "wf run out/host_linux --cycle-component mac", 0, 300),
+    ("cycle", "wf run out/host_linux --cycle-component mac", -1, 300),
     ("ctrl_c", "timeout --preserve-status -s INT 1.5 wf run out/host_linux --duration-ms 30000 --set app.total_pdus=50000000", 130, 120),
     # Troubleshooting: real failures, each set up by setup_trouble() below.
     ("t_schema", "wf validate broken/model.json", 2, 60),
@@ -78,7 +78,7 @@ STEPS: list[tuple[str, str, int, int]] = [
     ("t_edit", "wf generate examples/ref_waveform/model.json --deployment host_linux --out out/host_linux", 4, 120),
     ("t_edit_force", "wf generate examples/ref_waveform/model.json --deployment host_linux --out out/host_linux --force", 0, 120),
     ("t_hook_gen", "wf generate my_change/model.json --deployment host_linux --out out/my_change", 0, 300),
-    ("t_hook_build", "wf build out/my_change", 2, 900),
+    ("t_hook_build", "wf build out/my_change", 6, 900),
     ("t_hook_fix", "cat >> my_change/user/MacScheduler/MacScheduler_linux_c.c <<'EOF'\n\n"
                    "void MacScheduler_on_timer_stats(MacScheduler *self, uint64_t now_us)\n"
                    "{\n    (void)self;\n    (void)now_us;\n}\nEOF", 0, 30),
@@ -123,7 +123,7 @@ def clean(text: str, ws: Path) -> str:
 
 
 def run(ws: Path, cmd: str, timeout: int) -> tuple[int, str, float]:
-    env = dict(os.environ, WF_HOME=str(REPO), PWD=str(ws), TERM="dumb", NO_COLOR="1")
+    env = dict(os.environ, WF_HOME=str(REPO), PWD=str(ws), TERM="dumb", NO_COLOR="1", COLUMNS="100")
     start = time.monotonic()
     try:
         # One pipe for stdout and stderr keeps the order a user sees in a terminal.

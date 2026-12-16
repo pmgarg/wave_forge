@@ -1,0 +1,107 @@
+{
+ "title": "WaveForge: from a block diagram to a running SCA 4.1-aligned waveform",
+  "scenes": [
+  {"id": "s01_title", "title": "Title", "beats": [
+   {"id": "t1", "caption": "WaveForge: from a block diagram to a running SCA 4.1-aligned waveform on Linux, RTOS and FPGA.",
+    "say": "Welcome to WaveForge. In the next few minutes you will see a software defined radio waveform go from a block diagram to running code on Linux, on a real-time operating system, and in an F P G A."},
+   {"id": "t2", "caption": "Agenda: design in Studio, generate, read the code, build and test, the SCA layer, move to the RTOS.",
+    "say": "We will design the waveform in the Studio, generate it, read the code, build and test it, look at the S C A layer, move part of it to the R T O S, and finish with what is verified and what is not claimed."}
+  ]},
+  {"id": "s02_idea", "title": "The problem and the idea", "beats": [
+   {"id": "i1", "caption": "A waveform is components on Linux, an RTOS and an FPGA, joined by links through typed interfaces.",
+    "say": "A waveform is a set of components. Some run on Linux, some on a real-time operating system, some in F P G A logic, and bare metal is planned. They talk over links, through typed interfaces."},
+   {"id": "i2", "caption": "WaveForge generates the APIs, plumbing, threads, timers and static memory. You write only the core logic.",
+    "say": "Writing the plumbing between them by hand is where most of the effort, and most of the bugs, go. WaveForge generates the A P I's, the plumbing, the threads, the timers, and all of the memory, statically. You write only the core logic of each component."},
+   {"id": "i3", "caption": "One JSON model is the single source of truth: Studio edits it, the wf compiler turns it into code.",
+    "say": "Everything comes from one JSON model. The Studio edits it, and the W F compiler turns it into C code, S C A descriptors, a Corba server and client, and F P G A logic."}
+  ]},
+  {"id": "s03_studio", "title": "Studio: design", "beats": [
+   {"id": "d1", "caption": "Start in an empty folder and open Studio on a model file that does not exist yet.",
+    "say": "We start in an empty folder, and point the Studio at a model file that does not exist yet. The Studio starts a local web server."},
+   {"id": "d2", "caption": "Studio opens the template gallery. We create the SCA showcase radio.",
+    "say": "Because the file is new, the Studio opens the template gallery: a Linux, R T O S and F P G A radio, a Linux chain, a router, an accelerator, and the S C A showcase radio, which we create."},
+   {"id": "d3", "caption": "Three blocks: radio device, modem and controller. Each link shows its interface style and its transport.",
+    "say": "The canvas shows three blocks: a radio device, a modem, and a controller. Each link is labelled with its interface style and its transport. Here, all of them are local queues inside one Linux process."},
+   {"id": "d4", "caption": "Types tab: the messages, and the three interface styles: push, request/reply and operations.",
+    "say": "In the Types tab we define messages and interfaces. The showcase uses all three interface styles: push for radio frames, request and reply for tuning, and named operations for modem management."},
+   {"id": "d5", "caption": "Inspector: per-instance values of string, struct and sequence properties, with kinds, units and ranges.",
+    "say": "Selecting the modem opens the inspector. Its properties include a string, a struct with three fields, and a sequence of hop frequencies with a unit and a range. Each property carries kinds, such as configure and query, and values are checked as you type."},
+   {"id": "d6", "caption": "Deployment tab, host_linux: every instance is placed in one Linux process.",
+    "say": "The Deployment tab places each instance on a domain of the board. In the host Linux deployment, everything runs in one Linux process."},
+   {"id": "d7", "caption": "host_split puts the modem on the RTOS domain; the links that cross domains become shared-memory rings.",
+    "say": "Switching to host split puts the modem on the R T O S domain. The links that cross domains become shared memory rings. The model of the modem, and its code, stay the same."}
+  ]},
+  {"id": "s04_run", "title": "Studio: Generate, Build, Test, Run", "beats": [
+   {"id": "r1", "caption": "Generate runs the real wf compiler on the model and writes the generated tree.",
+    "say": "Now the workflow bar. Generate runs the real compiler on this model and writes the generated tree."},
+   {"id": "r2", "caption": "Build compiles the generated code with the user code, with the heap guard linked.",
+    "say": "Build compiles the generated code together with the user code, with the heap guard linked in."},
+   {"id": "r3", "caption": "Test runs the component tests, then the whole system as an acceptance run.",
+    "say": "Test runs the generated component tests, and then the whole system as an acceptance run."},
+   {"id": "r4", "caption": "Run: 400 of 400 frames came back intact, heap guard 0 violations. Every link shows its counters.",
+    "say": "Run starts the waveform. The modem sent four hundred frames and got all four hundred back intact, with zero heap violations. Every link now shows its message counters."}
+  ]},
+  {"id": "s05_tree", "title": "The generated tree", "beats": [
+   {"id": "g1", "caption": "The same flow on the command line: wf validate, wf deployments, wf generate.",
+    "say": "The same flow works on the command line. W F validate checks the model, W F deployments lists its two deployments, and W F generate writes the code."},
+   {"id": "g2", "caption": "common: messages and codecs. components: API and plumbing. processes: the static assembly.",
+    "say": "In the generated tree, common holds the message structs and their codecs. Components holds, for each component, the A P I header and the plumbing. Processes holds the static assembly and the main program of each process."},
+   {"id": "g3", "caption": "tests, sca, sca/framework, sca_corba and docs. fpga/ appears when a part runs in the FPGA.",
+    "say": "Tests holds the generated component tests. S C A holds the descriptors, the I D L and the adapters. The S C A framework folder holds the core framework facade, and S C A Corba the Corba server and client. Docs holds the architecture and the memory ledger. An F P G A folder appears when a part runs in logic."}
+  ]},
+  {"id": "s06_code", "title": "The code", "beats": [
+   {"id": "c1", "caption": "Modem.h, generated: the hooks the user implements.",
+    "say": "This is the generated A P I of the modem. At the top are the hooks you implement: the life cycle, configure, one handler per input port, and the timer tick."},
+   {"id": "c2", "caption": "The calls the user can make: zero-copy loan and commit, typed property getters and setters.",
+    "say": "Below are the calls you can make: zero copy loan and commit on each output port, and typed getters and setters for every property, all with fixed sizes."},
+   {"id": "c3", "caption": "The user's hook file for Linux only forwards to the shared logic.",
+    "say": "This is the user's hook file for Linux. It only forwards each hook to the shared logic."},
+   {"id": "c4", "caption": "Modem_logic.h: the core logic, shared by the Linux and the RTOS implementation.",
+    "say": "The real work is in modem logic dot h. The tick sends frames by loaning a buffer, filling it, and committing it. The receive handler checks every frame that comes back. The same file is used on Linux and on the R T O S."},
+   {"id": "c5", "caption": "Generated assembly.c: every instance, context queue and message pool is static. No malloc.",
+    "say": "And this is the generated assembly of the process. Every component instance, every thread context with its event queue, and every connection with its message pool, is a static object sized at generation time. There is no malloc."}
+  ]},
+  {"id": "s07_test", "title": "Build and test", "beats": [
+   {"id": "b1", "caption": "wf build --strict links the heap guard into every executable.",
+    "say": "Back on the command line, W F build, with strict, links the heap guard, which counts any allocation after start up."},
+   {"id": "b2", "caption": "wf test --strict: three component test programs, then system acceptance. RESULT: PASS.",
+    "say": "W F test runs three component test programs, with your own tests and the generated ones, then the system acceptance run: four hundred frames, nothing dropped, zero heap violations. The result is pass."}
+  ]},
+  {"id": "s08_sca", "title": "The SCA layer", "beats": [
+   {"id": "a1", "caption": "SCA output: the SAD lists instances, connections and the assembly controller.",
+    "say": "The S C A backend writes the descriptors. The software assembly descriptor lists the instances, the connections, and the assembly controller."},
+   {"id": "a2", "caption": "Each component also gets an SPD and a PRF; the PRF carries kinds, struct and sequence.",
+    "say": "Each component also gets a software package and a properties descriptor. The properties descriptor carries the kinds, the struct and the sequence, straight from the model."},
+   {"id": "a3", "caption": "sca_demo: 42 steps through the SCA core-framework facade, from create to release.",
+    "say": "S C A demo runs the S C A sequence inside the running program. The device manager registers the radio, the application factory creates the application, it is configured and started, every adapter is called through its interfaces, a connection is disconnected and reconnected, and the application is stopped and released. All forty two steps pass."},
+   {"id": "a4", "caption": "The same adapters over CORBA: build the generated omniORB server and client.",
+    "say": "The same adapters are also exposed over Corba. We build the generated server and client with omni O R B."},
+   {"id": "a5", "caption": "sca_corba_client drives the life cycle over IIOP and reaches RESULT ok.",
+    "say": "The client resolves the components, queries and configures them, starts the application, waits for four hundred frames, then stops and releases it, and reports result OK. The server then prints its own result."}
+  ]},
+  {"id": "s09_rtos", "title": "Move to the RTOS", "beats": [
+   {"id": "m1", "caption": "host_split: the same model and the same user code, with the modem placed on the RTOS.",
+    "say": "Now we move the modem to the R T O S. We generate the host split deployment, from the same model, and the same user code."},
+   {"id": "m2", "caption": "The modem runs as FreeRTOS tasks in a second process. wf test --strict: PASS.",
+    "say": "The modem now runs as Free R T O S tasks in a second process, linked by shared memory rings. The same tests pass, again with four hundred frames and zero heap violations."},
+   {"id": "m3", "caption": "Reference waveform, host_full: the PHY runs as generated RTL in Verilator. PASS.",
+    "say": "For the F P G A, the reference waveform's host full deployment runs its physical layer as generated R T L in Verilator, in a third process. It passes too."}
+  ]},
+  {"id": "s10_agent", "title": "Agent layer (optional)", "beats": [
+   {"id": "x1", "caption": "Agent layer, optional and off by default: deterministic analysers, no language model.",
+    "say": "The agent layer is optional, and off by default. W F agent check runs deterministic analysers on the model and the user code, with no language model involved."},
+   {"id": "x2", "caption": "A proposal, made through the tool kernel, moves the modem's receive handler to its own thread.",
+    "say": "Here a proposal, made through the deterministic tool kernel, moves the modem's receive handler to a thread of its own."},
+   {"id": "x3", "caption": "A-CODE-11 flags the state now shared across threads; apply is refused without acknowledgement.",
+    "say": "The shared state analyser, rule A code eleven, finds the state fields that this handler shares with the timer. Applying the proposal is refused, unless a person explicitly accepts that risk."}
+  ]},
+  {"id": "s11_claims", "title": "Verified, and not claimed", "beats": [
+   {"id": "v1", "caption": "Verified live: the test-suite count, and the descriptors against a third-party SCA 4.1 DTD copy.",
+    "say": "What is verified? The test suite, collected here live, and the descriptor tests, which validate every generated descriptor against a third party copy of the S C A four point one D T D's."},
+   {"id": "v2", "caption": "Not claimed: compliance or certification, hardware runs, bare metal, PMR and IRSA (planned).",
+    "say": "The heap guard result is part of every run. What is not claimed: S C A compliance, or certification. The board packs are illustrative, and nothing here ran on hardware. Bare metal, P M R and I R S A are planned."},
+   {"id": "v3", "caption": "WaveForge: from a block diagram to a running SCA 4.1-aligned waveform.",
+    "say": "That was WaveForge. Thank you for watching."}
+  ]}
+ ]
+}

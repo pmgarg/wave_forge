@@ -173,7 +173,7 @@ REV-S1 and SCA-05 were run the same way at the same time: DONE.
 | m10 | FIXED | A-CODE-05 also finds a message pointer kept in a function-static variable | `tests/agent/test_agent_checks_code.py::test_code05_message_pointer_kept_in_a_function_static_variable` |
 | m11 | FIXED | `docs/status.md` numbers were rerun on 16 December from 18:00 UTC | `docs/status.md` "Test runs" |
 | m12 | OPEN | Builds still embed absolute paths; no `-ffile-prefix-map` yet | `host/wf/generators/native/templates/CMakeLists.txt.j2` (no prefix map) |
-| m13 | PARTLY FIXED | Cost measured on the first live runs: about 2 US cents per question and 1.5 cents per draft with one hosted model through OpenRouter, about 0.14 dollars for six runs. Prompt caching is not shown to work; the provider still uses `urllib` | `docs/plan/live-assistant-test.md` |
+| m13 | PARTLY FIXED | Cost measured on the first live runs: about 2 US cents per question and 1.5 cents per draft with one hosted model through OpenRouter, about 0.18 dollars for seven runs (the seventh at 18:20 UTC: 3 steps, 33983 / 681 tokens, 0.0374). Prompt caching is not shown to work; the provider still uses `urllib` | `docs/plan/live-assistant-test.md` |
 
 ### Notes
 

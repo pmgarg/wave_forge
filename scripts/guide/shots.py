@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.request
 from pathlib import Path
 
 from wf import service as studio_service
@@ -49,6 +50,12 @@ def main() -> int:
     servers = [serve(root / "my_waveform/model.json"), serve(root / "radio/model.json"), serve(root / "ref/model.json")]
     try:
         # The proposal shown by service C is made outside the canvas (command line or assistant).
+        # Turn the agent layer on for C, as the "AI" switch in the toolbar does; the Proposals panel needs it.
+        base = servers[2][0].url.rstrip("/")
+        token = json.load(urllib.request.urlopen(f"{base}/api/session", timeout=30))["token"]
+        req = urllib.request.Request(f"{base}/api/agent/switch", data=json.dumps({"enabled": True}).encode(),
+                                     headers={"Content-Type": "application/json", "X-WF-Token": token}, method="POST")
+        urllib.request.urlopen(req, timeout=30).read()
         from wf.agent.tools import ToolKernel
         proposal = ToolKernel(root / "ref/model.json", cppcheck="off").call("set_handler_context", SPLIT)
         urls = [s.url for s, _ in servers]
