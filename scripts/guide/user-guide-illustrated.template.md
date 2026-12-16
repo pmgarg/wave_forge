@@ -12,8 +12,9 @@ This is the illustrated edition of [the user guide](../user-guide.md). It takes 
 to a running waveform on Linux, then shows how to move parts of it to the RTOS and the FPGA, how to
 build a waveform of your own in the Studio, and what to do when something stops you.
 
-Every command in this guide was run while the guide was built, by `scripts/make_illustrated_guide.sh`,
-and the output under each command is the real output of that run ({{generated_at}}, `{{text version}}`),
+Every command in this guide was run while the guide was built, by `scripts/make_illustrated_guide.sh`
+(except the clone and install commands of section 1, which set up the checkout the build ran in), and the
+output under each command is the real output of that run ({{generated_at}}, `{{text version}}`),
 shortened with "…" where it is long. Paths of the working copy are shown as `~/wave_forge`. Every Studio
 picture was taken from the running Studio in headless Chromium; a red box marks the control the text
 talks about.
@@ -252,7 +253,7 @@ except `test_*.c` (tests) and the files of other implementations (those that def
   returned, and none of them is called again until it is started; messages that arrive in between are
   dropped and counted (`refused_while_stopped` in the run report). If `on_stop` returns an error the
   component stays started and keeps working. `wf run OUT --cycle-component <instance>` tries this on the
-  running deployment.
+  running deployment. Messages sent to a stopped component are lost unless the sender retries, so a waveform whose logic counts every message fails such a run: the reference `AppSource` reports the PDUs that `mac` dropped while it was stopped. On the showcase, `--cycle-component radio` passes: three stop/start rounds, 24 frames refused while stopped and counted, and all 400 frames still returned because the modem sends them again.
 
 Whether `to_phy` is a function call, a queue to another thread, a shared-memory ring to the RTOS or an
 AXI stream to the FPGA is decided by the deployment, not by your code.
@@ -343,7 +344,7 @@ out/showcase/build/sca/framework/sca_demo                 # every step, then SCA
 out/showcase/build/sca/framework/sca_demo --quiet         # steps only
 ```
 
-{{term sca_demo_quiet cut=110 | sca_demo --quiet: the SCA sequence through the core-framework facade}}
+{{term sca_demo_quiet head=26 tail=4 cut=110 | sca_demo --quiet: the SCA sequence through the core-framework facade (shortened)}}
 
 The full run, with its result line:
 
@@ -386,7 +387,10 @@ mkdir my_waveform && cd my_waveform
 wf studio model.json
 ```
 
-`wf studio` serves the Studio on `http://127.0.0.1:8765/` (loopback only) and opens your browser.
+`wf studio` serves the Studio on `http://127.0.0.1:8765/` (loopback only) and opens your browser. Here it
+was started with `--no-browser --port 0` (any free port) and stopped with Ctrl+C after 4 seconds:
+
+{{run studio}}
 
 ### 7.1 Pick a template
 
@@ -731,10 +735,15 @@ port, timer or operation; copy the template text named in the message into your 
 [section 8.1](#81-changing-a-model) for the whole example.
 
 **`wf build` or `wf test` fails with exit code 6.** A compile or link error in your user code or in the
-generated code: the message names the log file (`build/wf-build-<unit>.log`).
+generated code. Below, a line that is not C was appended to the hook file of section 8.1; `wf build`
+exits with {{exit t_compile}} and says where to look:
 
-**Exit code 3.** A tool, tool chain or capability is missing (for example Verilator for `host_full`, a
-cross compiler for a board, omniORB for `sca_corba`); the message names it.
+{{run t_compile_break}}
+
+{{run t_compile cut=200}}
+
+**Exit code 3.** A tool, tool chain or capability is missing or nothing could be judged; the message names
+what is missing. (Every tool was installed while this guide was built, so no example is shown.)
 
 **The Studio shows Run and Test disabled.** The selected deployment is on a target board; pick a
 `host_sim` deployment ([section 7.8](#78-a-board-deployment-run-is-disabled)).

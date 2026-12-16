@@ -133,8 +133,11 @@ function hlC(line) {
 }
 function hlXML(line) {
   if (/^\s*<!--/.test(line) || /^\s*<!DOCTYPE/.test(line) || /^\s*<\?xml/.test(line)) return `<span class="cm">${esc(line)}</span>`;
-  return esc(line).replace(/(&lt;\/?)([\w:.-]+)/g, '$1<span class="tag2">$2</span>')
-    .replace(/([\w:.-]+)=(&quot;|")([^"]*)"/g, '<span class="at">$1</span>=<span class="s">"$3"</span>');
+  // Attributes first (their spans contain no "&lt;"), then tag names.
+  return esc(line).replace(/([\w:.-]+)="([^"]*)"/g, '\u0001$1\u0002"$2"\u0003')
+    .replace(/(&lt;\/?)([\w:.-]+)/g, '$1\u0004$2\u0005')
+    .replace(/\u0001/g, '<span class="at">').replace(/\u0002/g, '</span>=<span class="s">').replace(/\u0003/g, '</span>')
+    .replace(/\u0004/g, '<span class="tag2">').replace(/\u0005/g, '</span>');
 }
 
 // ------------------------------------------------------------------ the stage API used by record.cjs

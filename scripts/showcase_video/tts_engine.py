@@ -28,6 +28,13 @@ from pathlib import Path
 RATE = 24000
 _kokoro = None
 DEFAULT_VOICE = {"openrouter": "cedar", "kokoro": "am_michael"}
+# The audio model is a chat model: tell it to read, word for word, and nothing else.
+VERBATIM_STYLE = ("You are a voice-over narrator reading a script for a technical product demo video. "
+                  "Read the script you are given aloud exactly as written, word for word, from the first word to the last. "
+                  "Do not greet, do not add, drop, reorder or paraphrase any word, and say nothing else. "
+                  "Letters written with spaces, such as S C A or R T O S, are spoken as separate letters. "
+                  "Speak naturally and warmly, like an engineer presenting to colleagues, at a calm, clear pace.")
+VERBATIM_USER = "Script:\n\n{text}"
 
 
 def engine() -> str:
@@ -53,7 +60,7 @@ def _engine_openrouter(text: str, wav: Path):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from tts_openrouter import speak
     s = settings()
-    _, transcript, usage = speak(text, str(wav), model=s["model"], voice=s["voice"])
+    _, transcript, usage = speak(VERBATIM_USER.format(text=text), str(wav), model=s["model"], voice=s["voice"], style=VERBATIM_STYLE)
     return transcript, usage
 
 

@@ -117,7 +117,7 @@ def main() -> int:
     run("agent_call", f"wf agent call agent_demo/model.json set_handler_context \\\n    '{split}' > proposal.json")
     pid = json.loads((work / "proposal.json").read_text())["id"]
     run("agent_list", "wf agent proposals agent_demo/model.json")
-    run("agent_show", f"wf agent show agent_demo/model.json {pid} | grep -E 'proposal|note: (added|handler)|WARNING A-CODE-11' | cut -c1-158")
+    run("agent_show", f"wf agent show agent_demo/model.json {pid} | grep -E 'proposal|note: (added|handler)|WARNING A-CODE-11' | cut -c1-150")
     run("agent_apply", f"wf agent apply agent_demo/model.json {pid} --approve")
 
     # ---- scene 11: what is verified

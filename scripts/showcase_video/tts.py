@@ -49,7 +49,7 @@ def words(text: str) -> list[str]:
     t = re.sub(r"[^a-z0-9 ]", " ", t)
     out: list[str] = []
     for w in t.split():          # spelled-out letters: "s c a" and "sca" compare equal
-        if len(w) == 1 and w not in ("a",) and out and out[-1].isalpha() and out[-1].startswith("#"):
+        if len(w) == 1 and out and out[-1].startswith("#"):
             out[-1] += w
         elif len(w) == 1 and w != "a":
             out.append("#" + w)

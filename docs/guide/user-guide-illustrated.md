@@ -12,8 +12,9 @@ This is the illustrated edition of [the user guide](../user-guide.md). It takes 
 to a running waveform on Linux, then shows how to move parts of it to the RTOS and the FPGA, how to
 build a waveform of your own in the Studio, and what to do when something stops you.
 
-Every command in this guide was run while the guide was built, by `scripts/make_illustrated_guide.sh`,
-and the output under each command is the real output of that run (2026-12-16 18:50 UTC, `wf 0.2.0`),
+Every command in this guide was run while the guide was built, by `scripts/make_illustrated_guide.sh`
+(except the clone and install commands of section 1, which set up the checkout the build ran in), and the
+output under each command is the real output of that run (2026-12-16 18:58 UTC, `wf 0.2.0`),
 shortened with "…" where it is long. Paths of the working copy are shown as `~/wave_forge`. Every Studio
 picture was taken from the running Studio in headless Chromium; a red box marks the control the text
 talks about.
@@ -128,13 +129,13 @@ wf build: RefWaveform / host_linux (strict: heap guard linked)
 
 ```
 $ wf run out/host_linux
-run re53611e228b2: RefWaveform / host_linux: ok in 0.509 s
+run r72717921381c: RefWaveform / host_linux: ok in 0.508 s
   process apu_main     ok     exit 0, stopped by self
   instance phy         RELEASED    gain=1, loop_count=2000
   instance app         RELEASED    total_pdus=2000, payload_len=64, pdus_ok=2000
-  instance mac         RELEASED    slot_budget=8, slots=998
+  instance mac         RELEASED    slot_budget=8, slots=1002
   connection c_app_mac    sent 2000, delivered 2000, full 0, dropped 0, deadline misses 0
-  connection c_mac_phy    sent 2000, delivered 2000, full 0, dropped 0, deadline misses 4
+  connection c_mac_phy    sent 2000, delivered 2000, full 0, dropped 0, deadline misses 0
   connection c_phy_mac    sent 2000, delivered 2000, full 0, dropped 0, deadline misses 0
   connection c_mac_app    sent 2000, delivered 2000, full 0, dropped 0, deadline misses 0
   scheduling: 4 of 4 context(s) did not get the priority or affinity the model requests, for example app.gen: requested FIFO 20, got OTHER 0 (WF_RT_SCHED not set); no affinity requested, runs on 4 cpu(s) (every context: --json, key "sched")
@@ -182,7 +183,7 @@ WaveForge test summary: RefWaveform / host_linux (strict)
     test_MacScheduler  passed    19 tests (8 yours), 334 checks, 0 failed, heap violations 0
     test_PhyLoopback   passed    12 tests (3 yours), 199 checks, 0 failed, heap violations 0
   system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.509 s
-    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=1006
+    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=1003
   heap violations      0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
 
@@ -388,7 +389,7 @@ except `test_*.c` (tests) and the files of other implementations (those that def
   returned, and none of them is called again until it is started; messages that arrive in between are
   dropped and counted (`refused_while_stopped` in the run report). If `on_stop` returns an error the
   component stays started and keeps working. `wf run OUT --cycle-component <instance>` tries this on the
-  running deployment.
+  running deployment. Messages sent to a stopped component are lost unless the sender retries, so a waveform whose logic counts every message fails such a run: the reference `AppSource` reports the PDUs that `mac` dropped while it was stopped. On the showcase, `--cycle-component radio` passes: three stop/start rounds, 24 frames refused while stopped and counted, and all 400 frames still returned because the modem sends them again.
 
 Whether `to_phy` is a function call, a queue to another thread, a shared-memory ring to the RTOS or an
 AXI stream to the FPGA is decided by the deployment, not by your code.
@@ -425,7 +426,7 @@ WaveForge test summary: RefWaveform / host_linux (strict)
     test_MacScheduler  passed    19 tests (8 yours), 334 checks, 0 failed, heap violations 0
     test_PhyLoopback   passed    12 tests (3 yours), 199 checks, 0 failed, heap violations 0
   system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.507 s
-    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=1003
+    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=1002
   heap violations      0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
 ```
@@ -565,9 +566,9 @@ out/showcase/build/sca/framework/sca_demo                 # every step, then SCA
 out/showcase/build/sca/framework/sca_demo --quiet         # steps only
 ```
 
-![sca_demo --quiet: the SCA sequence through the core-framework facade](images/term-sca_demo_quiet.png)
+![sca_demo --quiet: the SCA sequence through the core-framework facade (shortened)](images/term-sca_demo_quiet.png)
 
-*Figure: sca_demo --quiet: the SCA sequence through the core-framework facade.*
+*Figure: sca_demo --quiet: the SCA sequence through the core-framework facade (shortened).*
 
 The full run, with its result line:
 
@@ -648,7 +649,17 @@ mkdir my_waveform && cd my_waveform
 wf studio model.json
 ```
 
-`wf studio` serves the Studio on `http://127.0.0.1:8765/` (loopback only) and opens your browser.
+`wf studio` serves the Studio on `http://127.0.0.1:8765/` (loopback only) and opens your browser. Here it
+was started with `--no-browser --port 0` (any free port) and stopped with Ctrl+C after 4 seconds:
+
+```
+$ mkdir -p my_waveform && cd my_waveform && timeout --preserve-status -s INT 4 wf studio model.json --no-browser --port 0
+WaveForge Studio for ~/wave_forge/my_waveform/model.json
+  the file does not exist yet: the Studio offers the template gallery and creates it from your choice
+  http://127.0.0.1:34423/   (Ctrl+C to stop)
+
+stopping
+```
 
 ### 7.1 Pick a template
 
@@ -881,7 +892,6 @@ void MacScheduler_on_timer_stats(MacScheduler *self, uint64_t now_us)
     (void)now_us;
 }
 EOF
-
 ```
 
 ```
@@ -919,8 +929,8 @@ WaveForge test summary: RefWaveform / host_split (strict)
     test_AppSource     passed    18 tests (9 yours), 250 checks, 0 failed, heap violations 0
     test_MacScheduler  passed    19 tests (8 yours), 334 checks, 0 failed, heap violations 0
     test_PhyLoopback   passed    12 tests (3 yours), 199 checks, 0 failed, heap violations 0
-  system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.518 s
-    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=505
+  system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.517 s
+    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=503
   heap violations      0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
 ```
@@ -944,8 +954,8 @@ WaveForge test summary: RefWaveform / host_full (strict)
   component tests      passed    2 passed, 0 failed
     test_AppSource     passed    18 tests (9 yours), 250 checks, 0 failed, heap violations 0
     test_MacScheduler  passed    19 tests (8 yours), 334 checks, 0 failed, heap violations 0
-  system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.522 s
-    properties                   app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, phy.gain=1, phy.loop_count=2000, mac.slot_budget=8, mac.slots=504
+  system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.527 s
+    properties                   app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, phy.gain=1, phy.loop_count=2000, mac.slot_budget=8, mac.slots=507
   heap violations      0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
 ```
@@ -1118,11 +1128,11 @@ zcu111       illustrative  AMD ZCU111 (Zynq UltraScale+ RFSoC) - illustrative  [
 
 ```
 $ wf run out/host_linux --duration-ms 1000 --set app.total_pdus=500
-run ra18191b6a06a: RefWaveform / host_linux: ok in 0.132 s
+run r6769405864ea: RefWaveform / host_linux: ok in 0.133 s
   process apu_main     ok     exit 0, stopped by self
   instance phy         RELEASED    gain=1, loop_count=500
   instance app         RELEASED    total_pdus=500, payload_len=64, pdus_ok=500
-  instance mac         RELEASED    slot_budget=8, slots=251
+  instance mac         RELEASED    slot_budget=8, slots=254
   connection c_app_mac    sent 500, delivered 500, full 0, dropped 0, deadline misses 0
   connection c_mac_phy    sent 500, delivered 500, full 0, dropped 0, deadline misses 0
   connection c_phy_mac    sent 500, delivered 500, full 0, dropped 0, deadline misses 0
@@ -1157,12 +1167,12 @@ Below, `timeout` sends the Ctrl+C (SIGINT) after 1.5 s to a run that would other
 
 ```
 $ timeout --preserve-status -s INT 1.5 wf run out/host_linux --duration-ms 30000 --set app.total_pdus=50000000
-run re4dc166cfdc9: RefWaveform / host_linux: INTERRUPTED by SIGINT (partial report) in 1.418 s
+run r79343659611c: RefWaveform / host_linux: INTERRUPTED by SIGINT (partial report) in 1.411 s
   process apu_main     FAILED exit 1, stopped by sigterm: status failed at step stop (timeout)
-      app: 5644 of 50000000 PDUs returned intact; 0 lost, 0 duplicated, 0 corrupted; sent 5648, 0 full-queue retries
-  instance phy         RELEASED    gain=1, loop_count=5644
-  instance app         RELEASED    total_pdus=50000000, payload_len=64, pdus_ok=5644
-  instance mac         RELEASED    slot_budget=8, slots=2824
+      app: 5616 of 50000000 PDUs returned intact; 0 lost, 0 duplicated, 0 corrupted; sent 5616, 0 full-queue retries
+  instance phy         RELEASED    gain=1, loop_count=5616
+  instance app         RELEASED    total_pdus=50000000, payload_len=64, pdus_ok=5616
+  instance mac         RELEASED    slot_budget=8, slots=2811
   scheduling: 4 of 4 context(s) did not get the priority or affinity the model requests, for example app.gen: requested FIFO 20, got OTHER 0 (WF_RT_SCHED not set); no affinity requested, runs on 4 cpu(s) (every context: --json, key "sched")
   heap guard on, heap violations 0
 wf run: interrupted by SIGINT: every process was stopped and the shared memory of the run was removed; the report above is partial
@@ -1197,7 +1207,6 @@ the last generation. Move the change into your user files, or discard it with `-
 
 ```
 $ echo '/* quick fix */' >> out/host_linux/gen/common/Pdu.h
-
 ```
 
 ```
@@ -1219,10 +1228,29 @@ port, timer or operation; copy the template text named in the message into your 
 [section 8.1](#81-changing-a-model) for the whole example.
 
 **`wf build` or `wf test` fails with exit code 6.** A compile or link error in your user code or in the
-generated code: the message names the log file (`build/wf-build-<unit>.log`).
+generated code. Below, a line that is not C was appended to the hook file of section 8.1; `wf build`
+exits with 6 and says where to look:
 
-**Exit code 3.** A tool, tool chain or capability is missing (for example Verilator for `host_full`, a
-cross compiler for a board, omniORB for `sca_corba`); the message names it.
+```
+$ echo 'this is not C;' >> my_change/user/MacScheduler/MacScheduler_linux_c.c
+```
+
+```
+$ wf build out/my_change
+[host] configuring with gcc in ~/wave_forge/out/my_change/build
+[host] building
+wf build: RefWaveform / host_linux
+  host       failed   build failed
+      ~/wave_forge/my_change/user/MacScheduler/MacScheduler_linux_c.c:58:1: error: unknown type name ‘this’
+      ~/wave_forge/my_change/user/MacScheduler/MacScheduler_linux_c.c:58:9: error: expected ‘=’, ‘,’, ‘;’, ‘asm’ or ‘__attribute__’ before ‘not’
+      ~/wave_forge/my_change/user/MacScheduler/MacScheduler_linux_c.c:58:9: error: unknown type name ‘not’
+    hint: the error is in your code under ~/wave_forge/my_change/user: fix it there
+    full log: ~/wave_forge/out/my_change/build/wf-build-host.log
+wf build: failed in user or generated code (exit code 6)
+```
+
+**Exit code 3.** A tool, tool chain or capability is missing or nothing could be judged; the message names
+what is missing. (Every tool was installed while this guide was built, so no example is shown.)
 
 **The Studio shows Run and Test disabled.** The selected deployment is on a target board; pick a
 `host_sim` deployment ([section 7.8](#78-a-board-deployment-run-is-disabled)).
@@ -1233,5 +1261,5 @@ still valid; timing is then informational.
 
 ---
 
-*Built by `scripts/make_illustrated_guide.sh` on 2026-12-16 18:50 UTC with `wf 0.2.0`.
-51 commands were run; 37 pictures.*
+*Built by `scripts/make_illustrated_guide.sh` on 2026-12-16 18:58 UTC with `wf 0.2.0`.
+54 commands were run; 37 pictures.*

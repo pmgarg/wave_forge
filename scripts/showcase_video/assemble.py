@@ -124,6 +124,13 @@ def main() -> int:
             md += [f"- **{ts_mm(b['gstart'])}** {t['say']}", f"  - caption: _{t['caption']}_"]
         md.append("")
     (out / "narration.md").write_text("\n".join(md))
+    # The spoken text of every scene on its own, to re-synthesise it separately.
+    ndir = out / "narration"
+    ndir.mkdir(exist_ok=True)
+    for f in ndir.glob("scene_*.txt"):
+        f.unlink()
+    for n, spec in enumerate(board["scenes"], 1):
+        (ndir / f"scene_{n:02d}.txt").write_text("\n\n".join(b["say"] for b in spec["beats"]) + "\n")
 
     # ---- 5. the final encode: captions burned in, narration as AAC, chapters, faststart
     final = out / "waveforge-showcase.mp4"

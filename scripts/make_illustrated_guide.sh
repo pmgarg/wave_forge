@@ -6,11 +6,11 @@
 #
 # Writes docs/guide/user-guide-illustrated.md and docs/guide/images/*.png in the checkout, and
 # OUT_DIR/WaveForge-User-Guide.pdf, OUT_DIR/WaveForge-User-Guide.html (+ OUT_DIR/images/).
-# Scratch (the workspace the commands run in, captures, screenshots) goes to OUT_DIR/work, or to
-# $WF_GUIDE_WORK when set. Needs: wf installed from this checkout, gcc/cmake/ninja, Verilator, omniORB,
-# the FreeRTOS kernel and SCA reference copies in third_party/, Node with the playwright package and its
-# Chromium, poppler's pdftotext, Python "markdown" (installed with pip when missing), ImageMagick (optional,
-# shrinks the PNGs). Exits non-zero if a command did not end as the guide says, or a picture is missing.
+# Scratch (the workspace the commands run in, captures, raw screenshots) goes to a temporary directory
+# that is removed at the end, or to $WF_GUIDE_WORK, which is kept.
+# Needs: wf installed from this checkout, gcc/cmake/ninja, Verilator, omniORB, the FreeRTOS kernel and
+# the SCA reference copy in third_party/, Node with the playwright package and its Chromium, poppler's
+# pdftotext, Python "markdown" (installed with pip when missing), ImageMagick (optional, shrinks the PNGs). Exits non-zero if a command did not end as the guide says, or a picture is missing.
 set -euo pipefail
 
 if [ $# -ne 1 ]; then
@@ -20,8 +20,13 @@ fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$1"
 OUT="$(cd "$1" && pwd)"
-WORK="${WF_GUIDE_WORK:-$OUT/work}"
-mkdir -p "$WORK"
+if [ -n "${WF_GUIDE_WORK:-}" ]; then
+  WORK="$WF_GUIDE_WORK"                     # kept: the workspace, captures and raw screenshots
+  mkdir -p "$WORK"
+else
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/wf-guide.XXXXXX")"
+  trap 'rm -rf "$WORK"' EXIT                # removed when the script ends, however it ends
+fi
 export WF_HOME="$ROOT"
 
 for tool in wf node pdftotext; do

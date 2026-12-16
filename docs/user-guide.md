@@ -176,7 +176,11 @@ component, except `test_*.c` (tests) and the files of other implementations (tho
   have returned, and none of them is called again until it is started; messages that arrive in
   between are dropped and counted (`refused_while_stopped` in the run report). If `on_stop`
   returns an error the component stays started and keeps working. `wf run OUT --cycle-component
-  <instance>` tries this on the running deployment.
+  <instance>` tries this on the running deployment. Messages sent to a stopped component are lost
+  unless the sender retries, so a waveform whose logic counts every message fails such a run:
+  the reference `AppSource` reports the PDUs that `mac` dropped while it was stopped. On the
+  showcase, `--cycle-component radio` passes: three stop/start rounds, 24 frames refused while
+  stopped and counted, and all 400 frames still returned because the modem sends them again.
 
 Whether `to_phy` is a function call, a queue to another thread, a shared-memory ring to the RTOS
 or an AXI stream to the FPGA is decided by the deployment, not by your code.

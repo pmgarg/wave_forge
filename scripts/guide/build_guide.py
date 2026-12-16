@@ -111,7 +111,8 @@ class Guide:
             kind, arg = m.group(1), m.group(2) or ""
             words, opts, caption = self.parse_opts(arg)
             if kind == "run":
-                return f"```\n{self.command(words[0])}\n{self.output(words[0], opts)}\n```"
+                shown = self.output(words[0], opts)
+                return f"```\n{self.command(words[0])}\n{shown}\n```" if shown.strip() else f"```\n{self.command(words[0])}\n```"
             if kind == "out":
                 return f"```\n{self.output(words[0], opts)}\n```"
             if kind == "cmds":

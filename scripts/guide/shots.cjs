@@ -130,7 +130,7 @@ async function main() {
     await tid("template-gallery").waitFor({ timeout: 20000 });
     await settle();
     await mark([tid("template-create-linux_rtos_fpga")], ["1. Create model"]);
-    await save("studio-01-template-gallery.png");
+    await save("studio-01-template-gallery.png", { region: [tid("template-gallery")], pad: 10 });
 
     await Promise.all([page.waitForEvent("load", { timeout: 30000 }), tid("template-create-linux_rtos_fpga").click()]);
     await tid("node-app").waitFor({ timeout: 20000 });
@@ -164,7 +164,7 @@ async function main() {
     await waitCount("count-errors", 0);
     await tid(`message-${request}`).scrollIntoViewIfNeeded();
     await settle();
-    await mark([tid("add-message"), tid(`message-${request}`), tid(`message-${reply}`)], ["Add message", "", ""]);
+    await mark([tid(`message-${request}`), tid(`message-${reply}`)], ["new message", "new message"]);
     await save("studio-04-types-messages.png", { region: [tid("types-panel")], pad: 4, above: tid("bottom-panel") });
     const pushIf = (await testIds("interface-style-")).map((id) => id.slice("interface-style-".length)).find((id) => !newIf.includes(id));
     await tid(`interface-${pushIf}`).scrollIntoViewIfNeeded();

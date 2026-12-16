@@ -51,7 +51,7 @@ const CURSOR_JS = () => {
     Object.assign(hl.style, { position: "fixed", zIndex: 2147483646, pointerEvents: "none", border: "3px solid #ff3d7f", borderRadius: "8px",
       boxShadow: "0 0 0 4px rgba(255,61,127,.25)", display: "none", transition: "all .25s" });
     document.documentElement.appendChild(hl);
-    document.addEventListener("mousemove", (e) => { c.style.display = "block"; c.style.left = e.clientX - 3 + "px"; c.style.top = e.clientY - 2 + "px"; }, true);
+    document.addEventListener("mousemove", (e) => { if (e.clientX + e.clientY < 2) return; c.style.display = "block"; c.style.left = e.clientX - 3 + "px"; c.style.top = e.clientY - 2 + "px"; }, true);
     document.addEventListener("mousedown", (e) => {
       const r = document.createElement("div");
       Object.assign(r.style, { position: "fixed", left: e.clientX - 18 + "px", top: e.clientY - 18 + "px", width: "36px", height: "36px", borderRadius: "50%",
@@ -492,20 +492,24 @@ async function s11_claims(browser) {
   });
   const tests = (E("collect").output.match(/(\d+) tests? collected/) || [])[1] || "?";
   const descr = (E("descriptors").output.match(/(\d+) passed/) || [])[1] || "?";
-  await p.evaluate(([tests, descr]) => window.stage.slide(`
+  // Only what the captured runs show: the verdict and the heap-violation line of every strict test.
+  const runs = [["host_linux", "test"], ["host_split (FreeRTOS)", "split_test"], ["host_full (Verilator RTL)", "full_test"]];
+  const passed = runs.filter(([, k]) => /RESULT: PASS/.test(E(k).output)).map(([n]) => n);
+  const heapZero = runs.every(([, k]) => /heap violations\s+0\b/.test(E(k).output)) && /"heap_violations": 0/.test(E("scademo").output);
+  await p.evaluate(([tests, descr, heapZero, passed]) => window.stage.slide(`
     <h2>What is verified, and what is not claimed</h2>
     <div class="split">
       <div class="col"><div class="gen"><b class="ok">Verified (shown in this video, run live)</b>
         <ul class="claims"><li>${tests} tests in the suite (collected live); per-package results in docs/status.md</li>
         <li>${descr} descriptor tests passed: every generated descriptor against a third-party copy of the SCA 4.1 DTDs</li>
-        <li>heap guard: 0 violations in every strict run shown</li>
-        <li>host_linux, host_split (FreeRTOS) and host_full (Verilator RTL): RESULT PASS</li></ul></div></div>
+        <li>heap guard: ${heapZero ? "0 violations in every strict run shown" : "see the runs: not every one reported 0 violations"}</li>
+        <li>RESULT PASS: ${passed.join(", ") || "none"}</li></ul></div></div>
       <div class="col"><div class="user"><b class="no">Not claimed</b>
         <ul class="claims"><li>SCA compliance or certification: the output is SCA 4.1-aligned only</li>
         <li>hardware runs: board packs are illustrative, nothing ran on a board</li>
         <li>bare metal targets: planned</li>
         <li>PMR and IRSA: planned</li></ul></div></div>
-    </div>`), [tests, descr]);
+    </div>`), [tests, descr, heapZero, passed]);
   await s.beat("v2");
   await p.evaluate(() => window.stage.slide(`<h1><span class="w">Wave</span>Forge</h1>
     <div class="sub" style="margin-top:30px;font-size:28px;color:#8a93a8">From a block diagram to a running SCA 4.1-aligned waveform</div>`, "closing"));

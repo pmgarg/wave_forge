@@ -71,6 +71,7 @@ STEPS: list[tuple[str, str, int, int]] = [
     ("run_set", "wf run out/host_linux --duration-ms 1000 --set app.total_pdus=500", 0, 300),
     ("cycle", "wf run out/host_linux --cycle-component mac", -1, 300),
     ("ctrl_c", "timeout --preserve-status -s INT 1.5 wf run out/host_linux --duration-ms 30000 --set app.total_pdus=50000000", 130, 120),
+    ("studio", "mkdir -p my_waveform && cd my_waveform && timeout --preserve-status -s INT 4 wf studio model.json --no-browser --port 0", -1, 60),
     # Troubleshooting: real failures, each set up by setup_trouble() below.
     ("t_schema", "wf validate broken/model.json", 2, 60),
     ("t_unknown_deploy", "wf generate examples/ref_waveform/model.json --deployment host_linx --out out/x", 2, 60),
@@ -83,6 +84,8 @@ STEPS: list[tuple[str, str, int, int]] = [
                    "void MacScheduler_on_timer_stats(MacScheduler *self, uint64_t now_us)\n"
                    "{\n    (void)self;\n    (void)now_us;\n}\nEOF", 0, 30),
     ("t_hook_rebuild", "wf build out/my_change", 0, 900),
+    ("t_compile_break", "echo 'this is not C;' >> my_change/user/MacScheduler/MacScheduler_linux_c.c", 0, 30),
+    ("t_compile", "wf build out/my_change", 6, 900),
 ]
 
 
