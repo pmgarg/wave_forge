@@ -984,6 +984,14 @@ class StudioService:
         card["resolved_diagnostics"] = proposal.get("resolved_diagnostics", [])[:50]
         new_errors = proposal.get("new_errors", [])
         card["new_errors"] = len(new_errors) if isinstance(new_errors, list) else int(new_errors or 0)
+        # Rule A-CODE-11: a context change that makes callbacks sharing user state run concurrently. The card
+        # carries the list and the warning so the Studio can show them and ask for an explicit acknowledgement.
+        shared = proposal.get("shared_state")
+        if isinstance(shared, list) and shared:
+            card["shared_state"] = [s for s in shared if isinstance(s, dict)][:50]
+            card["needs_acknowledgement"] = proposal.get("needs_acknowledgement", "shared_state")
+            card["warning"] = next((n for o in card["operations"] for n in o.get("notes", [])
+                                    if isinstance(n, str) and n.startswith("WARNING")), None)
         card["stale"] = bool(current_digest and proposal.get("status") == "pending" and proposal.get("kind") == "model_edit"
                              and proposal.get("base_model_digest") != current_digest)
         return card
@@ -1067,9 +1075,16 @@ class StudioService:
         self._agent_on()
         if body.get("approved") is not True:
             raise ApiError(400, "not_approved", "applying a proposal needs an explicit 'approved': true from the user")
+        accept = body.get("accept_shared_state", False)
+        if not isinstance(accept, bool):
+            raise ApiError(400, "bad_request", "'accept_shared_state' must be true or false")
+        args = {"id": pid, "approved_by": "studio user"}
+        if accept:
+            # The user ticked "I have made this state safe or accept the risk" for a proposal that needs it.
+            args["accept_shared_state"] = True
         with self._save_lock:
             try:
-                result = self._agent_call("apply_proposal", {"id": pid, "approved_by": "studio user"})
+                result = self._agent_call("apply_proposal", args)
             except ApiError as exc:
                 if exc.status == 400:
                     raise

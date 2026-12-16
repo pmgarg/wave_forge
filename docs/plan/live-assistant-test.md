@@ -61,3 +61,12 @@ shows the refusal message. Tests: `tests/agent/test_agent_shared_state.py`.
 Gap found (run 3): the proposal tools can change connections, bindings, placement and properties,
 but not the contexts, timers and handlers of an implementation. The assistant therefore cannot
 propose the fix for its own A-ARCH-06 finding. Tracked as REQ-09b in the plan.
+
+Repeat against the live model after REQ-09c (18:30 UTC, same model, 3 steps, 33983 / 681
+tokens, cost 0.0374), on a scratch copy of the reference waveform: asked for a proposal that gives
+the MAC's `from_app` handler its own context. The assistant stored the same proposal
+`p0c321a973e8c` and its answer named the A-CODE-11 warning: "the `tx` state field is accessed by
+both the `from_app` handler and the `slot` timer, which will now run concurrently". `wf agent apply
+--approve` then refused it with `needs_acknowledgement`, naming field `tx` and the two callbacks
+and contexts; nothing was applied. The race of the earlier run is now reported before the model
+is changed, not found by a failed run afterwards.
