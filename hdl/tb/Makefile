@@ -11,8 +11,11 @@ VFLAGS    := --cc --exe --build -Wall -Wno-fatal --assert -j 0 -CFLAGS "-O1 -std
 all: test
 
 test: $(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo $(OBJ_DIR)/wf_axis_register_slice/Vwf_axis_register_slice \
-      $(OBJ_DIR)/wf_time_counter/Vwf_time_counter $(OBJ_DIR)/wf_axis_time_gate/Vwf_axis_time_gate
+      $(OBJ_DIR)/wf_time_counter/Vwf_time_counter $(OBJ_DIR)/wf_axis_time_gate/Vwf_axis_time_gate \
+      $(OBJ_DIR)/wf_sync_fifo_reg/Vwf_sync_fifo $(OBJ_DIR)/wf_sync_fifo_auto/Vwf_sync_fifo
 	$(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo
+	$(OBJ_DIR)/wf_sync_fifo_reg/Vwf_sync_fifo
+	$(OBJ_DIR)/wf_sync_fifo_auto/Vwf_sync_fifo
 	$(OBJ_DIR)/wf_axis_register_slice/Vwf_axis_register_slice
 	$(OBJ_DIR)/wf_time_counter/Vwf_time_counter
 	$(OBJ_DIR)/wf_axis_time_gate/Vwf_axis_time_gate
@@ -20,6 +23,19 @@ test: $(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo $(OBJ_DIR)/wf_axis_register_slice/Vw
 $(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo: $(HDL)/wf_sync_fifo.sv $(TB)/tb_wf_sync_fifo.cpp
 	@mkdir -p $(OBJ_DIR)/wf_sync_fifo
 	$(VERILATOR) $(VFLAGS) -GWIDTH=24 -GDEPTH=8 --Mdir $(OBJ_DIR)/wf_sync_fifo \
+	    --top-module wf_sync_fifo $(HDL)/wf_sync_fifo.sv $(TB)/tb_wf_sync_fifo.cpp
+
+# Review 05 F-13: the registered-read FIFO, chosen by parameter (DEPTH 8) and automatically (DEPTH 128)
+$(OBJ_DIR)/wf_sync_fifo_reg/Vwf_sync_fifo: $(HDL)/wf_sync_fifo.sv $(TB)/tb_wf_sync_fifo.cpp
+	@mkdir -p $(OBJ_DIR)/wf_sync_fifo_reg
+	$(VERILATOR) $(VFLAGS) -GWIDTH=24 -GDEPTH=8 -GREG_READ=1 --Mdir $(OBJ_DIR)/wf_sync_fifo_reg \
+	    -CFLAGS "-DTB_DEPTH=8 -DTB_REG_READ=1 -DTB_NAME=tb_wf_sync_fifo_reg" \
+	    --top-module wf_sync_fifo $(HDL)/wf_sync_fifo.sv $(TB)/tb_wf_sync_fifo.cpp
+
+$(OBJ_DIR)/wf_sync_fifo_auto/Vwf_sync_fifo: $(HDL)/wf_sync_fifo.sv $(TB)/tb_wf_sync_fifo.cpp
+	@mkdir -p $(OBJ_DIR)/wf_sync_fifo_auto
+	$(VERILATOR) $(VFLAGS) -GWIDTH=24 -GDEPTH=128 --Mdir $(OBJ_DIR)/wf_sync_fifo_auto \
+	    -CFLAGS "-DTB_DEPTH=128 -DTB_REG_READ=1 -DTB_NAME=tb_wf_sync_fifo_auto" \
 	    --top-module wf_sync_fifo $(HDL)/wf_sync_fifo.sv $(TB)/tb_wf_sync_fifo.cpp
 
 $(OBJ_DIR)/wf_axis_register_slice/Vwf_axis_register_slice: $(HDL)/wf_axis_register_slice.sv $(TB)/tb_wf_axis_register_slice.cpp

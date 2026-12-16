@@ -385,8 +385,13 @@ static bool report(const char *run_id, bool runtime_up)
     wfgen_json_bool(&json, wf_heap_guard_active());
     wfgen_json_key(&json, "heap_violations");
     wfgen_json_u64(&json, violations);
-    wfgen_json_key(&json, "heap_allocs");
+    wfgen_json_key(&json, "heap_allocs");   /* older name of heap_calls_seen_by_guard, same value */
     wfgen_json_u64(&json, wf_heap_alloc_count());
+    /* R11: allocator calls the link-time guard saw (objects linked into this executable only;
+     * not libc internals, mmap / brk, or shared libraries: runtime/README.md "Heap guard").
+     * The whole process is counted by the optional LD_PRELOAD recorder runtime/tools/wf_alloc_recorder.c. */
+    wfgen_json_key(&json, "heap_calls_seen_by_guard");
+    wfgen_json_u64(&json, wf_heap_guard_calls());
     wfgen_json_key(&json, "model");
     wfgen_json_string(&json, WF_MODEL_ID);
     wfgen_json_key(&json, "deployment");
