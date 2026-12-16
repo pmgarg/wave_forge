@@ -445,6 +445,112 @@ class Editor:
         return notes
 
 
+    # -- execution structure of one implementation ---------------------------
+    def _implementation(self, component: str, implementation: str) -> tuple[dict, dict]:
+        comp = self._component(component)
+        _, impl = _find(comp.get("implementations", []), "id", implementation)
+        if impl is None:
+            have = ", ".join(i.get("id", "?") for i in comp.get("implementations", [])) or "none"
+            raise OpError("not_found", f"component '{component}' has no implementation '{implementation}' (it has: {have})")
+        if impl.get("target_kind") == "fpga":
+            raise OpError("conflict", f"'{component}/{implementation}' is an FPGA implementation: it has no contexts, "
+                                      "timers or handlers to edit")
+        return comp, impl
+
+    def _scope_note(self, component: str, implementation: str) -> str:
+        """Who is affected: the edit is on the component definition, not on one instance."""
+        instances = sorted(i["id"] for i in self._instances() if i.get("component") == component)
+        used = sorted({f"{d['id']}:{pl['instance']}" for d in self.model.get("deployments", [])
+                       for pl in d.get("placements", [])
+                       if pl.get("instance") in instances and pl.get("implementation") == implementation})
+        return (f"this changes implementation '{implementation}' of component '{component}', so it applies to every "
+                f"instance placed with it ({', '.join(used) if used else 'none at present'})")
+
+    def _need_context(self, impl: dict, component: str, implementation: str, context: str, create: dict | None,
+                      notes: list[str]) -> None:
+        contexts = impl.setdefault("contexts", [])
+        if _find(contexts, "id", context)[1] is not None:
+            if create:
+                notes.append(f"context '{context}' already exists; create_context was not used")
+            return
+        if not create:
+            have = ", ".join(c.get("id", "?") for c in contexts) or "none"
+            raise OpError("not_found", f"'{component}/{implementation}' has no context '{context}' (it has: {have}); "
+                                       "create it with add_context, or pass create_context with priority and stack_bytes")
+        entry = {"id": context, "priority": create["priority"], "stack_bytes": create["stack_bytes"]}
+        if create.get("affinity") is not None:
+            entry["affinity"] = list(create["affinity"])
+        contexts.append(entry)
+        notes.append(f"added context '{context}' (priority {entry['priority']}, stack {entry['stack_bytes']} bytes)")
+
+    def add_context(self, component: str, implementation: str, context_id: str, priority: int, stack_bytes: int,
+                    affinity: list[int] | None = None) -> list[str]:
+        _, impl = self._implementation(component, implementation)
+        contexts = impl.setdefault("contexts", [])
+        if _find(contexts, "id", context_id)[1] is not None:
+            raise OpError("conflict", f"'{component}/{implementation}' already has a context '{context_id}'")
+        entry = {"id": context_id, "priority": priority, "stack_bytes": stack_bytes}
+        if affinity is not None:
+            entry["affinity"] = list(affinity)
+        contexts.append(entry)
+        return [self._scope_note(component, implementation),
+                f"context '{context_id}' has no handler or timer yet; assign one with set_handler_context or "
+                "set_timer_context"]
+
+    def set_handler_context(self, component: str, implementation: str, port: str, context: str,
+                            create_context: dict | None = None) -> list[str]:
+        _, impl = self._implementation(component, implementation)
+        notes = [self._scope_note(component, implementation)]
+        self._need_context(impl, component, implementation, context, create_context, notes)
+        handlers = impl.setdefault("handlers", [])
+        _, handler = _find(handlers, "port", port)
+        if handler is None:
+            handlers.append({"port": port, "context": context})
+            notes.append(f"port '{port}' had no handler; one was added on context '{context}'")
+        elif handler.get("context") == context:
+            notes.append(f"the handler of port '{port}' is already on context '{context}'")
+        else:
+            notes.append(f"handler of port '{port}' moved from context '{handler.get('context')}' to '{context}'")
+            handler["context"] = context
+        notes.append("handlers and timers on different contexts of one component run concurrently: state they share "
+                     "in user code needs protection")
+        return notes
+
+    def set_timer_context(self, component: str, implementation: str, timer: str, context: str,
+                          create_context: dict | None = None) -> list[str]:
+        _, impl = self._implementation(component, implementation)
+        _, entry = _find(impl.get("timers", []), "id", timer)
+        if entry is None:
+            have = ", ".join(t.get("id", "?") for t in impl.get("timers", [])) or "none"
+            raise OpError("not_found", f"'{component}/{implementation}' has no timer '{timer}' (it has: {have}); timers "
+                                       "cannot be added or removed with the proposal tools")
+        notes = [self._scope_note(component, implementation)]
+        self._need_context(impl, component, implementation, context, create_context, notes)
+        if entry.get("context") == context:
+            notes.append(f"timer '{timer}' is already on context '{context}'")
+        else:
+            notes.append(f"timer '{timer}' moved from context '{entry.get('context')}' to '{context}'")
+            entry["context"] = context
+        notes.append("handlers and timers on different contexts of one component run concurrently: state they share "
+                     "in user code needs protection")
+        return notes
+
+    def remove_context(self, component: str, implementation: str, context_id: str) -> list[str]:
+        _, impl = self._implementation(component, implementation)
+        contexts = impl.get("contexts", [])
+        index, _ = _find(contexts, "id", context_id)
+        if index == -1:
+            have = ", ".join(c.get("id", "?") for c in contexts) or "none"
+            raise OpError("not_found", f"'{component}/{implementation}' has no context '{context_id}' (it has: {have})")
+        users = ([f"handler of port '{h.get('port')}'" for h in impl.get("handlers", []) if h.get("context") == context_id]
+                 + [f"timer '{t.get('id')}'" for t in impl.get("timers", []) if t.get("context") == context_id])
+        if users:
+            raise OpError("conflict", f"context '{context_id}' is still used by {', '.join(users)}; move them with "
+                                      "set_handler_context or set_timer_context first")
+        del contexts[index]
+        return [self._scope_note(component, implementation)]
+
+
 def apply_operation(model: dict, op: str, args: dict, catalogue: Catalogue,
                     pack_dirs: list[Path] | None = None) -> list[str]:
     """Apply one typed operation to ``model`` in place; returns notes about defaults that were chosen."""
@@ -477,6 +583,17 @@ def apply_operation(model: dict, op: str, args: dict, catalogue: Catalogue,
         if op == "add_deployment":
             return ed.add_deployment(a["deployment_id"], a["board"], a.get("description"), a.get("copy_from"),
                                      a.get("placements"), a.get("bindings"), a.get("auto_bind", True))
+        if op == "add_context":
+            return ed.add_context(a["component"], a["implementation"], a["id"], a["priority"], a["stack_bytes"],
+                                  a.get("affinity"))
+        if op == "set_handler_context":
+            return ed.set_handler_context(a["component"], a["implementation"], a["port"], a["context"],
+                                          a.get("create_context"))
+        if op == "set_timer_context":
+            return ed.set_timer_context(a["component"], a["implementation"], a["timer"], a["context"],
+                                        a.get("create_context"))
+        if op == "remove_context":
+            return ed.remove_context(a["component"], a["implementation"], a["id"])
     except (KeyError, TypeError, AttributeError, StopIteration) as exc:
         raise OpError("invalid_model", "the model is not well-formed enough to edit; fix its schema errors first "
                                        f"({type(exc).__name__}: {exc})") from exc
@@ -485,7 +602,7 @@ def apply_operation(model: dict, op: str, args: dict, catalogue: Catalogue,
 
 MODEL_OPERATIONS = ("add_instance", "remove_instance", "connect_ports", "disconnect", "set_property",
                     "set_connection_qos", "place_instance", "bind_transport", "add_component_from_library",
-                    "add_deployment")
+                    "add_deployment", "add_context", "set_handler_context", "set_timer_context", "remove_context")
 
 
 # ---------------------------------------------------------------------------

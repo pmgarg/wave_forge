@@ -483,7 +483,8 @@ def _counts(diags: list[dict]) -> dict:
 
 @tool("project_summary", "read",
       "Overview of the project: model id, element counts, components with their implementations, instances, "
-      "deployments with their validation status, the user-code directory and pending proposals. Call this first.",
+      "deployments with their validation status, the user-code directory and pending proposals. Call this first. "
+      + EDIT_SCOPE,
       _in({}),
       _out({"model_id": {"type": "string"}, "model_digest": {"type": "string"}, "counts": {"type": "object"},
             "components": {"type": "array"}, "instances": {"type": "array"}, "deployments": {"type": "array"},
@@ -911,12 +912,38 @@ def _model_edit(op: str):
     return handler
 
 
+# What the proposal tools cover, stated once and shown wherever a model or a client reads about them, so that
+# a request outside it is answered with "no tool does that" instead of a search for one.
+EDIT_SCOPE = (
+    "What the proposal tools can change: instances and their property overrides (add_instance, remove_instance, "
+    "set_property); connections and their delivery settings (connect_ports, disconnect, set_connection_qos); "
+    "placement and transport binding per deployment (place_instance, bind_transport); a new deployment "
+    "(add_deployment); a component copied from the catalogue (add_component_from_library); the contexts of an "
+    "implementation and which context runs each port handler and timer (add_context, set_handler_context, "
+    "set_timer_context, remove_context); and a user source file by patch (propose_user_patch). "
+    "What they cannot change: messages, interfaces, the ports and property declarations of a component, timer "
+    "periods and overrun policy, adding or removing timers, memory profile and language of an implementation, "
+    "removing a component or a deployment, board packs, generated code, and anything outside this project. "
+    "If a request needs one of these, say that no tool covers it and describe the manual edit; do not look "
+    "for another tool."
+)
+
 _PROPOSE_NOTE = (" Returns a proposal (id, diff, diagnostics before and after, new_errors); nothing is written to "
                  "the model. new_errors lists compiler errors the edit introduces so you can repair it by passing "
                  "proposal_id to a further edit.")
 _PLACEMENT = {"type": "object", "additionalProperties": False, "required": ["deployment", "domain", "implementation"],
               "properties": {"deployment": ID, "domain": ID, "implementation": ID, "process": ID}}
 _VALUE = {"type": ["number", "boolean"]}
+
+_PRIORITY = {"type": "integer", "minimum": 0, "maximum": 99, "description": "A larger number is a higher priority."}
+_STACK = {"type": "integer", "minimum": 1024, "maximum": 16777216}
+_AFFINITY = {"type": "array", "maxItems": 64, "items": {"type": "integer", "minimum": 0, "maximum": 255},
+             "description": "CPU cores the context may run on (optional)."}
+_IMPL_ARGS = {"component": {**ID, "description": "Component id from the model (not an instance id)."},
+              "implementation": {**ID, "description": "Implementation id of that component, for example linux_c."}}
+_NEW_CONTEXT = {"type": "object", "additionalProperties": False, "required": ["priority", "stack_bytes"],
+                "properties": {"priority": _PRIORITY, "stack_bytes": _STACK, "affinity": _AFFINITY},
+                "description": "Create the context with these settings if the implementation does not have it yet."}
 
 _PROPOSE_SPECS = {
     "add_instance": (
@@ -982,6 +1009,34 @@ _PROPOSE_SPECS = {
                  "type": "object", "additionalProperties": False, "required": ["connection", "transport"],
                  "properties": {"connection": ID, "transport": TRANSPORT, "config": {"type": "object", "maxProperties": 64}}}},
              "auto_bind": {"type": "boolean"}, **EXTEND}, ("deployment_id", "board"))),
+    "add_context": (
+        "Propose a new execution context (a thread on Linux, a task on an RTOS) in one implementation of a "
+        "component. The context is empty until a handler or timer is assigned to it with set_handler_context or "
+        "set_timer_context. The change is to the component definition: every instance placed with that "
+        "implementation gets it.",
+        _in({**_IMPL_ARGS, "id": {**ID, "description": "Id of the new context."}, "priority": _PRIORITY,
+             "stack_bytes": _STACK, "affinity": _AFFINITY, **EXTEND},
+            ("component", "implementation", "id", "priority", "stack_bytes"))),
+    "set_handler_context": (
+        "Propose running the handler of a provides port on another context of the implementation, for example to "
+        "separate a port handler from a timer that shares its context (finding A-ARCH-06, A-ARCH-02 or A-ARCH-12). "
+        "The context must exist, or give create_context to add it in the same step. For a request_reply or "
+        "operations port use the lowered port id (port_op, port_op_reply).",
+        _in({**_IMPL_ARGS, "port": {**ID, "description": "Provides port whose handler moves."},
+             "context": {**ID, "description": "Context that will run the handler."},
+             "create_context": _NEW_CONTEXT, **EXTEND}, ("component", "implementation", "port", "context"))),
+    "set_timer_context": (
+        "Propose running a timer of the implementation on another of its contexts. The context must exist, or give "
+        "create_context to add it in the same step. Timer periods and overrun policy cannot be changed with the "
+        "proposal tools.",
+        _in({**_IMPL_ARGS, "timer": {**ID, "description": "Timer id."},
+             "context": {**ID, "description": "Context that will run the timer."},
+             "create_context": _NEW_CONTEXT, **EXTEND}, ("component", "implementation", "timer", "context"))),
+    "remove_context": (
+        "Propose removing a context that no handler and no timer uses. A context that is still in use is refused "
+        "with the list of its users.",
+        _in({**_IMPL_ARGS, "id": {**ID, "description": "Id of the context to remove."}, **EXTEND},
+            ("component", "implementation", "id"))),
 }
 assert tuple(_PROPOSE_SPECS) == MODEL_OPERATIONS
 for _op, (_desc, _schema) in _PROPOSE_SPECS.items():
@@ -1126,5 +1181,5 @@ def all_tools() -> list[Tool]:
 
 
 __all__ = ["ToolKernel", "ToolError", "ManifestError", "Tool", "all_tools", "fit_result", "build_manifest",
-           "load_manifest", "write_manifest", "verify_manifest", "HARD_RESULT_CAP", "MANIFEST_PATH", "SAFE_EFFECTS",
+           "load_manifest", "write_manifest", "verify_manifest", "HARD_RESULT_CAP", "MANIFEST_PATH", "SAFE_EFFECTS", "EDIT_SCOPE",
            "APPROVAL_SOURCES", "PINNED_MODULES", "module_digests", "USER_FILE_SUFFIXES"]

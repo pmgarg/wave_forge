@@ -404,12 +404,23 @@ void tear_down(bool installed) {
     step(halted == CF::FrameworkStatus::OK, "Node.halt: links released -> %s", CF::to_string(halted));
 }
 
-// The last line: one JSON object a test or a script can read.
+const char *verdict_name(wf_run_result verdict) {
+    switch (verdict) {
+    case WF_RESULT_OK: return "ok";
+    case WF_RESULT_FAILED: return "failed";
+    default: return "none";
+    }
+}
+
+// The last line: one JSON object a test or a script can read. "verdict" is what the
+// components reported about their own run (wf_app_report_result): ok, failed or none.
 int finish(const char *connection_switch) {
+    const wf_run_result verdict = wf_app_result(&wf_assembly_app, nullptr, 0);
     wf_log("SCA_DEMO_RESULT {\"status\": \"%s\", \"steps\": %u, \"failed\": %u, \"failed_step\": \"%s\", "
-           "\"connection_switch\": \"%s\", \"heap_guard\": %s, \"heap_violations\": %llu}",
+           "\"connection_switch\": \"%s\", \"verdict\": \"%s\", \"heap_guard\": %s, \"heap_violations\": %llu}",
            g_failed == 0 ? "ok" : "failed", g_steps, g_failed, g_first_failed, connection_switch,
-           wf_heap_guard_active() ? "true" : "false", static_cast<unsigned long long>(wf_heap_violations()));
+           verdict_name(verdict), wf_heap_guard_active() ? "true" : "false",
+           static_cast<unsigned long long>(wf_heap_violations()));
     return g_failed == 0 ? 0 : 1;
 }
 
@@ -660,6 +671,12 @@ int run(const Options &opt) {
                   CF::to_string(stopped))) {
             why(application->lastError());
         }
+
+        // -- the run verdict the components reported (wf_app_report_result) -------------------
+        char reason[WF_RESULT_REASON_MAX] = "";
+        const wf_run_result verdict = wf_app_result(&wf_assembly_app, reason, sizeof reason);
+        step(verdict != WF_RESULT_FAILED, "run verdict of the application: %s%s%s", verdict_name(verdict),
+             reason[0] != '\0' ? ": " : "", reason);
     }
 
     // -- releaseObject --------------------------------------------------------------------------
