@@ -284,11 +284,25 @@ def _json_data(obj) -> str:
             .replace("<", "\\u003c").replace(">", "\\u003e"))
 
 
-def wrap_tool_result(tool_name: str, ok: bool, payload) -> str:
+CUT_MARK = " ...[cut: per-step byte budget reached; call the tool again with paging]"
+
+
+def encode_tool_data(payload, max_bytes: int | None = None) -> tuple[str, bool]:
+    """The escaped JSON of a tool result, cut to ``max_bytes`` if the escaping pushed it over; (text, was_cut)."""
+    text = _json_data(payload)
+    if max_bytes is None or len(text) <= max_bytes:
+        return text, False
+    keep = max(0, max_bytes - len(CUT_MARK))
+    # Never end inside an escape sequence: a partial one could not form a tag, but keep the text clean.
+    return re.sub(r"\\(u[0-9a-fA-F]{0,3})?$", "", text[:keep]) + CUT_MARK, True
+
+
+def wrap_tool_result(tool_name: str, ok: bool, payload, max_bytes: int | None = None) -> str:
     """A tool result as a delimited data block followed by the not-instructions note."""
     safe_name = re.sub(r"[^A-Za-z0-9_]", "_", str(tool_name))[:64]
+    data, _ = encode_tool_data(payload, max_bytes)
     return (f"<wf_tool_result tool=\"{safe_name}\" status=\"{'ok' if ok else 'error'}\">\n"
-            f"{_json_data(payload)}\n</wf_tool_result>\n{DATA_NOTE}")
+            f"{data}\n</wf_tool_result>\n{DATA_NOTE}")
 
 
 def tool_definitions(kernel: ToolKernel) -> list[dict]:
@@ -407,18 +421,23 @@ def run_loop(kernel: ToolKernel, provider: Provider, question: str, budgets: Bud
             else:
                 # Every call goes through the kernel, which validates, bounds and audits it. The effects filter
                 # makes apply and job tools unreachable from here even on a kernel that has them enabled.
-                out = kernel.call_safe(name, args, caller="assistant", max_bytes=step_bytes, effects=SAFE_EFFECTS)
+                # The kernel cap is set a little below the remaining budget because escaping can add bytes.
+                out = kernel.call_safe(name, args, caller="assistant", max_bytes=max(1024, step_bytes * 9 // 10),
+                                       effects=SAFE_EFFECTS)
                 ok = out["ok"]
                 payload = out["result"] if ok else {"error": out["error"]}
                 if ok and kernel.tools[name].effect == "propose" and isinstance(payload.get("id"), str) \
                         and payload["id"] not in proposals:
                     proposals.append(payload["id"])
-            content = wrap_tool_result(name, ok, payload)
-            used = len(_json_data(payload))
+            limit = step_bytes if ok else None      # errors and refusals are short fixed notices, not charged
+            data, cut = encode_tool_data(payload, limit)
+            content = wrap_tool_result(name, ok, payload, limit)
             if ok:
-                step_bytes -= used       # refusals and errors are short fixed notices and are not charged
+                step_bytes -= len(data)
             record["ok"] = ok
-            record["result_bytes"] = used
+            record["result_bytes"] = len(data)
+            if cut:
+                record["cut"] = True
             if not ok:
                 record["error_code"] = payload["error"]["code"]
                 if name not in allowed or payload["error"]["code"] in ("unknown_tool", "not_permitted"):
