@@ -150,11 +150,218 @@ property, struct property), `Modem` (application; string, struct, sequence prope
 
 ## K: IR notes
 
-(K writes any deviation from section 2 here.)
+Status: the schema, the rules and the IR below are implemented in `schemas/model.schema.json` and
+`host/wf/resolve.py` (helpers `property_kinds`, `property_storage`, `property_value`, `property_ir`,
+`safe_property_text` are exported from `wf.resolve`). The IR is stable from this note on.
+
+IR as implemented (additions only; a scalar property keeps every key and value it had):
+
+- Every property, in `components[].properties[]` and in `instances[].properties[]`:
+  `kinds` (sorted list of strings, defaulted as section 2 says) and `storage_bytes`
+  (scalar: its size; string: `max_length + 1`; struct and sequence: `sizeof` of the C type, natural
+  alignment; the generated C carries a `_Static_assert` that the compiler agrees).
+  `units` (string) and `range` (`{"min"?, "max"?}`) are present only when the model gives them.
+- `c_type`: scalars as before. string: `"char"` (storage is `char[max_length + 1]`).
+  struct and sequence: `"<Component>_<prop>_t"`. In `components[].properties[]` scalars still have
+  no `c_type` key (as before); non-scalars have it in both places.
+- string: `max_length`. `default` / `value` is a string (`""` when the model gives none).
+- sequence: `elem`, `elem_c_type`, `max_count`, plus `items_offset` (offset of `items` in the C
+  struct; `count` is a `uint32_t` at offset 0). `default` / `value` is a list (`[]` when absent).
+- struct: `fields[]`, each `{id, type, c_type, default, offset, storage_bytes}` plus `max_length`
+  for string fields (`c_type` `"char"`) and `description` when given. `default` / `value` is an
+  object with **every** field, in field order.
+- `instances[].properties[].value` is the resolved value in the shape of `default`. A struct
+  override in the model may name only some fields; the rest keep their defaults.
+
+Deviations from and additions to section 2:
+
+1. Property strings (string defaults, string field defaults, instance overrides, `units`) are
+   restricted to printable ASCII (0x20..0x7e) without `"`, `$`, `<`, `\` and without `/*`, `*/`.
+   So one character is one byte, and `max_length` counts both. `&`, `>` and `'` are allowed:
+   **XML writers must escape them** (the native generator escapes everything outside
+   `[A-Za-z0-9 _.-]` as octal in C string literals).
+2. `default` stays mandatory for scalar properties and for scalar struct fields; it is optional
+   for string (empty), sequence (empty) and struct (field defaults; a property-level `default`
+   object may override some of them). A string needs `max_length`, a sequence `elem` and
+   `max_count`, a struct `fields`.
+3. `range` applies to numeric scalar properties and to every element of a sequence. Struct fields
+   have no `range` or `units` in this version. A bound must be a value of the type.
+4. `kinds`: `allocation` needs an integer scalar type; `configure` on a `readonly` property is
+   an error. Nothing else is enforced (for example `execparam` on a struct is accepted).
+5. Extra IR keys not listed in section 2: `items_offset` (sequence), `offset` and `storage_bytes`
+   per struct field. They are derived; ignore them if you do not need them.
+6. Diagnostics: `E-PROP-01` value does not fit the type (wrong shape, string too long or with
+   forbidden characters, list longer than `max_count`, unknown struct field, element out of the
+   type's range); `E-PROP-02` unknown or read-only property overridden on an instance (as before);
+   `E-PROP-03` declaration keys do not fit the type (missing or not applicable key, duplicate
+   field id, bad `range`); `E-PROP-04` value outside `range`; `E-PROP-05` kinds rule;
+   `E-PROP-06` non-scalar property on a component that has an FPGA implementation (reported at
+   the implementation).
+7. In memory a sequence's unused elements and a string's bytes after the NUL are zero in
+   generated code (so whole-value `memcmp` works), but configure accepts any tail.
 
 ## X: lowering notes
 
-(X writes any deviation from section 3 here.)
+Status: design fixed by this note; code in `host/wf/lower.py`. K and C can rely on the ids, the
+handler names and the IR keys below. Section 3 is implemented as written; the points below are
+additions and the few choices section 3 left open.
+
+**Id scheme (final, as in section 3).** For interface `I`, operation `op`, port `p`, connection `c`:
+
+| Source | Lowered ids |
+|---|---|
+| interface `I` | push interfaces `I__op_req` (message = request) and, with a reply, `I__op_rep` |
+| port `p` on the uses (client) side | uses port `p_op` of `I__op_req`; provides port `p_op_reply` of `I__op_rep` |
+| port `p` on the provides (server) side | provides port `p_op` of `I__op_req`; uses port `p_op_reply` of `I__op_rep` |
+| connection `c` (from the client port to the server port) | `c__op` (client → server) and `c__op_reply` (server → client) |
+| binding of `c` in a deployment | one binding per lowered connection, same transport and config |
+
+`request_reply` is `operations` with the one operation `call`: `I__call_req`, `I__call_rep`, `p_call`,
+`p_call_reply`, `c__call`, `c__call_reply`. `__` and the lengths were checked against the schema
+`id` pattern (`^[A-Za-z][A-Za-z0-9_]{0,63}$`): `__` is allowed; a generated id longer than 64
+characters is refused with `E-IFACE-05` (shorten the interface, operation, port or connection id).
+Only interface ids and connection ids carry `__`; port ids (which become C function names) do not.
+An id that contains `__` is reserved for the implementation in C++ (not in C); compilers accept it,
+and it appears only in generated code, never in user hook names.
+
+**Order (deterministic).** Each source element is replaced in place: operations in declared order,
+request before reply. So `interfaces`, `ports`, `connections` and `bindings` keep the source order.
+
+**Handlers and user hooks.** Handlers are written in the model for the lowered provides ports.
+A component `Ctl` with a uses (client) port `ctl` of a request/reply interface needs a handler for
+`ctl_call_reply`; a server component with provides port `ctl` needs one for `ctl_call`. In C:
+
+```c
+/* client */  Ctl_ctl_call_loan/commit/cancel/send(...)      void Ctl_on_ctl_call_reply(Ctl *self, const TuneAck *msg);
+/* server */  void Dev_on_ctl_call(Dev *self, const TuneReq *msg);   Dev_ctl_call_reply_loan/commit/cancel/send(...)
+```
+
+For an `operations` port `mgmt` with operations `set_slot` (reply) and `flush` (no reply): client
+uses `mgmt_set_slot`, `mgmt_flush` and handles `mgmt_set_slot_reply`; the server handles
+`mgmt_set_slot`, `mgmt_flush` and uses `mgmt_set_slot_reply`. A reply is correlated with its request
+by a field of the user's messages. The native generator needs no change: it sees push ports.
+
+**Model after lowering.** `wf.model.load_model()` returns the lowered model (all interfaces are
+`push`). `wf.model.load_model_source()` returns the model as written (for tools that save it).
+A push-only model is returned as the same content: same `model_digest`, same `ir_digest`.
+A lowered model has the extra top-level list `source_interfaces` (the request/reply and operations
+interfaces as written) and `lowered_from` on the generated interfaces, ports and connections.
+`wf.resolve.validate()` and `wf.resolve.resolve()` also lower a model that still has a
+request/reply or operations interface (the studio service and the agent layer hand in parsed models
+without going through `load_model`); for a lowered or push-only model that call does nothing.
+
+**IR (what K and C can read).**
+
+- `interfaces[]`, `components[].ports[]`, `instances[].ports[]`, `connections[]`: optional key
+  `lowered_from` = `{"interface": "I", "operation": "op", "role": "request"|"reply"}` plus
+  `"port": "p"` on ports and `"connection": "c"` on connections. Absent on everything written as push.
+- `source_interfaces[]` (top level): **present only when the model has a request/reply or operations
+  interface** that a deployed component uses. It is absent for push-only models, so their IR and
+  `ir_digest` are byte-identical to before (decision: several tests and goldens compare the IR of
+  the reference waveform; read it with `ir.get("source_interfaces", [])`). Each entry: `id`,
+  `version`, `style`, `description`, for `request_reply` also `request` and `reply` as written, and
+  always the normalised list `operations[]` with `id`, `request`, `reply` (message id or `null`),
+  `request_interface` (`I__op_req`) and `reply_interface` (`I__op_rep` or `null`).
+  C: emit one IDL interface per entry with one operation per `operations[]` item, and skip the
+  `interfaces[]` entries that carry `lowered_from` when emitting the one-operation push IDL (or
+  keep them as the transport-level view; the repository id of a lowered port is still its hidden
+  push interface unless C maps it back through `lowered_from.interface`).
+- `messages[]` contains the request and reply messages like any other used message.
+
+**Rules (source level, reported before the semantic rules; any of them stops validation).**
+`E-IFACE-01` key does not fit the style (for example `message` on `request_reply`); `E-IFACE-02`
+unknown request or reply message; `E-IFACE-03` duplicate operation id; `E-IFACE-04` a generated
+interface, port or connection id collides with an existing or another generated id; `E-IFACE-05`
+generated id longer than 64 characters; `E-IFACE-06` connection between a request/reply or
+operations port and a push port; `E-IFACE-07` both ends have the same direction, or the connection
+does not go from the uses (client) port to the provides (server) port; `E-IFACE-08` the two ports
+have different interfaces; `E-IFACE-09` a port is connected more than once (a server port serves
+one client in this version: its reply port is a uses port, and fan-out needs a splitter);
+`E-IFACE-10` `lowered_from` or `source_interfaces` in a hand-written model, or a lowered model that
+is not consistent with its `source_interfaces`.
+Missing handlers, unconnected ports and transport problems are reported by the normal rules with
+the lowered ids (`E-EXEC-03`, `E-PORT-04`, `E-LINK-..`).
+
+**FPGA.** A lowered connection to or from an FPGA instance resolves like any push connection
+(`axi_stream`, one stream per direction); no extra rule.
 
 ## Requests
 
+
+### C: public C++ names of the SCA adapters (interim list, written first so D and E can code against it)
+
+Status: interim. Names marked NEW do not exist yet; they appear in `gen/sca/` as C lands them.
+Anything renamed later will be listed here under "C: changes" with the old and the new name.
+
+Everything is generated under `gen/sca/` only when `standard.name == "sca"`. Include root is
+`gen/sca/include`; component headers are in `gen/sca/components/<Component>/`. Library target
+(unchanged): `wf_sca_adapters` (static, `PUBLIC` include dirs, links `wf_runtime`).
+All code is C++17, `-fno-exceptions -fno-rtti`, no heap, `noexcept` on every operation.
+
+| Header | Names | State |
+|---|---|---|
+| `CF/CF.hpp` | `CF::Status`, `CF::succeeded()`, `CF::to_string()`, `CF::PropertyType`, `CF::PropertyValue`, `CF::DataType`, `CF::Properties`, `CF::ComponentIdentifier`, `CF::LifeCycle`, `CF::ControllableInterface`, `CF::PropertySet`, `CF::TestableInterface`, `CF::PortAccessor` (nested `ConnectionIdType`, `PortReference`, `ConnectionType`, `Connections`, `Disconnections`) | exists; additive changes below |
+| `CF/CFDevice.hpp` | `CF::UsageType`, `CF::AdminType`, `CF::OperationalType`, `CF::DeviceAttributes`, `CF::AdministratableInterface`, `CF::CapacityManagement`, `CF::LoadableInterface`, `CF::ExecutableInterface` | NEW |
+| `CF/CFApplication.hpp` | `CF::ApplicationManager` (abstract), `CF::ComponentInfo`, `CF::Components` | NEW |
+| `wf_sca/Resource.hpp` | `wf_sca::Resource` (abstract base of every adapter), `wf_sca::GenericResource` (final; any component by identifier, no generated port table), `wf_sca::PortInfo`, `wf_sca::StaticConnection` | `Resource` exists; `GenericResource` NEW |
+| `wf_sca/Device.hpp` | `wf_sca::Device` (derives from `wf_sca::Resource`, adds the CF device interfaces) | NEW |
+| `wf_sca/ApplicationManager.hpp` | `wf_sca::ApplicationManager` (final, over one `wf_app`) | NEW |
+| `components/<C>/<C>_sca.hpp` | `<C>_Resource` (final, every software component, all kinds); `<C>_Device` (final, kind `device` only, derives from `wf_sca::Device`); `<C>_Service` (final, kind `service` only) | `<C>_Resource` exists; the others NEW |
+| `processes/<process>/<process>_sca.hpp` | `<process>_ScaAssembly`: owns one adapter per software instance of the process plus the `wf_sca::ApplicationManager`; `component(i)`, `find(identifier)`, `manager()` | NEW |
+
+Constructor change (the one breaking change; needed so life-cycle calls go through the manager):
+
+```cpp
+// old:  explicit <C>_Resource(wf_component &component) noexcept;
+// new:
+<C>_Resource(wf_app &app, const char *identifier) noexcept;   // looks the instance up with wf_app_find
+bool bound() const noexcept;                                    // false: no such instance in this wf_app
+```
+
+The same two-argument constructor is used by `<C>_Device`, `<C>_Service` and
+`wf_sca::GenericResource`. `wf_sca::ApplicationManager(wf_app &app, const char *assembly_controller)`.
+
+Additive changes to `CF/CF.hpp`:
+- `CF::PropertyType` gains `STRING`, `STRUCT`, `SEQUENCE` (same order as `wf_prop_type`).
+- `CF::DataType` gains two trailing members, `void *data; std::size_t bytes;`: for `STRING`,
+  `STRUCT` and `SEQUENCE` the value is caller storage in the runtime's in-memory layout (section 1).
+  Scalars keep using `value`.
+- `CF::PortAccessor::PortReference` gains a trailing member `const char *portName`; `handle` is the
+  provider's `wf_component *` (opaque).
+- `CF::Status` gains values (appended): `NOT_CONNECTED`, `INVALID_STATE`, `INVALID_CAPACITY`,
+  `LOAD_FAIL`, `INVALID_FILE_NAME`, `INVALID_LOAD_KIND`, `EXECUTE_FAIL`, `INVALID_PROCESS`,
+  `INVALID_OBJECT_REFERENCE`. `STATICALLY_CONNECTED` stays and is returned only when the runtime
+  has no connection table for the process.
+
+Stable member functions of `wf_sca::Resource` (all adapters): `identifier()`, `initialize()`,
+`releaseObject()`, `started()`, `start()`, `stop()`, `configure(CF::Properties &)`,
+`query(CF::Properties &)`, `runTest(std::uint32_t, CF::Properties &)`,
+`connectUsesPorts(const CF::PortAccessor::Connections &)`,
+`disconnectPorts(const CF::PortAccessor::Disconnections &)`,
+`getProvidesPorts(CF::PortAccessor::Connections &)`, plus the non-SCA helpers `bound()`, `app()`,
+`component()`, `portCount()`, `port(i)`, `lastRuntimeStatus()`.
+
+What C needs from the others:
+- R: the adapters switch to the section 1 API when `wf.h` defines `WF_PK_CONFIGURE` (C uses that
+  macro as the feature test). Until `runtime/SCA_API_READY` exists the generated code keeps the
+  old behaviour, so nothing breaks in between.
+- K: `wf_assembly_app` must carry `connections` / `connection_count` for `connectUsesPorts` and
+  `disconnectPorts` to act; without them the adapters report `STATICALLY_CONNECTED`.
+
+### D (framework facade): reference found for the official SCA 4.1 files — useful to C, E, K
+
+A public repository holds what its file headers call the JTNC SCA 4.1 files (header text:
+"JTNC Standard: Software Communications Architecture, Appendix D-1 PSM DTD / Appendix C Core
+Framework IDL, Version 4.1, 20 August 2015, Distribution Statement A"):
+https://github.com/Geontech/sca-jtnc (commit 9059fc29fb33, 2019-05-14), `xml/dtd/*.4.1.dtd`
+(softpkg, softwarecomponent, properties, softwareassembly, deviceconfiguration, devicepkg,
+domainmanagerconfiguration, platformdeployment, applicationdeployment) and `idl/sca/CF/CF*.idl`.
+A read-only shallow clone is at `/home/user/geontech/sca-jtnc` (outside this repository; do not
+copy its files into the repository without the integrator deciding on redistribution).
+It is a third-party copy: use it to check structure, and keep the "draft, unverified against the
+official files" label unless you compared against files fetched from the JTNC site.
+`xmllint --noout --dtdvalid /home/user/geontech/sca-jtnc/xml/dtd/<name>.4.1.dtd file.xml` works here.
+Notes for C from that IDL: `CF::PortAccessor::InvalidPort` carries `ConnectionErrorType invalidConnections`
+(struct of ConnectionIdType + unsigned short errorCode), not `errorCode + msg`; SCA 4.1 has no
+`registerDevice`: registration is `CF::ComponentRegistry::registerComponent(in CF::ComponentType)`
+and `CF::FullComponentRegistry::unregisterComponent(in string identifier)`.

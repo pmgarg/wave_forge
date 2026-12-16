@@ -1,0 +1,81 @@
+{
+ "schema_version": "0.2.0",
+ "id": "Mini",
+ "description": "minimal two-component model",
+ "standard": {
+  "name": "sca",
+  "version": "4.1",
+  "profile": "lightweight"
+ },
+ "messages": [
+  {
+   "id": "Msg",
+   "version": "1.0.0",
+   "fields": [
+    {
+     "id": "seq",
+     "type": "u32"
+    },
+    {
+     "id": "data",
+     "type": "bytes",
+     "max_bytes": 16
+    }
+   ]
+  }
+ ],
+ "interfaces": [
+  {
+   "id": "MsgPush",
+   "version": "1.0.0",
+   "style": "push",
+   "message": "Msg"
+  }
+ ],
+ "components": [
+  {
+   "id": "Fp",
+   "kind": "device",
+   "ports": [],
+   "properties": [
+    {
+     "id": "gain",
+     "type": "u32",
+     "default": 1,
+     "access": "readwrite"
+    }
+   ],
+   "implementations": [
+    {
+     "id": "fpga_sv",
+     "target_kind": "fpga",
+     "language": "sv",
+     "memory_profile": "STATIC_ONLY"
+    }
+   ]
+  }
+ ],
+ "assembly": {
+  "instances": [
+   {
+    "id": "f",
+    "component": "Fp"
+   }
+  ],
+  "connections": []
+ },
+ "deployments": [
+  {
+   "id": "host",
+   "board": "host_sim",
+   "placements": [
+    {
+     "instance": "f",
+     "domain": "pl",
+     "implementation": "fpga_sv"
+    }
+   ],
+   "bindings": []
+  }
+ ]
+}

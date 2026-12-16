@@ -5,6 +5,37 @@ The agent layer is **off by default** and WaveForge is complete without it. Noth
 it only when one of their commands runs. With the layer off there are no provider calls, no model
 loading and no network use.
 
+## What leaves your machine
+
+With the default configuration: **nothing**. The checks, the tool kernel and the MCP server make no
+outbound connection. Data leaves only when you set `WF_AGENT_PROVIDER` to a provider at an address
+that is not on this machine, and then only this:
+
+| Sent to the provider | When |
+|---|---|
+| your question or description, the tool definitions, and the results of the tools the model calls: slices of the model file, compiler diagnostics, analyser findings (which quote short lines of evidence from user code), file names | `wf agent ask` with a hosted provider, for questions the deterministic router does not answer |
+| your description and the catalogue entries (component, board and transport definitions) | `wf agent draft` |
+| **user source files** (`read_user_file`, patch proposals) | **never by default.** Only with `WF_AGENT_SHARE_SOURCE=on`, and then only the files the model asks for |
+
+- A provider is *hosted* when the host of its base URL is not loopback (`localhost`, `127.0.0.0/8`,
+  `::1`). For a hosted provider, `read_user_file` and `propose_user_patch` are removed from the
+  tool list and refused if called anyway, and a stored source patch cannot be read back, unless
+  `WF_AGENT_SHARE_SOURCE=on`. The default is `off`; any value other than `on` or `off` is an error.
+  A local (loopback) provider gets these tools, because nothing leaves the machine.
+- The first time a hosted provider is used in a process, one line on stderr says where data goes:
+  `assistant: sending model slices and tool results to <host>; user source files are sent only when
+  the model calls read_user_file` (or `... are not sent (WF_AGENT_SHARE_SOURCE is off)`).
+- The base URL must be `https://`. Plain `http://` is accepted only for a loopback host; anything
+  else is refused with an error that names `WF_AGENT_BASE_URL`, before any connection is opened.
+  A URL with a user name or password in it is refused.
+- Redirects are never followed. A 3xx answer from the provider is an error, so the API key and the
+  request body are not re-sent to another address. Requests to a loopback address bypass any
+  proxy configured in the environment.
+- An MCP client (Part 3) is a program you start yourself: what its model sees is governed by that
+  client, not by the settings above. `wf mcp --read-only` and your client's own settings apply.
+
+## Parts
+
 It has four parts. Each later part depends on the earlier ones; only the last one can involve a
 language model.
 
@@ -20,8 +51,10 @@ language model.
 - **Deterministic tools decide.** The real compiler (`wf.compiler`) and the analysers say what is
   valid. A language model may explain, rank and propose.
 - **A proposal is never applied by a model.** Edit tools write a proposal file under
-  `<project>/.wf/proposals/`. Applying needs `--approve` (CLI) or a server started with
-  `--allow-apply` plus an `approved_by` name, and the kernel re-validates with the compiler first.
+  `<project>/.wf/proposals/`. Applying is done by a person, in a front end where a person acts:
+  `wf agent apply MODEL ID --approve` on the command line, or a click in the Studio. The MCP server
+  and the assistant have no way to apply, generate, build or run, whatever flags are given. The
+  kernel re-validates with the compiler before it writes.
 - **Least agency.** There is no shell tool, no general file tool and no network tool. Tools take
   typed parameters and work only inside one project directory, the directory of the model file.
   Paths are resolved component by component; absolute paths, `..`, backslashes, NUL bytes and
@@ -58,15 +91,16 @@ input and output, an effect class and a handler.
 | `read` | reads project data | always |
 | `compute` | runs the compiler or the analysers | always |
 | `propose` | writes a proposal under `.wf/proposals`, never the model or a user file | unless `--read-only` |
-| `apply` | changes the model or a user file after approval | only with `--allow-apply` |
-| `job` | `generate`, `build`, `run` (shells out to `wf build` / `wf run` with a fixed argument list) | only with `--allow-apply` |
+| `apply` | changes the model or a user file after approval | only `wf agent apply --approve` and the Studio |
+| `job` | `generate`, `build`, `run` (shells out to `wf build` / `wf run` with a fixed argument list) | only `wf agent call ... --approve` and the Studio |
 
 Tools: `project_summary`, `catalogue_search`, `catalogue_get`, `model_slice`, `validate`,
 `plan_summary`, `list_transports`, `run_checks`, `explain_rule`, `list_user_files`,
 `read_user_file`, `interface_diff`, `proposal_list`, `proposal_get`; propose tools `add_instance`,
 `remove_instance`, `connect_ports`, `disconnect`, `set_property`, `set_connection_qos`,
 `place_instance`, `bind_transport`, `add_component_from_library`, `add_deployment`,
-`propose_user_patch`; and, with `--allow-apply`, `apply_proposal`, `generate`, `build`, `run`.
+`propose_user_patch`; and, for the command line and the Studio only, `apply_proposal`, `generate`,
+`build`, `run` (`wf agent tools MODEL --all` lists them; listing does not make them callable).
 
 Every call is:
 
@@ -76,7 +110,8 @@ Every call is:
   `total`, `next_offset`) and large fields are replaced by an explicit truncation marker listed in
   `truncated_fields`;
 - recorded in `<project>/.wf/audit.jsonl`: time, tool, effect, caller, SHA-256 of the arguments and
-  of the result, outcome, and for proposals the id and the approver.
+  of the result, outcome, and for proposals the id and the approver. Apply and job calls also
+  record `approval_source`: `cli` or `studio`.
 
 **Proposals.** A proposal is `{id, base_model_digest, operations[], resulting_model, diff,
 diagnostics_before, diagnostics_after, new_errors, status}`. Edits compose by passing
@@ -91,18 +126,54 @@ wf agent call MODEL connect_ports '{"from": "mac.to_phy", "to": "phy.tx"}'
 wf agent proposals MODEL
 wf agent show MODEL p0123456789ab
 wf agent apply MODEL p0123456789ab --approve [--by NAME]
+wf agent call MODEL build '{"deployment": "host_linux"}' --approve     # job tools: generate, build, run
 ```
 
-**Pinned tool manifest.** `tools.manifest.json` pins every tool's name and the SHA-256 of its
-definition (description, schemas, effect). The kernel refuses to start when the definitions differ
-from the manifest, so a changed tool description cannot reach a client unreviewed. After a
-deliberate change, review it and run `wf agent manifest --write`. `--allow-unpinned` starts anyway
-(for development).
+**Approval.** The apply tool and the job tools exist only on a kernel built with
+`ToolKernel(model, allow_apply=True, approval_source="cli" | "studio")`. `approval_source` is
+keyword-only, must be one of those two values, and names the front end where a person gave the
+go-ahead; it is stored in the proposal and in the audit line next to `approved_by` (the person's
+name, kept for the record and not treated as proof of anything). Only two places build such a
+kernel: `wf agent apply` / `wf agent call` after `--approve`, and the Studio service when a person
+clicks. The MCP server refuses to serve such a kernel and filters by effect on every call; the
+assistant loop refuses to run on one. `wf agent call` never applies a proposal, with or without
+`--approve`. This is a rule enforced in the code paths of this package, not a cryptographic
+boundary: other Python code in the same process can construct the kernel with the same arguments.
+
+For the Studio: `ToolKernel(model_path, allow_apply=True, approval_source="studio", caller="studio")`,
+built in the request handler of the button, then
+`call("apply_proposal", {"id": pid, "approved_by": name})`. Use a kernel without `allow_apply` for
+everything else, including anything the assistant drives.
+
+**`interface_diff`.** Compares this model with another model file of the same project. The other
+file must be a `.json` file that loads and passes the WaveForge model schema; anything else is
+refused without quoting its content. Paths under `.wf/`, `out/` or any hidden directory are refused.
+The result is structural: ids added and removed, and for changed elements the names of the changed
+keys plus before/after of type-like keys (`type`, `max_bytes`, `direction`, `interface`, `version`,
+wire size). Descriptions, defaults and whole objects are not returned.
+
+**Pinned tool manifest.** `tools.manifest.json` pins two things, and the kernel refuses to start
+when either differs:
+
+1. For every tool: its name, effect class, description, input schema and output schema (one
+   SHA-256 over these). This is what a model or an MCP client is shown, so the pin protects against
+   **tampering with tool descriptions and schemas**: a changed description cannot reach a client
+   unreviewed, and a tool cannot be added, removed or change effect class silently.
+2. The SHA-256 of the source of the modules that hold the handlers and what they rely on:
+   `tools.py`, `proposals.py`, `project.py` and `catalogue.py` (line endings normalised). A changed
+   handler module is detected at start-up even when every description stayed the same.
+
+What it does not cover: the other modules of this package (`checks.py`, `cscan.py`,
+`mcp_server.py`, `assistant.py`, `providers.py`), the WaveForge compiler, the Python interpreter and
+its libraries, and the manifest file itself (someone who can rewrite both a module and the manifest
+defeats it). It is a review aid and a tripwire for accidental or partial changes, not a privilege
+boundary and not a signature. After a deliberate change, review it and run
+`wf agent manifest --write`. `--allow-unpinned` starts anyway (for development).
 
 ## Part 3: MCP server
 
 ```
-wf mcp MODEL [--read-only] [--allow-apply] [--allow-unpinned] [--user-dir DIR]
+wf mcp MODEL [--read-only] [--allow-unpinned] [--user-dir DIR]
 ```
 
 Client configuration (Claude Code `.mcp.json`, Claude Desktop `claude_desktop_config.json`, or any
@@ -126,19 +197,20 @@ Security posture:
 - **stdio only.** The server speaks JSON-RPC on the stdin/stdout of a process the client starts. It
   opens no network listener and makes no outbound connection.
 - **Project-scoped.** One server serves one model file and the directory that holds it.
-- **Default exposure is read, compute and propose.** `apply_proposal`, `generate`, `build` and `run`
-  are not listed and not callable unless the server was started with `--allow-apply`; `--read-only`
-  removes the propose tools as well.
-- **Proposals need approval.** Even with `--allow-apply`, `apply_proposal` needs an `approved_by`
-  name and passes the stale check and re-validation. Configure your client to ask before it calls
-  tools annotated as destructive.
+- **Exposure is read, compute and propose, and nothing else.** `apply_proposal`, `generate`, `build`
+  and `run` are never listed and never callable over MCP, whatever flags are given: an MCP client
+  is a program, and a program's call is not a person's approval. `--read-only` removes the propose
+  tools as well. The option `--allow-apply` was removed; for one release it is still parsed so that
+  an old client configuration fails with a clear message (exit code 2) instead of starting.
+- **Proposals are applied elsewhere.** A client can create proposals; a person reviews the diff and
+  applies with `wf agent apply MODEL ID --approve` or in the Studio.
 - Tools carry MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
   `openWorldHint: false`) and return structured content that matches their output schema.
 - Resources: `wf://model` (the model file), `wf://rules/checks` and `wf://rules/compiler` (rule
   tables).
 - Text in tool results (model descriptions, source comments, diagnostics) is data. The server's
-  instructions say so, but the client's model is outside this repository's control: keep
-  `--allow-apply` off for unattended clients.
+  instructions say so, but the client's model is outside this repository's control, which is why
+  nothing it can call changes the model, a user file or the build output.
 
 Written against the `mcp` Python SDK 2.x low-level server API. If the SDK is not installed,
 `wf mcp` exits with code 3 and everything else works.
@@ -151,7 +223,8 @@ Off unless configured through the environment:
 |---|---|
 | `WF_AGENT_PROVIDER` | `anthropic`, `openai_compatible` or `mock`. Unset, `off` or `none`: assistant off |
 | `WF_AGENT_MODEL` | model id. Default for `anthropic`: `claude-opus-5-5`. Required for `openai_compatible` |
-| `WF_AGENT_BASE_URL` | API base. Required for `openai_compatible` (for example `http://localhost:8000/v1` for a local vLLM server). For `anthropic` it defaults to `https://api.anthropic.com`; `ANTHROPIC_BASE_URL` is honoured when this is unset |
+| `WF_AGENT_BASE_URL` | API base. Must be `https://`, or `http://` on a loopback host. Required for `openai_compatible` (for example `http://localhost:8000/v1` for a local vLLM server). For `anthropic` it defaults to `https://api.anthropic.com`; `ANTHROPIC_BASE_URL` is honoured when this is unset |
+| `WF_AGENT_SHARE_SOURCE` | `off` (default) or `on`: whether a hosted provider is offered `read_user_file` and `propose_user_patch`. Ignored for a loopback provider, which always gets them |
 | `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), `OPENAI_API_KEY` | the provider's usual key variable |
 | `WF_AGENT_EFFORT` | Anthropic output effort: `low`, `medium` (default), `high`, `xhigh`, `max`, or `off` to omit the field for models that reject it |
 | `WF_AGENT_FALLBACKS` | Anthropic server-side refusal fallback: `auto` (default), `on`, `off` |
@@ -164,7 +237,8 @@ wf agent draft "prose description" --out NEW_MODEL.json [--catalogue PATH]... [-
 
 **`ask`.** Short questions with a deterministic intent (`validate`, `checks`, `summary`,
 `explain E-LINK-01`) are answered by the kernel alone; no model is contacted even when a provider is
-configured. Other questions run a tool-use loop over the read, compute and propose tools. With no
+configured. Other questions run a tool-use loop over the read, compute and propose tools (without
+the two source tools for a hosted provider, see "What leaves your machine"). With no
 provider, `ask` answers from the deterministic tools and says that the assistant is off. The reply
 lists the ids of proposals created during the run; none is applied.
 
@@ -201,8 +275,8 @@ overshoot by the amount the conversation grew in the last step.
 **Injection handling.** Tool results and file contents are sent as data inside
 `<wf_tool_result>` blocks, JSON-encoded with angle brackets escaped so content cannot close the
 block, followed by a note that the block is not an instruction. This reduces risk; it does not
-remove it. What bounds the damage is structural: the loop passes an effect filter to the kernel, so
-the model cannot reach an apply or job tool even on a kernel that has them, a tool name that is not
+remove it. What bounds the damage is structural: the loop refuses to run on a kernel that has the
+apply or job tools and also passes an effect filter on every call, a tool name that is not
 registered is refused and recorded, and every call is validated and audited.
 
 **Cost.** The system prompt and the tool list are byte-stable (no timestamps, sorted tools) and are
@@ -227,9 +301,9 @@ common questions with no tokens at all.
   vLLM. **Not exercised against a live endpoint.** Only the request builder and the response parser
   are unit-tested.
 
-Requests go only to the configured base URL. What is sent: the question or description, the tool
-definitions, and the results of the tools the model calls (which can include parts of the model
-file and of user source files). Do not point the assistant at a provider that must not see them.
+Requests go only to the configured base URL, over https unless it is a loopback address, and a
+redirect is an error. See "What leaves your machine" at the top for what is sent. Do not point the
+assistant at a provider that must not see your model file.
 
 ## Files
 

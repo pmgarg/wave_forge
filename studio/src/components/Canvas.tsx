@@ -12,7 +12,7 @@ import {
   portOf, removeConnection, removeInstance,
 } from "../modelOps";
 import type { Clip, PortChoice } from "../modelOps";
-import { CLASS_DASH, ConnectionEdge, KIND_COLOURS, KIND_TEXT, KIND_WIDTH } from "./ConnectionEdge";
+import { ConnectionEdge, KIND_COLOURS, KIND_TEXT, KIND_WIDTH } from "./ConnectionEdge";
 import type { ConnectionFlowEdge, LinkKind } from "./ConnectionEdge";
 import { InstanceNode, KIND_LABEL, LaneNode } from "./InstanceNode";
 import type { InstanceFlowNode, LaneFlowNode, StudioNode } from "./InstanceNode";

@@ -76,6 +76,7 @@ static wf_transport_config cfg(bool sender, bool owner)
     wf_transport_config c = { .endpoint = g_ep, .max_frame_bytes = MAXF, .queue_depth = DEPTH, .sender = sender, .owner = owner };
     return c;
 }
+static void mkpipe(int p[2]) { if (pipe(p) != 0) abort(); fcntl(p[0], F_SETFL, O_NONBLOCK); }
 static volatile sig_atomic_t g_quit;
 static void on_usr1(int s) { (void)s; g_quit = 1; }
 
@@ -167,7 +168,7 @@ static int t_wrap(void)
 /* ---- volume ------------------------------------------------------------------ */
 static int t_volume(uint64_t frames)
 {
-    int pp[2], pc[2]; pipe(pp); pipe(pc);
+    int pp[2], pc[2]; mkpipe(pp); mkpipe(pc);
     pid_t prod = fork(); if (prod == 0) producer_main(true, 7, frames, pp[1]);
     pid_t cons = fork(); if (cons == 0) consumer_main(false, frames, pc[1]);
     int s1 = 0, s2 = 0; waitpid(prod, &s1, 0); waitpid(cons, &s2, 0);
@@ -183,7 +184,7 @@ static int t_volume(uint64_t frames)
 static int t_kill(const char *who, const char *owner, int rounds)
 {
     bool kill_prod = strcmp(who, "producer") == 0, prod_owner = strcmp(owner, "producer") == 0;
-    int pp[2], pc[2]; pipe(pp); pipe(pc); fcntl(pp[0], F_SETFL, O_NONBLOCK); fcntl(pc[0], F_SETFL, O_NONBLOCK);
+    int pp[2], pc[2]; mkpipe(pp); mkpipe(pc);
     uint32_t gen = 1;
     pid_t prod, cons;
     /* the owner must exist first */
@@ -219,18 +220,20 @@ static int t_kill(const char *who, const char *owner, int rounds)
 /* ---- two producers ------------------------------------------------------------- */
 static int t_two_producers(void)
 {
-    int pp[2], pc[2]; pipe(pp); pipe(pc);
+    int pp[2], pc[2]; mkpipe(pp); mkpipe(pc);
     pid_t cons = fork(); if (cons == 0) consumer_main(true, 0, pc[1]);
     usleep(50000);
     pid_t p1 = fork(); if (p1 == 0) producer_main(false, 1, 300000, pp[1]);
     pid_t p2 = fork(); if (p2 == 0) producer_main(false, 2, 300000, pp[1]);
-    int r1 = reap(p1, 20000, "producer1"), r2 = reap(p2, 20000, "producer2");
+    int r1 = reap(p1, 15000, "producer1 (300000 frames to send)"), r2 = reap(p2, 1000, "producer2 (300000 frames to send)");
     usleep(200000); kill(cons, SIGUSR1); reap(cons, 3000, "consumer");
     char buf[1024]; ssize_t n = read(pp[0], buf, sizeof buf - 1); buf[n > 0 ? n : 0] = 0; fprintf(stderr, "%s", buf);
     n = read(pc[0], buf, sizeof buf - 1); buf[n > 0 ? n : 0] = 0; fprintf(stderr, "%s", buf);
     unsigned long long ok = 0, torn = 0, gaps = 0, back = 0, genc = 0; sscanf(buf, "consumer ok=%llu torn=%llu gaps=%llu backwards=%llu gen_changes=%llu", &ok, &torn, &gaps, &back, &genc);
     fprintf(stderr, "two-producers: both senders were accepted (start/try_send returned ok); each believes it sent 300000; receiver got ok=%llu torn=%llu\n", ok, torn);
-    RV_CHECK(r1 != 0 || r2 != 0 || ok == 600000, "second producer on one SPSC ring is not detected: %llu of 600000 frames silently lost, %llu torn frames delivered", 600000 - ok, torn);
+    RV_CHECK(r1 == 0 && r2 == 0 && ok == 600000 && torn == 0 && back == 0,
+             "a second producer on one SPSC ring is accepted without any error and corrupts the stream: producers finished=%s, receiver ok=%llu torn=%llu backwards(stale/duplicate)=%llu",
+             (r1 == 0 && r2 == 0) ? "yes" : "NO (wedged: ring looks full forever)", ok, torn, back);
     return 0;
 }
 
@@ -267,7 +270,7 @@ static int t_corrupt(void)
     int crashes = 0, hangs = 0;
     for (size_t fi = 0; fi < sizeof fields / sizeof fields[0]; fi++) {
         for (size_t vi = 0; vi < sizeof values / sizeof values[0]; vi++) {
-            int pp[2], pc[2]; pipe(pp); pipe(pc);
+            int pp[2], pc[2]; mkpipe(pp); mkpipe(pc);
             pid_t prod = fork(); if (prod == 0) producer_main(true, 1, 0, pp[1]);
             usleep(15000);
             pid_t cons = fork(); if (cons == 0) consumer_main(false, 0, pc[1]);

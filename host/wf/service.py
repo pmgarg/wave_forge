@@ -794,11 +794,302 @@ class StudioService:
 
     # ------------------------------------------------------------------ agent layer (optional)
 
+    # The agent layer (wf.agent) is imported only inside these methods and only after the user has switched it
+    # on. Each UI action maps to one fixed kernel tool; the browser never names a tool.
+
     def agent_status(self) -> dict:
         provider = os.environ.get("WF_AGENT_PROVIDER", "").strip().lower()
         if provider in ("", "off", "none"):
             provider = None
         return {"enabled": self.ai_enabled, "provider": provider, "model": os.environ.get("WF_AGENT_MODEL") or None}
+
+    def _agent_on(self) -> None:
+        if not self.ai_enabled:
+            raise ApiError(409, "agent_off", "the agent layer is off; switch AI on in the toolbar first")
+
+    def _agent_kernels(self):
+        """(kernel for the Studio's own buttons, kernel for the assistant). Only the first can apply."""
+        self._agent_on()
+        if self._kernel is None:
+            from wf.agent.tools import ManifestError, ToolKernel
+            common = {"pack_dirs": self.pack_dirs or None, "library_dirs": [self.library_dir]}
+            try:
+                self._kernel = (
+                    ToolKernel(self.model_path, allow_apply=True, approval_source="studio", caller="studio", **common),
+                    ToolKernel(self.model_path, caller="assistant", **common))
+            except ManifestError as exc:
+                raise ApiError(409, "agent_unavailable", str(exc)) from None
+        return self._kernel
+
+    def _agent_call(self, tool: str, args: dict) -> dict:
+        from wf.agent.tools import ToolError
+        kernel, _assistant = self._agent_kernels()
+        try:
+            return kernel.call(tool, args, caller="studio")
+        except ToolError as exc:
+            status = 404 if exc.code == "not_found" else 400 if exc.code == "invalid_input" else 409
+            raise ApiError(status, f"agent_{exc.code}", exc.message) from None
+
+    def agent_switch(self, body: dict) -> dict:
+        enabled = body.get("enabled")
+        if not isinstance(enabled, bool):
+            raise ApiError(400, "bad_request", "'enabled' must be true or false")
+        self.ai_enabled = enabled
+        self._kernel = None
+        if enabled:
+            try:
+                self._agent_kernels()          # load the layer now so a problem shows at the switch, not later
+            except ApiError:
+                self.ai_enabled = False
+                raise
+        return self.agent_status()
+
+    def _finding_fix(self, finding: dict, deployment: str) -> dict | None:
+        """A fix the typed propose tools can express for one finding; None when there is none."""
+        rule, subject = finding.get("rule_id"), str(finding.get("subject", ""))
+        evidence = finding.get("evidence") if isinstance(finding.get("evidence"), dict) else {}
+        if not subject.startswith("connection:"):
+            return None
+        conn = subject.split(":", 1)[1]
+        if not ID_RE.match(conn):
+            return None
+        if rule == "A-ARCH-03":
+            return {"label": "Propose a 5 ms deadline", "action": "set_deadline",
+                    "args": {"connection": conn, "deadline_us": 5000}}
+        if rule == "A-ARCH-04" and isinstance(evidence.get("needed"), int):
+            return {"label": f"Propose queue depth {evidence['needed']}", "action": "set_queue_depth",
+                    "args": {"connection": conn, "queue_depth": evidence["needed"]}}
+        if rule == "A-ARCH-01":
+            try:
+                options = self._agent_call("list_transports", {"deployment": deployment, "connection": conn})
+            except ApiError:
+                return None
+            pick = next((c["id"] for c in options.get("candidates", []) if c.get("valid") and c["id"] != "rpmsg"), None)
+            if pick:
+                return {"label": f"Propose rebinding to {pick}", "action": "rebind",
+                        "args": {"deployment": deployment, "connection": conn, "transport": pick}}
+        return None
+
+    def agent_checks(self, body: dict) -> dict:
+        deployment = self._deployment_id(body)
+        report = self._agent_call("run_checks", {"deployment": deployment, "scope": "all", "limit": 200})
+        findings = []
+        for finding in report.get("findings", []):
+            item = {key: finding.get(key) for key in ("rule_id", "severity", "subject", "message", "suggestion")}
+            evidence = finding.get("evidence")
+            item["evidence"] = json.dumps(evidence, ensure_ascii=False)[:600] if evidence else ""
+            item["fix"] = self._finding_fix(finding, deployment)
+            findings.append(item)
+        scan = report.get("code_scan") if isinstance(report.get("code_scan"), dict) else {}
+        notes = [f"user code: {scan.get('files', 0)} file(s), {scan.get('functions', 0)} function(s) scanned"
+                 if scan.get("user_dir_exists") else "user code: no user directory yet (Generate creates the skeletons)",
+                 f"cppcheck: {scan.get('cppcheck', 'not run')}"]
+        return {"deployment": deployment, "findings": findings, "counts": report.get("summary", {}),
+                "total": report.get("total", len(findings)), "compiler": report.get("compiler", {}), "notes": notes}
+
+    def agent_explain(self, body: dict) -> dict:
+        rule = body.get("rule_id")
+        if not isinstance(rule, str) or not re.fullmatch(r"[A-Z]-[A-Z]+-[0-9]{2}", rule):
+            raise ApiError(400, "bad_request", "'rule_id' must look like E-LINK-01 or A-ARCH-03")
+        try:
+            row = self._agent_call("explain_rule", {"rule_id": rule})
+        except ApiError as exc:
+            if exc.status == 404:
+                return {"rule_id": rule, "found": False, "text": f"No description is recorded for {rule}.", "fields": {}}
+            raise
+        fields = {key: str(row[key]) for key in ("source", "severity", "title", "rationale", "fix") if row.get(key)}
+        return {"rule_id": rule, "found": True, "fields": fields,
+                "text": f"{rule}: {fields.get('title') or fields.get('rationale', '')}"}
+
+    @staticmethod
+    def _proposal_card(proposal: dict, current_digest: str | None = None) -> dict:
+        card = {key: proposal.get(key) for key in ("id", "kind", "status", "target", "revision", "created", "caller")}
+        ops = proposal.get("operations", [])
+        card["operations"] = [{"op": o.get("op"), "args": o.get("args", {}), "notes": o.get("notes", [])}
+                              if isinstance(o, dict) else {"op": str(o)} for o in ops]
+        card["summary"] = "; ".join(
+            f"{o['op']}({', '.join(f'{k}={v}' for k, v in list(o.get('args', {}).items())[:4])})" for o in card["operations"])[:300]
+        card["diff"] = str(proposal.get("diff", ""))[:60000]
+        before, after = proposal.get("diagnostics_before", []), proposal.get("diagnostics_after", [])
+        count = lambda diags, sev: sum(1 for d in diags if isinstance(d, dict) and d.get("severity") == sev)  # noqa: E731
+        card["before"] = {sev: count(before, sev) for sev in ("error", "warning", "info")}
+        card["after"] = {sev: count(after, sev) for sev in ("error", "warning", "info")}
+        card["new_diagnostics"] = proposal.get("new_diagnostics", [])[:50]
+        card["resolved_diagnostics"] = proposal.get("resolved_diagnostics", [])[:50]
+        new_errors = proposal.get("new_errors", [])
+        card["new_errors"] = len(new_errors) if isinstance(new_errors, list) else int(new_errors or 0)
+        card["stale"] = bool(current_digest and proposal.get("status") == "pending" and proposal.get("kind") == "model_edit"
+                             and proposal.get("base_model_digest") != current_digest)
+        return card
+
+    def _current_digest(self) -> str | None:
+        model, _diags, _sha = self._read_model_file()
+        return model_digest(model) if model is not None else None
+
+    _PROPOSE_ACTIONS = {
+        # UI action -> (kernel tool, {body argument: tool argument})
+        "set_deadline": ("set_connection_qos", {"connection": "connection_id", "deadline_us": "deadline_us"}),
+        "set_queue_depth": ("set_connection_qos", {"connection": "connection_id", "queue_depth": "queue_depth"}),
+        "rebind": ("bind_transport", {"deployment": "deployment", "connection": "connection_id", "transport": "transport"}),
+        "place": ("place_instance", {"deployment": "deployment", "instance": "instance_id", "domain": "domain",
+                                     "implementation": "implementation"}),
+    }
+
+    def agent_propose(self, body: dict) -> dict:
+        action, args = body.get("action"), body.get("args")
+        mapping = self._PROPOSE_ACTIONS.get(action) if isinstance(action, str) else None
+        if mapping is None or not isinstance(args, dict):
+            raise ApiError(400, "bad_request", "'action' must be one of: " + ", ".join(sorted(self._PROPOSE_ACTIONS)))
+        tool, names = mapping
+        if set(args) != set(names):
+            raise ApiError(400, "bad_request", f"'{action}' takes exactly: {', '.join(sorted(names))}")
+        proposal = self._agent_call(tool, {names[key]: value for key, value in args.items()})
+        return {"proposal": self._proposal_card(proposal, self._current_digest())}
+
+    def _proposal_id(self, body: dict) -> str:
+        pid = body.get("id")
+        if not isinstance(pid, str) or not re.fullmatch(r"p[0-9a-f]{6,40}", pid):
+            raise ApiError(400, "bad_request", "'id' must be a proposal id")
+        return pid
+
+    def _load_proposal(self, pid: str) -> dict:
+        from wf.agent.proposals import OpError
+        kernel, _assistant = self._agent_kernels()
+        try:
+            return kernel.proposals.load(pid)
+        except OpError as exc:
+            raise ApiError(404, "not_found", exc.message) from None
+        except (OSError, ValueError):
+            raise ApiError(409, "bad_proposal", "the proposal file cannot be read") from None
+
+    def agent_proposals(self, body: dict) -> dict:
+        """Stored proposals (from the Studio, `wf agent call` or an MCP client) and the tail of the audit log."""
+        kernel, _assistant = self._agent_kernels()
+        digest = self._current_digest()
+        cards = []
+        for entry in kernel.proposals.list():
+            try:
+                card = self._proposal_card(kernel.proposals.load(entry["id"]), digest)
+            except Exception:  # noqa: BLE001 - one unreadable file must not hide the others
+                continue
+            card.pop("diff", None)
+            cards.append(card)
+        cards.sort(key=lambda c: (c["status"] != "pending", c["id"]))
+        audit = []
+        try:
+            lines = kernel.project.audit_path.read_text(encoding="utf-8").splitlines()[-40:]
+        except OSError:
+            lines = []
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                audit.append({key: row.get(key) for key in ("ts", "tool", "effect", "caller", "ok", "error_code",
+                                                            "proposal_id", "approved_by", "approval_source", "duration_ms")
+                              if row.get(key) is not None})
+        return {"proposals": cards, "audit": audit[::-1], "audit_path": ".wf/audit.jsonl"}
+
+    def agent_proposal(self, body: dict) -> dict:
+        return {"proposal": self._proposal_card(self._load_proposal(self._proposal_id(body)), self._current_digest())}
+
+    def agent_apply(self, body: dict) -> dict:
+        """Apply one proposal. The click in the Studio is the approval: it must arrive as approved=true."""
+        pid = self._proposal_id(body)
+        self._agent_on()
+        if body.get("approved") is not True:
+            raise ApiError(400, "not_approved", "applying a proposal needs an explicit 'approved': true from the user")
+        with self._save_lock:
+            try:
+                result = self._agent_call("apply_proposal", {"id": pid, "approved_by": "studio user"})
+            except ApiError as exc:
+                if exc.status == 400:
+                    raise
+                return {"applied": False, "message": exc.message, "code": exc.code}
+        return {"applied": True, "id": pid, "backup": result.get("backup"), "approved_by": result.get("approved_by"),
+                "model_sha256": self.status()["model_sha256"]}
+
+    def agent_discard(self, body: dict) -> dict:
+        """Remove a proposal that was not applied. The model is not touched."""
+        pid = self._proposal_id(body)
+        proposal = self._load_proposal(pid)
+        if proposal.get("status") == "applied":
+            raise ApiError(409, "already_applied", "an applied proposal is kept as a record")
+        kernel, _assistant = self._agent_kernels()
+        path = kernel.project.proposals_dir / f"{pid}.json"
+        if path.is_symlink() or path.parent.resolve() != (self.model_dir / ".wf" / "proposals").resolve():
+            raise ApiError(403, "forbidden_path", "the proposal store is not inside the project")
+        path.unlink(missing_ok=True)
+        try:        # keep the audit trail complete; the kernel has no discard tool of its own
+            kernel._audit("discard_proposal", "propose", "studio", {"id": pid}, {"id": pid, "status": "discarded"}, None,
+                          time.monotonic())
+        except Exception:  # noqa: BLE001
+            pass
+        return {"discarded": True, "id": pid}
+
+    def agent_ask(self, body: dict) -> dict:
+        question = body.get("question")
+        if not isinstance(question, str) or not question.strip() or len(question) > 4000:
+            raise ApiError(400, "bad_request", "'question' must be a text of at most 4000 characters")
+        deployment = body.get("deployment")
+        if deployment is not None and (not isinstance(deployment, str) or not ID_RE.match(deployment)):
+            raise ApiError(400, "bad_request", "'deployment' must be a deployment id")
+        _kernel, assistant_kernel = self._agent_kernels()
+        from wf.agent import assistant
+        from wf.agent.providers import ProviderError
+        from wf.agent.tools import ToolError
+        status = self.agent_status()
+        try:
+            reply = assistant.ask(self.model_path, question, deployment, kernel=assistant_kernel)
+        except (ProviderError, ToolError) as exc:
+            return {"answer": f"The assistant could not answer: {exc}", "mode": "error", "provider": status["provider"],
+                    "proposals": [], "usage": {}}
+        note = ""
+        if reply.get("mode") == "off":
+            note = ("The language model is off. Deterministic answers only: ask 'validate', 'checks', 'summary' or "
+                    "'explain E-LINK-01'. To enable free-form questions, set WF_AGENT_PROVIDER (and the provider's key) "
+                    "in the environment before starting `wf studio`.")
+        elif reply.get("mode") == "deterministic":
+            note = "Answered by the deterministic tools; no language model was contacted."
+        return {"answer": str(reply.get("answer", "")), "mode": reply.get("mode"), "provider": status["provider"],
+                "note": note, "ok": reply.get("ok"), "proposals": list(reply.get("pending_proposals", [])),
+                "usage": reply.get("usage", {}), "budgets": assistant.Budgets.from_env().to_dict(),
+                "stopped": reply.get("stopped"),
+                "tool_calls": [{"tool": c.get("tool"), "ok": c.get("ok")} for c in reply.get("tool_calls", [])][:40]}
+
+    def agent_draft(self, body: dict) -> dict:
+        """Draft a NEW model from prose with the configured provider; never touches the open model."""
+        description = body.get("description")
+        if not isinstance(description, str) or not description.strip() or len(description) > 4000:
+            raise ApiError(400, "bad_request", "'description' must be a text of at most 4000 characters")
+        self._agent_on()
+        if self.agent_status()["provider"] is None:
+            return {"created": False, "provider": None, "diagnostics": [],
+                    "message": "No language model is configured (WF_AGENT_PROVIDER is not set), so nothing was drafted. "
+                               "Use the template suggestion instead: it picks the closest template by keywords."}
+        from wf.agent import assistant
+        from wf.agent.providers import ProviderError
+        with self._save_lock:
+            target = self._new_target(body.get("name"))
+            if target.exists() or (target.parent.exists() and target != self.model_path and any(target.parent.iterdir())):
+                raise ApiError(409, "exists", f"{target.parent} already exists; nothing was written")
+            made_dir = not target.parent.exists()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                result = assistant.draft(description, target, pack_dirs=self.pack_dirs or None,
+                                         catalogue_paths=[self.model_path] if self.model_path.is_file() else None)
+            except (assistant.DraftError, ProviderError) as exc:
+                if made_dir and not any(target.parent.iterdir()):
+                    target.parent.rmdir()
+                return {"created": False, "provider": self.agent_status()["provider"], "diagnostics": [],
+                        "message": f"Nothing was drafted: {exc}"}
+            self._bind(target)
+        return {"created": True, "model_path": str(self.model_path), "ok": result.get("ok"),
+                "diagnostics": result.get("diagnostics", []), "counts": result.get("counts", {}),
+                "notes": [str(n)[:300] for n in result.get("notes", [])][:30], "provider": result.get("provider"),
+                "missing": result.get("missing", []), "unknown_component_ids": result.get("unknown_component_ids", []),
+                "message": "This is a draft: review it before relying on it."}
 
     # ------------------------------------------------------------------ templates
 
@@ -1142,6 +1433,16 @@ class _Handler(BaseHTTPRequestHandler):
             ("POST", "/api/test"): service.test,
             ("POST", "/api/new"): service.new_model,
             ("POST", "/api/templates/suggest"): service.suggest_template,
+            ("POST", "/api/agent/switch"): service.agent_switch,
+            ("POST", "/api/agent/checks"): service.agent_checks,
+            ("POST", "/api/agent/explain"): service.agent_explain,
+            ("POST", "/api/agent/propose"): service.agent_propose,
+            ("POST", "/api/agent/proposals"): service.agent_proposals,
+            ("POST", "/api/agent/proposal"): service.agent_proposal,
+            ("POST", "/api/agent/apply"): service.agent_apply,
+            ("POST", "/api/agent/discard"): service.agent_discard,
+            ("POST", "/api/agent/ask"): service.agent_ask,
+            ("POST", "/api/agent/draft"): service.agent_draft,
         }
         handler = handlers.get(route)
         if handler is None:

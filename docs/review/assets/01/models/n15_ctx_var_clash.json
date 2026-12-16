@@ -1,0 +1,167 @@
+{
+ "schema_version": "0.2.0",
+ "id": "Mini",
+ "description": "minimal two-component model",
+ "standard": {
+  "name": "sca",
+  "version": "4.1",
+  "profile": "lightweight"
+ },
+ "messages": [
+  {
+   "id": "Msg",
+   "version": "1.0.0",
+   "fields": [
+    {
+     "id": "seq",
+     "type": "u32"
+    },
+    {
+     "id": "data",
+     "type": "bytes",
+     "max_bytes": 16
+    }
+   ]
+  }
+ ],
+ "interfaces": [
+  {
+   "id": "MsgPush",
+   "version": "1.0.0",
+   "style": "push",
+   "message": "Msg"
+  }
+ ],
+ "components": [
+  {
+   "id": "Src",
+   "kind": "application",
+   "ports": [
+    {
+     "id": "out",
+     "direction": "uses",
+     "interface": "MsgPush"
+    }
+   ],
+   "properties": [
+    {
+     "id": "count",
+     "type": "u32",
+     "default": 10,
+     "access": "readwrite"
+    }
+   ],
+   "implementations": [
+    {
+     "id": "linux_c",
+     "target_kind": "linux",
+     "language": "c",
+     "memory_profile": "NO_HEAP",
+     "contexts": [
+      {
+       "id": "c",
+       "priority": 10,
+       "stack_bytes": 65536
+      }
+     ],
+     "timers": [
+      {
+       "id": "tick",
+       "period_us": 1000,
+       "overrun": "skip",
+       "context": "c"
+      }
+     ],
+     "handlers": []
+    }
+   ]
+  },
+  {
+   "id": "Dst",
+   "kind": "application",
+   "ports": [
+    {
+     "id": "inp",
+     "direction": "provides",
+     "interface": "MsgPush"
+    }
+   ],
+   "properties": [
+    {
+     "id": "seen",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    }
+   ],
+   "implementations": [
+    {
+     "id": "linux_c",
+     "target_kind": "linux",
+     "language": "c",
+     "memory_profile": "NO_HEAP",
+     "contexts": [
+      {
+       "id": "b_c",
+       "priority": 20,
+       "stack_bytes": 65536
+      }
+     ],
+     "timers": [],
+     "handlers": [
+      {
+       "port": "inp",
+       "context": "b_c"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "assembly": {
+  "instances": [
+   {
+    "id": "a_b",
+    "component": "Src"
+   },
+   {
+    "id": "a",
+    "component": "Dst"
+   }
+  ],
+  "connections": [
+   {
+    "id": "c1",
+    "from": "a_b.out",
+    "to": "a.inp",
+    "class": "data",
+    "queue_depth": 8,
+    "overflow": "return_full"
+   }
+  ]
+ },
+ "deployments": [
+  {
+   "id": "host",
+   "board": "host_sim",
+   "placements": [
+    {
+     "instance": "a_b",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "a",
+     "domain": "apu",
+     "implementation": "linux_c"
+    }
+   ],
+   "bindings": [
+    {
+     "connection": "c1",
+     "transport": "local_queue"
+    }
+   ]
+  }
+ ]
+}

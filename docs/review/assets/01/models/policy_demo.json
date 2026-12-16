@@ -1,0 +1,422 @@
+{
+ "schema_version": "0.2.0",
+ "id": "PolicyDemo",
+ "description": "minimal two-component model",
+ "standard": {
+  "name": "sca",
+  "version": "4.1",
+  "profile": "lightweight"
+ },
+ "messages": [
+  {
+   "id": "Msg",
+   "version": "1.0.0",
+   "fields": [
+    {
+     "id": "seq",
+     "type": "u32"
+    },
+    {
+     "id": "data",
+     "type": "bytes",
+     "max_bytes": 16
+    }
+   ]
+  }
+ ],
+ "interfaces": [
+  {
+   "id": "MsgPush",
+   "version": "1.0.0",
+   "style": "push",
+   "message": "Msg"
+  }
+ ],
+ "components": [
+  {
+   "id": "Src",
+   "kind": "application",
+   "ports": [
+    {
+     "id": "o_return_full",
+     "direction": "uses",
+     "interface": "MsgPush"
+    },
+    {
+     "id": "o_drop_new",
+     "direction": "uses",
+     "interface": "MsgPush"
+    },
+    {
+     "id": "o_drop_oldest",
+     "direction": "uses",
+     "interface": "MsgPush"
+    },
+    {
+     "id": "o_keep_latest",
+     "direction": "uses",
+     "interface": "MsgPush"
+    }
+   ],
+   "properties": [
+    {
+     "id": "burst",
+     "type": "u32",
+     "default": 20,
+     "access": "readwrite"
+    },
+    {
+     "id": "rc_return_full_ok",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "rc_return_full_full",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "rc_return_full_dropped",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "rc_return_full_other",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "rc_drop_new_ok",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "rc_drop_new_full",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "rc_drop_new_dropped",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "rc_drop_new_other",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "rc_drop_oldest_ok",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "rc_drop_oldest_full",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "rc_drop_oldest_dropped",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "rc_drop_oldest_other",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "rc_keep_latest_ok",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "rc_keep_latest_full",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "rc_keep_latest_dropped",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "rc_keep_latest_other",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    }
+   ],
+   "implementations": [
+    {
+     "id": "linux_c",
+     "target_kind": "linux",
+     "language": "c",
+     "memory_profile": "NO_HEAP",
+     "contexts": [
+      {
+       "id": "main_ctx",
+       "priority": 10,
+       "stack_bytes": 65536
+      }
+     ],
+     "timers": [
+      {
+       "id": "tick",
+       "period_us": 1000,
+       "overrun": "skip",
+       "context": "main_ctx"
+      }
+     ],
+     "handlers": []
+    }
+   ]
+  },
+  {
+   "id": "Dst",
+   "kind": "application",
+   "ports": [
+    {
+     "id": "inp",
+     "direction": "provides",
+     "interface": "MsgPush"
+    }
+   ],
+   "properties": [
+    {
+     "id": "seen",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "first",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "last",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "gaps",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "busy_us",
+     "type": "u32",
+     "default": 3000,
+     "access": "readwrite"
+    }
+   ],
+   "implementations": [
+    {
+     "id": "linux_c",
+     "target_kind": "linux",
+     "language": "c",
+     "memory_profile": "NO_HEAP",
+     "contexts": [
+      {
+       "id": "rx",
+       "priority": 20,
+       "stack_bytes": 65536
+      }
+     ],
+     "timers": [],
+     "handlers": [
+      {
+       "port": "inp",
+       "context": "rx"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "assembly": {
+  "instances": [
+   {
+    "id": "s",
+    "component": "Src"
+   },
+   {
+    "id": "d_return_full",
+    "component": "Dst"
+   },
+   {
+    "id": "d_drop_new",
+    "component": "Dst"
+   },
+   {
+    "id": "d_drop_oldest",
+    "component": "Dst"
+   },
+   {
+    "id": "d_keep_latest",
+    "component": "Dst"
+   }
+  ],
+  "connections": [
+   {
+    "id": "c_return_full",
+    "from": "s.o_return_full",
+    "to": "d_return_full.inp",
+    "class": "data",
+    "queue_depth": 4,
+    "overflow": "return_full",
+    "deadline_us": 500
+   },
+   {
+    "id": "c_drop_new",
+    "from": "s.o_drop_new",
+    "to": "d_drop_new.inp",
+    "class": "data",
+    "queue_depth": 4,
+    "overflow": "drop_new",
+    "deadline_us": 500
+   },
+   {
+    "id": "c_drop_oldest",
+    "from": "s.o_drop_oldest",
+    "to": "d_drop_oldest.inp",
+    "class": "data",
+    "queue_depth": 4,
+    "overflow": "drop_oldest",
+    "deadline_us": 500
+   },
+   {
+    "id": "c_keep_latest",
+    "from": "s.o_keep_latest",
+    "to": "d_keep_latest.inp",
+    "class": "data",
+    "queue_depth": 4,
+    "overflow": "keep_latest",
+    "deadline_us": 500
+   }
+  ]
+ },
+ "deployments": [
+  {
+   "id": "local",
+   "board": "host_sim",
+   "placements": [
+    {
+     "instance": "s",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "d_return_full",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "d_drop_new",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "d_drop_oldest",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "d_keep_latest",
+     "domain": "apu",
+     "implementation": "linux_c"
+    }
+   ],
+   "bindings": [
+    {
+     "connection": "c_return_full",
+     "transport": "local_queue"
+    },
+    {
+     "connection": "c_drop_new",
+     "transport": "local_queue"
+    },
+    {
+     "connection": "c_drop_oldest",
+     "transport": "local_queue"
+    },
+    {
+     "connection": "c_keep_latest",
+     "transport": "local_queue"
+    }
+   ]
+  },
+  {
+   "id": "shm",
+   "board": "host_sim",
+   "placements": [
+    {
+     "instance": "s",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "d_return_full",
+     "domain": "apu",
+     "implementation": "linux_c",
+     "process": "rxp"
+    },
+    {
+     "instance": "d_drop_new",
+     "domain": "apu",
+     "implementation": "linux_c",
+     "process": "rxp"
+    },
+    {
+     "instance": "d_drop_oldest",
+     "domain": "apu",
+     "implementation": "linux_c",
+     "process": "rxp"
+    },
+    {
+     "instance": "d_keep_latest",
+     "domain": "apu",
+     "implementation": "linux_c",
+     "process": "rxp"
+    }
+   ],
+   "bindings": [
+    {
+     "connection": "c_return_full",
+     "transport": "shm_ring"
+    },
+    {
+     "connection": "c_drop_new",
+     "transport": "shm_ring"
+    },
+    {
+     "connection": "c_drop_oldest",
+     "transport": "shm_ring"
+    },
+    {
+     "connection": "c_keep_latest",
+     "transport": "shm_ring"
+    }
+   ]
+  }
+ ]
+}

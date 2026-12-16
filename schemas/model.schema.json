@@ -21,6 +21,10 @@
     },
     "messages": {"type": "array", "minItems": 1, "maxItems": 4096, "items": {"$ref": "#/$defs/message"}},
     "interfaces": {"type": "array", "minItems": 1, "maxItems": 4096, "items": {"$ref": "#/$defs/interface"}},
+    "source_interfaces": {
+      "$comment": "Written by the lowering step: the request_reply and operations interfaces as declared. Not for hand-written models (rule E-IFACE-10).",
+      "type": "array", "minItems": 1, "maxItems": 4096, "items": {"$ref": "#/$defs/interface"}
+    },
     "components": {"type": "array", "minItems": 1, "maxItems": 4096, "items": {"$ref": "#/$defs/component"}},
     "assembly": {
       "type": "object",
@@ -67,17 +71,51 @@
         "fields": {"type": "array", "minItems": 1, "maxItems": 256, "items": {"$ref": "#/$defs/field"}}
       }
     },
-    "interface": {
+    "lowered_from": {
+      "$comment": "Written by the lowering step (host/wf/lower.py) on the push interfaces, ports and connections it generates from a request_reply or operations interface. Not for hand-written models: rule E-IFACE-10 refuses it there.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "version", "style", "message"],
+      "required": ["interface", "operation", "role"],
+      "properties": {
+        "interface": {"$ref": "#/$defs/id"},
+        "operation": {"$ref": "#/$defs/id"},
+        "role": {"enum": ["request", "reply"]},
+        "port": {"$ref": "#/$defs/id"},
+        "connection": {"$ref": "#/$defs/id"}
+      }
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "request"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "request": {"$ref": "#/$defs/id"},
+        "reply": {"$ref": "#/$defs/id"},
+        "description": {"$ref": "#/$defs/text500"}
+      }
+    },
+    "interface": {
+      "$comment": "style push: one message. style request_reply: request and reply messages. style operations: a list of operations, each with a request and an optional reply. The last two are lowered to push interfaces before semantic validation (host/wf/lower.py); keys that do not belong to the style are refused by rule E-IFACE-01.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "style"],
       "properties": {
         "id": {"$ref": "#/$defs/id"},
         "version": {"$ref": "#/$defs/semver"},
-        "style": {"enum": ["push"]},
+        "style": {"enum": ["push", "request_reply", "operations"]},
         "message": {"$ref": "#/$defs/id"},
-        "description": {"$ref": "#/$defs/text500"}
-      }
+        "request": {"$ref": "#/$defs/id"},
+        "reply": {"$ref": "#/$defs/id"},
+        "operations": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/operation"}},
+        "description": {"$ref": "#/$defs/text500"},
+        "lowered_from": {"$ref": "#/$defs/lowered_from"}
+      },
+      "allOf": [
+        {"if": {"properties": {"style": {"const": "push"}}}, "then": {"required": ["message"]}},
+        {"if": {"properties": {"style": {"const": "request_reply"}}, "required": ["style"]}, "then": {"required": ["request", "reply"]}},
+        {"if": {"properties": {"style": {"const": "operations"}}, "required": ["style"]}, "then": {"required": ["operations"]}}
+      ]
     },
     "port": {
       "type": "object",
@@ -87,19 +125,61 @@
         "id": {"$ref": "#/$defs/id"},
         "direction": {"enum": ["uses", "provides"]},
         "interface": {"$ref": "#/$defs/id"},
-        "optional": {"type": "boolean"}
+        "optional": {"type": "boolean"},
+        "lowered_from": {"$ref": "#/$defs/lowered_from"}
+      }
+    },
+    "property_text": {"type": "string", "maxLength": 255, "pattern": "^(?!.*(\\*/|/\\*))[ !#%-;=-\\[\\]-~]*$"},
+    "property_scalar_value": {"type": ["number", "boolean"]},
+    "property_value": {
+      "type": ["number", "boolean", "string", "array", "object"],
+      "maxLength": 255,
+      "pattern": "^(?!.*(\\*/|/\\*))[ !#%-;=-\\[\\]-~]*$",
+      "maxItems": 256,
+      "items": {"$ref": "#/$defs/property_scalar_value"},
+      "maxProperties": 32,
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {"anyOf": [{"$ref": "#/$defs/property_scalar_value"}, {"$ref": "#/$defs/property_text"}]}
+    },
+    "property_range": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {"min": {"type": "number"}, "max": {"type": "number"}}
+    },
+    "property_field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "type": {"enum": ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "bool", "f32", "f64", "string"]},
+        "default": {"anyOf": [{"$ref": "#/$defs/property_scalar_value"}, {"$ref": "#/$defs/property_text"}]},
+        "max_length": {"type": "integer", "minimum": 1, "maximum": 255},
+        "description": {"$ref": "#/$defs/text500"}
       }
     },
     "property": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "type", "default", "access"],
+      "required": ["id", "type", "access"],
       "properties": {
         "id": {"$ref": "#/$defs/id"},
-        "type": {"$ref": "#/$defs/scalar"},
-        "default": {"type": ["number", "boolean"]},
+        "type": {"enum": ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "bool", "f32", "f64",
+                          "string", "struct", "sequence"]},
+        "default": {"$ref": "#/$defs/property_value"},
         "access": {"enum": ["readwrite", "readonly"]},
-        "description": {"$ref": "#/$defs/text500"}
+        "description": {"$ref": "#/$defs/text500"},
+        "kinds": {
+          "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true,
+          "items": {"enum": ["configure", "query", "allocation", "execparam", "factoryparam", "test", "event"]}
+        },
+        "units": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^(?!.*(\\*/|/\\*))[ !#%-;=-\\[\\]-~]*$"},
+        "range": {"$ref": "#/$defs/property_range"},
+        "max_length": {"type": "integer", "minimum": 1, "maximum": 255},
+        "fields": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"$ref": "#/$defs/property_field"}},
+        "elem": {"$ref": "#/$defs/scalar"},
+        "max_count": {"type": "integer", "minimum": 1, "maximum": 256}
       }
     },
     "context": {
@@ -164,7 +244,7 @@
       "properties": {
         "id": {"$ref": "#/$defs/id"},
         "component": {"$ref": "#/$defs/id"},
-        "properties": {"type": "object", "maxProperties": 256, "additionalProperties": {"type": ["number", "boolean"]}}
+        "properties": {"type": "object", "maxProperties": 256, "additionalProperties": {"$ref": "#/$defs/property_value"}}
       }
     },
     "connection": {
@@ -178,7 +258,8 @@
         "class": {"enum": ["control", "data", "event"]},
         "queue_depth": {"type": "integer", "minimum": 1, "maximum": 65535},
         "overflow": {"enum": ["return_full", "drop_new", "drop_oldest", "keep_latest"]},
-        "deadline_us": {"type": "integer", "minimum": 1, "maximum": 1000000000}
+        "deadline_us": {"type": "integer", "minimum": 1, "maximum": 1000000000},
+        "lowered_from": {"$ref": "#/$defs/lowered_from"}
       }
     },
     "placement": {

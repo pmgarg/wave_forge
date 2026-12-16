@@ -183,15 +183,15 @@ function TestReportView({ report }: { report: unknown }) {
       {tests.length > 0 ? (
         <table className="table report-table" data-testid="component-tests">
           <caption>Component tests</caption>
-          <thead><tr><th>test</th><th>result</th><th className="num">checks</th><th className="num">time</th><th>detail</th></tr></thead>
+          <thead><tr><th>test program</th><th>result</th><th className="num">test cases</th><th className="num">checks</th><th>detail</th></tr></thead>
           <tbody>
             {tests.map(([name, t]) => (
               <tr key={name}>
                 <td className="mono">{name}</td>
                 <td><span className={`badge ${t.status === "passed" ? "sev-ok" : "sev-error"}`}>{String(t.status ?? "?")}</span></td>
-                <td className="num mono">{String(t.checks ?? t.assertions ?? "")}</td>
-                <td className="num mono">{typeof t.duration_s === "number" ? `${t.duration_s} s` : typeof t.time_s === "number" ? `${t.time_s} s` : ""}</td>
-                <td>{String(t.message ?? t.detail ?? t.output_tail ?? "").slice(0, 240)}</td>
+                <td className="num mono">{isObject(t.result) ? `${String(t.result.tests ?? "?")} (${String(t.result.failed ?? 0)} failed)` : ""}</td>
+                <td className="num mono">{isObject(t.result) ? `${String(t.result.checks ?? "?")} (${String(t.result.checks_failed ?? 0)} failed)` : ""}</td>
+                <td>{String(t.message ?? t.detail ?? (t.status === "passed" ? "" : t.verdict ?? "")).slice(0, 240)}</td>
               </tr>
             ))}
           </tbody>

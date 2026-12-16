@@ -1,0 +1,1184 @@
+{
+ "groups": [
+  {
+   "id": "REQ",
+   "title": "What was asked for"
+  },
+  {
+   "id": "DEMO",
+   "title": "Showcase"
+  },
+  {
+   "id": "SCA",
+   "title": "SCA gap table"
+  },
+  {
+   "id": "REV",
+   "title": "Review findings"
+  },
+  {
+   "id": "DEL",
+   "title": "Delivery"
+  }
+ ],
+ "items": [
+  {
+   "id": "REQ-01",
+   "group": "REQ",
+   "title": "Linux, RTOS and FPGA components in one model, generated, built and run together",
+   "source": "user request",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "python3 -m wf validate examples/ref_waveform/model.json",
+     "timeout": 120,
+     "expect": "0 error"
+    },
+    {
+     "type": "cmd",
+     "run": "d=$(mktemp -d) && python3 -m wf generate examples/ref_waveform/model.json --deployment host_full --out $d >/dev/null && python3 -m wf build $d --strict >/dev/null && python3 -m wf run $d ; rc=$?; rm -rf $d; exit $rc",
+     "timeout": 900,
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "REQ-02",
+   "group": "REQ",
+   "title": "Bare-metal component type",
+   "source": "user request",
+   "owner": "integrator",
+   "state": "DEFERRED",
+   "reason": "The v0.2 schema has no bare-metal target kind. Planned after the RTOS domain; not part of tomorrow's showcase."
+  },
+  {
+   "id": "REQ-03",
+   "group": "REQ",
+   "title": "Drag-and-drop editor to place components, link ports and define deployments",
+   "source": "user request",
+   "owner": "studio",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "studio/dist/index.html"
+     ]
+    },
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/studio -q -p no:cacheprovider 2>&1 | tail -1",
+     "timeout": 900,
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "REQ-04",
+   "group": "REQ",
+   "title": "Generated APIs, interface APIs and function skeletons; user code is never overwritten",
+   "source": "user request",
+   "owner": "native",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/core -q -p no:cacheprovider 2>&1 | tail -1",
+     "timeout": 900,
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true
+    },
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/native -q -p no:cacheprovider 2>&1 | tail -1",
+     "timeout": 900,
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "REQ-05",
+   "group": "REQ",
+   "title": "Threads (execution contexts) and timer service provided by the runtime",
+   "source": "user request",
+   "owner": "runtime",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/runtime -q -p no:cacheprovider 2>&1 | tail -1",
+     "timeout": 900,
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "REQ-06",
+   "group": "REQ",
+   "title": "Zero dynamic memory after the freeze point, checked by the heap guard on a real run",
+   "source": "user request",
+   "owner": "runtime",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "d=$(mktemp -d) && python3 -m wf generate examples/ref_waveform/model.json --deployment host_split --out $d >/dev/null && python3 -m wf build $d --strict >/dev/null && python3 -m wf run $d ; rc=$?; rm -rf $d; exit $rc",
+     "timeout": 900,
+     "expect": "(?i)heap[ _]violations\\D*0\\b",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "REQ-07",
+   "group": "REQ",
+   "title": "PMR allocators for STL in C++ components",
+   "source": "user request",
+   "owner": "runtime",
+   "state": "DEFERRED",
+   "reason": "The component API is C11 in v0.2. C++ components with PMR are the next step; the heap guard cannot see operator new inside the shared C++ library, so this needs its own design."
+  },
+  {
+   "id": "REQ-08",
+   "group": "REQ",
+   "title": "Optional agent layer (off by default) that analyses architecture and code structure",
+   "source": "user request",
+   "owner": "agent",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "python3 -m wf agent check examples/ref_waveform/model.json --deployment host_linux",
+     "timeout": 120,
+     "expect": "0 error\\(s\\), 0 warning\\(s\\)"
+    },
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/agent -q -p no:cacheprovider 2>&1 | tail -1",
+     "timeout": 900,
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "REQ-09",
+   "group": "REQ",
+   "title": "Live LLM assistant when a key is available",
+   "source": "user request",
+   "owner": "agent",
+   "state": "BLOCKED",
+   "reason": "No API key in this environment. The mock provider is tested; a live run needs the user's go-ahead to enter a key through the secure form."
+  },
+  {
+   "id": "REQ-10",
+   "group": "REQ",
+   "title": "Known components and project actions exposed as typed tools and as an MCP server",
+   "source": "user request",
+   "owner": "agent",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "host/wf/agent/mcp_server.py",
+      "host/wf/agent/tools.manifest.json",
+      "library/components/*.json"
+     ]
+    },
+    {
+     "type": "cmd",
+     "run": "python3 -m wf mcp --help",
+     "timeout": 120,
+     "expect": "(?i)mcp"
+    }
+   ]
+  },
+  {
+   "id": "REQ-11",
+   "group": "REQ",
+   "title": "Several boards, new boards added as data packs",
+   "source": "user request",
+   "owner": "packs",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "python3 -m wf packs",
+     "timeout": 120,
+     "expect": "zcu111"
+    },
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/packs -q -p no:cacheprovider 2>&1 | tail -1",
+     "timeout": 900,
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "REQ-12",
+   "group": "REQ",
+   "title": "SCA first: descriptors, IDL and adapters generated for every component",
+   "source": "user request",
+   "owner": "sca",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/sca -q -p no:cacheprovider 2>&1 | tail -1",
+     "timeout": 900,
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "REQ-13",
+   "group": "REQ",
+   "title": "IRSA as second standard profile",
+   "source": "user request",
+   "owner": "integrator",
+   "state": "DEFERRED",
+   "reason": "Agreed order is SCA first. IRSA work has not started; the standard is a field of the model so that a second profile can be added."
+  },
+  {
+   "id": "REQ-14",
+   "group": "REQ",
+   "title": "Zynq UltraScale+ as first SoC family: cross-build for the ZCU102 pack",
+   "source": "user request",
+   "owner": "packs",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "d=$(mktemp -d) && python3 -m wf generate examples/ref_waveform/model.json --deployment zcu102 --out $d >/dev/null && python3 -m wf build $d ; rc=$?; rm -rf $d; exit $rc",
+     "timeout": 900,
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "REQ-15",
+   "group": "REQ",
+   "title": "Run on a real board",
+   "source": "user request",
+   "owner": "integrator",
+   "state": "BLOCKED",
+   "reason": "No hardware is attached to this environment. Board packs are marked illustrative; only cross-compilation is checked."
+  },
+  {
+   "id": "DEMO-01",
+   "group": "DEMO",
+   "title": "Showcase script: validate, generate, list structure, build with heap guard, component tests, system run",
+   "source": "user request",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "PATH=$PATH scripts/demo.sh 2>&1 | tail -3",
+     "timeout": 900,
+     "expect": "RESULT: PASS",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "DEMO-02",
+   "group": "DEMO",
+   "title": "How-to-use guide, every command checked by a new-user walkthrough",
+   "source": "user request",
+   "owner": "reviewer 1",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/user-guide.md",
+      "docs/review/01-new-user-walkthrough.md"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "DEMO-03",
+   "group": "DEMO",
+   "title": "Colour block diagrams, changes from v0.1, reviewable document package",
+   "source": "user request",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "baseline/WaveForge-v0.2/diagrams/0[1-9]*.svg",
+      "baseline/WaveForge-v0.2/00-Changes-from-v0.1.md",
+      "baseline/WaveForge_Engineering_Baseline_v0.2.zip"
+     ]
+    },
+    {
+     "type": "cmd",
+     "run": "python3 baseline/WaveForge-v0.2/verification/check_package.py 2>&1 | tail -2",
+     "timeout": 120,
+     "expect": "PASS"
+    }
+   ]
+  },
+  {
+   "id": "DEMO-04",
+   "group": "DEMO",
+   "title": "Studio v2: templates, quick-connect, auto-layout, Generate/Build/Run/Test from the canvas, code panel",
+   "source": "user request",
+   "owner": "studio",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/studio/*.py",
+       "pattern": "(?i)template"
+      }
+     ]
+    },
+    {
+     "type": "file",
+     "paths": [
+      "library/templates/*.json"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "studio/src/**/*.tsx",
+       "pattern": "(?i)template"
+      },
+      {
+       "file": "studio/src/**/*.tsx",
+       "pattern": "(?i)auto.?layout"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "DEMO-05",
+   "group": "DEMO",
+   "title": "Agent features in Studio: checks panel, proposals with approval, assistant panel, on/off switch",
+   "source": "user request",
+   "owner": "studio",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/studio/*.py",
+       "pattern": "(?i)proposal"
+      }
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "studio/src/**/*.tsx",
+       "pattern": "(?i)proposal"
+      },
+      {
+       "file": "studio/src/**/*.tsx",
+       "pattern": "(?i)assistant"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SCA-01",
+   "group": "SCA",
+   "title": "Base application interfaces complete on every adapter, life cycle routed through the manager",
+   "source": "SCA gap table",
+   "owner": "sca",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/sca/*.py",
+       "pattern": "runTest"
+      }
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/generators/sca/**/*",
+       "pattern": "runTest"
+      },
+      {
+       "file": "host/wf/generators/sca/**/*",
+       "pattern": "wf_app_component_"
+      }
+     ]
+    },
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/sca -q -p no:cacheprovider 2>&1 | tail -1",
+     "timeout": 900,
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "SCA-02",
+   "group": "SCA",
+   "title": "Port connect / disconnect / reconnect at run time, connection table in generated code",
+   "source": "SCA gap table",
+   "owner": "runtime + native",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/native/*.py",
+       "pattern": "(?i)disconnect"
+      }
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "runtime/include/wf/wf.h",
+       "pattern": "wf_app_disconnect"
+      },
+      {
+       "file": "runtime/include/wf/wf.h",
+       "pattern": "wf_conn_set_enabled"
+      },
+      {
+       "file": "runtime/src/*.c",
+       "pattern": "wf_app_disconnect"
+      },
+      {
+       "file": "host/wf/generators/native/templates/*",
+       "pattern": "wf_connection"
+      }
+     ]
+    },
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/runtime -q -p no:cacheprovider 2>&1 | tail -1",
+     "timeout": 900,
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "SCA-03",
+   "group": "SCA",
+   "title": "Base device interfaces for device components (state, capacity allocate / deallocate)",
+   "source": "SCA gap table",
+   "owner": "sca + runtime",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/sca/*.py",
+       "pattern": "allocateCapacity"
+      }
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "runtime/include/wf/wf.h",
+       "pattern": "wf_app_allocate_capacity"
+      },
+      {
+       "file": "host/wf/generators/sca/**/*",
+       "pattern": "allocateCapacity"
+      },
+      {
+       "file": "host/wf/generators/sca/**/*",
+       "pattern": "usageState"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SCA-04",
+   "group": "SCA",
+   "title": "Application-level manager adapter over the whole assembly",
+   "source": "SCA gap table",
+   "owner": "sca",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/sca/*.py",
+       "pattern": "ApplicationManager"
+      }
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/generators/sca/**/*",
+       "pattern": "ApplicationManager"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SCA-05",
+   "group": "SCA",
+   "title": "Property kinds, string, struct and sequence properties from model to C and PRF",
+   "source": "SCA gap table",
+   "owner": "native + sca",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/sca/*.py",
+       "pattern": "(?i)sequence"
+      }
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "schemas/model.schema.json",
+       "pattern": "factoryparam"
+      },
+      {
+       "file": "host/wf/generators/sca/**/*",
+       "pattern": "structsequence|simplesequence"
+      }
+     ]
+    },
+    {
+     "type": "file",
+     "paths": [
+      "tests/core/test_properties.py"
+     ]
+    },
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/core/test_properties.py -q -p no:cacheprovider 2>&1 | tail -1",
+     "timeout": 900,
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "SCA-06",
+   "group": "SCA",
+   "title": "Request/reply and multi-operation interfaces, lowered to push connections, with IDL",
+   "source": "SCA gap table",
+   "owner": "lowering",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/sca/*.py",
+       "pattern": "(?i)source_interfaces|request_reply|operations"
+      }
+     ]
+    },
+    {
+     "type": "file",
+     "paths": [
+      "host/wf/lower.py",
+      "tests/core/test_lowering.py"
+     ]
+    },
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/core/test_lowering.py -q -p no:cacheprovider 2>&1 | tail -1",
+     "timeout": 900,
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "SCA-07",
+   "group": "SCA",
+   "title": "AEP limits check on user and generated C (indicative allow-list)",
+   "source": "SCA gap table",
+   "owner": "agent",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/agent/*.py",
+       "pattern": "AEP"
+      }
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/agent/*.py",
+       "pattern": "AEP"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SCA-08",
+   "group": "SCA",
+   "title": "Draft 4.1 descriptors: DPD, DMD, PDD, ADD",
+   "source": "SCA gap table",
+   "owner": "framework",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/sca_framework/*.py",
+       "pattern": "(?i)dpd"
+      }
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/generators/sca/framework/**/*",
+       "pattern": "(?i)dpd"
+      },
+      {
+       "file": "host/wf/generators/sca/framework/**/*",
+       "pattern": "(?i)dmd"
+      },
+      {
+       "file": "host/wf/generators/sca/framework/**/*",
+       "pattern": "(?i)pdd"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SCA-09",
+   "group": "SCA",
+   "title": "Static core-framework facade and the sca_demo executable running the full SCA sequence",
+   "source": "SCA gap table",
+   "owner": "framework",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "tests/sca_framework/test_*.py"
+     ]
+    },
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/sca_framework -q -p no:cacheprovider 2>&1 | tail -1",
+     "timeout": 900,
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "SCA-10",
+   "group": "SCA",
+   "title": "Standard transfer mechanism: optional CORBA backend, server and client run end to end",
+   "source": "SCA gap table",
+   "owner": "corba",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "host/wf/generators/sca_corba/__init__.py",
+      "tests/sca_corba/test_*.py"
+     ]
+    },
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/sca_corba -q -p no:cacheprovider 2>&1 | tail -1",
+     "timeout": 900,
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "SCA-11",
+   "group": "SCA",
+   "title": "Showcase example using all new features passes generate, strict build and strict test",
+   "source": "SCA gap table",
+   "owner": "native",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "examples/sca_showcase/model.json"
+     ]
+    },
+    {
+     "type": "cmd",
+     "run": "d=$(mktemp -d) && python3 -m wf generate examples/sca_showcase/model.json --deployment host_linux --out $d >/dev/null && python3 -m wf build $d --strict >/dev/null && python3 -m wf test $d --strict ; rc=$?; rm -rf $d; exit $rc",
+     "timeout": 900,
+     "slow": true
+    },
+    {
+     "type": "cmd",
+     "run": "d=$(mktemp -d) && python3 -m wf generate examples/sca_showcase/model.json --deployment host_split --out $d >/dev/null && python3 -m wf build $d --strict >/dev/null && python3 -m wf run $d ; rc=$?; rm -rf $d; exit $rc",
+     "timeout": 900,
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "SCA-12",
+   "group": "SCA",
+   "title": "Row-by-row SCA 4.1 coverage checklist with a status and an implementing file for every row",
+   "source": "user: miss nothing from SCA",
+   "owner": "reviewer 5 + sca",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/assets/05/sca-coverage.csv"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SCA-13",
+   "group": "SCA",
+   "title": "Descriptors and IDL validated against the official SCA 4.1 DTD and IDL files",
+   "source": "design limit",
+   "owner": "sca",
+   "state": "BLOCKED",
+   "reason": "The official files have not been obtained in this environment yet (the SCA reviewer and two builders are searching). Until then the output is labelled draft and unverified."
+  },
+  {
+   "id": "REV-S1",
+   "group": "REV",
+   "title": "C-1 / H-1 / H-2 / M-1: text from models and packs cannot inject code or markup",
+   "source": "security review",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "python3 -m wf validate docs/review/assets/03/poc_model_c_comment_injection.json; test $? -ne 0",
+     "timeout": 120
+    },
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/core -q -p no:cacheprovider 2>&1 | tail -1",
+     "timeout": 900,
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "REV-S2",
+   "group": "REV",
+   "title": "M-2: hosted LLM egress is https only, announced, and sharing source is off by default",
+   "source": "security review",
+   "owner": "agent",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/agent/*.py",
+       "pattern": "WF_AGENT_SHARE_SOURCE"
+      }
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/agent/*.py",
+       "pattern": "WF_AGENT_SHARE_SOURCE"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-S3",
+   "group": "REV",
+   "title": "M-3: apply actions cannot be reached through MCP; approval source is recorded",
+   "source": "security review",
+   "owner": "agent",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/agent/*.py",
+       "pattern": "approval_source"
+      }
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/agent/*.py",
+       "pattern": "approval_source"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-S4",
+   "group": "REV",
+   "title": "L-1: Studio warns or refuses when bound to a non-loopback address",
+   "source": "security review",
+   "owner": "studio",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/studio/*.py",
+       "pattern": "(?i)loopback"
+      }
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/commands/studio.py",
+       "pattern": "(?i)loopback"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-S5",
+   "group": "REV",
+   "title": "L-2 / L-3: tool manifest also pins handler sources; interface_diff restricted",
+   "source": "security review",
+   "owner": "agent",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/agent/*.py",
+       "pattern": "(?i)manifest.*(source|module|handler)|(source|module|handler).*manifest"
+      }
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/agent/tools.manifest.json",
+       "pattern": "(?i)source|module"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-S6",
+   "group": "REV",
+   "title": "L-4: wf run caps the per-process output stored in the report",
+   "source": "security review",
+   "owner": "native",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/commands/run.py",
+       "pattern": "(?i)truncat|max_.*bytes|cap"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-I1",
+   "group": "REV",
+   "title": "SCA adapter no longer writes the component state itself",
+   "source": "integration review",
+   "owner": "sca",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/generators/sca/**/*",
+       "pattern": "wf_app_component_"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-I2",
+   "group": "REV",
+   "title": "FPGA-only model limits reported as resolver diagnostics instead of a backend refusal",
+   "source": "integration review",
+   "owner": "integrator"
+  },
+  {
+   "id": "REV-I3",
+   "group": "REV",
+   "title": "Comments in wf.h match the behaviour (timer coalescing, connect / disconnect)",
+   "source": "integration review",
+   "owner": "runtime",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "runtime/include/wf/wf.h",
+       "pattern": "wf_app_connect"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-I4",
+   "group": "REV",
+   "title": "Pack schema requests P-1 and P-3 answered",
+   "source": "docs/contract-requests/packs.md",
+   "owner": "integrator"
+  },
+  {
+   "id": "REV-R01",
+   "group": "REV",
+   "title": "Independent review 01 delivered (new-user walkthrough, new waveform, hostile models); its findings are added to this plan as items",
+   "source": "user: independent reviewer",
+   "owner": "reviewer 1",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/01-new-user-walkthrough.md"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/plan/plan.json",
+       "pattern": "REV-01-"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-R02",
+   "group": "REV",
+   "title": "Independent review 02 delivered (runtime and generated C correctness); its findings are added to this plan as items",
+   "source": "user: independent reviewer",
+   "owner": "reviewer 2",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/02-runtime-and-generated-c.md"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/plan/plan.json",
+       "pattern": "REV-02-"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-R04",
+   "group": "REV",
+   "title": "Independent review 04 delivered (requirements and claims audit); its findings are added to this plan as items",
+   "source": "user: independent reviewer",
+   "owner": "reviewer 4",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/04-requirements-and-claims.md"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/plan/plan.json",
+       "pattern": "REV-04-"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-R05",
+   "group": "REV",
+   "title": "Independent review 05 delivered (SCA output and FPGA RTL); its findings are added to this plan as items",
+   "source": "user: independent reviewer",
+   "owner": "reviewer 5",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/05-sca-and-fpga.md"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/plan/plan.json",
+       "pattern": "REV-05-"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "DEL-01",
+   "group": "DEL",
+   "title": "Complete test suite passes on the final tree",
+   "source": "delivery",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests -q -p no:cacheprovider 2>&1 | tail -1",
+     "timeout": 3000,
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "DEL-02",
+   "group": "DEL",
+   "title": "Status page states what works, what is draft and what is not done, including the SCA completion",
+   "source": "delivery",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/status.md",
+       "pattern": "sca_showcase"
+      },
+      {
+       "file": "docs/status.md",
+       "pattern": "(?i)corba"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "DEL-03",
+   "group": "DEL",
+   "title": "User guide covers the new SCA features and the framework demo",
+   "source": "delivery",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/user-guide.md",
+       "pattern": "sca_demo"
+      },
+      {
+       "file": "docs/user-guide.md",
+       "pattern": "sca_showcase"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "DEL-04",
+   "group": "DEL",
+   "title": "Requirements matrix filled with status and evidence (no NOT_RUN rows left unexplained)",
+   "source": "delivery",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "test $(grep -c NOT_RUN baseline/WaveForge-v0.2/verification/rtm.csv) -eq 0",
+     "timeout": 120
+    }
+   ]
+  },
+  {
+   "id": "DEL-05",
+   "group": "DEL",
+   "title": "Review package zip rebuilt after the last documentation change",
+   "source": "delivery",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "test baseline/WaveForge_Engineering_Baseline_v0.2.zip -nt docs/status.md",
+     "timeout": 120
+    }
+   ]
+  },
+  {
+   "id": "DEL-06",
+   "group": "DEL",
+   "title": "Board-pack acceptance test against a real build and run (host_sim)",
+   "source": "delivery",
+   "owner": "packs",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "python3 -m wf pack test host_sim",
+     "timeout": 1200,
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "DEL-07",
+   "group": "DEL",
+   "title": "Roadmap document matches what was built (FreeRTOS first)",
+   "source": "claims",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "baseline/WaveForge-v0.2/11-Implementation-roadmap.md",
+       "pattern": "FreeRTOS"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

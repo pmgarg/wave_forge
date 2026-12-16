@@ -93,8 +93,8 @@ export interface Studio {
   toasts: Toast[];
   toast: (text: string, options?: { kind?: "info" | "warn"; actionLabel?: string; action?: () => void }) => void;
   dismissToast: (id: number) => void;
-  gallery: boolean;
-  setGallery: (open: boolean) => void;
+  gallery: { suggestion: string | null } | null;
+  setGallery: (open: boolean, suggestion?: string | null) => void;
   agent: AgentStatus;
   setAgentEnabled: (enabled: boolean) => Promise<void>;
   /** Take the model that another tool wrote to the file (an applied proposal) as one undoable step. */
@@ -180,7 +180,8 @@ export function StudioProvider({ session: initialSession, children }: { session:
   const [stepRecords, setStepRecords] = useState<Record<string, Partial<Record<Step, StepRecord>>>>({});
   const [outputState, setOutputState] = useState<OutputState | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [gallery, setGallery] = useState(false);
+  const [gallery, setGalleryState] = useState<{ suggestion: string | null } | null>(null);
+  const setGallery = useCallback((open: boolean, suggestion: string | null = null) => setGalleryState(open ? { suggestion } : null), []);
   const [agent, setAgent] = useState<AgentStatus>(initialSession.agent ?? { enabled: false, provider: null, model: null });
   const toastId = useRef(0);
 

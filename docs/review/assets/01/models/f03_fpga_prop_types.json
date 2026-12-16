@@ -1,0 +1,256 @@
+{
+ "schema_version": "0.2.0",
+ "id": "Mini",
+ "description": "minimal two-component model",
+ "standard": {
+  "name": "sca",
+  "version": "4.1",
+  "profile": "lightweight"
+ },
+ "messages": [
+  {
+   "id": "Msg",
+   "version": "1.0.0",
+   "fields": [
+    {
+     "id": "seq",
+     "type": "u32"
+    },
+    {
+     "id": "data",
+     "type": "bytes",
+     "max_bytes": 16
+    }
+   ]
+  }
+ ],
+ "interfaces": [
+  {
+   "id": "MsgPush",
+   "version": "1.0.0",
+   "style": "push",
+   "message": "Msg"
+  }
+ ],
+ "components": [
+  {
+   "id": "Src",
+   "kind": "application",
+   "ports": [
+    {
+     "id": "out",
+     "direction": "uses",
+     "interface": "MsgPush"
+    }
+   ],
+   "properties": [
+    {
+     "id": "count",
+     "type": "u32",
+     "default": 10,
+     "access": "readwrite"
+    }
+   ],
+   "implementations": [
+    {
+     "id": "linux_c",
+     "target_kind": "linux",
+     "language": "c",
+     "memory_profile": "NO_HEAP",
+     "contexts": [
+      {
+       "id": "main_ctx",
+       "priority": 10,
+       "stack_bytes": 65536
+      }
+     ],
+     "timers": [
+      {
+       "id": "tick",
+       "period_us": 1000,
+       "overrun": "skip",
+       "context": "main_ctx"
+      }
+     ],
+     "handlers": []
+    }
+   ]
+  },
+  {
+   "id": "Dst",
+   "kind": "application",
+   "ports": [
+    {
+     "id": "inp",
+     "direction": "provides",
+     "interface": "MsgPush"
+    }
+   ],
+   "properties": [
+    {
+     "id": "seen",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    }
+   ],
+   "implementations": [
+    {
+     "id": "linux_c",
+     "target_kind": "linux",
+     "language": "c",
+     "memory_profile": "NO_HEAP",
+     "contexts": [
+      {
+       "id": "rx",
+       "priority": 20,
+       "stack_bytes": 65536
+      }
+     ],
+     "timers": [],
+     "handlers": [
+      {
+       "port": "inp",
+       "context": "rx"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Fp",
+   "kind": "device",
+   "ports": [
+    {
+     "id": "tx",
+     "direction": "provides",
+     "interface": "MsgPush"
+    },
+    {
+     "id": "rx",
+     "direction": "uses",
+     "interface": "MsgPush"
+    }
+   ],
+   "properties": [
+    {
+     "id": "p_u64",
+     "type": "u64",
+     "default": 18446744073709551615,
+     "access": "readwrite"
+    },
+    {
+     "id": "p_i64",
+     "type": "i64",
+     "default": -5,
+     "access": "readwrite"
+    },
+    {
+     "id": "p_i8",
+     "type": "i8",
+     "default": -128,
+     "access": "readwrite"
+    },
+    {
+     "id": "p_i16",
+     "type": "i16",
+     "default": -3,
+     "access": "readonly"
+    },
+    {
+     "id": "p_bool",
+     "type": "bool",
+     "default": true,
+     "access": "readwrite"
+    },
+    {
+     "id": "p_f32",
+     "type": "f32",
+     "default": -1.5,
+     "access": "readwrite"
+    },
+    {
+     "id": "p_f64",
+     "type": "f64",
+     "default": 2.5,
+     "access": "readonly"
+    }
+   ],
+   "implementations": [
+    {
+     "id": "fpga_sv",
+     "target_kind": "fpga",
+     "language": "sv",
+     "memory_profile": "STATIC_ONLY"
+    }
+   ]
+  }
+ ],
+ "assembly": {
+  "instances": [
+   {
+    "id": "s",
+    "component": "Src"
+   },
+   {
+    "id": "d",
+    "component": "Dst"
+   },
+   {
+    "id": "f",
+    "component": "Fp"
+   }
+  ],
+  "connections": [
+   {
+    "id": "c1",
+    "from": "s.out",
+    "to": "f.tx",
+    "class": "data",
+    "queue_depth": 8,
+    "overflow": "return_full"
+   },
+   {
+    "id": "c2",
+    "from": "f.rx",
+    "to": "d.inp",
+    "class": "data",
+    "queue_depth": 8,
+    "overflow": "return_full"
+   }
+  ]
+ },
+ "deployments": [
+  {
+   "id": "host",
+   "board": "host_sim",
+   "placements": [
+    {
+     "instance": "s",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "d",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "f",
+     "domain": "pl",
+     "implementation": "fpga_sv"
+    }
+   ],
+   "bindings": [
+    {
+     "connection": "c1",
+     "transport": "axi_stream"
+    },
+    {
+     "connection": "c2",
+     "transport": "axi_stream"
+    }
+   ]
+  }
+ ]
+}

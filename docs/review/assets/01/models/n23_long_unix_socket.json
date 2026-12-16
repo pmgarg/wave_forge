@@ -1,0 +1,168 @@
+{
+ "schema_version": "0.2.0",
+ "id": "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM",
+ "description": "minimal two-component model",
+ "standard": {
+  "name": "sca",
+  "version": "4.1",
+  "profile": "lightweight"
+ },
+ "messages": [
+  {
+   "id": "Msg",
+   "version": "1.0.0",
+   "fields": [
+    {
+     "id": "seq",
+     "type": "u32"
+    },
+    {
+     "id": "data",
+     "type": "bytes",
+     "max_bytes": 16
+    }
+   ]
+  }
+ ],
+ "interfaces": [
+  {
+   "id": "MsgPush",
+   "version": "1.0.0",
+   "style": "push",
+   "message": "Msg"
+  }
+ ],
+ "components": [
+  {
+   "id": "Src",
+   "kind": "application",
+   "ports": [
+    {
+     "id": "out",
+     "direction": "uses",
+     "interface": "MsgPush"
+    }
+   ],
+   "properties": [
+    {
+     "id": "count",
+     "type": "u32",
+     "default": 10,
+     "access": "readwrite"
+    }
+   ],
+   "implementations": [
+    {
+     "id": "linux_c",
+     "target_kind": "linux",
+     "language": "c",
+     "memory_profile": "NO_HEAP",
+     "contexts": [
+      {
+       "id": "main_ctx",
+       "priority": 10,
+       "stack_bytes": 65536
+      }
+     ],
+     "timers": [
+      {
+       "id": "tick",
+       "period_us": 1000,
+       "overrun": "skip",
+       "context": "main_ctx"
+      }
+     ],
+     "handlers": []
+    }
+   ]
+  },
+  {
+   "id": "Dst",
+   "kind": "application",
+   "ports": [
+    {
+     "id": "inp",
+     "direction": "provides",
+     "interface": "MsgPush"
+    }
+   ],
+   "properties": [
+    {
+     "id": "seen",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    }
+   ],
+   "implementations": [
+    {
+     "id": "linux_c",
+     "target_kind": "linux",
+     "language": "c",
+     "memory_profile": "NO_HEAP",
+     "contexts": [
+      {
+       "id": "rx",
+       "priority": 20,
+       "stack_bytes": 65536
+      }
+     ],
+     "timers": [],
+     "handlers": [
+      {
+       "port": "inp",
+       "context": "rx"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "assembly": {
+  "instances": [
+   {
+    "id": "s",
+    "component": "Src"
+   },
+   {
+    "id": "d",
+    "component": "Dst"
+   }
+  ],
+  "connections": [
+   {
+    "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "from": "s.out",
+    "to": "d.inp",
+    "class": "event",
+    "queue_depth": 8,
+    "overflow": "return_full"
+   }
+  ]
+ },
+ "deployments": [
+  {
+   "id": "host",
+   "board": "host_sim",
+   "placements": [
+    {
+     "instance": "s",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "d",
+     "domain": "apu",
+     "implementation": "linux_c",
+     "process": "p2"
+    }
+   ],
+   "bindings": [
+    {
+     "connection": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "transport": "unix_socket"
+    }
+   ]
+  }
+ ]
+}

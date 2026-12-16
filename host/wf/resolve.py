@@ -105,6 +105,277 @@ def _check_value(ptype: str, value, path: str, diags: Diagnostics) -> bool:
     return True
 
 
+# --------------------------------------------------------------------------- properties
+#
+# A property is a scalar (as in v0.1), a bounded string, a flat struct of scalars and strings, or a
+# bounded sequence of one scalar type. Everything has a fixed storage size, so property storage
+# stays static. Value layout in memory (what configure and query copy):
+#   string    char[max_length + 1], NUL terminated
+#   struct    the C struct <Component>_<prop>_t, members in model order, natural alignment
+#   sequence  struct { uint32_t count; <elem> items[max_count]; } named <Component>_<prop>_t
+
+PROPERTY_KINDS = ("configure", "query", "allocation", "execparam", "factoryparam", "test", "event")
+INTEGER_TYPES = tuple(INT_RANGES)
+_TEXT_FORBIDDEN = set('"$<\\')
+
+
+def safe_property_text(text) -> str:
+    """Property strings reach C string literals and XML. The schema restricts them to printable
+    ASCII without the characters below; this repeats it for an IR built without the schema."""
+    out = "".join(ch if " " <= ch <= "~" and ch not in _TEXT_FORBIDDEN else "_" for ch in str(text))
+    return out.replace("/*", "/_").replace("*/", "_/")
+
+
+def _text_ok(text: str) -> bool:
+    return safe_property_text(text) == text
+
+
+def property_kinds(prop: dict) -> list[str]:
+    """The SCA property kinds, sorted. Default: readwrite -> configure + query, readonly -> query."""
+    kinds = prop.get("kinds")
+    if not kinds:
+        kinds = ["configure", "query"] if prop["access"] == "readwrite" else ["query"]
+    return sorted(set(kinds))
+
+
+def _field_layout(ftype: str, max_length: int | None) -> tuple[int, int]:
+    """(bytes, alignment) of one struct member."""
+    if ftype == "string":
+        return int(max_length or 0) + 1, 1
+    return SCALAR_BYTES[ftype], SCALAR_BYTES[ftype]
+
+
+def property_storage(prop: dict) -> tuple[int, list[int]]:
+    """(storage bytes, member offsets) with natural alignment, as every supported C ABI lays it out."""
+    ptype = prop["type"]
+    if ptype in SCALAR_BYTES:
+        return SCALAR_BYTES[ptype], []
+    if ptype == "string":
+        return prop["max_length"] + 1, []
+    if ptype == "sequence":
+        elem = SCALAR_BYTES[prop["elem"]]
+        align = max(4, elem)
+        start = _align(4, elem)
+        return _align(start + elem * prop["max_count"], align), [0, start]
+    offsets, pos, biggest = [], 0, 1
+    for f in prop["fields"]:
+        size, align = _field_layout(f["type"], f.get("max_length"))
+        pos = _align(pos, align)
+        offsets.append(pos)
+        pos += size
+        biggest = max(biggest, align)
+    return _align(pos, biggest), offsets
+
+
+def _check_scalar_value(ptype: str, value, path: str, diags: Diagnostics) -> bool:
+    if not isinstance(value, (bool, int, float)):
+        diags.error("E-PROP-01", path, f"value {value!r} is not a {ptype} value")
+        return False
+    return _check_value(ptype, value, path, diags)
+
+
+def _check_string_value(value, max_length: int, path: str, diags: Diagnostics) -> bool:
+    if not isinstance(value, str):
+        diags.error("E-PROP-01", path, f"value {value!r} is not a string")
+        return False
+    if not _text_ok(value):
+        diags.error("E-PROP-01", path, "the string contains characters that are not allowed in a property value",
+                    'use printable ASCII without " $ < \\ and without the sequences /* and */')
+        return False
+    if len(value) > max_length:
+        diags.error("E-PROP-01", path, f"the string has {len(value)} characters; max_length is {max_length}")
+        return False
+    return True
+
+
+def _check_range(prop: dict, value, path: str, diags: Diagnostics) -> bool:
+    rng = prop.get("range")
+    if not rng or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return True
+    if ("min" in rng and value < rng["min"]) or ("max" in rng and value > rng["max"]):
+        diags.error("E-PROP-04", path, f"value {value!r} is outside the declared range "
+                    f"{rng.get('min', '-inf')}..{rng.get('max', '+inf')} of property '{prop['id']}'")
+        return False
+    return True
+
+
+def _check_property_value(prop: dict, value, path: str, diags: Diagnostics) -> bool:
+    """Is `value` a legal default or instance override of this (well-formed) property?"""
+    ptype = prop["type"]
+    if ptype in SCALAR_BYTES:
+        return _check_scalar_value(ptype, value, path, diags) and _check_range(prop, value, path, diags)
+    if ptype == "string":
+        return _check_string_value(value, prop["max_length"], path, diags)
+    if ptype == "sequence":
+        if not isinstance(value, list):
+            diags.error("E-PROP-01", path, f"a sequence property takes a list; got {type(value).__name__}")
+            return False
+        if len(value) > prop["max_count"]:
+            diags.error("E-PROP-01", path, f"the list has {len(value)} elements; max_count is {prop['max_count']}")
+            return False
+        ok = True
+        for i, element in enumerate(value):
+            ok = (_check_scalar_value(prop["elem"], element, f"{path}/{i}", diags)
+                  and _check_range(prop, element, f"{path}/{i}", diags)) and ok
+        return ok
+    if not isinstance(value, dict):
+        diags.error("E-PROP-01", path, f"a struct property takes an object of field values; got {type(value).__name__}")
+        return False
+    fields = {f["id"]: f for f in prop["fields"]}
+    ok = True
+    for fid, fvalue in value.items():
+        field = fields.get(fid)
+        if field is None:
+            diags.error("E-PROP-01", f"{path}/{fid}", f"struct property '{prop['id']}' has no field '{fid}'")
+            ok = False
+        elif field["type"] == "string":
+            ok = _check_string_value(fvalue, field["max_length"], f"{path}/{fid}", diags) and ok
+        else:
+            ok = _check_scalar_value(field["type"], fvalue, f"{path}/{fid}", diags) and ok
+    return ok
+
+
+def _check_property(prop: dict, path: str, diags: Diagnostics) -> bool:
+    """Declaration rules of one property. Returns False when the property cannot be used further."""
+    ptype = prop["type"]
+    ok = True
+
+    def need(key: str) -> None:
+        nonlocal ok
+        if key not in prop:
+            diags.error("E-PROP-03", path, f"a property of type {ptype} needs '{key}'")
+            ok = False
+
+    def forbid(*keys: str) -> None:
+        nonlocal ok
+        for key in keys:
+            if key in prop:
+                diags.error("E-PROP-03", f"{path}/{key}", f"'{key}' does not apply to a property of type {ptype}")
+                ok = False
+
+    if ptype in SCALAR_BYTES:
+        need("default")
+        forbid("max_length", "fields", "elem", "max_count")
+    elif ptype == "string":
+        need("max_length")
+        forbid("fields", "elem", "max_count", "range")
+    elif ptype == "sequence":
+        need("elem")
+        need("max_count")
+        forbid("max_length", "fields")
+    else:
+        need("fields")
+        forbid("max_length", "elem", "max_count", "range", "units")
+        if ok:
+            _unique(prop["fields"], f"{path}/fields", "field", diags)
+            ok = len({f["id"] for f in prop["fields"]}) == len(prop["fields"])
+            for fi, field in enumerate(prop["fields"]):
+                fpath = f"{path}/fields/{fi}"
+                if field["type"] == "string":
+                    if "max_length" not in field:
+                        diags.error("E-PROP-03", fpath, "a string field needs 'max_length'")
+                        ok = False
+                    elif "default" in field:
+                        ok = _check_string_value(field["default"], field["max_length"], f"{fpath}/default", diags) and ok
+                else:
+                    if "max_length" in field:
+                        diags.error("E-PROP-03", f"{fpath}/max_length", f"'max_length' does not apply to a {field['type']} field")
+                        ok = False
+                    if "default" not in field:
+                        diags.error("E-PROP-03", fpath, f"a field of type {field['type']} needs 'default'")
+                        ok = False
+                    else:
+                        ok = _check_scalar_value(field["type"], field["default"], f"{fpath}/default", diags) and ok
+
+    rng = prop.get("range")
+    if rng is not None and ok:
+        numeric = prop.get("elem") if ptype == "sequence" else ptype
+        if numeric == "bool":
+            diags.error("E-PROP-03", f"{path}/range", "'range' does not apply to a boolean")
+            ok = False
+        elif "min" in rng and "max" in rng and rng["min"] > rng["max"]:
+            diags.error("E-PROP-03", f"{path}/range", f"range min {rng['min']} is above max {rng['max']}")
+            ok = False
+        elif numeric in INT_RANGES:
+            lo, hi = INT_RANGES[numeric]
+            for key in ("min", "max"):
+                bound = rng.get(key)
+                if bound is not None and (isinstance(bound, float) and not bound.is_integer() or not lo <= bound <= hi):
+                    diags.error("E-PROP-03", f"{path}/range/{key}", f"range {key} {bound!r} is not a value of {numeric}")
+                    ok = False
+
+    kinds = property_kinds(prop)
+    if "allocation" in kinds and ptype not in INTEGER_TYPES:
+        diags.error("E-PROP-05", f"{path}/kinds", f"kind 'allocation' needs an integer scalar property; '{prop['id']}' is {ptype}",
+                    "a capacity is counted: use u8, u16, u32, u64 or a signed integer type")
+        ok = False
+    if "configure" in kinds and prop["access"] == "readonly":
+        diags.error("E-PROP-05", f"{path}/kinds", f"kind 'configure' on read-only property '{prop['id']}'",
+                    "make the property readwrite or drop 'configure'")
+        ok = False
+    if ok and "default" in prop:
+        ok = _check_property_value(prop, prop["default"], f"{path}/default", diags)
+    return ok
+
+
+def _well_formed(prop: dict) -> bool:
+    """Whether the declaration is complete enough to check values against (errors are reported once,
+    at the declaration)."""
+    return _check_property(prop, "", Diagnostics())
+
+
+def property_value(prop: dict, override=None, has_override: bool = False):
+    """The resolved value of a property in the shape of its type: the default, with an instance
+    override applied (a struct override may name only some of the fields)."""
+    ptype = prop["type"]
+    if ptype in SCALAR_BYTES:
+        return override if has_override else prop["default"]
+    if ptype == "string":
+        return safe_property_text(override if has_override else prop.get("default", ""))
+    if ptype == "sequence":
+        return list(override if has_override else prop.get("default", []))
+    value = {}
+    for field in prop["fields"]:
+        fallback = "" if field["type"] == "string" else 0
+        value[field["id"]] = field.get("default", fallback)
+    for source in (prop.get("default", {}), override if has_override else {}):
+        for fid, fvalue in source.items():
+            value[fid] = fvalue
+    return {fid: safe_property_text(v) if isinstance(v, str) else v for fid, v in value.items()}
+
+
+def property_ir(component_id: str, prop: dict) -> dict:
+    """What the IR adds to a property: kinds, storage and, for the non-scalar types, the C view."""
+    ptype = prop["type"]
+    storage, offsets = property_storage(prop)
+    out: dict = {"kinds": property_kinds(prop), "storage_bytes": storage}
+    for key in ("units", "range"):
+        if key in prop:
+            out[key] = safe_property_text(prop[key]) if key == "units" else dict(prop[key])
+    if ptype in SCALAR_BYTES:
+        return out
+    if ptype == "string":
+        out.update(c_type="char", max_length=prop["max_length"])
+    elif ptype == "sequence":
+        out.update(c_type=f"{component_id}_{prop['id']}_t", elem=prop["elem"], elem_c_type=C_TYPES[prop["elem"]],
+                   max_count=prop["max_count"], items_offset=offsets[1])
+    else:
+        default = property_value(prop)
+        fields = []
+        for field, offset in zip(prop["fields"], offsets):
+            entry = {"id": field["id"], "type": field["type"],
+                     "c_type": "char" if field["type"] == "string" else C_TYPES[field["type"]],
+                     "default": default[field["id"]], "offset": offset,
+                     "storage_bytes": _field_layout(field["type"], field.get("max_length"))[0]}
+            if field["type"] == "string":
+                entry["max_length"] = field["max_length"]
+            if "description" in field:
+                entry["description"] = safe_text(field["description"])
+            fields.append(entry)
+        out.update(c_type=f"{component_id}_{prop['id']}_t", fields=fields)
+    return out
+
+
 def _unique(items: list[dict], path: str, what: str, diags: Diagnostics) -> dict:
     index = {}
     for i, item in enumerate(items):
@@ -125,7 +396,7 @@ def _check_components(model: dict, interfaces: dict, diags: Diagnostics) -> dict
                 diags.error("E-REF-03", f"{cpath}/ports/{pi}", f"unknown interface '{port['interface']}'")
         _unique(comp["properties"], f"{cpath}/properties", "property", diags)
         for pi, prop in enumerate(comp["properties"]):
-            _check_value(prop["type"], prop["default"], f"{cpath}/properties/{pi}/default", diags)
+            _check_property(prop, f"{cpath}/properties/{pi}", diags)
         _unique(comp["implementations"], f"{cpath}/implementations", "implementation", diags)
         for ii, impl in enumerate(comp["implementations"]):
             ipath = f"{cpath}/implementations/{ii}"
@@ -137,6 +408,11 @@ def _check_components(model: dict, interfaces: dict, diags: Diagnostics) -> dict
             if is_fpga:
                 if impl.get("contexts") or impl.get("timers") or impl.get("handlers"):
                     diags.error("E-EXEC-04", ipath, "an FPGA implementation has no contexts, timers or handlers")
+                for prop in comp["properties"]:
+                    if prop["type"] not in SCALAR_BYTES:
+                        diags.error("E-PROP-06", ipath, f"property '{prop['id']}' is a {prop['type']}; an FPGA implementation "
+                                    "maps properties to registers and supports scalar properties only",
+                                    "keep the property scalar or give the component software implementations only")
                 continue
             if not contexts:
                 diags.error("E-EXEC-06", ipath, "a software implementation needs at least one execution context")
@@ -200,8 +476,8 @@ def _resolve_common(model: dict, diags: Diagnostics) -> dict | None:
                 diags.error("E-PROP-02", f"{ipath}/properties/{pid}", f"component '{comp['id']}' has no property '{pid}'")
             elif prop["access"] != "readwrite":
                 diags.error("E-PROP-02", f"{ipath}/properties/{pid}", "a readonly property cannot be overridden")
-            else:
-                _check_value(prop["type"], value, f"{ipath}/properties/{pid}", diags)
+            elif _well_formed(prop):
+                _check_property_value(prop, value, f"{ipath}/properties/{pid}", diags)
 
     connections = _unique(asm["connections"], "/assembly/connections", "connection", diags)
     uses_bound: dict[str, str] = {}
@@ -422,9 +698,11 @@ def resolve(model: dict, deployment_id: str, pack: dict, diags: Diagnostics) -> 
         p = placed[inst["id"]]
         impl = p["impl"]
         overrides = inst.get("properties", {})
-        props = [{"id": prop["id"], "index": i, "type": prop["type"], "c_type": C_TYPES[prop["type"]],
-                  "access": prop["access"], "value": overrides.get(prop["id"], prop["default"]),
-                  "description": safe_text(prop.get("description", ""))}
+        props = [{"id": prop["id"], "index": i, "type": prop["type"], "c_type": C_TYPES.get(prop["type"]),
+                  "access": prop["access"],
+                  "value": property_value(prop, overrides.get(prop["id"]), prop["id"] in overrides),
+                  "description": safe_text(prop.get("description", "")),
+                  **property_ir(comp["id"], prop)}
                  for i, prop in enumerate(comp["properties"])]
         ports = [{"id": port["id"], "direction": port["direction"], "interface": port["interface"],
                   "message": interfaces[port["interface"]]["message"], "optional": port.get("optional", False),
@@ -493,7 +771,10 @@ def resolve(model: dict, deployment_id: str, pack: dict, diags: Diagnostics) -> 
                        if any(p["interface"] == i["id"] for c in used_components for p in components[c]["ports"])],
         "components": [{"id": c, "kind": components[c]["kind"], "description": safe_text(components[c].get("description", "")),
                         "ports": [dict(p) for p in components[c]["ports"]],
-                        "properties": [dict(p, index=i) for i, p in enumerate(components[c]["properties"])]}
+                        "properties": [{**p, "index": i, **({} if p["type"] in SCALAR_BYTES else
+                                                              {"default": property_value(p)}),
+                                        **property_ir(c, p)}
+                                       for i, p in enumerate(components[c]["properties"])]}
                        for c in used_components],
         "domains": ir_domains,
         "processes": list(processes.values()),
@@ -515,4 +796,5 @@ def ir_to_json(ir: dict) -> str:
 
 
 __all__ = ["resolve", "validate", "message_layout", "ir_to_json", "canonical_json", "IR_VERSION",
-           "SCALAR_BYTES", "C_TYPES"]
+           "SCALAR_BYTES", "C_TYPES", "PROPERTY_KINDS", "property_kinds", "property_storage", "property_value",
+           "property_ir", "safe_property_text"]

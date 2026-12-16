@@ -41,7 +41,9 @@ typedef enum {
     WF_IO = 8,
     WF_TOO_SMALL = 9,
     WF_VERSION = 10,    /* ABI or message type hash mismatch */
-    WF_DROPPED = 11     /* accepted by policy but discarded (drop_new, drop_oldest, keep_latest) */
+    WF_DROPPED = 11,    /* accepted by policy but discarded (drop_new, drop_oldest, keep_latest) */
+    WF_ERR_NOT_CONNECTED = 12, /* the connection is disconnected (wf_conn_set_enabled / wf_app_disconnect) */
+    WF_ERR_CAPACITY = 13       /* allocate: not enough capacity left; deallocate: more than is allocated */
 } wf_status;
 
 const char *wf_status_str(wf_status status);
@@ -131,7 +133,9 @@ typedef struct { WF_ALIGNAS(16) unsigned char opaque[WF_TIMER_OPAQUE_BYTES]; } w
 typedef struct {
     const char *name;
     uint64_t period_us;
-    wf_overrun overrun;   /* skip: drop missed periods; coalesce: one call carrying the missed count */
+    wf_overrun overrun;   /* skip: missed periods are dropped. coalesce: one extra call stands for all
+                           * missed periods, directly before the call for the current period. The
+                           * handler gets no count; wf_timer_missed() returns the running total. */
     wf_handler_fn fn;     /* called as fn(instance, NULL, now_us) in the owning context */
     void *instance;
 } wf_timer_config;
@@ -225,6 +229,7 @@ typedef struct {
 typedef struct {
     uint64_t sent, delivered, full, dropped, deadline_miss, errors;
     uint32_t high_water;
+    uint64_t refused;            /* loans, commits and sends refused while disconnected (appended) */
 } wf_conn_stats;
 
 wf_status wf_conn_init(wf_conn *conn, const wf_conn_config *cfg);
@@ -268,24 +273,47 @@ wf_status wf_ingress_poll(wf_ingress *in, uint32_t max_msgs, uint32_t *done);
 void wf_ingress_get_stats(const wf_ingress *in, wf_ingress_stats *out);
 
 /* ---- components (SCA-shaped) ------------------------------------------ */
+/* Allocation-kind properties per component whose capacity the manager can track. */
+#define WF_CAPACITY_SLOTS 16u
 typedef enum { WF_KIND_APPLICATION = 0, WF_KIND_DEVICE = 1, WF_KIND_SERVICE = 2 } wf_component_kind;
 typedef enum {
     WF_STATE_NEW = 0, WF_STATE_INITIALIZED, WF_STATE_RUNNING, WF_STATE_STOPPED, WF_STATE_RELEASED, WF_STATE_FAILED
 } wf_lifecycle_state;
 typedef enum {
-    WF_T_U8 = 0, WF_T_U16, WF_T_U32, WF_T_U64, WF_T_I8, WF_T_I16, WF_T_I32, WF_T_I64, WF_T_BOOL, WF_T_F32, WF_T_F64
+    WF_T_U8 = 0, WF_T_U16, WF_T_U32, WF_T_U64, WF_T_I8, WF_T_I16, WF_T_I32, WF_T_I64, WF_T_BOOL, WF_T_F32, WF_T_F64,
+    /* appended. The value is what configure/query copy, always `bytes` long:
+     *   string    char[max_length + 1], NUL terminated; bytes = max_length + 1
+     *   struct    the generated C struct; bytes = sizeof
+     *   sequence  struct { uint32_t count; <elem> items[max_count]; }; bytes = sizeof */
+    WF_T_STRING, WF_T_STRUCT, WF_T_SEQUENCE
 } wf_prop_type;
+
+/* Property kinds (SCA 4.1 property kinds), a mask in wf_property_desc.kinds. */
+#define WF_PK_CONFIGURE 1u
+#define WF_PK_QUERY 2u
+#define WF_PK_ALLOCATION 4u
+#define WF_PK_EXECPARAM 8u
+#define WF_PK_FACTORYPARAM 16u
+#define WF_PK_TEST 32u
+#define WF_PK_EVENT 64u
 
 typedef struct {
     const char *id;
     wf_prop_type type;
     bool readonly;
     uint32_t bytes;
+    /* appended; zero in tables written before these fields existed */
+    uint32_t kinds;       /* WF_PK_* mask. 0 = derived from readonly: readonly -> QUERY,
+                           * otherwise CONFIGURE | QUERY (the behaviour before this field) */
+    uint32_t max_count;   /* WF_T_SEQUENCE: capacity of items[]; wf_app_configure refuses a larger
+                           * count. 0 = not checked */
 } wf_property_desc;
 
 /* The operations follow the SCA 4.1 component interfaces (LifeCycle, PropertySet,
- * ControllableInterface, TestableInterface, PortAccessor). Port wiring is static in
- * this runtime, so connect/disconnect are driven by the application manager from a table. */
+ * ControllableInterface, TestableInterface, PortAccessor). The set of ports and possible
+ * connections is static (no allocation), so PortAccessor is not a component operation:
+ * the application manager connects and disconnects the entries of a static connection
+ * table (wf_connection, wf_app_connect, wf_app_disconnect below). */
 typedef struct {
     wf_status (*initialize)(void *self);
     wf_status (*configure)(void *self, uint32_t prop_index, const void *value, size_t bytes);
@@ -305,14 +333,32 @@ typedef struct {
     const wf_property_desc *properties;
     uint32_t property_count;
     wf_lifecycle_state state;      /* owned by the application manager */
+    /* appended; zero in code written before these fields existed. All owned by the
+     * application manager: read them through the wf_app_* functions only. */
+    uint32_t admin_state;          /* wf_admin_state */
+    uint32_t oper_disabled;        /* set by wf_app_set_operational_state */
+    uint32_t busy;                 /* a life-cycle operation is in progress */
+    uint64_t capacity_used[WF_CAPACITY_SLOTS];  /* per allocation-kind property, in table order */
 } wf_component;
 
 /* ---- application manager (the in-house lightweight core) -------------- */
+/* One model connection that has at least one end in this process. The table is static,
+ * writable storage; the manager owns `connected`. */
+typedef struct {
+    const char *id;                 /* connection id from the model */
+    const char *from_instance, *from_port, *to_instance, *to_port;
+    wf_conn *conn;                  /* sending end in this process, NULL if only the receiving end is here */
+    bool connected;                 /* owned by the manager */
+} wf_connection;
+
 typedef struct {
     const char *name;
     wf_component **components;     /* in start order: devices, services, applications */
     uint32_t count;
     volatile int stop_requested;
+    /* appended; zero (no table) in code written before these fields existed */
+    wf_connection *connections;
+    uint32_t connection_count;
 } wf_app;
 
 wf_status wf_app_initialize(wf_app *app);  /* initialize all; on failure release what was initialized, in reverse */
@@ -380,6 +426,73 @@ typedef enum {
     WF_WAIT_NONE = 0, WF_WAIT_STOP_REQUESTED, WF_WAIT_SIGNAL, WF_WAIT_DURATION
 } wf_wait_reason;
 wf_wait_reason wf_app_wait_reason(void);
+
+/* ---- SCA completion: connections that can be disconnected -------------- */
+/* A connection is enabled after wf_conn_init. While it is disabled, wf_conn_loan,
+ * wf_conn_commit and wf_conn_send return WF_ERR_NOT_CONNECTED and count one `refused`
+ * per call; no block stays out of the pool (commit still takes ownership: it puts the
+ * block back). Messages accepted before the switch are still delivered or sent.
+ * Callable from any thread, also while another thread is sending. */
+wf_status wf_conn_set_enabled(wf_conn *conn, bool enabled);
+bool wf_conn_enabled(const wf_conn *conn);
+
+/* Connection table of the application (wf_app.connections). wf_app_initialize connects
+ * every entry, wf_app_release disconnects every entry; in between:
+ *   wf_app_connect     WF_OK, also when already connected. WF_INVALID: unknown id.
+ *                      WF_STATE: an end that lives in this process is not initialised.
+ *   wf_app_disconnect  WF_OK, also when already disconnected. WF_INVALID: unknown id.
+ * With conn == NULL (only the receiving end is here) only `connected` is recorded:
+ * the traffic is cut at the sending end, in the process that owns it. */
+wf_connection *wf_app_find_connection(wf_app *app, const char *connection_id);
+wf_status wf_app_connect(wf_app *app, const char *connection_id);
+wf_status wf_app_disconnect(wf_app *app, const char *connection_id);
+
+/* ---- SCA completion: per-component life cycle ------------------------- */
+/* The same operations and state rules as the whole-application functions, for one
+ * component. WF_INVALID: unknown identifier. WF_STATE: not allowed in the component's
+ * state, or another life-cycle operation on this component is in progress. A failing
+ * operation leaves the component FAILED and returns the operation's status.
+ *   initialize   NEW -> INITIALIZED; then connects the table entries whose local ends are all initialised
+ *   start        INITIALIZED or STOPPED -> RUNNING
+ *   stop         RUNNING -> STOPPED
+ *   release      INITIALIZED, STOPPED or FAILED -> RELEASED; disconnects its table entries first
+ *   run_test     INITIALIZED, RUNNING or STOPPED; the state does not change.
+ *                WF_UNAVAILABLE when the component has no run_test operation. */
+wf_status wf_app_component_initialize(wf_app *app, const char *identifier);
+wf_status wf_app_component_start(wf_app *app, const char *identifier);
+wf_status wf_app_component_stop(wf_app *app, const char *identifier);
+wf_status wf_app_component_release(wf_app *app, const char *identifier);
+wf_status wf_app_component_run_test(wf_app *app, const char *identifier, uint32_t test_id);
+
+/* ---- SCA completion: device state and capacity ------------------------ */
+typedef enum { WF_USAGE_IDLE = 0, WF_USAGE_ACTIVE = 1, WF_USAGE_BUSY = 2 } wf_usage_state;
+typedef enum { WF_ADMIN_UNLOCKED = 0, WF_ADMIN_LOCKED = 1, WF_ADMIN_SHUTTING_DOWN = 2 } wf_admin_state;
+typedef enum { WF_OPER_ENABLED = 0, WF_OPER_DISABLED = 1 } wf_operational_state;
+
+/* Capacity of an allocation-kind property (WF_PK_ALLOCATION, integer type). The value
+ * of the property, read with the component's query operation, is the total; the manager
+ * keeps the allocated amount in wf_component (no allocation, any thread may call).
+ *   allocate    WF_OK. WF_ERR_CAPACITY: less than `amount` is left, nothing changed.
+ *               WF_STATE: component not initialised, admin state not UNLOCKED, or
+ *               operational state DISABLED. WF_INVALID: unknown component or property,
+ *               or not an integer allocation property. WF_EXHAUSTED: the property is
+ *               beyond the first WF_CAPACITY_SLOTS allocation properties.
+ *   deallocate  WF_OK. WF_ERR_CAPACITY: more than is allocated, nothing changed.
+ *               Allowed in every admin state.
+ * Releasing the component clears its allocations. */
+wf_status wf_app_allocate_capacity(wf_app *app, const char *identifier, const char *prop, uint64_t amount);
+wf_status wf_app_deallocate_capacity(wf_app *app, const char *identifier, const char *prop, uint64_t amount);
+/* IDLE: nothing allocated. BUSY: something allocated and no allocation property has
+ * capacity left. ACTIVE: otherwise. IDLE for an unknown component. */
+wf_usage_state wf_app_usage_state(wf_app *app, const char *identifier);
+/* UNLOCKED after start-up. Setting LOCKED while capacity is allocated gives SHUTTING_DOWN,
+ * which becomes LOCKED when the last capacity is deallocated. SHUTTING_DOWN cannot be
+ * set directly (WF_INVALID). LOCKED for an unknown component. */
+wf_admin_state wf_app_admin_state(wf_app *app, const char *identifier);
+wf_status wf_app_set_admin_state(wf_app *app, const char *identifier, wf_admin_state state);
+/* DISABLED when the component is FAILED or was set DISABLED, and for an unknown component. */
+wf_operational_state wf_app_operational_state(wf_app *app, const char *identifier);
+wf_status wf_app_set_operational_state(wf_app *app, const char *identifier, wf_operational_state state);
 
 #ifdef __cplusplus
 }

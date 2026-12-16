@@ -1,0 +1,274 @@
+{
+ "schema_version": "0.2.0",
+ "id": "DirectDemo",
+ "description": "minimal two-component model",
+ "standard": {
+  "name": "sca",
+  "version": "4.1",
+  "profile": "lightweight"
+ },
+ "messages": [
+  {
+   "id": "Msg",
+   "version": "1.0.0",
+   "fields": [
+    {
+     "id": "seq",
+     "type": "u32"
+    },
+    {
+     "id": "data",
+     "type": "bytes",
+     "max_bytes": 16
+    }
+   ]
+  }
+ ],
+ "interfaces": [
+  {
+   "id": "MsgPush",
+   "version": "1.0.0",
+   "style": "push",
+   "message": "Msg"
+  }
+ ],
+ "components": [
+  {
+   "id": "Src",
+   "kind": "application",
+   "ports": [
+    {
+     "id": "out",
+     "direction": "uses",
+     "interface": "MsgPush"
+    },
+    {
+     "id": "resp",
+     "direction": "provides",
+     "interface": "MsgPush"
+    }
+   ],
+   "properties": [
+    {
+     "id": "count",
+     "type": "u32",
+     "default": 10,
+     "access": "readwrite"
+    },
+    {
+     "id": "rounds",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    }
+   ],
+   "implementations": [
+    {
+     "id": "linux_c",
+     "target_kind": "linux",
+     "language": "c",
+     "memory_profile": "NO_HEAP",
+     "contexts": [
+      {
+       "id": "main_ctx",
+       "priority": 10,
+       "stack_bytes": 65536
+      }
+     ],
+     "timers": [
+      {
+       "id": "tick",
+       "period_us": 1000,
+       "overrun": "skip",
+       "context": "main_ctx"
+      }
+     ],
+     "handlers": [
+      {
+       "port": "resp",
+       "context": "main_ctx"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Dst",
+   "kind": "application",
+   "ports": [
+    {
+     "id": "inp",
+     "direction": "provides",
+     "interface": "MsgPush"
+    },
+    {
+     "id": "back",
+     "direction": "uses",
+     "interface": "MsgPush"
+    }
+   ],
+   "properties": [
+    {
+     "id": "seen",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "foreign_calls",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "own_calls",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    }
+   ],
+   "implementations": [
+    {
+     "id": "linux_c",
+     "target_kind": "linux",
+     "language": "c",
+     "memory_profile": "NO_HEAP",
+     "contexts": [
+      {
+       "id": "rx",
+       "priority": 20,
+       "stack_bytes": 65536
+      }
+     ],
+     "timers": [
+      {
+       "id": "own",
+       "period_us": 200,
+       "overrun": "skip",
+       "context": "rx"
+      }
+     ],
+     "handlers": [
+      {
+       "port": "inp",
+       "context": "rx"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "assembly": {
+  "instances": [
+   {
+    "id": "s",
+    "component": "Src",
+    "properties": {
+     "count": 100000
+    }
+   },
+   {
+    "id": "d",
+    "component": "Dst"
+   }
+  ],
+  "connections": [
+   {
+    "id": "c1",
+    "from": "s.out",
+    "to": "d.inp",
+    "class": "data",
+    "queue_depth": 8,
+    "overflow": "return_full"
+   },
+   {
+    "id": "c2",
+    "from": "d.back",
+    "to": "s.resp",
+    "class": "data",
+    "queue_depth": 8,
+    "overflow": "return_full"
+   }
+  ]
+ },
+ "deployments": [
+  {
+   "id": "queued",
+   "board": "host_sim",
+   "placements": [
+    {
+     "instance": "s",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "d",
+     "domain": "apu",
+     "implementation": "linux_c"
+    }
+   ],
+   "bindings": [
+    {
+     "connection": "c1",
+     "transport": "local_queue"
+    },
+    {
+     "connection": "c2",
+     "transport": "local_queue"
+    }
+   ]
+  },
+  {
+   "id": "direct",
+   "board": "host_sim",
+   "placements": [
+    {
+     "instance": "s",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "d",
+     "domain": "apu",
+     "implementation": "linux_c"
+    }
+   ],
+   "bindings": [
+    {
+     "connection": "c1",
+     "transport": "direct"
+    },
+    {
+     "connection": "c2",
+     "transport": "direct"
+    }
+   ]
+  },
+  {
+   "id": "half",
+   "board": "host_sim",
+   "placements": [
+    {
+     "instance": "s",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "d",
+     "domain": "apu",
+     "implementation": "linux_c"
+    }
+   ],
+   "bindings": [
+    {
+     "connection": "c1",
+     "transport": "direct"
+    },
+    {
+     "connection": "c2",
+     "transport": "local_queue"
+    }
+   ]
+  }
+ ]
+}

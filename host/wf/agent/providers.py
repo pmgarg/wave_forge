@@ -380,11 +380,12 @@ def share_source_from_env(env: dict | None = None) -> bool:
     """Whether a hosted provider may be given user source files (WF_AGENT_SHARE_SOURCE, default off)."""
     env = os.environ if env is None else env
     value = (env.get("WF_AGENT_SHARE_SOURCE") or "off").strip().lower()
-    if value in ("on", "1", "true", "yes"):
+    if value == "on":
         return True
-    if value in ("off", "0", "false", "no", ""):
+    if value in ("off", ""):
         return False
-    raise ProviderError("WF_AGENT_SHARE_SOURCE must be on or off")
+    # Anything else is a mistake worth stopping for: guessing here could send source code out.
+    raise ProviderError("WF_AGENT_SHARE_SOURCE must be on or off (default off)")
 
 
 def provider_from_env(env: dict | None = None) -> Provider | None:

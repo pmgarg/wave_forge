@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from agent_support import REF, conn_of, load
 
 import wf
@@ -27,7 +28,8 @@ def run_cli(*args: str, env_extra: dict | None = None, cwd: Path | None = None) 
 
 # -- off by default ---------------------------------------------------------------------------
 def test_nothing_outside_the_agent_package_imports_it() -> None:
-    allowed = {WF_DIR / "commands" / "agent.py", WF_DIR / "commands" / "mcp.py"}
+    # service.py is the Studio's local service: it imports the layer lazily, after the user switches AI on.
+    allowed = {WF_DIR / "commands" / "agent.py", WF_DIR / "commands" / "mcp.py", WF_DIR / "service.py"}
     offenders = []
     for path in WF_DIR.rglob("*.py"):
         if WF_DIR / "agent" in path.parents:

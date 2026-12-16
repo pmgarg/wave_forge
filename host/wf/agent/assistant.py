@@ -347,14 +347,16 @@ def announce_egress(provider: Provider, share_source: bool, drafting: bool = Fal
 def _source_refusal(kernel: ToolKernel, name, args) -> str | None:
     """Why a call would hand user source text to a hosted provider, or None."""
     if name in SOURCE_TOOLS:
-        return f"'{name}' is not available: user source files are not shared with a hosted provider"
+        return (f"'{name}' is not available: user source files are not shared with a hosted provider "
+                "(WF_AGENT_SHARE_SOURCE is off; the person running wf decides this, not the model)")
     if name == "proposal_get" and isinstance(args, dict):
         try:
             kind = kernel.proposals.load(args.get("id")).get("kind")
         except (OpError, OSError, ValueError):
             return None            # the kernel reports the real problem
         if kind == "user_patch":
-            return "that proposal holds user source text, which is not shared with a hosted provider"
+            return ("that proposal holds user source text, which is not shared with a hosted provider "
+                    "(WF_AGENT_SHARE_SOURCE is off)")
     return None
 
 
