@@ -154,9 +154,10 @@ model.json --> load (duplicate keys and oversize rejected) --> schema check
 ```
 
 Every finding is a diagnostic with a stable rule id, a severity, a path into the model and a hint.
-Examples: `E-PORT-04` a required uses port is not connected, `E-DEP-03` the implementation's target
-kind does not match the domain, `E-LINK-02` the board offers no such transport between these
-domains, `W-LINK-01` RPMsg is bound to a data link, `I-QUAL-01` the board pack is illustrative.
+Examples: `E-PORT-04` a required uses port is not connected, `E-DEP-04` the implementation's target
+kind does not match the domain, `E-LINK-01` the board offers no such transport between these
+domains, `E-LINK-03` the message does not fit the transport's payload limit, `W-LINK-01` RPMsg is
+bound to a data link, `I-QUAL-02` the board pack is illustrative.
 
 The resolved IR is the contract between the compiler and every backend. It lists processes,
 instances with their contexts, timers and handlers, connections with their scope (within a process,
