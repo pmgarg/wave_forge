@@ -1153,8 +1153,13 @@ int main(int argc, char **argv)
             }
 #endif
             CORBA::String_var reported = c.identifier->identifier();
-            if (c.id != reported.in()) {
-                throw Failure("component '" + c.id + "' reports identifier '" + reported.in() + "'");
+            // FIX-SCA S-13: an application component is "<instance id>:<application name>" (SCA77),
+            // a device or service its componentinstantiation id.
+            CORBA::String_var application_name = app->name();
+            const std::string expected = c.kind == "application" ? c.id + ":" + application_name.in() : c.id;
+            if (expected != reported.in()) {
+                throw Failure("component '" + c.id + "' reports identifier '" + reported.in() + "', expected '"
+                              + expected + "'");
             }
             text += (n ? ", " : "") + c.id + " (" + c.type + ", " + c.kind + ")";
             components.push_back(c);

@@ -8,7 +8,8 @@
  *  - Bursts are created now (after min_lead_time_ns), relative to the end of the previous
  *    burst of the same direction, or at an absolute transceiver time. A start earlier than
  *    now + min_lead_time_ns is refused as late (status -2) and reported on `errors`.
- *    Strobed creation is refused as not supported. Bursts of one direction may not overlap.
+ *    Strobed creation is refused as not supported. Bursts of one direction may not overlap;
+ *    with full_duplex false, no two bursts may overlap (half duplex).
  *  - A transmit block of burst B with first sample k goes on air at
  *        air = B.start + k * 1e9 / rate
  *    It is held until air + loopback_delay_ns and then returned on rx0 with time_ns set to
@@ -216,13 +217,15 @@ static inline xcvr_burst *xcvr_new_slot(Transceiver_state *s)
     return oldest;
 }
 
-/* The live burst of one direction whose interval [start, end) meets [start, end), or NULL. */
-static inline const xcvr_burst *xcvr_overlapping(const Transceiver_state *s, uint8_t direction, uint64_t start,
-                                                 uint64_t end)
+/* The live burst whose interval meets [start, end), or NULL: of the same direction, or of
+ * either direction when the transceiver is half duplex (full_duplex false). */
+static inline const xcvr_burst *xcvr_overlapping(const Transceiver_state *s, uint8_t direction, bool full_duplex,
+                                                 uint64_t start, uint64_t end)
 {
     for (uint32_t i = 0; i < XCVR_MAX_BURSTS; i++) {
         const xcvr_burst *b = &s->bursts[i];
-        if (b->used && !b->done && b->direction == direction && start < b->end_ns && b->start_ns < end) {
+        if (b->used && !b->done && (b->direction == direction || !full_duplex) && start < b->end_ns &&
+            b->start_ns < end) {
             return b;
         }
     }
@@ -580,7 +583,7 @@ static inline void xcvr_on_create(Transceiver *self, const XcvrBurstReq *req)
                                                                 : s->sample_rate_hz;
     const uint64_t end = req->length_samples == 0u ? XCVR_OPEN_END
                                                    : start + xcvr_samples_ns(req->length_samples, rate);
-    const xcvr_burst *other = xcvr_overlapping(s, dir, start, end);
+    const xcvr_burst *other = xcvr_overlapping(s, dir, Transceiver_get_full_duplex(self), start, end);
     if (other != NULL) {
         xcvr_error(self, XCVR_ERR_OVERLAP, req->channel_mask, req->burst_id, now, other->id);
         xcvr_ack(self, true, req->burst_id, XCVR_ST_OVERLAP, start);

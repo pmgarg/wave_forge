@@ -181,6 +181,18 @@ static void test_now_relative_and_absolute_bursts(void)
     WF_TEST_CHECK(last_create_ack()->status == XCVR_ST_BAD_PARAM);
 }
 
+static void test_half_duplex_refuses_transmit_during_receive(void)
+{
+    up();
+    Transceiver_set_full_duplex(Transceiver_harness_self(), false);     /* a half-duplex front end */
+    create(30u, 1u, XCVR_WHEN_ABSOLUTE, T0 + 10 * MS, 0u, 512u);
+    WF_TEST_CHECK(last_create_ack()->status == 0);
+    create(31u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 10 * MS + 100 * US, 0u, 512u);
+    WF_TEST_CHECK(last_create_ack()->status == XCVR_ST_OVERLAP && last_error()->detail == 30u);
+    create(32u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 10 * MS + 512 * US, 0u, 512u);   /* right after it: allowed */
+    WF_TEST_CHECK(last_create_ack()->status == 0);
+}
+
 static void test_late_burst_is_refused_and_reported(void)
 {
     up();
@@ -372,6 +384,7 @@ void Transceiver_user_tests(void)
     Transceiver_harness_run("timed_and_late_tuning", test_timed_and_late_tuning);
     Transceiver_harness_run("gain_lock_is_reported", test_gain_lock_is_reported);
     Transceiver_harness_run("now_relative_and_absolute_bursts", test_now_relative_and_absolute_bursts);
+    Transceiver_harness_run("half_duplex_refuses_transmit_during_receive", test_half_duplex_refuses_transmit_during_receive);
     Transceiver_harness_run("late_burst_is_refused_and_reported", test_late_burst_is_refused_and_reported);
     Transceiver_harness_run("blocks_loop_back_with_exact_stamps", test_blocks_loop_back_with_exact_stamps);
     Transceiver_harness_run("late_block_is_an_underflow", test_late_block_is_an_underflow);
