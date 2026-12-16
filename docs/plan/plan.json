@@ -2620,6 +2620,36 @@
      ]
     }
    ]
+  },
+  {
+   "id": "SCA-27",
+   "group": "SCA",
+   "title": "WP-F: control plane across CPU domains (host simulation): a DeviceManager per domain registers with one DomainManager; Linux drives RTOS-hosted components over a simulated RPMsg-style link",
+   "source": "user request (SCA 4.1 gap closure)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/WP-F.md"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-04-B1b",
+   "group": "REV",
+   "title": "B1 completed: application lifecycle from the SCA facade goes through the Resource adapters",
+   "source": "review 04",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/B1.md"
+     ]
+    }
+   ]
   }
  ]
 }

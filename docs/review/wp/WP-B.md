@@ -62,7 +62,7 @@ Framework facade (generator `host/wf/generators/sca/framework/`):
   `Application::releaseObject`: REMOVED event and an ADMINISTRATIVE_EVENT record.
   `DomainManager::registerComponent`: ADMINISTRATIVE_EVENT + ADDED (SCA189, SCA193), FAILURE_ALARM
   on failure (SCA191). `DomainManager::unregisterComponent`: ADMINISTRATIVE_EVENT + REMOVED,
-  FAILURE_ALARM on failure (SCA195-SCA197). Reads of the `managers`, `applications`,
+  FAILURE_ALARM on failure (SCA195-SCA197; connections of the component, SCA198, are WP-A/WP-C). Reads of the `managers`, `applications`,
   `applicationFactories` and `fileMgr` attributes write an ADMINISTRATIVE_EVENT record (SCA179-SCA182).
   `DeviceManager::registerComponent`: ADMINISTRATIVE_EVENT.
 - `Application::configure` / `query` accept `<instance>.PRODUCER_LOG_LEVEL` (SEQUENCE of ushort, or
@@ -94,10 +94,10 @@ Framework facade (generator `host/wf/generators/sca/framework/`):
 | 52 | StandardEvent types | 3.1.2.2.2-3.1.2.2.3 | FULL (C, C++, IDL) |
 | 53 | Event service push model | SCA454 | PARTIAL: in-process push model; no CORBA event service (stretch not done) |
 | 54 | IDM_Channel, ODM_Channel | SCA3 | FULL (static, in-process) |
-| 55 | Domain events | SCA101, SCA193, SCA197 | FULL for create, release, registerComponent, unregisterComponent; installApplication emits none (WP-A has an observer hook) |
+| 55 | Domain events | SCA101, SCA193, SCA196 | FULL for create, release, registerComponent, unregisterComponent; installApplication emits none (WP-A has an observer hook) |
 | 56 | Event connections in the SAD | SCA88, SCA89 | not done (P3) |
 | 57 | Log service | SCA453 | PARTIAL: operations shaped after the OMG Lightweight Log Service, no CORBA interface; one log per process |
-| 58 | Required log records | SCA99, SCA100, SCA178-SCA182, SCA189, SCA191, SCA195, SCA196 | SCA99, SCA100, SCA179-SCA182, SCA189, SCA191, SCA195, SCA196 FULL; SCA178 PARTIAL (the DMD says log_producer/event_channel, there is no `services` element because the log is a runtime facility, not a service component) |
+| 58 | Required log records | SCA99, SCA100, SCA178-SCA182, SCA189, SCA191, SCA195, SCA197 | SCA99, SCA100, SCA179-SCA182, SCA189, SCA191, SCA195, SCA197 FULL; SCA178 PARTIAL (the DMD says log_producer/event_channel, there is no `services` element because the log is a runtime facility, not a service component) |
 | quick win 2 | SIGQUIT handler | SCA167, SCA314 | FULL on POSIX and the FreeRTOS POSIX simulator; a real RTOS target has no signals |
 | quick win 5 | level filter on wf_log | - | done (`wf_logl`, `wf_log_set_level`) |
 

@@ -770,6 +770,7 @@ malformed frame); they are not a security boundary against a hostile local proce
 | `test_verdict` | a failure reported from a handler is final, keeps its reason, and the process exits with 1 although `wf_main` returns 0 |
 | `test_signal` | a program that ignores the first SIGINT or SIGTERM survives a second one in the same second and is ended by one that comes later; a program in `wf_app_wait` stops on the first. `test_signal_freertos` runs the same checks against a FreeRTOS-simulator program |
 | `test_freertos_sim` | a FreeRTOS-simulator process and a Linux process exchange 20000 request/response frames over two shm rings; clean exit on a stop request and on SIGTERM |
+| `test_time` (and `test_time_freertos`) | WINNF-TIME: terminal time never decreases over 10^6 reads and matches `wf_now_us`; unknown timebases before the first reference; conversion golden vectors (rate estimate, TAI ↔ terminal ↔ UTC round trips, leap second); uncertainty = base + resolution + ppb × elapsed, saturation; specific and transceiver times advance; one seqlock writer against two readers (20000 writes, no torn read; clean under ThreadSanitizer); one-shot timers, `wf_timer_start_at` before and after the context starts, in the past, and in TAI |
 
 ## Limits
 
