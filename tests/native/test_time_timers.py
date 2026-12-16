@@ -76,3 +76,51 @@ def test_oneshot_fires_at_absolute_times_end_to_end(tmp_path):
     props = run["summary"]["instances"]["al"]["properties"]
     assert props["fired"] == 3 and props["early"] == 0 and props["beats"] > 0, props
     assert tree_digest(user) == before
+
+
+# ---------------------------------------------------------------- library: TimeService fed by SimGnssSource
+LIBRARY = Path(__file__).resolve().parents[2] / "library"
+
+
+def _time_service_model(pps_us: int = 50000, stop_after: int = 5) -> dict:
+    ts = json.loads((LIBRARY / "components" / "time_service.json").read_text())
+    gnss = json.loads((LIBRARY / "components" / "sim_gnss_source.json").read_text())
+    assert ts["messages"] == gnss["messages"] and ts["interfaces"] == gnss["interfaces"]
+    gnss_comp = copy.deepcopy(gnss["component"])
+    gnss_comp["implementations"][0]["timers"][0]["period_us"] = pps_us   # faster than 1 s for the test
+    return {
+        "schema_version": "0.2.0", "id": "TimeServiceDemo",
+        "description": "A simulated GNSS source feeds the time service (WINNF-TIME).",
+        "standard": {"name": "sca", "version": "4.1", "profile": "lightweight"},
+        "messages": ts["messages"], "interfaces": ts["interfaces"],
+        "components": [ts["component"], gnss_comp],
+        "assembly": {
+            "instances": [{"id": "ts", "component": "TimeService", "properties": {"rate_uncertainty_ppb": 20000}},
+                          {"id": "gnss", "component": "SimGnssSource",
+                           "properties": {"stop_after": stop_after, "offset_ns": 1500, "jitter_ns": 50}}],
+            "connections": [{"id": "c_ref", "from": "gnss.references", "to": "ts.references", "class": "control",
+                             "queue_depth": 8, "overflow": "return_full"}]},
+        "deployments": [{"id": "one", "board": "host_sim", "description": "One Linux process.",
+                         "placements": [{"instance": "ts", "domain": "apu", "implementation": "linux_c"},
+                                        {"instance": "gnss", "domain": "apu", "implementation": "linux_c"}],
+                         "bindings": [{"connection": "c_ref", "transport": "local_queue"}]}],
+    }
+
+
+def test_time_service_library_components_end_to_end(tmp_path):
+    need_runtime()
+    model = tmp_path / "model.json"
+    model.write_text(json.dumps(_time_service_model()))
+    out, user = tmp_path / "out", tmp_path / "user"
+    for comp in ("TimeService", "SimGnssSource"):
+        shutil.copytree(LIBRARY / "user" / comp, user / comp)
+    generate(model, "one", out, user)
+    proc = wf("test", out, "--strict", "--json")
+    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-3000:]
+    run = json.loads(proc.stdout)["system"]["run"]
+    ts = run["summary"]["instances"]["ts"]["properties"]
+    gnss = run["summary"]["instances"]["gnss"]["properties"]
+    assert gnss["sent"] == 5
+    assert ts["accepted"] == 5 and ts["refused"] == 0 and ts["last_source"] == 200   # WF_TIME_SOURCE_SIMULATED
+    assert ts["system_time_known"] is True
+    assert 100 <= ts["tai_uncertainty_ns"] < 1000000, ts   # reference + resolution + 20000 ppb x elapsed

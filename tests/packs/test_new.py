@@ -86,9 +86,9 @@ def test_zynqmp_template_reproduces_the_zcu102_structure():
     scaffold = packsdk.scaffold_pack("zcu102", "zynqmp", reference["name"], part=reference["fpga"]["part"])
     for key in ("pack_version", "soc_family", "qualification", "domains", "memory_regions", "links", "fpga"):
         assert scaffold[key] == reference[key], key
-    # same key order, so files diff cleanly; the optional `timebases` (WINNF-TIME) is board data a
-    # scaffold does not invent
-    assert list(scaffold) == [k for k in reference if k != "timebases"]
+    # same key order, so files diff cleanly; the optional `timebases` (WINNF-TIME) and
+    # `rf_frontends` (WINNF-XCVR) are board data a scaffold does not invent
+    assert list(scaffold) == [k for k in reference if k not in ("timebases", "rf_frontends")]
 
 
 def test_host_template_reproduces_the_host_sim_structure():

@@ -47,5 +47,8 @@
   "timebases": [
     {"id": "terminal", "kind": "terminal", "source": "pl_counter", "resolution_ns": null, "rate_uncertainty_ppb": null, "readable_from": ["apu", "rpu", "pl"], "counter_hz": null, "mmio_base": null, "sync": "none"}
   ],
+  "rf_frontends": [
+    {"id": "rfdc", "chip": "RFSoC RF data converters (ZU28DR)", "qualification": "illustrative", "values": "nominal", "description": "Illustrative only: the integrated RF-ADCs (rate below) and RF-DACs of the RFSoC with direct RF sampling. Carrier and gain ranges depend on the board's RF path and stay null, as do the tuning duration and the PL stream width. Nominal device-class values, not imported and not measured; the RF data converter IP and its driver are not modelled.", "tx_channels": 8, "rx_channels": 8, "full_duplex": true, "min_carrier_hz": null, "max_carrier_hz": null, "max_sample_rate_hz": 4096000000, "min_gain_mdb": null, "max_gain_mdb": null, "tuning_duration_ns": null, "stream_bits": null, "control_path": "rfdc_driver", "control_domain": "apu", "stream_domain": "pl"}
+  ],
   "fpga": {"part": "xczu28dr-ffvg1517-2-e", "clock_hz": 100000000, "axi_lite_addr_bits": 12, "axi_stream_data_bits": 32}
 }

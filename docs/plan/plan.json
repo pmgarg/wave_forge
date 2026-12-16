@@ -824,7 +824,7 @@
   {
    "id": "SCA-13",
    "group": "SCA",
-   "title": "Descriptors and IDL validated against a reference copy of the SCA 4.1 DTD and IDL files (third-party copy; the official distribution was not reachable)",
+   "title": "Descriptors and IDL validated against a reference copy of the SCA 4.1 DTD and IDL files (third-party copy, used in a clean clone); see SCA-14 for the official release",
    "source": "design limit",
    "owner": "sca",
    "checks": [
@@ -2530,7 +2530,7 @@
      "type": "grep",
      "patterns": [
       {
-       "file": "host/wf/generators/sca/descriptors.py",
+       "file": "host/wf/generators/sca/common.py",
        "pattern": "APPLICATION_COMPONENT"
       },
       {

@@ -54,6 +54,15 @@ wf_status TimeService_on_configure(TimeService *self, uint32_t prop_index)
     return WF_OK;
 }
 
+static void update_status(TimeService *self)
+{
+    wf_time tai;
+    const bool known = wf_time_now(WF_TB_TAI, &tai) == WF_OK;
+
+    TimeService_set_system_time_known(self, known);
+    TimeService_set_tai_uncertainty_ns(self, tai.uncertainty_ns);
+}
+
 void TimeService_on_references(TimeService *self, const TimeReference *msg)
 {
     TimeService_state *s = TimeService_state_of(self);
@@ -73,16 +82,13 @@ void TimeService_on_references(TimeService *self, const TimeReference *msg)
     s->accepted++;
     TimeService_set_accepted(self, s->accepted);
     TimeService_set_last_source(self, msg->source);
+    update_status(self);
     (void)TimeService_notify_send(self, msg);   /* WF_UNAVAILABLE when nobody listens */
 }
 
 void TimeService_on_timer_status(TimeService *self, uint64_t now_us)
 {
-    wf_time tai;
-
     (void)now_us;
     apply_settings(self);
-    const bool known = wf_time_now(WF_TB_TAI, &tai) == WF_OK;
-    TimeService_set_system_time_known(self, known);
-    TimeService_set_tai_uncertainty_ns(self, tai.uncertainty_ns);
+    update_status(self);
 }

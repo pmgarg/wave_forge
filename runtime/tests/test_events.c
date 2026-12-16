@@ -283,6 +283,76 @@ static void test_log_service(void)
     wf_logsvc_reset();
 }
 
+/* ---- concurrent producers: two contexts push and log at the same time ---------------- */
+#include <stdatomic.h>
+#define PRODUCER_ROUNDS 400u
+TEST_STACK(g_stacks, 2);
+static wf_event g_queues[2][PRODUCER_ROUNDS + 4u];
+static wf_context g_ctx[2];
+static _Atomic uint32_t g_received;
+static _Atomic uint32_t g_handled;
+
+static void on_push_atomic(void *context, const char *channel, const wf_std_event *event)
+{
+    (void)context;
+    (void)channel;
+    (void)event;
+    atomic_fetch_add(&g_received, 1u);
+}
+
+static void produce(void *instance, void *msg, uint64_t arg)
+{
+    (void)msg;
+    const char *who = instance;
+    (void)wf_event_publish_state(who, NULL, WF_SC_USAGE_STATE_EVENT, WF_SC_IDLE, WF_SC_ACTIVE);
+    (void)wf_logsvc_writef(who, WF_LOG_STATISTIC_REPORT, "round %llu", (unsigned long long)arg);
+    atomic_fetch_add(&g_handled, 1u);
+}
+
+static void test_concurrent_producers(void)
+{
+    wf_event_reset();
+    wf_logsvc_reset();
+    atomic_store(&g_received, 0u);
+    atomic_store(&g_handled, 0u);
+    CHECK_ST(wf_event_connect_consumer("IDM_Channel", "count", on_push_atomic, NULL), WF_OK);
+    static const char *const names[2] = { "p0", "p1" };
+    for (uint32_t p = 0; p < 2u; p++) {
+        wf_context_config cfg = { .name = names[p], .priority = 10, .stack = g_stacks[p],
+                                  .stack_bytes = TEST_STACK_BYTES, .queue_storage = g_queues[p],
+                                  .queue_capacity = PRODUCER_ROUNDS + 4u };
+        CHECK_ST(wf_context_init(&g_ctx[p], &cfg), WF_OK);
+        CHECK_ST(wf_context_start(&g_ctx[p]), WF_OK);
+    }
+    for (uint32_t i = 0; i < PRODUCER_ROUNDS; i++) {
+        for (uint32_t p = 0; p < 2u; p++) {
+            wf_event ev = { .fn = produce, .instance = (void *)(uintptr_t)names[p], .arg = i };
+            CHECK_ST(wf_context_post(&g_ctx[p], &ev), WF_OK);
+        }
+    }
+    WAIT_FOR(atomic_load(&g_handled) == 2u * PRODUCER_ROUNDS, 10000);
+    for (uint32_t p = 0; p < 2u; p++) {
+        CHECK_ST(wf_context_stop(&g_ctx[p], 1000000u), WF_OK);
+    }
+    CHECK_EQ(atomic_load(&g_handled), 2u * PRODUCER_ROUNDS);
+    CHECK_EQ(atomic_load(&g_received), 2u * PRODUCER_ROUNDS);
+    wf_event_channel_stats st;
+    CHECK_ST(wf_event_channel_get_stats("IDM_Channel", &st), WF_OK);
+    CHECK_EQ(st.pushed, 2u * PRODUCER_ROUNDS);
+    CHECK_EQ(st.delivered, 2u * PRODUCER_ROUNDS);
+    wf_logsvc_stats ls;
+    wf_logsvc_get_stats(&ls);
+    CHECK_EQ(ls.written, 2u * PRODUCER_ROUNDS);
+    CHECK_EQ(wf_logsvc_num_records(), WF_LOGSVC_CAPACITY);   /* WRAP kept the newest */
+    CHECK_EQ(ls.overwritten, 2u * PRODUCER_ROUNDS - WF_LOGSVC_CAPACITY);
+    wf_log_record r[2];
+    uint64_t cur = 0u;
+    CHECK_EQ(wf_logsvc_retrieve_by_id(&cur, 2u, r), 2);
+    CHECK(r[1].id == r[0].id + 1u);
+    wf_event_reset();
+    wf_logsvc_reset();
+}
+
 int wf_main(int argc, char **argv)
 {
     (void)argc;
@@ -292,6 +362,7 @@ int wf_main(int argc, char **argv)
     RUN(test_suppliers_and_capacity);
     RUN(test_app_state_events);
     RUN(test_log_service);
+    RUN(test_concurrent_producers);
     wf_runtime_shutdown();
     return wf_test_finish("test_events");
 }
