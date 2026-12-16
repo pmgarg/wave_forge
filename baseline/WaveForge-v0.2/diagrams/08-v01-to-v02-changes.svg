@@ -1,0 +1,167 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 1568" width="1400" height="1568" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" role="img" aria-labelledby="t d"><title id="t">8. From the v0.1 baseline to v0.2</title><desc id="d">What was kept from the attached baseline, what the design review changed, and what the owner&#x27;s decisions added.</desc><defs><marker id="ae334155" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#334155"/></marker><marker id="as334155" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M10,0 L0,5 L10,10 z" fill="#334155"/></marker></defs><rect x="0" y="0" width="1400" height="1568" fill="#FFFFFF"/>
+<text x="30.0" y="42.0" font-size="26" fill="#0F172A" text-anchor="start" font-weight="700">8. From the v0.1 baseline to v0.2</text>
+<text x="30.0" y="68.0" font-size="15" fill="#475569" text-anchor="start">What was kept from the attached baseline, what the design review changed, and what the owner&#x27;s decisions added.</text>
+<text x="30.0" y="100.0" font-size="17" fill="#0F172A" text-anchor="start" font-weight="700">Kept from the baseline as written</text>
+<rect x="30" y="130" width="433" height="62" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="246.5" y="155.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Four memory profiles</text>
+<text x="246.5" y="177.4" font-size="13" fill="#0F172A" text-anchor="middle">STATIC_ONLY, NO_HEAP, INIT_ONLY, MANAGED</text>
+<rect x="40.0" y="119" width="55.4" height="22" rx="11" fill="#64748B"/>
+<text x="67.7" y="134.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">KEPT</text>
+<rect x="483" y="130" width="433" height="62" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="699.5" y="155.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">One C11 runtime interface</text>
+<text x="699.5" y="177.4" font-size="13" fill="#0F172A" text-anchor="middle">the same on every target</text>
+<rect x="493.0" y="119" width="55.4" height="22" rx="11" fill="#64748B"/>
+<text x="520.7" y="134.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">KEPT</text>
+<rect x="936" y="130" width="433" height="62" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="1152.5" y="155.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Explicit little-endian codec</text>
+<text x="1152.5" y="177.4" font-size="13" fill="#0F172A" text-anchor="middle">no raw struct crosses a link</text>
+<rect x="946.0" y="119" width="55.4" height="22" rx="11" fill="#64748B"/>
+<text x="973.7" y="134.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">KEPT</text>
+<rect x="30" y="212" width="433" height="62" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="246.5" y="237.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">SCA-targeting wording</text>
+<text x="246.5" y="259.4" font-size="13" fill="#0F172A" text-anchor="middle">no compliance claim without an assessment</text>
+<rect x="40.0" y="201" width="55.4" height="22" rx="11" fill="#64748B"/>
+<text x="67.7" y="216.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">KEPT</text>
+<rect x="483" y="212" width="433" height="62" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="699.5" y="237.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Transport plug-ins with qualification</text>
+<text x="699.5" y="259.4" font-size="13" fill="#0F172A" text-anchor="middle">illustrative, experimental, qualified</text>
+<rect x="493.0" y="201" width="55.4" height="22" rx="11" fill="#64748B"/>
+<text x="520.7" y="216.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">KEPT</text>
+<rect x="936" y="212" width="433" height="62" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="1152.5" y="237.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Agent off by default</text>
+<text x="1152.5" y="259.4" font-size="13" fill="#0F172A" text-anchor="middle">proposal only, budgets per run</text>
+<rect x="946.0" y="201" width="55.4" height="22" rx="11" fill="#64748B"/>
+<text x="973.7" y="216.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">KEPT</text>
+<text x="30.0" y="316.0" font-size="17" fill="#0F172A" text-anchor="start" font-weight="700">Changed by the design review</text>
+<text x="310.0" y="344.0" font-size="14" fill="#475569" text-anchor="middle" font-weight="700">v0.1 baseline</text>
+<text x="1025.0" y="344.0" font-size="14" fill="#475569" text-anchor="middle" font-weight="700">v0.2</text>
+<rect x="30" y="364" width="560" height="70" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="310.0" y="403.5" font-size="14" fill="#0F172A" text-anchor="middle">1  A component carries its own target, execution and memory profile</text>
+<rect x="680" y="364" width="690" height="70" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
+<text x="1025.0" y="394.0" font-size="14" fill="#0F172A" text-anchor="middle">Five entities: definition, implementation, instance, domain, deployment. One component can have several</text>
+<text x="1025.0" y="413.0" font-size="14" fill="#0F172A" text-anchor="middle">implementations and placements.</text>
+<polyline points="592.0,399.0 678.0,399.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="692.0" y="353" width="87.0" height="22" rx="11" fill="#6D28D9"/>
+<text x="735.5" y="368.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">CHANGED</text>
+<rect x="30" y="452" width="560" height="70" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="310.0" y="491.5" font-size="14" fill="#0F172A" text-anchor="middle">2  Copy-only transport interface: try_send(data, len)</text>
+<rect x="680" y="452" width="690" height="70" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="1025.0" y="491.5" font-size="14" fill="#0F172A" text-anchor="middle">loan, commit and cancel are in the generated port API from the first version; no copy inside a process.</text>
+<polyline points="592.0,487.0 678.0,487.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="692.0" y="441" width="87.0" height="22" rx="11" fill="#6D28D9"/>
+<text x="735.5" y="456.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">CHANGED</text>
+<rect x="30" y="540" width="560" height="70" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="310.0" y="579.5" font-size="14" fill="#0F172A" text-anchor="middle">3  Profile fixed to native; SCA arrives at gate D, after the FPGA</text>
+<rect x="680" y="540" width="690" height="70" rx="10" fill="#CCFBF1" stroke="#0F766E" stroke-width="1.6"/>
+<text x="1025.0" y="570.0" font-size="14" fill="#0F172A" text-anchor="middle">Properties, interfaces, component kinds and the lifecycle are in the model; the SCA backend is part of the</text>
+<text x="1025.0" y="589.0" font-size="14" fill="#0F172A" text-anchor="middle">first build.</text>
+<polyline points="592.0,575.0 678.0,575.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="692.0" y="529" width="87.0" height="22" rx="11" fill="#6D28D9"/>
+<text x="735.5" y="544.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">CHANGED</text>
+<rect x="30" y="628" width="560" height="70" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="310.0" y="658.0" font-size="14" fill="#0F172A" text-anchor="middle">4  RPMsg and shared memory listed side by side; overflow is return_full or</text>
+<text x="310.0" y="677.0" font-size="14" fill="#0F172A" text-anchor="middle">drop_new</text>
+<rect x="680" y="628" width="690" height="70" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
+<text x="1025.0" y="658.0" font-size="14" fill="#0F172A" text-anchor="middle">Link classes control, data and event; RPMsg is warned about on data links; drop_oldest, keep_latest and</text>
+<text x="1025.0" y="677.0" font-size="14" fill="#0F172A" text-anchor="middle">a deadline are added.</text>
+<polyline points="592.0,663.0 678.0,663.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="692.0" y="617" width="87.0" height="22" rx="11" fill="#6D28D9"/>
+<text x="735.5" y="632.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">CHANGED</text>
+<rect x="30" y="716" width="560" height="70" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="310.0" y="755.5" font-size="14" fill="#0F172A" text-anchor="middle">5  Gate A carries 47 of 78 requirements; its demo is three Linux threads</text>
+<rect x="680" y="716" width="690" height="70" rx="10" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.6"/>
+<text x="1025.0" y="746.0" font-size="14" fill="#0F172A" text-anchor="middle">A thin slice across Linux, RTOS and FPGA comes first; signing, sandboxing and role separation come</text>
+<text x="1025.0" y="765.0" font-size="14" fill="#0F172A" text-anchor="middle">later.</text>
+<polyline points="592.0,751.0 678.0,751.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="692.0" y="705" width="87.0" height="22" rx="11" fill="#6D28D9"/>
+<text x="735.5" y="720.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">CHANGED</text>
+<rect x="30" y="804" width="560" height="70" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="310.0" y="843.5" font-size="14" fill="#0F172A" text-anchor="middle">6  Host simulation only; everything else is BLOCKED until a board exists</text>
+<rect x="680" y="804" width="690" height="70" rx="10" fill="#FFE0C2" stroke="#C2410C" stroke-width="1.6"/>
+<text x="1025.0" y="834.0" font-size="14" fill="#0F172A" text-anchor="middle">The host_sim board runs the RTOS part on the FreeRTOS POSIX simulator and the FPGA part in</text>
+<text x="1025.0" y="853.0" font-size="14" fill="#0F172A" text-anchor="middle">Verilator. Full-system emulation (QEMU, Renode) is still to do.</text>
+<polyline points="592.0,839.0 678.0,839.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="692.0" y="793" width="70.8" height="22" rx="11" fill="#DC2626"/>
+<text x="727.4" y="808.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">PARTLY</text>
+<rect x="30" y="892" width="560" height="70" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="310.0" y="931.5" font-size="14" fill="#0F172A" text-anchor="middle">7  Board packs are signed manifests; nothing says how board facts get into one</text>
+<rect x="680" y="892" width="690" height="70" rx="10" fill="#D5F5DF" stroke="#15803D" stroke-width="1.6"/>
+<text x="1025.0" y="922.0" font-size="14" fill="#0F172A" text-anchor="middle">Pack SDK: new, validate, import from HWH, XSA or DTS, test. No invented addresses. The Lopper flow,</text>
+<text x="1025.0" y="941.0" font-size="14" fill="#0F172A" text-anchor="middle">a reused register generator and Zephyr are still to do.</text>
+<polyline points="592.0,927.0 678.0,927.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="692.0" y="881" width="70.8" height="22" rx="11" fill="#DC2626"/>
+<text x="727.4" y="896.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">PARTLY</text>
+<rect x="30" y="980" width="560" height="70" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="310.0" y="1019.5" font-size="14" fill="#0F172A" text-anchor="middle">8  Nine agent tools; model edits through one free-form patch</text>
+<rect x="680" y="980" width="690" height="70" rx="10" fill="#FCE1F0" stroke="#BE185D" stroke-width="1.6"/>
+<text x="1025.0" y="1010.0" font-size="14" fill="#0F172A" text-anchor="middle">Catalogue search and get, typed edit operations with a dry run, typed and size-capped results, and a</text>
+<text x="1025.0" y="1029.0" font-size="14" fill="#0F172A" text-anchor="middle">draft-from-description flow.</text>
+<polyline points="592.0,1015.0 678.0,1015.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="692.0" y="969" width="87.0" height="22" rx="11" fill="#6D28D9"/>
+<text x="735.5" y="984.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">CHANGED</text>
+<text x="30.0" y="1082.0" font-size="17" fill="#0F172A" text-anchor="start" font-weight="700">Added by the owner&#x27;s decisions</text>
+<rect x="30" y="1112" width="560" height="56" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="310.0" y="1144.5" font-size="14" fill="#0F172A" text-anchor="middle">Not in the baseline. Decided by the owner on 16 December 2026.</text>
+<rect x="680" y="1112" width="690" height="56" rx="10" fill="#CCFBF1" stroke="#0F766E" stroke-width="1.6"/>
+<text x="1025.0" y="1144.5" font-size="14" fill="#0F172A" text-anchor="middle">SCA 4.1 is the first standard; IRSA is the second, as another profile over the same model.</text>
+<polyline points="592.0,1140.0 678.0,1140.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="692.0" y="1101" width="67.2" height="22" rx="11" fill="#0F172A"/>
+<text x="725.6" y="1116.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">ADDED</text>
+<rect x="30" y="1186" width="560" height="56" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="310.0" y="1218.5" font-size="14" fill="#0F172A" text-anchor="middle">Not in the baseline. Decided by the owner on 16 December 2026.</text>
+<rect x="680" y="1186" width="690" height="56" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
+<text x="1025.0" y="1209.0" font-size="14" fill="#0F172A" text-anchor="middle">Boards are added as data: one board pack per board, no board-specific code in the compiler or the</text>
+<text x="1025.0" y="1228.0" font-size="14" fill="#0F172A" text-anchor="middle">runtime.</text>
+<polyline points="592.0,1214.0 678.0,1214.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="692.0" y="1175" width="67.2" height="22" rx="11" fill="#0F172A"/>
+<text x="725.6" y="1190.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">ADDED</text>
+<rect x="30" y="1260" width="560" height="56" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="310.0" y="1292.5" font-size="14" fill="#0F172A" text-anchor="middle">Not in the baseline. Decided by the owner on 16 December 2026.</text>
+<rect x="680" y="1260" width="690" height="56" rx="10" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.6"/>
+<text x="1025.0" y="1292.5" font-size="14" fill="#0F172A" text-anchor="middle">Focus on Linux, RTOS and FPGA interfaces; bare metal stays a reserved target kind.</text>
+<polyline points="592.0,1288.0 678.0,1288.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="692.0" y="1249" width="67.2" height="22" rx="11" fill="#0F172A"/>
+<text x="725.6" y="1264.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">ADDED</text>
+<rect x="30" y="1334" width="560" height="56" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="310.0" y="1366.5" font-size="14" fill="#0F172A" text-anchor="middle">Not in the baseline. Decided by the owner on 16 December 2026.</text>
+<rect x="680" y="1334" width="690" height="56" rx="10" fill="#D5F5DF" stroke="#15803D" stroke-width="1.6"/>
+<text x="1025.0" y="1366.5" font-size="14" fill="#0F172A" text-anchor="middle">Zynq UltraScale+ is the first SoC family; the zcu102 pack stays illustrative until it runs on hardware.</text>
+<polyline points="592.0,1362.0 678.0,1362.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="692.0" y="1323" width="67.2" height="22" rx="11" fill="#0F172A"/>
+<text x="725.6" y="1338.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">ADDED</text>
+<rect x="30" y="1408" width="560" height="56" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="310.0" y="1440.5" font-size="14" fill="#0F172A" text-anchor="middle">Not in the baseline. Decided by the owner on 16 December 2026.</text>
+<rect x="680" y="1408" width="690" height="56" rx="10" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.6"/>
+<text x="1025.0" y="1440.5" font-size="14" fill="#0F172A" text-anchor="middle">Demo minimum on Linux: complete generated code structure, SCA interfaces, tests and a user guide.</text>
+<polyline points="592.0,1436.0 678.0,1436.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="692.0" y="1397" width="67.2" height="22" rx="11" fill="#0F172A"/>
+<text x="725.6" y="1412.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">ADDED</text>
+<text x="30.0" y="1504.0" font-size="13" fill="#475569" text-anchor="start" font-weight="700">Tags</text>
+<rect x="92.0" y="1488" width="55.4" height="22" rx="11" fill="#64748B"/>
+<text x="119.7" y="1503.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">KEPT</text>
+<text x="155.4" y="1504.0" font-size="13" fill="#0F172A" text-anchor="start">adopted as written</text>
+<rect x="300.2" y="1488" width="87.0" height="22" rx="11" fill="#6D28D9"/>
+<text x="343.7" y="1503.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">CHANGED</text>
+<text x="395.2" y="1504.0" font-size="13" fill="#0F172A" text-anchor="start">done in v0.2</text>
+<rect x="500.4" y="1488" width="70.8" height="22" rx="11" fill="#DC2626"/>
+<text x="535.8" y="1503.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">PARTLY</text>
+<text x="579.3" y="1504.0" font-size="13" fill="#0F172A" text-anchor="start">started, remainder listed</text>
+<rect x="770.3" y="1488" width="67.2" height="22" rx="11" fill="#0F172A"/>
+<text x="803.8" y="1503.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">ADDED</text>
+<text x="845.4" y="1504.0" font-size="13" fill="#0F172A" text-anchor="start">new in v0.2</text>
+<text x="30.0" y="1544.0" font-size="13" fill="#475569" text-anchor="start" font-weight="700">Legend</text>
+<rect x="92" y="1530" width="20" height="18" rx="4" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.5"/>
+<text x="119.0" y="1544.0" font-size="13" fill="#0F172A" text-anchor="start">Tool and compiler</text>
+<rect x="246.9603125" y="1530" width="20" height="18" rx="4" fill="#E2E8F0" stroke="#475569" stroke-width="1.5"/>
+<text x="274.0" y="1544.0" font-size="13" fill="#0F172A" text-anchor="start">Generated code</text>
+<rect x="393.09125" y="1530" width="20" height="18" rx="4" fill="#CCFBF1" stroke="#0F766E" stroke-width="1.5"/>
+<text x="420.1" y="1544.0" font-size="13" fill="#0F172A" text-anchor="start">SCA</text>
+<rect x="471.3603125" y="1530" width="20" height="18" rx="4" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.5"/>
+<text x="498.4" y="1544.0" font-size="13" fill="#0F172A" text-anchor="start">Linux domain</text>
+<rect x="601.266875" y="1530" width="20" height="18" rx="4" fill="#FFE0C2" stroke="#C2410C" stroke-width="1.5"/>
+<text x="628.3" y="1544.0" font-size="13" fill="#0F172A" text-anchor="start">RTOS domain</text>
+<rect x="735.81125" y="1530" width="20" height="18" rx="4" fill="#D5F5DF" stroke="#15803D" stroke-width="1.5"/>
+<text x="762.8" y="1544.0" font-size="13" fill="#0F172A" text-anchor="start">FPGA domain</text>
+<rect x="869.3675" y="1530" width="20" height="18" rx="4" fill="#FCE1F0" stroke="#BE185D" stroke-width="1.5"/>
+<text x="896.4" y="1544.0" font-size="13" fill="#0F172A" text-anchor="start">Agent layer (optional)</text>
+</svg>

@@ -1,0 +1,111 @@
+{
+  "schema_version": "0.2.0",
+  "id": "RelayChain",
+  "description": "Test model of the native backend: a source, two instances of one relay component, a message with every field type and properties of every scalar type.",
+  "standard": {"name": "sca", "version": "4.1", "profile": "lightweight"},
+  "messages": [
+    {"id": "Sample", "version": "1.2.0", "description": "One field of every wire type",
+     "fields": [
+       {"id": "seq", "type": "u32"}, {"id": "hops", "type": "u8"}, {"id": "value", "type": "i32"},
+       {"id": "flag", "type": "bool"}, {"id": "a", "type": "i8"}, {"id": "b", "type": "u16"},
+       {"id": "c", "type": "i16"}, {"id": "d", "type": "u64"}, {"id": "e", "type": "i64"},
+       {"id": "f", "type": "f32"}, {"id": "g", "type": "f64"},
+       {"id": "tags", "type": "array", "elem": "u16", "count": 4},
+       {"id": "bits", "type": "array", "elem": "bool", "count": 3},
+       {"id": "raw", "type": "array", "elem": "u8", "count": 5},
+       {"id": "sig", "type": "array", "elem": "i8", "count": 2},
+       {"id": "wide", "type": "array", "elem": "f64", "count": 2},
+       {"id": "blob", "type": "bytes", "max_bytes": 16},
+       {"id": "tail", "type": "bytes", "max_bytes": 8}]}
+  ],
+  "interfaces": [
+    {"id": "SamplePush", "version": "1.0.0", "style": "push", "message": "Sample"}
+  ],
+  "components": [
+    {"id": "Source", "kind": "application",
+     "description": "Sends samples on a timer and checks what comes back through the relay chain.",
+     "ports": [
+       {"id": "out", "direction": "uses", "interface": "SamplePush"},
+       {"id": "back", "direction": "provides", "interface": "SamplePush"},
+       {"id": "spare", "direction": "uses", "interface": "SamplePush", "optional": true}],
+     "properties": [
+       {"id": "count", "type": "u32", "default": 50, "access": "readwrite"},
+       {"id": "expect_delta", "type": "i32", "default": 11, "access": "readwrite"},
+       {"id": "level", "type": "u8", "default": 7, "access": "readwrite"},
+       {"id": "trim", "type": "i8", "default": -3, "access": "readwrite"},
+       {"id": "span", "type": "u16", "default": 4096, "access": "readwrite"},
+       {"id": "shift", "type": "i16", "default": -300, "access": "readwrite"},
+       {"id": "big", "type": "u64", "default": 1099511627776, "access": "readwrite"},
+       {"id": "offset", "type": "i64", "default": -5, "access": "readwrite"},
+       {"id": "enabled", "type": "bool", "default": true, "access": "readwrite"},
+       {"id": "gain", "type": "f32", "default": 1.5, "access": "readwrite"},
+       {"id": "fine", "type": "f64", "default": 0.125, "access": "readwrite"},
+       {"id": "ok", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "ratio", "type": "f64", "default": 0, "access": "readonly"},
+       {"id": "done", "type": "bool", "default": false, "access": "readonly"}],
+     "implementations": [
+       {"id": "linux_c", "target_kind": "linux", "language": "c", "memory_profile": "STATIC_ONLY",
+        "contexts": [{"id": "main", "priority": 20, "stack_bytes": 65536, "affinity": [0]}],
+        "timers": [{"id": "tick", "period_us": 500, "overrun": "skip", "context": "main"}],
+        "handlers": [{"port": "back", "context": "main"}]}]},
+    {"id": "Relay", "kind": "service",
+     "description": "Forwards every sample, adding its delta to the value and counting the hop.",
+     "ports": [
+       {"id": "in", "direction": "provides", "interface": "SamplePush"},
+       {"id": "out", "direction": "uses", "interface": "SamplePush"}],
+     "properties": [
+       {"id": "delta", "type": "i16", "default": 1, "access": "readwrite"},
+       {"id": "forwarded", "type": "u32", "default": 0, "access": "readonly"}],
+     "implementations": [
+       {"id": "linux_c", "target_kind": "linux", "language": "c", "memory_profile": "NO_HEAP",
+        "contexts": [{"id": "work", "priority": 40, "stack_bytes": 65536}],
+        "timers": [],
+        "handlers": [{"port": "in", "context": "work"}]},
+       {"id": "linux_cpp", "target_kind": "linux", "language": "cpp", "memory_profile": "NO_HEAP",
+        "contexts": [{"id": "work", "priority": 40, "stack_bytes": 65536}],
+        "timers": [],
+        "handlers": [{"port": "in", "context": "work"}]}]}
+  ],
+  "assembly": {
+    "instances": [
+      {"id": "src", "component": "Source", "properties": {"count": 200}},
+      {"id": "r1", "component": "Relay"},
+      {"id": "r2", "component": "Relay", "properties": {"delta": 10}}],
+    "connections": [
+      {"id": "c_src_r1", "from": "src.out", "to": "r1.in", "class": "data", "queue_depth": 16, "overflow": "return_full"},
+      {"id": "c_r1_r2", "from": "r1.out", "to": "r2.in", "class": "data", "queue_depth": 16, "overflow": "return_full"},
+      {"id": "c_r2_src", "from": "r2.out", "to": "src.back", "class": "event", "queue_depth": 16, "overflow": "return_full", "deadline_us": 50000}]
+  },
+  "deployments": [
+    {"id": "one", "board": "host_sim",
+     "description": "Everything in one Linux process; the two relays are joined by a direct call.",
+     "placements": [
+       {"instance": "src", "domain": "apu", "implementation": "linux_c"},
+       {"instance": "r1", "domain": "apu", "implementation": "linux_c"},
+       {"instance": "r2", "domain": "apu", "implementation": "linux_c"}],
+     "bindings": [
+       {"connection": "c_src_r1", "transport": "local_queue"},
+       {"connection": "c_r1_r2", "transport": "direct"},
+       {"connection": "c_r2_src", "transport": "local_queue"}]},
+    {"id": "split", "board": "host_sim",
+     "description": "The second relay runs in its own Linux process: a shared-memory ring in, a Unix socket out.",
+     "placements": [
+       {"instance": "src", "domain": "apu", "implementation": "linux_c"},
+       {"instance": "r1", "domain": "apu", "implementation": "linux_c"},
+       {"instance": "r2", "domain": "apu", "implementation": "linux_c", "process": "apu_aux"}],
+     "bindings": [
+       {"connection": "c_src_r1", "transport": "local_queue"},
+       {"connection": "c_r1_r2", "transport": "shm_ring", "config": {"poll_us": 250}},
+       {"connection": "c_r2_src", "transport": "unix_socket"}]},
+    {"id": "cpp", "board": "host_sim",
+     "description": "As split, with the second relay implemented in C++ on a static pmr arena.",
+     "placements": [
+       {"instance": "src", "domain": "apu", "implementation": "linux_c"},
+       {"instance": "r1", "domain": "apu", "implementation": "linux_c"},
+       {"instance": "r2", "domain": "apu", "implementation": "linux_cpp", "process": "apu_aux"}],
+     "bindings": [
+       {"connection": "c_src_r1", "transport": "local_queue"},
+       {"connection": "c_r1_r2", "transport": "shm_ring"},
+       {"connection": "c_r2_src", "transport": "unix_socket"}]}
+  ]
+}

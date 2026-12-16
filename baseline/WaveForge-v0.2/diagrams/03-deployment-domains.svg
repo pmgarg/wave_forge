@@ -32,17 +32,17 @@
 <text x="1205.0" y="284.3" font-size="13" fill="#0F172A" text-anchor="middle">Generated shell, user core</text>
 <text x="1205.0" y="302.0" font-size="13" fill="#0F172A" text-anchor="middle">Inside one process: direct or local_queue</text>
 <polyline points="362.0,174.0 533.0,174.0" fill="none" stroke="#334155" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#ae334155)" marker-start="url(#as334155)"/>
-<rect x="412.7" y="138.0" width="69.7" height="37.8" rx="4" fill="#FFFFFF" fill-opacity="0.94"/>
-<text x="447.5" y="152.0" font-size="13" fill="#0F172A" text-anchor="middle" font-weight="700">shm_ring</text>
-<text x="447.5" y="168.9" font-size="13" fill="#0F172A" text-anchor="middle" font-weight="700">data</text>
+<rect x="412.7" y="128.0" width="69.7" height="37.8" rx="4" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="447.5" y="142.0" font-size="13" fill="#0F172A" text-anchor="middle" font-weight="700">shm_ring</text>
+<text x="447.5" y="158.9" font-size="13" fill="#0F172A" text-anchor="middle" font-weight="700">data</text>
 <polyline points="362.0,240.0 533.0,240.0" fill="none" stroke="#DC2626" stroke-width="1.8" stroke-dasharray="6 5" stroke-linejoin="round" marker-end="url(#aeDC2626)" marker-start="url(#asDC2626)"/>
 <rect x="374.3" y="252.0" width="146.4" height="37.8" rx="4" fill="#FFFFFF" fill-opacity="0.94"/>
 <text x="447.5" y="266.0" font-size="13" fill="#0F172A" text-anchor="middle">rpmsg</text>
 <text x="447.5" y="282.9" font-size="13" fill="#0F172A" text-anchor="middle">control and events only</text>
 <polyline points="867.0,174.0 1038.0,174.0" fill="none" stroke="#334155" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#ae334155)" marker-start="url(#as334155)"/>
-<rect x="912.8" y="138.0" width="79.3" height="37.8" rx="4" fill="#FFFFFF" fill-opacity="0.94"/>
-<text x="952.5" y="152.0" font-size="13" fill="#0F172A" text-anchor="middle" font-weight="700">axi_stream</text>
-<text x="952.5" y="168.9" font-size="13" fill="#0F172A" text-anchor="middle" font-weight="700">data</text>
+<rect x="912.8" y="128.0" width="79.3" height="37.8" rx="4" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="952.5" y="142.0" font-size="13" fill="#0F172A" text-anchor="middle" font-weight="700">axi_stream</text>
+<text x="952.5" y="158.9" font-size="13" fill="#0F172A" text-anchor="middle" font-weight="700">data</text>
 <polyline points="867.0,240.0 1038.0,240.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)" marker-start="url(#as334155)"/>
 <rect x="922.1" y="252.0" width="60.9" height="37.8" rx="4" fill="#FFFFFF" fill-opacity="0.94"/>
 <text x="952.5" y="266.0" font-size="13" fill="#0F172A" text-anchor="middle">axi_lite</text>

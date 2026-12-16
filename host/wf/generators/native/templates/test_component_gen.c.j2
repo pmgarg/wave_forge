@@ -131,9 +131,9 @@ static void test_properties(void)
     if (!WF_TEST_STATUS({{ c.id }}_harness_initialize(), WF_OK)) {
         return;
     }
-    WF_TEST_CHECK({{ c.id }}_harness_component()->property_count == {{ c.upper }}_PROP_COUNT);
-    WF_TEST_STATUS(ops->configure(self, {{ c.upper }}_PROP_COUNT, scratch, 4u), WF_INVALID);   /* no such property */
-    WF_TEST_STATUS(ops->query(self, {{ c.upper }}_PROP_COUNT, scratch, sizeof scratch, &bytes), WF_INVALID);
+    WF_TEST_CHECK({{ c.id }}_harness_component()->property_count == {{ c.upper }}_PROPERTY_COUNT);
+    WF_TEST_STATUS(ops->configure(self, {{ c.upper }}_PROPERTY_COUNT, scratch, 4u), WF_INVALID);   /* no such property */
+    WF_TEST_STATUS(ops->query(self, {{ c.upper }}_PROPERTY_COUNT, scratch, sizeof scratch, &bytes), WF_INVALID);
 {% for p in c.properties %}
 
     {   /* {{ p.id }}: {{ p.type }}, {{ "read-only" if p.readonly else "read-write" }} */

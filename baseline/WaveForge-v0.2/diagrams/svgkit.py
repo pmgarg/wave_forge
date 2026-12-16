@@ -96,6 +96,8 @@ class Dia:
             attrs += ' font-style="italic"'
         if mono:
             attrs += f' font-family="{MONO}"'
+            lead = len(s) - len(s.lstrip(" "))
+            s = "\u00a0" * lead + s[lead:]
         self.el.append(f"<text {attrs}>{escape(s)}</text>")
 
     def text(self, x: float, y: float, s: str, size: float = 13, *, width: float | None = None, **kw) -> float:
@@ -106,12 +108,15 @@ class Dia:
             y += size * 1.38
         return y
 
-    def group(self, x: float, y: float, w: float, h: float, kind: str, label: str, note: str = "") -> None:
+    def group(self, x: float, y: float, w: float, h: float, kind: str, label: str, note: str = "",
+              note_right: bool = False) -> None:
         _, stroke, pale, _ = self._use(kind)
         self.el.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="14" fill="{pale}" '
                        f'stroke="{stroke}" stroke-width="1.5" stroke-dasharray="7 5"/>')
         self._text(x + 16, y + 25, label, 15, bold=True, fill=stroke)
-        if note:
+        if note and note_right:
+            self._text(x + w - 16, y + 25, note, 13, fill=MUTED, anchor="end")
+        elif note:
             lw = measure(label, 15, True)
             self._text(x + 16 + lw + 12, y + 25, note, 13, fill=MUTED)
 
@@ -154,9 +159,10 @@ class Dia:
         if tag:
             self.chip(x + w - 10, y - 10, tag, kind, anchor="end")
 
-    def chip(self, x: float, y: float, label: str, kind: str, anchor: str = "start", size: float = 13) -> float:
+    def chip(self, x: float, y: float, label: str, kind: str = "plain", anchor: str = "start", size: float = 13,
+             color: str = "") -> float:
         """Small pill label. Returns its width."""
-        _, stroke, _, _ = self._use(kind)
+        stroke = color or self._use(kind)[1]
         w = measure(label, size, True) + 20
         x0 = x - w if anchor == "end" else (x - w / 2 if anchor == "middle" else x)
         self.el.append(f'<rect x="{x0:.1f}" y="{y}" width="{w:.1f}" height="22" rx="11" fill="{stroke}"/>')

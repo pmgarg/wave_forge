@@ -284,7 +284,7 @@ static wf_component {{ i.comp_var }} = {
     .ops = &{{ i.component }}_ops,
     .self = &{{ i.var }},
     .properties = {{ i.component }}_properties,
-    .property_count = {{ i.upper }}_PROP_COUNT,
+    .property_count = {{ i.upper }}_PROPERTY_COUNT,
     .state = WF_STATE_NEW,
 };
 {% endfor %}

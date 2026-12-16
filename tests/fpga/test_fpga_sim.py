@@ -1,0 +1,257 @@
+"""FPGA backend: lint and Verilator simulation of the library and the generated shells."""
+from __future__ import annotations
+
+import re
+import shutil
+
+import pytest
+
+from fpga_support import (HDL, REF_CORE, generate, host_pack, ir_from, lint, needs_verilator, ref_model, run,
+                          synthetic_model, with_reference_core)
+
+pytestmark = needs_verilator
+
+
+def summary(stdout: str, name: str) -> dict:
+    """Parse the one-line PASS/FAIL summary of a testbench into a dict."""
+    lines = [ln for ln in stdout.splitlines() if re.match(rf"^(PASS|FAIL) {name}:", ln)]
+    assert len(lines) == 1, f"expected exactly one summary line for {name}:\n{stdout}"
+    verdict, rest = lines[0].split(" ", 1)
+    fields = dict(item.split("=", 1) for item in rest.split(": ", 1)[1].split())
+    return {"verdict": verdict, **fields}
+
+
+# ---------------------------------------------------------------------------- lint
+@pytest.mark.parametrize("module", ["wf_sync_fifo", "wf_axis_register_slice"])
+def test_library_lint_clean(module):
+    proc = lint([HDL / f"{module}.sv"], module)
+    assert proc.returncode == 0 and proc.stderr.strip() == "" and proc.stdout.strip() == "", proc.stderr + proc.stdout
+
+
+def assert_lint_clean(fpga_dir, user_dir, components, top):
+    rtl = fpga_dir / "rtl"
+    files = []
+    for comp in components:
+        files += [rtl / f"{comp}_regs_pkg.sv", rtl / f"{comp}_regs.sv", rtl / f"{comp}_wrapper.sv"]
+    files += [rtl / f"{top}.sv"] + [user_dir / comp / f"{comp}_core.sv" for comp in components]
+    proc = lint(files, top, include_dirs=[rtl / "lib"])
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr.strip() == "" and proc.stdout.strip() == "", proc.stderr + proc.stdout
+    # Each shell on its own as well (this is how the testbenches build them).
+    for comp in components:
+        shell = lint([rtl / f"{comp}_regs_pkg.sv", rtl / f"{comp}_regs.sv", rtl / f"{comp}_wrapper.sv",
+                      user_dir / comp / f"{comp}_core.sv"], f"{comp}_wrapper", include_dirs=[rtl / "lib"])
+        assert shell.returncode == 0 and shell.stderr.strip() == "", shell.stderr
+
+
+def test_generated_rtl_lint_clean_with_reference_core(host_full):
+    assert_lint_clean(host_full["fpga"], host_full["user"], ["PhyLoopback"], "RefWaveform_pl_top")
+
+
+def test_generated_rtl_lint_clean_with_skeleton_core(zcu102):
+    assert_lint_clean(zcu102["fpga"], zcu102["user"], ["PhyLoopback"], "RefWaveform_pl_top")
+
+
+def test_make_lint_target_and_file_list(host_full):
+    proc = run(["make", "-C", host_full["sim"], "lint"])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "-Wall" in proc.stdout and "-F" in proc.stdout and "%Warning" not in proc.stderr + proc.stdout
+    # files.f on its own names every generated and library source (user cores are added by the caller).
+    listed = [ln.strip() for ln in (host_full["fpga"] / "files.f").read_text().splitlines()
+              if ln.strip() and not ln.startswith("//")]
+    assert listed == ["rtl/lib/wf_axis_register_slice.sv", "rtl/lib/wf_sync_fifo.sv", "rtl/PhyLoopback_regs_pkg.sv",
+                      "rtl/PhyLoopback_regs.sv", "rtl/PhyLoopback_wrapper.sv", "rtl/RefWaveform_pl_top.sv"]
+    assert all((host_full["fpga"] / rel).is_file() for rel in listed)
+
+
+def test_waivers_are_narrow_and_justified(host_full):
+    """The only lint waivers are UNUSEDPARAM around exported constants of the register package."""
+    for path in sorted((host_full["fpga"] / "rtl").rglob("*.sv")) + [REF_CORE]:
+        text = path.read_text()
+        offs = re.findall(r"verilator\s+lint_off\s+(\w+)", text)
+        if path.name == "PhyLoopback_regs_pkg.sv":
+            assert offs == ["UNUSEDPARAM", "UNUSEDPARAM"]
+            assert text.count("lint_on UNUSEDPARAM") == 2 and "UNUSEDPARAM is waived for" in text
+        else:
+            assert offs == [], f"unexpected lint waiver in {path.name}"
+        assert "verilator lint_off" not in text.replace("lint_off UNUSEDPARAM", "")
+
+
+# ---------------------------------------------------------------------------- library testbenches
+def test_library_testbenches_pass(tmp_path):
+    proc = run(["make", "-C", HDL / "tb", f"OBJ_DIR={tmp_path / 'obj'}"])
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    fifo = summary(proc.stdout, "tb_wf_sync_fifo")
+    rs = summary(proc.stdout, "tb_wf_axis_register_slice")
+    assert fifo["verdict"] == "PASS" and int(fifo["errors"]) == 0
+    assert int(fifo["pushed"]) > 10000 and int(fifo["full_cycles"]) > 0 and int(fifo["empty_cycles"]) > 0
+    assert rs["verdict"] == "PASS" and int(rs["errors"]) == 0 and int(rs["received"]) > 10000
+
+
+def test_library_testbench_detects_a_broken_skid_buffer(tmp_path):
+    """Mutation check: a register slice that forgets the skid register must fail its testbench."""
+    src = (HDL / "wf_axis_register_slice.sv").read_text()
+    broken = src.replace("out_q <= skid_valid_q ? skid_q : s_beat;", "out_q <= s_beat;")
+    assert broken != src
+    work = tmp_path / "hdl"
+    (work / "tb").mkdir(parents=True)
+    (work / "wf_axis_register_slice.sv").write_text(broken)
+    shutil.copyfile(HDL / "tb" / "tb_wf_axis_register_slice.cpp", work / "tb" / "tb_wf_axis_register_slice.cpp")
+    build = run(["verilator", "--cc", "--exe", "--build", "-j", "0", "-Wno-fatal", "-GDATA_W=32", "--Mdir", tmp_path / "obj",
+                 "--top-module", "wf_axis_register_slice", work / "wf_axis_register_slice.sv",
+                 work / "tb" / "tb_wf_axis_register_slice.cpp"])
+    assert build.returncode == 0, build.stderr[-3000:]
+    proc = run([tmp_path / "obj" / "Vwf_axis_register_slice"])
+    assert proc.returncode == 1 and summary(proc.stdout, "tb_wf_axis_register_slice")["verdict"] == "FAIL"
+
+
+# ---------------------------------------------------------------------------- generated testbench, reference core
+def test_register_block_testbench_passes(host_full_tb):
+    """Registers only (stream-model=none): reset values, ID/VERSION, read-write walk, strobes, SLVERR."""
+    assert host_full_tb["proc"].returncode == 0, host_full_tb["proc"].stdout[-4000:] + host_full_tb["proc"].stderr[-4000:]
+    proc = run([host_full_tb["binary"], "seed=7", "stream-model=none"])
+    res = summary(proc.stdout, "tb_PhyLoopback")
+    assert proc.returncode == 0 and res["verdict"] == "PASS", proc.stdout
+    assert res["registers"] == "6" and res["errors"] == "0" and res["stream_model"] == "none"
+    assert int(res["register_checks"]) > 150 and int(res["axil_writes"]) > 80 and int(res["axil_reads"]) > 60
+    assert res["packets"] == "0" and res["beats"] == "0"
+
+
+def test_stream_loopback_testbench_passes(host_full_tb):
+    """`make test`: the directive in the reference core selects the loopback model and the packet counter."""
+    proc = host_full_tb["proc"]
+    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-4000:]
+    assert "stream-model=loopback packet-counter=loop_count" in proc.stdout       # taken from the core's wf:tb line
+    res = summary(proc.stdout, "tb_PhyLoopback")
+    assert res["verdict"] == "PASS" and res["errors"] == "0" and res["stream_model"] == "loopback"
+    assert res["packets"] == "216"            # 200 + 16 after the soft reset
+    assert int(res["beats"]) > 2000
+
+
+@pytest.mark.parametrize("seed", [2, 3, 99])
+def test_stream_loopback_other_seeds_and_sizes(host_full_tb, seed):
+    proc = run([host_full_tb["binary"], f"seed={seed}", "packets=400", "stream-model=loopback", "packet-counter=loop_count"])
+    res = summary(proc.stdout, "tb_PhyLoopback")
+    assert proc.returncode == 0 and res["verdict"] == "PASS" and res["packets"] == "416", proc.stdout
+    assert res["seed"] == str(seed)
+
+
+def test_testbench_rejects_unknown_arguments(host_full_tb):
+    for arg in ("stream-model=bogus", "nonsense=1"):
+        proc = run([host_full_tb["binary"], arg])
+        assert proc.returncode == 1 and proc.stdout.startswith("FAIL tb_PhyLoopback:")
+    proc = run([host_full_tb["binary"], "stream-model=loopback", "packet-counter=gain", "packets=4"])
+    assert proc.returncode == 1 and "does not name a read-only property" in proc.stdout
+
+
+MUTATIONS = {
+    # name: (text in the reference core, replacement, text expected in the testbench output)
+    "corrupts_data": (".s_data  ({s_tx_tlast, s_tx_tkeep, s_tx_tdata}),",
+                      ".s_data  ({s_tx_tlast, s_tx_tkeep, s_tx_tdata ^ {{(DATA_W-1){1'b0}}, fifo_level[3]}}),",
+                      "differs"),
+    "ignores_enable": ("assign accept      = enable || in_packet_q;", "assign accept      = 1'b1;",
+                       "while CONTROL.ENABLE was 0"),
+    "counts_beats": ("if (m_fire && m_rx_tlast) begin", "if (m_fire) begin", "property loop_count is"),
+    "ignores_backpressure": (".m_ready (m_rx_tready),", ".m_ready (1'b1),", "error"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(MUTATIONS))
+def test_testbench_detects_a_broken_core(host_full, tmp_path, name):
+    """Mutation check: the generated testbench must fail for cores that are wrong in different ways."""
+    old, new, expect = MUTATIONS[name]
+    src = REF_CORE.read_text()
+    assert old in src
+    user = tmp_path / "user"
+    (user / "PhyLoopback").mkdir(parents=True)
+    (user / "PhyLoopback" / "PhyLoopback_core.sv").write_text(src.replace(old, new))
+    proc = run(["make", "-C", host_full["sim"], "test", f"USER_DIR={user}", f"OBJ_DIR={tmp_path / 'obj'}"])
+    assert proc.returncode != 0, "a broken core passed the testbench"
+    res = summary(proc.stdout, "tb_PhyLoopback")
+    assert res["verdict"] == "FAIL" and int(res["errors"]) > 0
+    assert expect in proc.stdout
+
+
+def test_testbench_detects_a_broken_register_block(host_full, tmp_path):
+    """Mutation check on generated RTL: a register block that answers OKAY everywhere, and one that ignores WSTRB."""
+    rtl = host_full["fpga"] / "rtl"
+    good = (rtl / "PhyLoopback_regs.sv").read_text()
+    cases = {
+        "no_slverr": ("s_axi_rresp  <= rd_mapped ? RESP_OKAY : RESP_SLVERR;", "s_axi_rresp  <= RESP_OKAY;", "expected SLVERR"),
+        "no_strobe": ("if (w_strb_q[1]) prop_gain_q[15:8] <= w_data_q[15:8];", "prop_gain_q[15:8] <= w_data_q[15:8];", "WSTRB"),
+    }
+    for name, (old, new, expect) in cases.items():
+        assert old in good
+        work = tmp_path / name
+        work.mkdir()
+        (work / "PhyLoopback_regs.sv").write_text(good.replace(old, new))
+        build = run(["verilator", "--cc", "--exe", "--build", "-j", "0", "-Wno-fatal", "--Mdir", work / "obj",
+                     "--top-module", "PhyLoopback_wrapper", "-y", rtl / "lib", "-CFLAGS", f"-std=c++17 -I{host_full['sim']}",
+                     rtl / "PhyLoopback_regs_pkg.sv", work / "PhyLoopback_regs.sv", rtl / "PhyLoopback_wrapper.sv",
+                     REF_CORE, host_full["sim"] / "tb_PhyLoopback.cpp"])
+        assert build.returncode == 0, build.stderr[-3000:]
+        proc = run([work / "obj" / "VPhyLoopback_wrapper", "stream-model=none"])
+        assert proc.returncode == 1 and expect in proc.stdout, proc.stdout
+
+
+def test_skeleton_core_builds_and_passes_the_register_tests(zcu102):
+    """A freshly generated project (skeleton core, stream-model=none) simulates out of the box."""
+    proc = run(["make", "-C", zcu102["sim"], "test"])
+    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-4000:]
+    res = summary(proc.stdout, "tb_PhyLoopback")
+    assert res["verdict"] == "PASS" and res["stream_model"] == "none" and res["beats"] == "0"
+
+
+# ---------------------------------------------------------------------------- other bus widths and shapes
+@pytest.mark.parametrize("data_bits,addr_bits", [(8, 5), (64, 12), (128, 16), (512, 32)])
+def test_loopback_with_other_stream_and_address_widths(tmp_path, data_bits, addr_bits):
+    """The same reference core under other board packs: TDATA of 8..512 bits, other register windows."""
+    ir = ir_from(ref_model(), "host_full", tmp_path / "model", pack=host_pack(data_bits=data_bits, addr_bits=addr_bits))
+    assert ir["board"]["fpga"]["axi_stream_data_bits"] == data_bits
+    out, user = tmp_path / "out", with_reference_core(tmp_path / "user")
+    generate(ir, out, user)
+    assert_lint_clean(out / "gen" / "fpga", user, ["PhyLoopback"], "RefWaveform_pl_top")
+    proc = run(["make", "-C", out / "gen" / "fpga" / "sim", "test", "PACKETS=120"])
+    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-4000:]
+    res = summary(proc.stdout, "tb_PhyLoopback")
+    assert res["verdict"] == "PASS" and res["stream_model"] == "loopback" and res["packets"] == "136"
+
+
+def test_synthetic_model_lints_and_simulates(tmp_path):
+    """Two components, three instances, every property type, open ports, an FPGA-to-FPGA chain."""
+    ir = ir_from(synthetic_model(), "sim", tmp_path / "model")
+    out, user = tmp_path / "out", tmp_path / "user"
+    generate(ir, out, user)
+    assert_lint_clean(out / "gen" / "fpga", user, ["Framer", "Mixer"], "Synth_pl_top")
+    proc = run(["make", "-C", out / "gen" / "fpga" / "sim", "lint", "test"])
+    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-4000:]
+    framer = summary(proc.stdout, "tb_Framer")
+    mixer = summary(proc.stdout, "tb_Mixer")
+    assert framer["verdict"] == "PASS" and framer["registers"] == "20" and int(framer["register_checks"]) > 400
+    assert mixer["verdict"] == "PASS" and mixer["registers"] == "4"
+
+
+def test_wire_through_core_passes_loopback_in_a_chain_component(tmp_path):
+    """A user core written from the skeleton (a plain wire-through) passes the loopback model."""
+    ir = ir_from(synthetic_model(), "sim", tmp_path / "model")
+    out, user = tmp_path / "out", tmp_path / "user"
+    generate(ir, out, user)
+    core = user / "Mixer" / "Mixer_core.sv"
+    text = core.read_text()
+    body_start = text.index("    assign status = 32'd0;")
+    body_end = text.index("endmodule")
+    body = ("    assign status      = {31'd0, enable};\n"
+            "    assign m_b_tdata   = s_a_tdata;\n"
+            "    assign m_b_tkeep   = s_a_tkeep;\n"
+            "    assign m_b_tlast   = s_a_tlast;\n"
+            "    assign m_b_tvalid  = s_a_tvalid && enable;\n"
+            "    assign s_a_tready  = m_b_tready && enable;\n"
+            "    logic unused_ok;\n"
+            "    assign unused_ok = &{1'b0, clk, rst_n};\n\n")
+    core.write_text((text[:body_start] + body + text[body_end:]).replace("// wf:tb stream-model=none",
+                                                                         "// wf:tb stream-model=loopback"))
+    assert_lint_clean(out / "gen" / "fpga", user, ["Framer", "Mixer"], "Synth_pl_top")
+    proc = run(["make", "-C", out / "gen" / "fpga" / "sim", "test-Mixer"])
+    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-4000:]
+    res = summary(proc.stdout, "tb_Mixer")
+    assert res["verdict"] == "PASS" and res["stream_model"] == "loopback" and res["packets"] == "216"

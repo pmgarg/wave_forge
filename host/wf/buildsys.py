@@ -1,0 +1,753 @@
+"""Build, run and test a generated output directory.
+
+Shared by `wf build`, `wf run` and `wf test`. Everything here works from what
+`wf generate` left in OUT: `wf-manifest.json` (user directory, model, deployment) and
+`gen/wf-ir.json` (the resolved IR the native backend saved), so no model file is needed.
+
+Exit codes follow the CLI: 0 ok, 1 a build product ran and failed, 3 a capability is
+missing (tool chain, simulator, generated FPGA model), 5 a tool failed.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from wf.artifacts import MANIFEST_NAME
+from wf.paths import runtime_dir
+
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_MISSING = 3
+EXIT_TOOL = 5
+
+HOST_EXECUTIONS = ("native_process", "freertos_posix_sim", "verilated_process")
+GEN_FLAGS = ["-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
+USER_FLAGS = ["-std=c11", "-Wall", "-Wextra"]
+RESULT_PREFIX = "WF_RESULT "
+TEST_RESULT_PREFIX = "WF_TEST_RESULT "
+TERMINATE_GRACE_S = 5.0
+
+
+class BuildsysError(Exception):
+    """A problem the user can fix; `code` is the exit code to use."""
+
+    def __init__(self, message: str, code: int = EXIT_TOOL):
+        super().__init__(message)
+        self.code = code
+
+
+# --------------------------------------------------------------------------- output directory
+
+@dataclass
+class Output:
+    out: Path
+    manifest: dict
+    ir: dict
+    user_dir: Path
+
+    @property
+    def gen(self) -> Path:
+        return self.out / "gen"
+
+    @property
+    def build(self) -> Path:
+        return self.out / "build"
+
+    @property
+    def label(self) -> str:
+        return f"{self.ir['model_id']} / {self.ir['deployment']}"
+
+
+def load_output(out_dir: str | Path, user_dir: str | Path | None = None) -> Output:
+    out = Path(out_dir).resolve()
+    manifest_path = out / MANIFEST_NAME
+    if not manifest_path.is_file():
+        raise BuildsysError(f"{out}: no {MANIFEST_NAME}; run `wf generate MODEL --deployment D --out {out_dir}` first",
+                            EXIT_MISSING)
+    try:
+        manifest = json.loads(manifest_path.read_text())
+    except (OSError, ValueError) as exc:
+        raise BuildsysError(f"{manifest_path}: cannot read manifest: {exc}") from exc
+    ir_path = out / "gen" / "wf-ir.json"
+    if not ir_path.is_file():
+        raise BuildsysError(f"{out}: no gen/wf-ir.json; generate with the native backend "
+                            "(`wf generate` without --backends, or --backends native,...)", EXIT_MISSING)
+    try:
+        ir = json.loads(ir_path.read_text())
+    except (OSError, ValueError) as exc:
+        raise BuildsysError(f"{ir_path}: cannot read the saved IR: {exc}") from exc
+    if ir.get("ir_digest") != manifest.get("ir_digest"):
+        raise BuildsysError(f"{out}: gen/wf-ir.json does not match the manifest; run `wf generate` again")
+    user = Path(user_dir).resolve() if user_dir else Path(manifest.get("user_dir") or out / "user")
+    if not user.is_absolute():
+        user = (Path.cwd() / user).resolve()
+    if not user.is_dir():
+        raise BuildsysError(f"user code directory {user} does not exist; pass --user-dir", EXIT_MISSING)
+    return Output(out=out, manifest=manifest, ir=ir, user_dir=user)
+
+
+def _view(ir: dict) -> dict:
+    from wf.generators.native import view   # the same naming and layout rules as the generator
+    return view.build(ir)
+
+
+# --------------------------------------------------------------------------- build plan
+
+@dataclass
+class Unit:
+    """One invocation of a tool chain: the host build, a cross build, or a compile check."""
+    name: str
+    kind: str                       # "cmake" | "compile_check" | "skipped"
+    domains: list[str]
+    cc: str | None = None
+    cxx: str | None = None
+    cflags: list[str] = field(default_factory=list)
+    build_dir: Path | None = None
+    cmake_domain: str = ""          # value of WF_DOMAIN ("" = every domain)
+    system: dict | None = None      # cross compilation: {"name": ..., "processor": ...}
+    processes: list[dict] = field(default_factory=list)
+    note: str = ""
+
+
+def plan_units(o: Output) -> list[Unit]:
+    ir = o.ir
+    domains = {d["id"]: d for d in ir["domains"]}
+    procs_by_domain: dict[str, list[dict]] = {}
+    for p in ir["processes"]:
+        procs_by_domain.setdefault(p["domain"], []).append(p)
+
+    host = [d for d in ir["domains"] if procs_by_domain.get(d["id"]) and d.get("execution") in HOST_EXECUTIONS]
+    units: list[Unit] = []
+    host_ccs = {d.get("toolchain", {}).get("cc") for d in host if d["kind"] != "fpga"}
+    if host:
+        software = [d for d in host if d["kind"] != "fpga"]
+        if len(host_ccs) <= 1:
+            tc = software[0].get("toolchain", {}) if software else host[0].get("toolchain", {})
+            units.append(Unit(name="host", kind="cmake", domains=[d["id"] for d in host], cc=tc.get("cc"),
+                              cxx=tc.get("cxx"), cflags=list(tc.get("cflags", [])), build_dir=o.build,
+                              processes=[p for d in host for p in procs_by_domain[d["id"]]]))
+        else:
+            for d in host:
+                tc = d.get("toolchain", {})
+                units.append(Unit(name=d["id"], kind="cmake", domains=[d["id"]], cc=tc.get("cc"), cxx=tc.get("cxx"),
+                                  cflags=list(tc.get("cflags", [])), build_dir=o.build / d["id"],
+                                  cmake_domain=d["id"], processes=procs_by_domain[d["id"]]))
+    for d in ir["domains"]:
+        procs = procs_by_domain.get(d["id"])
+        if not procs or d.get("execution") in HOST_EXECUTIONS:
+            continue
+        tc = d.get("toolchain", {})
+        bdir = o.build / d["id"]   # target domains get one build tree each
+        if d["kind"] == "linux":
+            units.append(Unit(name=d["id"], kind="cmake", domains=[d["id"]], cc=tc.get("cc"), cxx=tc.get("cxx"),
+                              cflags=list(tc.get("cflags", [])), build_dir=bdir, cmake_domain=d["id"],
+                              system={"name": "Linux", "processor": d.get("arch", "")}, processes=procs))
+        elif d["kind"] == "rtos":
+            units.append(Unit(name=d["id"], kind="compile_check", domains=[d["id"]], cc=tc.get("cc"),
+                              cflags=list(tc.get("cflags", [])), build_dir=bdir, processes=procs))
+        else:
+            units.append(Unit(name=d["id"], kind="skipped", domains=[d["id"]], processes=procs,
+                              note="FPGA target: built by the vendor FPGA flow from gen/fpga, not by wf build"))
+    return units
+
+
+# --------------------------------------------------------------------------- build
+
+@dataclass
+class StepResult:
+    unit: str
+    kind: str
+    status: str                     # "built" | "checked" | "skipped" | "failed"
+    message: str
+    products: list[str] = field(default_factory=list)
+    log: str = ""
+
+    def to_dict(self) -> dict:
+        return {"unit": self.unit, "kind": self.kind, "status": self.status, "message": self.message,
+                "products": self.products}
+
+
+def _run_tool(cmd: list[str], cwd: Path | None = None, env: dict | None = None, timeout: float | None = None):
+    try:
+        proc = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, errors="replace", timeout=timeout)
+    except FileNotFoundError as exc:
+        raise BuildsysError(f"tool not found: {cmd[0]}", EXIT_MISSING) from exc
+    except subprocess.TimeoutExpired as exc:
+        return 124, (exc.stdout or "") + f"\n{cmd[0]}: timed out after {timeout} s\n"
+    return proc.returncode, proc.stdout
+
+
+def _tail(text: str, lines: int = 40) -> str:
+    rows = text.rstrip().splitlines()
+    return "\n".join(rows[-lines:])
+
+
+def expected_executable(o: Output, unit: Unit, proc: dict) -> Path | None:
+    """Where the executable of a process is after a build, or None when it is not there."""
+    name = f"wf_{proc['id']}"
+    direct = unit.build_dir / name
+    if direct.is_file():
+        return direct
+    for candidate in sorted(unit.build_dir.rglob(name)):
+        if candidate.is_file() and os.access(candidate, os.X_OK) and "CMakeFiles" not in candidate.parts:
+            return candidate
+    return None
+
+
+def _cmake_unit(o: Output, unit: Unit, strict: bool, jobs: int | None, say) -> StepResult:
+    for tool in ("cmake", "ninja"):
+        if shutil.which(tool) is None:
+            return StepResult(unit.name, unit.kind, "skipped", f"{tool} is not installed")
+    if not unit.cc or shutil.which(unit.cc) is None:
+        return StepResult(unit.name, unit.kind, "skipped",
+                          f"tool chain '{unit.cc}' for domain(s) {', '.join(unit.domains)} is not installed")
+    rt = runtime_dir()
+    if not (rt / "CMakeLists.txt").is_file():
+        return StepResult(unit.name, unit.kind, "skipped", f"the runtime library is not available at {rt}")
+    cmd = ["cmake", "-S", str(o.gen), "-B", str(unit.build_dir), "-G", "Ninja",
+           "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+           f"-DCMAKE_C_COMPILER={unit.cc}",
+           f"-DWF_RUNTIME_DIR={rt}", f"-DWF_USER_DIR={o.user_dir}",
+           f"-DWF_STRICT={'ON' if strict else 'OFF'}", f"-DWF_DOMAIN={unit.cmake_domain}"]
+    if unit.cxx and shutil.which(unit.cxx):
+        cmd.append(f"-DCMAKE_CXX_COMPILER={unit.cxx}")
+    if unit.cflags:
+        cmd.append(f"-DCMAKE_C_FLAGS={' '.join(unit.cflags)}")
+    if unit.system:
+        cmd += [f"-DCMAKE_SYSTEM_NAME={unit.system['name']}", f"-DCMAKE_SYSTEM_PROCESSOR={unit.system['processor']}",
+                "-DWF_COMPONENT_TESTS=OFF"]
+    say(f"[{unit.name}] configuring with {unit.cc} in {unit.build_dir}")
+    code, log = _run_tool(cmd)
+    if code != 0:
+        return StepResult(unit.name, unit.kind, "failed", "cmake configure failed", log=log)
+    build = ["cmake", "--build", str(unit.build_dir)]
+    if jobs:
+        build += ["-j", str(jobs)]
+    say(f"[{unit.name}] building")
+    code, blog = _run_tool(build)
+    log += blog
+    if code != 0:
+        return StepResult(unit.name, unit.kind, "failed", "build failed", log=log)
+
+    products, missing = [], []
+    for proc in unit.processes:
+        exe = expected_executable(o, unit, proc)
+        if exe is not None:
+            products.append(str(exe))
+        elif proc["kind"] == "fpga":
+            if (o.gen / "fpga" / "sim" / "CMakeLists.txt").is_file():
+                missing.append(f"process {proc['id']}: the Verilated model in gen/fpga/sim did not produce wf_{proc['id']}")
+            else:
+                missing.append(f"process {proc['id']}: no Verilated model was generated (gen/fpga/sim is missing; "
+                               "generate with the fpga backend)")
+        elif proc["execution"] == "freertos_posix_sim":
+            missing.append(f"process {proc['id']}: the FreeRTOS simulator platform is not available in the runtime "
+                           "(third_party/freertos not fetched)")
+        else:
+            missing.append(f"process {proc['id']}: executable wf_{proc['id']} was not built")
+    res = StepResult(unit.name, unit.kind, "built", f"{len(products)} executable(s)", products=products, log=log)
+    if missing:
+        res.status = "skipped" if products or all("not available" in m or "missing" in m for m in missing) else "failed"
+        res.message = "; ".join(missing)
+    return res
+
+
+def _compile_check_unit(o: Output, unit: Unit, say) -> StepResult:
+    if not unit.cc or shutil.which(unit.cc) is None:
+        return StepResult(unit.name, unit.kind, "skipped",
+                          f"tool chain '{unit.cc}' for domain(s) {', '.join(unit.domains)} is not installed")
+    rt = runtime_dir()
+    view = _view(o.ir)
+    wanted = {p["id"] for p in unit.processes}
+    procs = [p for p in view["processes"] if p["id"] in wanted]
+    includes = [rt / "include", o.gen / "common"]
+    jobs: list[tuple[Path, list[str], str]] = []      # (source, flags, group)
+    for msg in view["messages"]:
+        jobs.append((o.gen / "common" / f"{msg['name']}_codec.c", GEN_FLAGS, "generated"))
+    jobs.append((o.gen / "common" / "wf_support.c", GEN_FLAGS, "generated"))
+    if view["target_transports"]:
+        jobs.append((o.gen / "target_stubs" / "wf_target_transports.c", GEN_FLAGS, "generated"))
+    seen = set()
+    for p in procs:
+        includes.append(o.out / p["dir"])
+        for v in p["variants"]:
+            if (v["id"], v["impl"]) in seen:
+                continue
+            seen.add((v["id"], v["impl"]))
+            includes += [o.out / v["dir"], o.user_dir / v["id"]]
+            jobs.append((o.out / v["dir"] / f"{v['id']}_gen.c", GEN_FLAGS, "generated"))
+            if v["language"] == "c":
+                jobs.append((o.user_dir / v["user_source"], USER_FLAGS, "user"))
+        jobs.append((o.out / p["dir"] / "assembly.c", GEN_FLAGS, "generated"))
+        jobs.append((o.out / p["dir"] / "wf_main.c", GEN_FLAGS, "generated"))
+    core = sorted(s for s in (rt / "src").glob("*.c") if s.name != "wf_heap_guard.c")
+    for src in core:
+        jobs.append((src, USER_FLAGS + [f"-I{rt / 'src'}"], "runtime"))
+
+    obj_dir = unit.build_dir / "check"
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    inc_flags = [f"-I{i}" for i in dict.fromkeys(includes)]
+    say(f"[{unit.name}] compile check of {len(jobs)} source(s) with {unit.cc} {' '.join(unit.cflags)}")
+    log, failed, counts = "", [], {"generated": 0, "user": 0, "runtime": 0}
+    for index, (src, flags, group) in enumerate(jobs):
+        if not src.is_file():
+            failed.append(f"{src} (missing)")
+            continue
+        obj = obj_dir / f"{index:03d}_{src.stem}.o"
+        code, out = _run_tool([unit.cc, *unit.cflags, *flags, *inc_flags, "-c", str(src), "-o", str(obj)])
+        log += out
+        if code != 0:
+            failed.append(f"{src.name} ({group})")
+        else:
+            counts[group] += 1
+    detail = f"{counts['generated']} generated, {counts['user']} user, {counts['runtime']} runtime core source(s)"
+    if failed:
+        return StepResult(unit.name, unit.kind, "failed", f"compile check failed for: {', '.join(failed)}", log=log)
+    return StepResult(unit.name, unit.kind, "checked",
+                      f"compile check only ({detail} compiled to objects with {unit.cc}); nothing was linked or run",
+                      log=log)
+
+
+def build(o: Output, strict: bool = False, jobs: int | None = None, say=None) -> tuple[int, list[StepResult]]:
+    """Build every unit of the output directory. Returns (exit code, results)."""
+    say = say or (lambda text: print(text, file=sys.stderr))
+    results: list[StepResult] = []
+    for unit in plan_units(o):
+        if unit.kind == "cmake":
+            res = _cmake_unit(o, unit, strict, jobs, say)
+        elif unit.kind == "compile_check":
+            res = _compile_check_unit(o, unit, say)
+        else:
+            res = StepResult(unit.name, unit.kind, "skipped", unit.note)
+        results.append(res)
+        (unit.build_dir or o.build).mkdir(parents=True, exist_ok=True)
+        ((unit.build_dir or o.build) / f"wf-build-{unit.name}.log").write_text(res.log)
+    if any(r.status == "failed" for r in results):
+        code = EXIT_TOOL
+    elif any(r.status == "skipped" and r.kind != "skipped" for r in results):
+        code = EXIT_MISSING
+    else:
+        code = EXIT_OK
+    state = {"strict": strict, "exit_code": code, "units": [r.to_dict() for r in results]}
+    o.build.mkdir(parents=True, exist_ok=True)
+    (o.build / "wf-build.json").write_text(json.dumps(state, indent=2) + "\n")
+    return code, results
+
+
+def print_build(results: list[StepResult], stream=None) -> None:
+    stream = stream or sys.stderr
+    for r in results:
+        print(f"  {r.unit:10} {r.status:8} {r.message}", file=stream)
+        if r.status == "failed" and r.log:
+            print(_tail(r.log), file=stream)
+
+
+# --------------------------------------------------------------------------- run
+
+def host_runnable(o: Output) -> str | None:
+    """None when every process of the deployment runs on this machine, else the reason."""
+    targets = [p["id"] for p in o.ir["processes"] if p["execution"] not in HOST_EXECUTIONS]
+    if targets:
+        return (f"deployment '{o.ir['deployment']}' targets board '{o.ir['board']['id']}': "
+                f"process(es) {', '.join(targets)} run on hardware, not on this host")
+    return None
+
+
+def _find_executables(o: Output) -> tuple[dict[str, Path], list[str]]:
+    found, missing = {}, []
+    for unit in plan_units(o):
+        if unit.kind != "cmake":
+            continue
+        for proc in unit.processes:
+            exe = expected_executable(o, unit, proc) if unit.build_dir.is_dir() else None
+            if exe is None:
+                missing.append(proc["id"])
+            else:
+                found[proc["id"]] = exe
+    return found, missing
+
+
+def _parse_result(stdout: str) -> tuple[dict | None, str | None]:
+    lines = [ln for ln in stdout.splitlines() if ln.startswith(RESULT_PREFIX)]
+    if not lines:
+        return None, "no WF_RESULT line"
+    if len(lines) > 1:
+        return None, f"{len(lines)} WF_RESULT lines (exactly one expected)"
+    try:
+        obj = json.loads(lines[0][len(RESULT_PREFIX):])
+    except ValueError as exc:
+        return None, f"WF_RESULT is not valid JSON: {exc}"
+    if not isinstance(obj, dict):
+        return None, "WF_RESULT is not a JSON object"
+    return obj, None
+
+
+def _cleanup_shm(run_id: str) -> list[str]:
+    removed = []
+    shm = Path("/dev/shm")
+    if shm.is_dir():
+        for entry in shm.iterdir():
+            if run_id in entry.name:
+                try:
+                    entry.unlink()
+                    removed.append(entry.name)
+                except OSError:
+                    pass
+    return sorted(removed)
+
+
+def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
+    instances: dict[str, dict] = {}
+    connections: dict[str, dict] = {}
+    contexts: dict[str, dict] = {}
+    violations = 0
+    guard = []
+    for pid, rep in reports.items():
+        res = rep.get("result") or {}
+        violations += int(res.get("heap_violations", 0) or 0)
+        if res:
+            guard.append(bool(res.get("heap_guard")))
+        for iid, inst in (res.get("instances") or {}).items():
+            instances[iid] = {**inst, "process": pid}
+        for name, ctx in (res.get("contexts") or {}).items():
+            contexts[f"{pid}:{name}"] = ctx
+        for cid, conn in (res.get("connections") or {}).items():
+            merged = connections.setdefault(cid, {"sent": 0, "delivered": 0, "full": 0, "dropped": 0,
+                                                  "deadline_miss": 0, "sides": {}})
+            role = conn.get("role", "local")
+            merged["sides"][role] = {"process": pid, **{k: v for k, v in conn.items() if k != "role"}}
+            merged["dropped"] += int(conn.get("dropped", 0) or 0)
+            merged["deadline_miss"] += int(conn.get("deadline_miss", 0) or 0)
+            if role in ("local", "tx"):
+                merged["sent"] = int(conn.get("sent", 0) or 0)
+                merged["full"] = int(conn.get("full", 0) or 0)
+            if role in ("local", "rx"):
+                merged["delivered"] = int(conn.get("delivered", 0) or 0)
+            for extra in ("malformed", "version_mismatch", "seq_gaps", "errors"):
+                if extra in conn:
+                    merged[extra] = merged.get(extra, 0) + int(conn[extra] or 0)
+    for conn in ir["connections"]:
+        if conn["id"] in connections:
+            connections[conn["id"]]["scope"] = conn["scope"]
+            connections[conn["id"]]["transport"] = conn["transport"]["id"]
+    return {
+        "heap_violations": violations,
+        "heap_guard": bool(guard) and all(guard),
+        "dropped": sum(c["dropped"] for c in connections.values()),
+        "deadline_miss": sum(c["deadline_miss"] for c in connections.values()),
+        "instances": instances,
+        "connections": connections,
+        "contexts": contexts,
+    }
+
+
+def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: list[str] | None = None,
+        quiet: bool = True) -> tuple[int, dict]:
+    """Launch every process of a host deployment and aggregate the WF_RESULT lines."""
+    reason = host_runnable(o)
+    if reason:
+        raise BuildsysError(reason + "; `wf run` only runs host deployments", EXIT_MISSING)
+    exes, missing = _find_executables(o)
+    if missing:
+        raise BuildsysError(f"no executable for process(es) {', '.join(missing)} in {o.build}; "
+                            "run `wf build` (it reports why a process cannot be built)", EXIT_MISSING)
+
+    ir = o.ir
+    kinds = {i["id"]: i["kind"] for i in ir["instances"]}
+    procs = {p["id"]: p for p in ir["processes"]}
+    primary = [p["id"] for p in ir["processes"] if any(kinds[i] == "application" for i in p["instances"])
+               and p["kind"] != "fpga"] or list(procs)
+    run_id = "r" + secrets.token_hex(6)
+    run_dir = o.out / "run" / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, WF_RUN_ID=run_id)
+    args: list[str] = []
+    if duration_ms:
+        args += ["--duration-ms", str(int(duration_ms))]
+    for spec in overrides or []:
+        args += ["--set", spec]
+    if quiet:
+        args.append("--quiet")
+
+    children: dict[str, subprocess.Popen] = {}
+    files = {}
+    started = time.monotonic()
+    timed_out = False
+    terminated: set[str] = set()
+    killed: set[str] = set()
+    try:
+        # Receivers of links wait for their peers, so the start order does not matter.
+        for pid in sorted(procs, key=lambda p: (p in primary, p)):
+            out_f = open(run_dir / f"{pid}.stdout", "wb")
+            err_f = open(run_dir / f"{pid}.stderr", "wb")
+            files[pid] = (out_f, err_f)
+            children[pid] = subprocess.Popen([str(exes[pid]), *args], stdout=out_f, stderr=err_f, env=env,
+                                             cwd=run_dir, stdin=subprocess.DEVNULL)
+        deadline = started + timeout_s
+        while True:
+            if any(children[p].poll() is not None for p in primary):
+                break          # an application process finished: the run is over
+            if all(c.poll() is not None for c in children.values()):
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            time.sleep(0.01)
+        # Give the other application processes a moment to finish on their own, then stop the rest.
+        for pid, child in children.items():
+            if child.poll() is None:
+                child.send_signal(signal.SIGTERM)
+                terminated.add(pid)
+        grace = time.monotonic() + TERMINATE_GRACE_S
+        while any(c.poll() is None for c in children.values()) and time.monotonic() < grace:
+            time.sleep(0.01)
+    finally:
+        for pid, child in children.items():
+            if child.poll() is None:
+                child.kill()
+                killed.add(pid)
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        for out_f, err_f in files.values():
+            out_f.close()
+            err_f.close()
+    elapsed = time.monotonic() - started
+
+    reports: dict[str, dict] = {}
+    all_ok = not timed_out
+    for pid in sorted(procs):
+        stdout = (run_dir / f"{pid}.stdout").read_text(errors="replace")
+        stderr = (run_dir / f"{pid}.stderr").read_text(errors="replace")
+        result, problem = _parse_result(stdout)
+        code = children[pid].returncode if pid in children else None
+        is_fpga = procs[pid]["kind"] == "fpga"
+        if result is not None:
+            ok = result.get("status") == "ok" and int(result.get("heap_violations", 0) or 0) == 0 and code == 0
+            if not ok and problem is None:
+                if result.get("status") != "ok":
+                    problem = f"status {result.get('status')}" + (
+                        f" at step {result['failed_step']} ({result.get('error')})" if "failed_step" in result else "")
+                elif int(result.get("heap_violations", 0) or 0) != 0:
+                    problem = f"{result['heap_violations']} heap violation(s) in strict contexts"
+                else:
+                    problem = f"exit code {code}"
+        elif is_fpga and pid in terminated and pid not in killed and code in (0, -signal.SIGTERM):
+            ok, problem = True, None    # a simulation model without a result line, stopped by wf run
+        else:
+            ok = False
+        if pid in killed:
+            ok, problem = False, "did not stop after SIGTERM and was killed"
+        log = [ln for ln in stdout.splitlines() if not ln.startswith(RESULT_PREFIX)]
+        reports[pid] = {
+            "ok": ok, "exit_code": code, "kind": procs[pid]["kind"], "execution": procs[pid]["execution"],
+            "primary": pid in primary, "stopped_by": "kill" if pid in killed else "sigterm" if pid in terminated else "self",
+            "problem": problem, "result": result,
+            "log": log[-50:], "stderr": stderr.splitlines()[-50:],
+            "stdout_file": str(run_dir / f"{pid}.stdout"), "stderr_file": str(run_dir / f"{pid}.stderr"),
+        }
+        all_ok = all_ok and ok
+    removed = _cleanup_shm(run_id)
+    summary = _merge_summary(ir, reports)
+    all_ok = all_ok and summary["heap_violations"] == 0
+    report = {
+        "ok": all_ok, "model": ir["model_id"], "deployment": ir["deployment"], "run_id": run_id,
+        "elapsed_s": round(elapsed, 3), "timed_out": timed_out, "timeout_s": timeout_s,
+        "duration_ms": duration_ms, "overrides": list(overrides or []),
+        "processes": reports, "summary": summary, "leftover_shm_removed": removed,
+    }
+    (run_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    return (EXIT_OK if all_ok else EXIT_FAILED), report
+
+
+def print_run(report: dict, stream=None) -> None:
+    stream = stream or sys.stdout
+    print(f"run {report['run_id']}: {report['model']} / {report['deployment']}: "
+          f"{'ok' if report['ok'] else 'FAILED'} in {report['elapsed_s']} s"
+          + (" (timed out)" if report["timed_out"] else ""), file=stream)
+    for pid, rep in report["processes"].items():
+        line = f"  process {pid:12} {'ok' if rep['ok'] else 'FAILED':6} exit {rep['exit_code']}, stopped by {rep['stopped_by']}"
+        if rep["problem"]:
+            line += f": {rep['problem']}"
+        print(line, file=stream)
+        if not rep["ok"]:
+            for text in (rep["log"] + rep["stderr"])[-12:]:
+                print(f"      {text}", file=stream)
+    s = report["summary"]
+    for iid, inst in s["instances"].items():
+        props = ", ".join(f"{k}={json.dumps(v)}" for k, v in (inst.get("properties") or {}).items())
+        print(f"  instance {iid:11} {inst.get('state', '?'):11} {props}", file=stream)
+    for cid, conn in s["connections"].items():
+        print(f"  connection {cid:12} sent {conn['sent']}, delivered {conn['delivered']}, full {conn['full']}, "
+              f"dropped {conn['dropped']}, deadline misses {conn['deadline_miss']}", file=stream)
+    print(f"  heap guard {'on' if s['heap_guard'] else 'off'}, heap violations {s['heap_violations']}", file=stream)
+
+
+# --------------------------------------------------------------------------- component tests (ctest)
+
+_CTEST_LINE = re.compile(r"^\s*\d+/\d+\s+Test\s+#(\d+):\s+(\S+)\s+\.+\s*(.*?)\s+[\d.]+\s+sec")
+_CTEST_OUT = re.compile(r"^(\d+): (.*)$")
+
+
+def run_ctest(o: Output, timeout_s: float = 300.0) -> dict:
+    """Run the generated component tests of every CMake build tree."""
+    tests: dict[str, dict] = {}
+    ran_any = False
+    notes = []
+    for unit in plan_units(o):
+        if unit.kind != "cmake" or unit.system is not None:
+            continue
+        if not (unit.build_dir / "CMakeCache.txt").is_file():
+            notes.append(f"{unit.name}: not built")
+            continue
+        if shutil.which("ctest") is None:
+            notes.append("ctest is not installed")
+            continue
+        code, out = _run_tool(["ctest", "-V", "--timeout", "120"], cwd=unit.build_dir, timeout=timeout_s)
+        (unit.build_dir / "wf-ctest.log").write_text(out)
+        ran_any = True
+        by_number: dict[str, str] = {}
+        output: dict[str, list[str]] = {}
+        for line in out.splitlines():
+            m = _CTEST_LINE.match(line)
+            if m:
+                number, name, verdict = m.groups()
+                by_number[number] = name
+                tests[name] = {"status": "passed" if verdict.strip() == "Passed" else "failed",
+                               "verdict": verdict.strip().lstrip("*"), "result": None}
+                continue
+            m = _CTEST_OUT.match(line)
+            if m:
+                output.setdefault(m.group(1), []).append(m.group(2))
+        for number, name in by_number.items():
+            lines = output.get(number, [])
+            for text in lines:
+                if text.startswith(TEST_RESULT_PREFIX):
+                    try:
+                        tests[name]["result"] = json.loads(text[len(TEST_RESULT_PREFIX):])
+                    except ValueError:
+                        pass
+            if tests[name]["status"] != "passed":
+                tests[name]["output"] = [t for t in lines if "FAIL" in t or "check failed" in t][-20:] or lines[-20:]
+    failed = sorted(n for n, t in tests.items() if t["status"] != "passed")
+    return {"ran": ran_any, "tests": tests, "passed": len(tests) - len(failed), "failed": len(failed),
+            "failed_names": failed, "notes": notes,
+            "heap_violations": sum(int((t["result"] or {}).get("heap_violations", 0)) for t in tests.values())}
+
+
+# --------------------------------------------------------------------------- test = build + ctest + run
+
+def test(o: Output, strict: bool = False, jobs: int | None = None, duration_ms: int = 0, timeout_s: float = 60.0,
+         overrides: list[str] | None = None, say=None) -> tuple[int, dict]:
+    say = say or (lambda text: print(text, file=sys.stderr))
+    build_code, results = build(o, strict=strict, jobs=jobs, say=say)
+    report: dict = {
+        "model": o.ir["model_id"], "deployment": o.ir["deployment"], "strict": strict,
+        "build": {"exit_code": build_code, "units": [r.to_dict() for r in results]},
+        "component_tests": None, "system": None, "notes": [],
+    }
+    if build_code == EXIT_TOOL:
+        report["ok"] = False
+        report["exit_code"] = EXIT_TOOL
+        report["build"]["log_tail"] = {r.unit: _tail(r.log, 30) for r in results if r.status == "failed"}
+        return EXIT_TOOL, report
+
+    say("running component tests (ctest)")
+    ctest = run_ctest(o)
+    report["component_tests"] = ctest
+
+    reason = host_runnable(o)
+    system_code = EXIT_OK
+    if reason:
+        report["notes"].append(reason + ": the system run is skipped")
+    else:
+        _, missing = _find_executables(o)
+        if missing:
+            report["notes"].append(f"system run skipped: no executable for process(es) {', '.join(missing)}")
+            system_code = EXIT_MISSING
+        else:
+            say("running the deployment")
+            system_code, run_report = run(o, duration_ms=duration_ms, timeout_s=timeout_s, overrides=overrides)
+            dropped = run_report["summary"]["dropped"]
+            acceptance = {
+                "processes_ok": all(p["ok"] for p in run_report["processes"].values()),
+                "no_drops": dropped == 0,
+                "no_heap_violations": run_report["summary"]["heap_violations"] == 0,
+            }
+            report["system"] = {"ok": run_report["ok"] and acceptance["no_drops"], "acceptance": acceptance,
+                                "run": run_report}
+            if not report["system"]["ok"]:
+                system_code = EXIT_FAILED
+
+    failed = ctest["failed"] > 0 or system_code == EXIT_FAILED
+    report["heap_violations"] = ctest["heap_violations"] + (
+        report["system"]["run"]["summary"]["heap_violations"] if report["system"] else 0)
+    report["ok"] = not failed and build_code == EXIT_OK and system_code == EXIT_OK and report["heap_violations"] == 0
+    if failed or report["heap_violations"]:
+        code = EXIT_FAILED
+    elif build_code == EXIT_MISSING or system_code == EXIT_MISSING:
+        code = EXIT_MISSING
+    else:
+        code = EXIT_OK
+    report["exit_code"] = code
+    return code, report
+
+
+def print_test(report: dict, stream=None) -> None:
+    stream = stream or sys.stdout
+    rows: list[tuple[str, str, str]] = []
+    for unit in report["build"]["units"]:
+        rows.append((f"build {unit['unit']}", unit["status"], unit["message"]))
+    ctest = report.get("component_tests")
+    if ctest is not None:
+        for name, t in sorted(ctest["tests"].items()):
+            res = t.get("result") or {}
+            detail = (f"{res.get('tests', '?')} tests, {res.get('checks', '?')} checks, "
+                      f"{res.get('failed', '?')} failed, heap violations {res.get('heap_violations', '?')}"
+                      if res else t.get("verdict", ""))
+            rows.append((f"component {name}", t["status"], detail))
+        if not ctest["tests"]:
+            rows.append(("component tests", "none", "; ".join(ctest["notes"]) or "no component tests in this build"))
+    system = report.get("system")
+    if system is not None:
+        run_report = system["run"]
+        acc = system["acceptance"]
+        status = ", ".join(f"{iid}.{k}={json.dumps(v)}"
+                           for iid, inst in run_report["summary"]["instances"].items()
+                           for k, v in (inst.get("properties") or {}).items())
+        rows.append(("system run", "passed" if system["ok"] else "failed",
+                     f"processes {'ok' if acc['processes_ok'] else 'FAILED'}, "
+                     f"dropped {run_report['summary']['dropped']}, "
+                     f"deadline misses {run_report['summary']['deadline_miss']}, {run_report['elapsed_s']} s"))
+        rows.append(("  properties", "", status))
+        for pid, rep in run_report["processes"].items():
+            if not rep["ok"]:
+                rows.append((f"  process {pid}", "failed", rep["problem"] or ""))
+    heap = "armed" if report["strict"] else "not linked (use --strict)"
+    rows.append(("heap violations", str(report.get("heap_violations", "?")), f"heap guard {heap}"))
+    width = max(len(r[0]) for r in rows)
+    print(f"WaveForge test summary: {report['model']} / {report['deployment']}"
+          f"{' (strict)' if report['strict'] else ''}", file=stream)
+    for name, status, detail in rows:
+        print(f"  {name:{width}}  {status:8}  {detail}", file=stream)
+    for note in report.get("notes", []):
+        print(f"  note: {note}", file=stream)
+    if ctest is not None and ctest["failed"]:
+        for name in ctest["failed_names"]:
+            for line in ctest["tests"][name].get("output", []):
+                print(f"      {name}: {line}", file=stream)
+    for unit, tail in (report["build"].get("log_tail") or {}).items():
+        print(f"---- build log of {unit} (tail) ----\n{tail}", file=stream)
+    verdict = {EXIT_OK: "PASS", EXIT_MISSING: "INCOMPLETE (a capability is missing; nothing that ran failed)"}
+    print(f"RESULT: {verdict.get(report.get('exit_code'), 'FAIL')}", file=stream)

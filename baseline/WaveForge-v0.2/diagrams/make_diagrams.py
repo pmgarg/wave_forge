@@ -17,7 +17,7 @@ W = 1400
 
 # ---------------------------------------------------------------------------------------------
 def d01() -> Dia:
-    d = Dia("01-system-overview", W, 800, "1. WaveForge at a glance",
+    d = Dia("01-system-overview", W, 760, "1. WaveForge at a glance",
             "From a drawn architecture to a running, tested waveform. Purple steps are done by the tool, "
             "yellow steps by the engineer.")
     steps = [
@@ -43,34 +43,34 @@ def d01() -> Dia:
             (  (xr + xg) / 2, y0 + bh + 39), dashed=True)
 
     y1 = 320
-    d.group(30, y1, 660, 250, "gen", "The tool generates", "disposable, replaced on every run")
-    d.box(48, y1 + 40, 305, 194, "gen", "", [
+    d.group(30, y1, 660, 212, "gen", "The tool generates", "disposable, replaced on every run")
+    d.box(48, y1 + 40, 305, 156, "gen", "", [
         "- Message structs and wire codecs",
         "- Component API headers and plumbing",
         "- Threads or tasks, queues, timers and pools, all static",
         "- Transports between processes and domains",
     ], align="left", valign="top", size=14)
-    d.box(367, y1 + 40, 305, 194, "gen", "", [
+    d.box(367, y1 + 40, 305, 156, "gen", "", [
         "- FPGA shell: AXI4-Lite registers, AXI4-Stream ports",
         "- SCA descriptors, IDL and C++ interface adapters",
         "- Component test harness and tests",
         "- Architecture, interface and memory documents",
     ], align="left", valign="top", size=14)
-    d.group(710, y1, 660, 250, "user", "The engineer writes", "created once from a template, never overwritten")
-    d.box(728, y1 + 40, 305, 194, "user", "", [
+    d.group(710, y1, 660, 212, "user", "The engineer writes", "created once from a template, never overwritten")
+    d.box(728, y1 + 40, 305, 156, "user", "", [
         "- Hook bodies: on_<port>, on_timer_<t>, lifecycle hooks",
         "- The component state struct, fixed size",
         "- The FPGA core inside the generated shell",
         "- Logic tests on the generated harness",
     ], align="left", valign="top", size=14)
-    d.box(1047, y1 + 40, 305, 194, "limit", "Rules for user code", [
+    d.box(1047, y1 + 40, 305, 156, "limit", "Rules for user code", [
         "- No allocation",
         "- No blocking or sleeping in hooks",
         "- Do not keep the msg pointer after the hook returns",
         "- Check the result of loan, commit and send",
     ], align="left", valign="top", size=14)
 
-    y2 = 600
+    y2 = 562
     d.text(30, y2 + 4, "One model, several deployments: each instance is placed on a domain, and the generated wiring "
            "follows.", 15, bold=True)
     dw = 440
@@ -80,7 +80,7 @@ def d01() -> Dia:
           "On the host: the FreeRTOS POSIX simulator."], size=14)
     d.box(930, y2 + 22, dw, 100, "fpga", "FPGA domain", ["Programmable logic. Generated shell around the user's core. "
           "On the host: the RTL in Verilator."], size=14)
-    d.legend(760, ["tool", "user", "gen", "linux", "rtos", "fpga", "limit"])
+    d.legend(722, ["tool", "user", "gen", "linux", "rtos", "fpga", "limit"])
     return d
 
 
@@ -94,8 +94,6 @@ def d02() -> Dia:
     def row(y, h, kind, label, note=""):
         d.group(LX, y, LW, h, kind, label, note)
 
-    def down(y1, y2, x=700, label=""):
-        d.arrow([(x, y1), (x, y2)], label, (x + 8 + 0, (y1 + y2) / 2 + 4) if not label else None, width=2.2)
 
     # Authoring
     y = 90
@@ -106,10 +104,6 @@ def d02() -> Dia:
           "studio, agent, mcp"])
     d.box(940, y + 40, 400, 84, "agent", "Agent layer", ["Optional and off by default. Proposes typed edits; "
           "never writes the model itself"], dashed=True)
-    d.arrow([(260, y + 124), (260, y + 172), (420, y + 172), (420, y + 200)])
-    d.arrow([(700, y + 124), (700, y + 200)])
-    d.arrow([(1140, y + 124), (1140, y + 172), (760, y + 172), (760, y + 200)], "proposals, applied only after approval",
-            (1010, y + 166), dashed=True, color="#BE185D")
 
     # Sources of truth
     y = 290
@@ -118,12 +112,11 @@ def d02() -> Dia:
           "standard. No generated content inside."])
     d.box(900, y + 34, 440, 70, "tool", "Board packs", ["Domains, links and transports, memory regions, "
           "qualification"])
-    d.arrow([(550, y + 104), (550, y + 190)], width=2.2)
-    d.arrow([(1120, y + 104), (1120, y + 150), (1010, y + 150), (1010, y + 190)], width=2.2)
 
     # Compiler
     y = 446
-    row(y, 136, "tool", "Compiler", "diagnostics carry a stable rule id, a path and a hint")
+    d.group(LX, y, LW, 136, "tool", "Compiler", "diagnostics carry a stable rule id, a path and a hint",
+            note_right=True)
     names = [("Load", "Duplicate keys and oversize files rejected"),
              ("Schema check", "JSON Schema 2020-12"),
              ("Semantic rules", "References, ports, properties, execution"),
@@ -133,10 +126,6 @@ def d02() -> Dia:
     for i, (t, b) in enumerate(names):
         x = 52 + i * (bw + gap)
         d.box(x, y + 38, bw, 84, "tool", t, [b])
-        if i:
-            d.arrow([(x - gap + 1, y + 80), (x - 1, y + 80)], width=2.2)
-    d.arrow([(52 + 4 * (bw + gap) + bw / 2, y + 122), (52 + 4 * (bw + gap) + bw / 2, y + 152), (700, y + 152),
-             (700, y + 206)], width=2.2)
 
     # Backends
     y = 618
@@ -148,7 +137,6 @@ def d02() -> Dia:
     bw, gap = 307, 24
     for i, (k, t, b) in enumerate(backs):
         d.box(52 + i * (bw + gap), y + 38, bw, 72, k, t, [b])
-    d.arrow([(700, y + 110), (700, y + 172)], width=2.2)
 
     # Output
     y = 776
@@ -157,8 +145,6 @@ def d02() -> Dia:
           "refused."])
     d.box(596, y + 38, 250, 72, "gen", "wf-manifest.json", ["Hash and owner of every file"])
     d.box(870, y + 38, 478, 72, "user", "user/", ["Yours. Created once from templates, never overwritten."])
-    d.arrow([(312, y + 110), (312, y + 166)], width=2.2)
-    d.arrow([(1109, y + 110), (1109, y + 166)], width=2.2)
 
     # Build and run
     y = 934
@@ -167,9 +153,22 @@ def d02() -> Dia:
     d.box(404, y + 34, 300, 64, "tool", "wf build", ["CMake and Ninja, toolchain per domain"])
     d.box(726, y + 34, 300, 64, "tool", "wf run", ["All processes, one merged report"])
     d.box(1048, y + 34, 300, 64, "tool", "wf test", ["Component tests and system run"])
-    d.arrow([(382, y + 66), (403, y + 66)])
-    d.arrow([(704, y + 66), (725, y + 66)])
-    d.arrow([(1026, y + 66), (1047, y + 66)])
+    # arrows last, so no block hides an arrowhead
+    d.arrow([(260, 214), (260, 262), (480, 262), (480, 323)], width=2.2)
+    d.arrow([(700, 214), (700, 323)], width=2.2)
+    d.arrow([(1140, 214), (1140, 262), (790, 262), (790, 323)], "proposals, applied only after approval",
+            (968, 257), dashed=True, color="#BE185D", width=2.2)
+    d.arrow([(550, 394), (550, 427), (172, 427), (172, 483)], width=2.2)
+    d.arrow([(1120, 394), (1120, 427), (958, 427), (958, 483)], width=2.2)
+    for i in range(1, 5):
+        x = 52 + i * 262
+        d.arrow([(x - 21, 526), (x - 1, 526)], width=2.2)
+    d.arrow([(1220, 568), (1220, 600), (700, 600), (700, 617)], width=2.2)
+    d.arrow([(700, 742), (700, 775)], width=2.2)
+    d.arrow([(312, 886), (312, 933)], width=2.2)
+    d.arrow([(1109, 886), (1109, 933)], width=2.2)
+    for x in (382, 704, 1026):
+        d.arrow([(x + 1, 1000), (x + 21, 1000)], width=2.2)
     d.legend(1058, ["tool", "agent", "gen", "user", "fpga", "sca", "linux"])
     return d
 
@@ -196,11 +195,11 @@ def d03() -> Dia:
     # links
     gx1a, gx1b = xs[0] + cw, xs[1]
     gx2a, gx2b = xs[1] + cw, xs[2]
-    d.arrow([(gx1a + 2, y + 84), (gx1b - 2, y + 84)], "shm_ring|data", ((gx1a + gx1b) / 2, y + 62), both=True, width=2.4,
+    d.arrow([(gx1a + 2, y + 84), (gx1b - 2, y + 84)], "shm_ring|data", ((gx1a + gx1b) / 2, y + 52), both=True, width=2.4,
             lbold=True)
     d.arrow([(gx1a + 2, y + 150), (gx1b - 2, y + 150)], "rpmsg|control and events only", ((gx1a + gx1b) / 2, y + 176),
             both=True, dashed=True, color="#DC2626")
-    d.arrow([(gx2a + 2, y + 84), (gx2b - 2, y + 84)], "axi_stream|data", ((gx2a + gx2b) / 2, y + 62), both=True,
+    d.arrow([(gx2a + 2, y + 84), (gx2b - 2, y + 84)], "axi_stream|data", ((gx2a + gx2b) / 2, y + 52), both=True,
             width=2.4, lbold=True)
     d.arrow([(gx2a + 2, y + 150), (gx2b - 2, y + 150)], "axi_lite|registers", ((gx2a + gx2b) / 2, y + 176), both=True)
     d.text(30, y + 276, "A Linux process reaches the FPGA with the same axi_stream and axi_lite transports. RPMsg is "
@@ -253,7 +252,7 @@ def d03() -> Dia:
 
 # ---------------------------------------------------------------------------------------------
 def d04() -> Dia:
-    d = Dia("04-runtime-blocks", W, 1260, "4. Runtime library",
+    d = Dia("04-runtime-blocks", W, 1300, "4. Runtime library",
             "A small C11 library with one public header. Every object lives in storage the generated code defines "
             "statically; no runtime function calls the allocator.")
     y = 90
@@ -275,17 +274,17 @@ def d04() -> Dia:
     d.box(708, y + 262, 640, 58, "limit", "Heap guard", ["Link-time wrappers around malloc and friends; counts calls "
           "from strict contexts after the freeze point"])
     d.box(52, y + 334, 1296, 48, "plain", "", ["OS abstraction: thread or task, mutex, semaphore, clock, sleep"],
-          size=14)
-    d.chip(880, y + 347, "POSIX / Linux", "linux")
-    d.chip(1010, y + 347, "FreeRTOS", "rtos")
-    d.chip(1108, y + 347, "Zephyr: planned", "plain")
+          size=14, align="left")
+    d.chip(560, y + 347, "POSIX / Linux", "linux")
+    d.chip(690, y + 347, "FreeRTOS", "rtos")
+    d.chip(788, y + 347, "Zephyr: planned", "plain")
 
     # message path
     y = 520
     d.text(30, y, "One message across a process boundary", 17, bold=True)
     d.text(30, y + 22, "Inside one process the block is handed over without a copy; the path below is used between "
            "processes and domains.", 13, fill=MUTED)
-    bw, gap, x0 = 196, 28, 52
+    bw, gap, x0 = 190, 28, 60
     send = [("1 loan", "Take a block from the connection's pool"), ("2 fill in place", "The component writes the "
             "message into the block"), ("3 commit", "Hand the block to the connection"),
             ("4 encode", "Little endian, no padding, bounds checked"),
@@ -297,39 +296,39 @@ def d04() -> Dia:
             ("10 post", "Event to the handler's context; overflow policy applies"),
             ("11 handler", "on_<port>(self, msg) runs in its context"),
             ("12 release", "Block goes back to the pool after the call")]
-    ys, yr = y + 44, y + 300
-    d.group(30, ys, 1340, 132, "linux", "Sender process", "for example the application on Linux")
-    d.group(30, yr, 1340, 132, "rtos", "Receiver process", "for example the MAC on the RTOS")
+    ys, yr = y + 44, y + 302
+    d.group(30, ys, 1340, 148, "linux", "Sender process", "for example the application on Linux", note_right=True)
+    d.group(30, yr, 1340, 148, "rtos", "Receiver process", "for example the MAC on the RTOS", note_right=True)
     for i, (t, b) in enumerate(send):
         x = x0 + i * (bw + gap)
-        d.box(x, ys + 36, bw, 84, "linux", t, [b])
+        d.box(x, ys + 36, bw, 98, "linux", t, [b])
         if i:
-            d.arrow([(x - gap + 1, ys + 78), (x - 1, ys + 78)])
+            d.arrow([(x - gap + 1, ys + 85), (x - 1, ys + 85)])
     for i, (t, b) in enumerate(recv):
         x = x0 + i * (bw + gap)
-        d.box(x, yr + 36, bw, 84, "rtos", t, [b])
+        d.box(x, yr + 36, bw, 98, "rtos", t, [b])
         if i:
-            d.arrow([(x - gap + 1, yr + 78), (x - 1, yr + 78)])
-    ring_y = ys + 156
+            d.arrow([(x - gap + 1, yr + 85), (x - 1, yr + 85)])
+    ring_y = ys + 170
     d.box(250, ring_y, 900, 64, "gen", "shm_ring: single-producer single-consumer ring of fixed slots in shared "
           "memory", ["Header with magic, version and epoch, so a stale region or a restarted peer is detected"])
     xl = x0 + 5 * (bw + gap) + bw / 2
-    d.arrow([(xl, ys + 120), (xl, ring_y + 32), (1152, ring_y + 32)], width=2.2)
-    xf = x0 + bw / 2
-    d.arrow([(248, ring_y + 32), (xf, ring_y + 32), (xf, yr + 34)], width=2.2)
+    d.arrow([(xl, ys + 134), (xl, ring_y + 32), (1152, ring_y + 32)], width=2.2)
+    xf = x0 + bw - 24
+    d.arrow([(248, ring_y + 32), (xf, ring_y + 32), (xf, yr + 35)], width=2.2)
 
     # memory profiles
-    y = 980
+    y = 1016
     d.text(30, y, "Memory profiles and the freeze point", 17, bold=True)
     ty = y + 22
-    phases = [("wf_runtime_init", 190), ("static wiring", 170), ("wf_app_initialize", 200), ("configure", 150)]
+    phases = [("wf_runtime_init", 150), ("static wiring", 135), ("wf_app_initialize", 165), ("configure", 105)]
     x = 30
     for name, w in phases:
         d.box(x, ty, w, 40, "plain", "", [name], mono=True)
         x += w + 8
-    d.box(x, ty - 6, 190, 52, "limit", "wf_heap_freeze", [], tmono=True)
-    x += 198
-    for name, w in [("wf_app_start", 160), ("running", 150), ("stop, release, report", 230)]:
+    d.box(x, ty - 6, 170, 52, "limit", "wf_heap_freeze", [], tmono=True)
+    x += 178
+    for name, w in [("wf_app_start", 130), ("running", 95), ("stop, release, report", 200)]:
         d.box(x, ty, w, 40, "gen", "", [name], mono=True)
         x += w + 8
     profs = [("STATIC_ONLY", "No allocator call at any time. Counted by the heap guard."),
@@ -342,7 +341,7 @@ def d04() -> Dia:
     d.text(30, ty + 172, "On Linux the C library and the kernel allocate on their own behalf (thread creation, for "
            "example). The claim covers generated code, the runtime and checked user contexts, not the whole process.",
            13, fill=MUTED, width=1340)
-    d.legend(1228, ["gen", "linux", "rtos", "limit"])
+    d.legend(1266, ["gen", "linux", "rtos", "limit"])
     return d
 
 
@@ -358,8 +357,8 @@ def d05() -> Dia:
     r1, r2, r3, r4 = y + 40, y + 160, y + 300, y + 468
     d.box(X[0], r1, bw, 104, "gen", "wf-manifest.json", ["Every generated file with its hash; detects hand edits"],
           tmono=True)
-    d.box(X[1], r1, bw, 104, "gen", "gen/CMakeLists.txt", ["One executable per process, the tests, the SCA adapter "
-          "library. gen/README.md describes the tree."], tmono=True)
+    d.box(X[1], r1, bw, 104, "gen", "gen/CMakeLists.txt", ["One executable per process and the component tests. "
+          "gen/README.md describes the tree."], tmono=True)
     d.box(X[2], r1, bw, 104, "gen", "gen/common/", ["Message structs and codecs: Pdu.h, Pdu_codec.c, Burst.h, "
           "wf_model.h"], tmono=True)
     d.box(X[0], r2, bw, 124, "gen", "gen/components/<C>/", ["<C>.h: the API between the tool and your code. "
@@ -429,4 +428,305 @@ def d05() -> Dia:
     return d
 
 
-DIAGRAMS = [d01, d02, d03, d04, d05]
+
+# ---------------------------------------------------------------------------------------------
+def d06() -> Dia:
+    d = Dia("06-sca-mapping", W, 1130, "6. Model to SCA 4.1 mapping",
+            "The model was shaped around SCA concepts, so the SCA output is a projection of it rather than an "
+            "afterthought.")
+    xm, xa, xs, cw = 30, 510, 990, 380
+    y0, rh, gap = 126, 62, 10
+    for x, label, kind in [(xm, "WaveForge model", "tool"), (xa, "Generated in gen/sca/", "gen"),
+                           (xs, "SCA 4.1 concept", "sca")]:
+        d.text(x + cw / 2, 108, label, 16, bold=True, anchor="middle", fill=KINDS[kind][1])
+
+    def ry(i):
+        return y0 + i * (rh + gap)
+
+    rows = [
+        (("Component kind", "application, device or service"), ("<C>.scd.xml", "component type"),
+         ("Component type", "resource, device, service")),
+        (("Ports and push interfaces", "uses and provides, one message each"),
+         ("SCD ports, idl/<Interface>.idl", "one operation per interface"),
+         ("Uses and provides ports", "interfaces described in IDL")),
+        (("Properties", "read-write or read-only, typed, with defaults"), ("<C>.prf.xml", "simple properties"),
+         ("PropertySet", "configure, query")),
+        (("on_initialize, on_release", "lifecycle hooks"), None, ("LifeCycle", "initialize, releaseObject")),
+        (("on_start, on_stop", "control hooks"), None, ("ControllableInterface", "start, stop, started")),
+        (("run_test operation", "self test entry"), None, ("TestableInterface", "runTest")),
+        (("Instance id and connections", "static wiring in v0.2"), None,
+         ("ComponentIdentifier, PortAccessor", "connect and disconnect validate static tables")),
+        (("Implementations", "one per target kind: linux, rtos, fpga"), ("<C>.spd.xml", "code, OS, processor"),
+         ("Software Package Descriptor", "implementations of a component")),
+        (("Assembly", "instances, connections, start order"), ("<Model>.sad.xml", "placements and connections"),
+         ("Software Assembly Descriptor", "with an assembly controller")),
+        (("Device instances and FPGA parts", "per CPU domain"), ("<Board>_<domain>.dcd.xml", "device components"),
+         ("Device Configuration Descriptor", "FPGA parts behind a device proxy")),
+    ]
+    for i, (m, a, sc) in enumerate(rows):
+        y = ry(i)
+        d.box(xm, y, cw, rh, "tool", m[0], [m[1]])
+        if a:
+            d.box(xa, y, cw, rh, "gen", a[0], [a[1]], tmono=True)
+        d.box(xs, y, cw, rh, "sca", sc[0], [sc[1]])
+        d.arrow([(xm + cw + 2, y + rh / 2), (xa - 2, y + rh / 2)])
+        d.arrow([(xa + cw + 2, y + rh / 2), (xs - 2, y + rh / 2)])
+    # one adapter block for rows 3..6
+    ya, yb = ry(3), ry(6) + rh
+    d.box(xa, ya, cw, yb - ya, "gen", "Adapter and interface code", [
+        "- components/<C>/<C>_sca.hpp and .cpp: class <C>_Resource implements the base interfaces by delegating "
+        "to the generated component (wf_component_ops)",
+        "- include/CF/: the base interfaces as C++ abstract classes, without heap or exceptions",
+        "- idl/CF_base.idl: the base interfaces as IDL",
+        "- The runtime's application manager drives the same operations in start order",
+    ], align="left", size=13)
+    # transport row
+    y = ry(10)
+    d.box(xm, y, cw, rh, "tool", "Connection and transport binding", ["class, queue depth, overflow, deadline"])
+    d.box(xa, y, cw, rh, "gen", "Generated wiring", ["runtime transports per deployment"])
+    d.box(xs, y, cw, rh, "limit", "WaveForge transport", ["not a standardised SCA transfer mechanism"])
+    d.arrow([(xm + cw + 2, y + rh / 2), (xa - 2, y + rh / 2)])
+    d.arrow([(xa + cw + 2, y + rh / 2), (xs - 2, y + rh / 2)])
+
+    y = ry(11) + 14
+    d.box(30, y, 860, 128, "limit", "What this output is, and is not", [
+        "- SCA-targeting. Not compliant and not certified: only an accredited test laboratory can decide that, on a "
+        "real operating environment with a core framework.",
+        "- The official SCA 4.1 DTDs, IDL and requirements list could not be downloaded in the build environment, so "
+        "descriptors and interfaces are not yet validated against them.",
+        "- The traceability matrix is organised by capability; the official tag column is left empty.",
+    ], align="left", size=13)
+    d.box(910, y, 460, 128, "sca", "IRSA: the second profile", ["Planned as a second profile over the same model, "
+          "with its own descriptor and traceability output, after the SCA gate. Not built in v0.2."], dashed=True)
+    d.legend(y + 150, ["tool", "gen", "sca", "limit"])
+    return d
+
+
+# ---------------------------------------------------------------------------------------------
+def d07() -> Dia:
+    d = Dia("07-agent-security", W, 990, "7. Optional agent layer and its security design",
+            "Off by default. Deterministic tools decide; a language model may only explain, rank and propose.")
+    y = 90
+    bw, gap = 433, 20
+    layers = [
+        ("1 Deterministic analysers", "no model, no cost", False, [
+            "- Architecture rules: RPMsg on a data path, a queue too small for the producer, a deadline the "
+            "receiver cannot meet, a managed part feeding a strict one",
+            "- Code rules on user files: allocation, blocking calls in hooks, a retained msg pointer, unchecked send "
+            "results, missing hooks"]),
+        ("2 Typed tool kernel and MCP server", "no model, no cost", False, [
+            "- Read and compute: catalogue search and get, model slice, validate, plan summary, legal transports, "
+            "checks",
+            "- Typed edits: add instance, connect ports, set property, place instance, bind transport",
+            "- The same tools for any MCP client over stdio: wf mcp MODEL"]),
+        ("3 Bounded assistant", "only if a provider is configured", True, [
+            "- Explains diagnostics, ranks findings, proposes edits through the same tools",
+            "- Drafts a model from a description; the compiler re-validates every draft",
+            "- Hosted provider or a local OpenAI-compatible server; stable prompt prefix for caching"]),
+    ]
+    for i, (t, chip, dashed, body) in enumerate(layers):
+        x = 30 + i * (bw + gap)
+        d.box(x, y, bw, 196, "agent", t, body, align="left", valign="top", dashed=dashed, tsize=16)
+        d.chip(x + bw - 12, y + 166, chip, "agent", anchor="end")
+
+    y = 330
+    d.text(30, y, "How a change reaches the model", 17, bold=True)
+    d.text(30, y + 22, "A proposal is never applied by the model. Applying needs a person, a flag on the server and a "
+           "fresh validation.", 13, fill=MUTED)
+    flow = [("agent", "Caller", "Language model or MCP client; typed tool calls only"),
+            ("agent", "Tool kernel", "Input checked against a schema; output capped; call audited"),
+            ("agent", "Propose tool", "Typed edit as a dry run; never writes the model"),
+            ("gen", "Pending proposal", "Diff, diagnostics before and after, digest of the base model"),
+            ("user", "Engineer approves", "Explicit approval; server started with --allow-apply"),
+            ("tool", "Compiler re-validates", "A stale base digest is refused; the real rules run again"),
+            ("tool", "model.json", "Written atomically, with a backup")]
+    fw, fg, fy, fh = 176, 18, y + 44, 124
+    for i, (k, t, b) in enumerate(flow):
+        x = 30 + i * (fw + fg)
+        d.box(x, fy, fw, fh, k, t, [b])
+        if i:
+            d.arrow([(x - fg + 1, fy + fh / 2), (x - 1, fy + fh / 2)], width=2.2)
+    xk = 30 + (fw + fg) + fw / 2
+    d.box(30 + (fw + fg) - 40, fy + fh + 40, fw + 80 + fw + fg, 62, "agent", "Read and compute tools",
+          ["validate, plan, checks, catalogue: no side effects"])
+    d.arrow([(xk, fy + fh), (xk, fy + fh + 39)])
+    d.box(30 + 4 * (fw + fg) - 20, fy + fh + 40, 3 * fw + 2 * fg + 20, 62, "limit", "Without --allow-apply",
+          ["the apply, generate, build and run tools are not registered at all"])
+
+    y = 640
+    d.text(30, y, "Security controls", 17, bold=True)
+    ctrls = [("Off by default", "No model calls and no network use unless a provider is configured"),
+             ("No general tools", "No shell tool, no general file tool, no network tool"),
+             ("Project scope", "Paths are resolved inside one project; traversal and symlinks are rejected"),
+             ("Pinned tool manifest", "Names and schemas are hashed; a changed definition stops the server"),
+             ("Hard budgets", "Steps, tokens, wall time and result size are capped per run"),
+             ("Audit log", "Every call is recorded with digests of its arguments and result"),
+             ("Tool output is data", "Results and file contents are delimited and never treated as instructions"),
+             ("Catalogue ids only", "Components are chosen from the catalogue, never invented")]
+    cw2, cg, ch = 320, 20, 104
+    for i, (t, b) in enumerate(ctrls):
+        d.box(30 + (i % 4) * (cw2 + cg), y + 18 + (i // 4) * (ch + 16), cw2, ch, "limit", t, [b])
+    d.legend(y + 18 + 2 * (ch + 16) + 14, ["agent", "gen", "user", "tool", "limit"])
+    return d
+
+
+# ---------------------------------------------------------------------------------------------
+TAG = {"KEPT": "#64748B", "CHANGED": "#6D28D9", "PARTLY": "#DC2626", "ADDED": "#0F172A"}
+
+
+def d08() -> Dia:
+    d = Dia("08-v01-to-v02-changes", W, 1500, "8. From the v0.1 baseline to v0.2",
+            "What was kept from the attached baseline, what the design review changed, and what the owner's decisions "
+            "added.")
+    # kept
+    y = 100
+    d.text(30, y, "Kept from the baseline as written", 17, bold=True)
+    kept = [("Four memory profiles", "STATIC_ONLY, NO_HEAP, INIT_ONLY, MANAGED"),
+            ("One C11 runtime interface", "the same on every target"),
+            ("Explicit little-endian codec", "no raw struct crosses a link"),
+            ("SCA-targeting wording", "no compliance claim without an assessment"),
+            ("Transport plug-ins with qualification", "illustrative, experimental, qualified"),
+            ("Agent off by default", "proposal only, budgets per run")]
+    kw, kg = 433, 20
+    for i, (t, b) in enumerate(kept):
+        x, yy = 30 + (i % 3) * (kw + kg), y + 30 + (i // 3) * 82
+        d.box(x, yy, kw, 62, "plain", t, [b])
+        d.chip(x + 10, yy - 11, "KEPT", color=TAG["KEPT"])
+
+    xl, wl, xr, wr = 30, 560, 680, 690
+
+    def pair(yy, h, left, kind, right, tag):
+        d.box(xl, yy, wl, h, "plain", "", [left], size=14)
+        d.box(xr, yy, wr, h, kind, "", [right], size=14)
+        d.arrow([(xl + wl + 2, yy + h / 2), (xr - 2, yy + h / 2)], width=2.2)
+        d.chip(xr + 12, yy - 11, tag, color=TAG[tag])
+
+    y = 316
+    d.text(30, y, "Changed by the design review", 17, bold=True)
+    d.text(xl + wl / 2, y + 28, "v0.1 baseline", 14, bold=True, anchor="middle", fill=MUTED)
+    d.text(xr + wr / 2, y + 28, "v0.2", 14, bold=True, anchor="middle", fill=MUTED)
+    changes = [
+        ("1  A component carries its own target, execution and memory profile", "tool",
+         "Five entities: definition, implementation, instance, domain, deployment. One component can have several "
+         "implementations and placements.", "CHANGED"),
+        ("2  Copy-only transport interface: try_send(data, len)", "gen",
+         "loan, commit and cancel are in the generated port API from the first version; no copy inside a process.",
+         "CHANGED"),
+        ("3  Profile fixed to native; SCA arrives at gate D, after the FPGA", "sca",
+         "Properties, interfaces, component kinds and the lifecycle are in the model; the SCA backend is part of the "
+         "first build.", "CHANGED"),
+        ("4  RPMsg and shared memory listed side by side; overflow is return_full or drop_new", "tool",
+         "Link classes control, data and event; RPMsg is warned about on data links; drop_oldest, keep_latest and a "
+         "deadline are added.", "CHANGED"),
+        ("5  Gate A carries 47 of 78 requirements; its demo is three Linux threads", "linux",
+         "A thin slice across Linux, RTOS and FPGA comes first; signing, sandboxing and role separation come later.",
+         "CHANGED"),
+        ("6  Host simulation only; everything else is BLOCKED until a board exists", "rtos",
+         "The host_sim board runs the RTOS part on the FreeRTOS POSIX simulator and the FPGA part in Verilator. "
+         "Full-system emulation (QEMU, Renode) is still to do.", "PARTLY"),
+        ("7  Board packs are signed manifests; nothing says how board facts get into one", "fpga",
+         "Pack SDK: new, validate, import from HWH, XSA or DTS, test. No invented addresses. The Lopper flow, a reused "
+         "register generator and Zephyr are still to do.", "PARTLY"),
+        ("8  Nine agent tools; model edits through one free-form patch", "agent",
+         "Catalogue search and get, typed edit operations with a dry run, typed and size-capped results, and a "
+         "draft-from-description flow.", "CHANGED"),
+    ]
+    yy = y + 48
+    for left, kind, right, tag in changes:
+        pair(yy, 70, left, kind, right, tag)
+        yy += 88
+
+    y = yy + 14
+    d.text(30, y, "Added by the owner's decisions", 17, bold=True)
+    added = [("sca", "SCA 4.1 is the first standard; IRSA is the second, as another profile over the same model."),
+             ("tool", "Boards are added as data: one board pack per board, no board-specific code in the compiler or "
+              "the runtime."),
+             ("linux", "Focus on Linux, RTOS and FPGA interfaces; bare metal stays a reserved target kind."),
+             ("fpga", "Zynq UltraScale+ is the first SoC family; the zcu102 pack stays illustrative until it runs on "
+              "hardware."),
+             ("linux", "Demo minimum on Linux: complete generated code structure, SCA interfaces, tests and a user "
+              "guide.")]
+    yy = y + 30
+    for kind, right in added:
+        d.box(xl, yy, wl, 56, "plain", "", ["Not in the baseline. Decided by the owner on 16 December 2026."], size=14,
+              dashed=True)
+        d.box(xr, yy, wr, 56, kind, "", [right], size=14)
+        d.arrow([(xl + wl + 2, yy + 28), (xr - 2, yy + 28)], width=2.2)
+        d.chip(xr + 12, yy - 11, "ADDED", color=TAG["ADDED"])
+        yy += 74
+    # tag key + legend
+    d.text(30, yy + 22, "Tags", 13, bold=True, fill=MUTED)
+    cx = 92
+    for tag, meaning in [("KEPT", "adopted as written"), ("CHANGED", "done in v0.2"),
+                         ("PARTLY", "started, remainder listed"), ("ADDED", "new in v0.2")]:
+        w = d.chip(cx, yy + 6, tag, color=TAG[tag])
+        d.text(cx + w + 8, yy + 22, meaning, 13)
+        cx += w + 8 + len(meaning) * 6.6 + 26
+    d.legend(yy + 48, ["tool", "gen", "sca", "linux", "rtos", "fpga", "agent"])
+    d.h = int(yy + 86)
+    return d
+
+
+# ---------------------------------------------------------------------------------------------
+def d09() -> Dia:
+    d = Dia("09-implementation-plan", W, 1010, "9. How the implementation is organised",
+            "Interfaces were frozen first, so seven packages could be built in parallel and meet at integration.")
+    y = 90
+    d.group(30, y, 1340, 132, "tool", "Step 1  Foundations, frozen before any parallel work")
+    found = [("Schemas", "model and board pack"), ("Board packs", "host_sim, zcu102"),
+             ("Reference waveform", "three components, four deployments"),
+             ("Compiler core", "validate, plan, generate, writer"), ("Runtime API", "wf.h, one header"),
+             ("contracts.md", "ownership, IR, wire format, process contract")]
+    fw, fg = 204, 16
+    for i, (t, b) in enumerate(found):
+        d.box(46 + i * (fw + fg), y + 38, fw, 80, "tool", t, [b])
+
+    y = 262
+    d.group(30, y, 1340, 300, "gen", "Step 2  Seven work packages in parallel", "each owns its directories; no "
+            "package edits another's files", note_right=True)
+    pk = [("gen", "R  Runtime", "Pools, contexts, timers, connections, transports, heap guard; POSIX and FreeRTOS"),
+          ("gen", "K  Native generator", "Codecs, component code, wiring, CMake, tests; wf build, run, test"),
+          ("fpga", "F  FPGA backend", "Register block, stream shell, top level, testbench; Verilated process"),
+          ("sca", "C  SCA and documents", "Descriptors, IDL, C++ interfaces, adapters, matrix; design documents"),
+          ("tool", "S  Studio", "Canvas, inspectors, deployment view, local service"),
+          ("agent", "M  Agent tools", "Analysers, tool kernel, MCP server, bounded assistant"),
+          ("tool", "P  Pack SDK", "new, validate, import, test; further board packs")]
+    pw, pg, px, py, ph = 174, 16, 46, y + 40, 150
+    for i, (k, t, b) in enumerate(pk):
+        d.box(px + i * (pw + pg), py, pw, ph, k, t, [b])
+    xr_, xk, xf = px + pw / 2, px + (pw + pg) + pw / 2, px + 2 * (pw + pg) + pw / 2
+    yb = py + ph
+    d.arrow([(xr_ - 20, yb), (xr_ - 20, yb + 30), (xk, yb + 30), (xk, yb + 2)], width=2.2)
+    d.arrow([(xr_ + 20, yb), (xr_ + 20, yb + 64), (xf, yb + 64), (xf, yb + 2)], width=2.2)
+    d.label((xk + xf) / 2 + 250, yb + 35, "BUILD_READY marker: K runs its end-to-end tests once the POSIX runtime is "
+            "usable", 13)
+    d.label(xf + 395, yb + 69, "FREERTOS_READY marker: gates the RTOS split and the Verilated FPGA process", 13)
+    d.arrow([(700, 222), (700, 261)], "contracts bind every package", (850, 246), width=2.2)
+
+    y = 600
+    d.box(30, y, 1340, 76, "tool", "Step 3  Integration", ["Bring the packages together, fix contract mismatches, run "
+          "every test, check each command in the user guide, write the status report"], tsize=16, size=14)
+    d.arrow([(700, 562), (700, 599)], width=2.2)
+
+    y = 716
+    d.text(30, y, "Acceptance ladder: the reference waveform, one rung at a time", 17, bold=True)
+    rungs = [("linux", "1  host_linux", "Demo minimum. One Linux process: complete structure, SCA output, tests, run",
+              False),
+             ("rtos", "2  host_split", "MAC on the FreeRTOS simulator; shared-memory rings between processes", False),
+             ("fpga", "3  host_full", "PHY as RTL in Verilator; three domains on the host", False),
+             ("plain", "4  zcu102 cross-compile", "Builds for AArch64 and the Cortex-R5; nothing runs", True),
+             ("limit", "5  Hardware", "Future gate: board bring-up, timing, a qualified pack", True)]
+    rw, rg, rh = 250, 22, 104
+    for i, (k, t, b, dashed) in enumerate(rungs):
+        x = 30 + i * (rw + rg)
+        yy = y + 120 - i * 22
+        d.box(x, yy, rw, rh, k, t, [b], dashed=dashed, tmono=False)
+        if i:
+            d.arrow([(x - rg + 1, yy + rh / 2 + 11), (x - 1, yy + rh / 2 + 11)], width=2.2)
+    d.text(30, y + 24, "Each rung uses the same model and the same user code. Dashed rungs are outside what v0.2 runs.",
+           13, fill=MUTED)
+    d.legend(972, ["tool", "gen", "fpga", "sca", "agent", "linux", "rtos", "limit"])
+    return d
+
+
+DIAGRAMS = [d01, d02, d03, d04, d05, d06, d07, d08, d09]

@@ -67,7 +67,7 @@ void {{ c.id }}_request_stop({{ c.id }} *self);
 {% for p in c.properties %}
 #define {{ p.macro }} {{ p.index }}u
 {% endfor %}
-#define {{ c.upper }}_PROP_COUNT {{ c.properties | length }}u
+#define {{ c.upper }}_PROPERTY_COUNT {{ c.properties | length }}u
 
 #ifdef __cplusplus
 }

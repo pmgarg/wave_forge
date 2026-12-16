@@ -7,7 +7,7 @@ import io
 from wf.artifacts import Artifact
 from wf.generators.sca.common import (CF_SUPPORTED, COMPONENT_TYPE, EXTERNAL_DEVICE_MANAGER_SPD,
                                       EXTERNAL_DOMAIN_MANAGER_NAME, PORT_TYPES, SCALARS, STATUS_LINE, View,
-                                      md_table)
+                                      format_value, md_table)
 
 BACKEND = "sca"
 
@@ -81,10 +81,63 @@ def _describe(path: str, view: View) -> str:
     if name.startswith("idl/"):
         return "IDL of one model interface: the message struct and a one-operation interface"
     if name.endswith("_sca.hpp"):
-        return "`<Component>_Resource`: SCA-facing adapter class of one software component"
+        return f"`{name.split('/')[1]}_Resource`: SCA-facing adapter class of this software component"
     if name.endswith("_sca.cpp"):
-        return "Port, connection and property tables of that adapter"
+        return f"Port, connection and property tables of `{name.split('/')[1]}_Resource`"
     return ""
+
+
+def _usage(view: View) -> list[str]:
+    """A short, model-specific example of driving one real component through its adapter."""
+    for comp in view.software_components():
+        inst = next(i for i in view.instances_of(comp["id"]) if not view.is_fpga(i))
+        cid, iid = comp["id"], inst["id"]
+        rw = next((p for p in comp["properties"] if p["access"] == "readwrite"), None)
+        ro = next((p for p in comp["properties"] if p["access"] == "readonly"), None)
+        code = [
+            "```cpp",
+            f'#include "{cid}_sca.hpp"',
+            'extern "C" {',
+            f'#include "assembly.h"   // gen/processes/{inst["process"]}/assembly.h: declares wf_assembly_app',
+            "}",
+            "",
+            f'wf_component *object = wf_app_find(&wf_assembly_app, "{iid}");   // the runtime object of instance {iid}',
+            f"{cid}_Resource {iid}(*object);",
+            "",
+            f"CF::LifeCycle &life_cycle = {iid};            // usable through each SCA interface",
+            f"CF::ControllableInterface &control = {iid};",
+            "CF::Status status = life_cycle.initialize();   // LifeCycle::initialize",
+        ]
+        if rw:
+            code.append(f"status = {iid}.configure_{rw['id']}({format_value(rw['type'], inst_value(inst, rw['id']))});"
+                        "   // PropertySet::configure")
+        if ro:
+            code += [f"{SCALARS[ro['type']][4]} {ro['id']} = {{}};",
+                     f"status = {iid}.query_{ro['id']}({ro['id']});   // PropertySet::query"]
+        code += [
+            "status = control.start();                      // ControllableInterface::start",
+            "status = control.stop();                       // ControllableInterface::stop",
+            "status = life_cycle.releaseObject();           // LifeCycle::releaseObject",
+            "```",
+        ]
+        return [
+            "",
+            "### Using an adapter",
+            "",
+            f"Instance `{iid}` of component `{cid}`, in a C++ file linked into the process that owns it "
+            f"(`{view.executable(inst['process'])}`) or into a test program built from the same generated assembly:",
+            "",
+            *code,
+            "",
+            "`wf_assembly_app` and `assembly.h` come from the native backend's output; `wf_app_find` is a "
+            "runtime function. Every call returns a `CF::Status`; `CF::to_string(status)` gives its name. "
+            "`tests/sca/cpp/sca_real_components.cpp` in the WaveForge repository is a complete program of this kind.",
+        ]
+    return []
+
+
+def inst_value(inst: dict, prop_id: str):
+    return next(p["value"] for p in inst["properties"] if p["id"] == prop_id)
 
 
 def readme(view: View, artifacts: list[Artifact]) -> Artifact:
@@ -147,6 +200,7 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
     if no_adapter:
         lines.append("No adapter (FPGA logic only in this deployment, so there is no `wf_component`): "
                      + ", ".join(f"`{c}`" for c in no_adapter) + ".")
+    lines += _usage(view)
     lines += [
         "",
         "Syntax check of every generated C++ file, from the output directory, with the path of the "

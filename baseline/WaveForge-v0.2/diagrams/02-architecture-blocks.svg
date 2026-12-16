@@ -16,11 +16,6 @@
 <text x="1140.0" y="157.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Agent layer</text>
 <text x="1140.0" y="179.5" font-size="13" fill="#0F172A" text-anchor="middle">Optional and off by default. Proposes typed edits; never writes</text>
 <text x="1140.0" y="197.2" font-size="13" fill="#0F172A" text-anchor="middle">the model itself</text>
-<polyline points="260.0,214.0 260.0,262.0 420.0,262.0 420.0,290.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
-<polyline points="700.0,214.0 700.0,290.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
-<polyline points="1140.0,214.0 1140.0,262.0 760.0,262.0 760.0,290.0" fill="none" stroke="#BE185D" stroke-width="1.8" stroke-dasharray="6 5" stroke-linejoin="round" marker-end="url(#aeBE185D)"/>
-<rect x="894.8" y="242.0" width="230.5" height="20.9" rx="4" fill="#FFFFFF" fill-opacity="0.94"/>
-<text x="1010.0" y="256.0" font-size="13" fill="#0F172A" text-anchor="middle">proposals, applied only after approval</text>
 <rect x="30" y="290" width="1340" height="118" rx="14" fill="#F7F3FF" stroke="#6D28D9" stroke-width="1.5" stroke-dasharray="7 5"/>
 <text x="46.0" y="315.0" font-size="15" fill="#6D28D9" text-anchor="start" font-weight="700">Inputs</text>
 <rect x="240" y="324" width="620" height="70" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
@@ -29,11 +24,9 @@
 <rect x="900" y="324" width="440" height="70" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
 <text x="1120.0" y="353.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Board packs</text>
 <text x="1120.0" y="375.4" font-size="13" fill="#0F172A" text-anchor="middle">Domains, links and transports, memory regions, qualification</text>
-<polyline points="550.0,394.0 550.0,480.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
-<polyline points="1120.0,394.0 1120.0,440.0 1010.0,440.0 1010.0,480.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
 <rect x="30" y="446" width="1340" height="136" rx="14" fill="#F7F3FF" stroke="#6D28D9" stroke-width="1.5" stroke-dasharray="7 5"/>
 <text x="46.0" y="471.0" font-size="15" fill="#6D28D9" text-anchor="start" font-weight="700">Compiler</text>
-<text x="124.3" y="471.0" font-size="13" fill="#475569" text-anchor="start">diagnostics carry a stable rule id, a path and a hint</text>
+<text x="1354.0" y="471.0" font-size="13" fill="#475569" text-anchor="end">diagnostics carry a stable rule id, a path and a hint</text>
 <rect x="52" y="484" width="240" height="84" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
 <text x="172.0" y="511.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Load</text>
 <text x="172.0" y="533.5" font-size="13" fill="#0F172A" text-anchor="middle">Duplicate keys and oversize files</text>
@@ -41,23 +34,18 @@
 <rect x="314" y="484" width="240" height="84" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
 <text x="434.0" y="520.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Schema check</text>
 <text x="434.0" y="542.4" font-size="13" fill="#0F172A" text-anchor="middle">JSON Schema 2020-12</text>
-<polyline points="293.0,526.0 313.0,526.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
 <rect x="576" y="484" width="240" height="84" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
 <text x="696.0" y="511.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Semantic rules</text>
 <text x="696.0" y="533.5" font-size="13" fill="#0F172A" text-anchor="middle">References, ports, properties,</text>
 <text x="696.0" y="551.2" font-size="13" fill="#0F172A" text-anchor="middle">execution</text>
-<polyline points="555.0,526.0 575.0,526.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
 <rect x="838" y="484" width="240" height="84" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
 <text x="958.0" y="511.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Resolve</text>
 <text x="958.0" y="533.5" font-size="13" fill="#0F172A" text-anchor="middle">Placements and transports against</text>
 <text x="958.0" y="551.2" font-size="13" fill="#0F172A" text-anchor="middle">the pack</text>
-<polyline points="817.0,526.0 837.0,526.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
 <rect x="1100" y="484" width="240" height="84" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
 <text x="1220.0" y="511.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Resolved IR</text>
 <text x="1220.0" y="533.5" font-size="13" fill="#0F172A" text-anchor="middle">Processes, wiring, wire layouts,</text>
 <text x="1220.0" y="551.2" font-size="13" fill="#0F172A" text-anchor="middle">memory ledger, digests</text>
-<polyline points="1079.0,526.0 1099.0,526.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
-<polyline points="1220.0,568.0 1220.0,598.0 700.0,598.0 700.0,652.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
 <rect x="30" y="618" width="1340" height="124" rx="14" fill="#F5F7FA" stroke="#475569" stroke-width="1.5" stroke-dasharray="7 5"/>
 <text x="46.0" y="643.0" font-size="15" fill="#475569" text-anchor="start" font-weight="700">Backends</text>
 <text x="130.3" y="643.0" font-size="13" fill="#475569" text-anchor="start">plan(ir) returns a list of files; no timestamps, no host paths</text>
@@ -76,7 +64,6 @@
 <rect x="1045" y="656" width="307" height="72" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
 <text x="1198.5" y="686.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Documents</text>
 <text x="1198.5" y="708.4" font-size="13" fill="#0F172A" text-anchor="middle">Architecture, interface control, memory ledger</text>
-<polyline points="700.0,728.0 700.0,790.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
 <rect x="30" y="776" width="1340" height="124" rx="14" fill="#F5F7FA" stroke="#475569" stroke-width="1.5" stroke-dasharray="7 5"/>
 <text x="46.0" y="801.0" font-size="15" fill="#475569" text-anchor="start" font-weight="700">Output</text>
 <text x="108.1" y="801.0" font-size="13" fill="#475569" text-anchor="start">generated and user code never share a file</text>
@@ -89,8 +76,6 @@
 <rect x="870" y="814" width="478" height="72" rx="10" fill="#FEF3B4" stroke="#A16207" stroke-width="1.6"/>
 <text x="1109.0" y="844.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">user/</text>
 <text x="1109.0" y="866.4" font-size="13" fill="#0F172A" text-anchor="middle">Yours. Created once from templates, never overwritten.</text>
-<polyline points="312.0,886.0 312.0,942.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
-<polyline points="1109.0,886.0 1109.0,942.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
 <rect x="30" y="934" width="1340" height="110" rx="14" fill="#F1F6FF" stroke="#1D4ED8" stroke-width="1.5" stroke-dasharray="7 5"/>
 <text x="46.0" y="959.0" font-size="15" fill="#1D4ED8" text-anchor="start" font-weight="700">Build and run</text>
 <rect x="52" y="968" width="330" height="64" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
@@ -105,9 +90,24 @@
 <rect x="1048" y="968" width="300" height="64" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
 <text x="1198.0" y="994.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">wf test</text>
 <text x="1198.0" y="1016.4" font-size="13" fill="#0F172A" text-anchor="middle">Component tests and system run</text>
-<polyline points="382.0,1000.0 403.0,1000.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
-<polyline points="704.0,1000.0 725.0,1000.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
-<polyline points="1026.0,1000.0 1047.0,1000.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="260.0,214.0 260.0,262.0 480.0,262.0 480.0,323.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="700.0,214.0 700.0,323.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="1140.0,214.0 1140.0,262.0 790.0,262.0 790.0,323.0" fill="none" stroke="#BE185D" stroke-width="2.2" stroke-dasharray="6 5" stroke-linejoin="round" marker-end="url(#aeBE185D)"/>
+<rect x="852.8" y="243.0" width="230.5" height="20.9" rx="4" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="968.0" y="257.0" font-size="13" fill="#0F172A" text-anchor="middle">proposals, applied only after approval</text>
+<polyline points="550.0,394.0 550.0,427.0 172.0,427.0 172.0,483.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="1120.0,394.0 1120.0,427.0 958.0,427.0 958.0,483.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="293.0,526.0 313.0,526.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="555.0,526.0 575.0,526.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="817.0,526.0 837.0,526.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="1079.0,526.0 1099.0,526.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="1220.0,568.0 1220.0,600.0 700.0,600.0 700.0,617.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="700.0,742.0 700.0,775.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="312.0,886.0 312.0,933.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="1109.0,886.0 1109.0,933.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="383.0,1000.0 403.0,1000.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="705.0,1000.0 725.0,1000.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="1027.0,1000.0 1047.0,1000.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
 <text x="30.0" y="1072.0" font-size="13" fill="#475569" text-anchor="start" font-weight="700">Legend</text>
 <rect x="92" y="1058" width="20" height="18" rx="4" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.5"/>
 <text x="119.0" y="1072.0" font-size="13" fill="#0F172A" text-anchor="start">Tool and compiler</text>

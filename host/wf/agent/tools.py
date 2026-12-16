@@ -971,9 +971,12 @@ def _wf_cli(k: ToolKernel, command: str, deployment: str, extra: list[str], time
         return {"available": True, "ok": False, "reason": "nothing generated for this deployment yet; run generate first",
                 "out_dir": k.project.relative(out_dir)}
     cmd = [sys.executable, "-m", "wf", command, str(out_dir), *extra]
+    env = dict(os.environ)
+    host_dir = str(Path(__file__).resolve().parents[2])      # the directory that holds the wf package
+    env["PYTHONPATH"] = host_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     try:
         proc = subprocess.run(cmd, capture_output=True, timeout=timeout_s, check=False, shell=False,
-                              stdin=subprocess.DEVNULL, cwd=str(k.project.root))
+                              stdin=subprocess.DEVNULL, cwd=str(k.project.root), env=env)
     except subprocess.TimeoutExpired:
         return {"available": True, "ok": False, "reason": f"`wf {command}` did not finish in {timeout_s} s",
                 "exit_code": None, "out_dir": k.project.relative(out_dir)}

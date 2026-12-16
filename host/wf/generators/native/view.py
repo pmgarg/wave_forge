@@ -225,7 +225,7 @@ def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
                 names.append((f"{comp_id}_set_{p['id']}", f"property '{p['id']}'"))
         _unique_names(names, f"component '{comp_id}'")
         _unique_names([(p["macro"], f"property '{p['id']}'") for p in props]
-                      + [(f"{comp_id.upper()}_PROP_COUNT", "the property count")], f"component '{comp_id}'")
+                      + [(f"{comp_id.upper()}_PROPERTY_COUNT", "the property count")], f"component '{comp_id}'")
 
         messages = []
         for p in ports:

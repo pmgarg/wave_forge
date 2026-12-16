@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 990" width="1400" height="990" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" role="img" aria-labelledby="t d"><title id="t">7. Optional agent layer and its security design</title><desc id="d">Off by default. Deterministic tools decide; a language model may only explain, rank and propose.</desc><defs><marker id="ae334155" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#334155"/></marker><marker id="as334155" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M10,0 L0,5 L10,10 z" fill="#334155"/></marker></defs><rect x="0" y="0" width="1400" height="990" fill="#FFFFFF"/>
+<text x="30.0" y="42.0" font-size="26" fill="#0F172A" text-anchor="start" font-weight="700">7. Optional agent layer and its security design</text>
+<text x="30.0" y="68.0" font-size="15" fill="#475569" text-anchor="start">Off by default. Deterministic tools decide; a language model may only explain, rank and propose.</text>
+<rect x="30" y="90" width="433" height="196" rx="10" fill="#FCE1F0" stroke="#BE185D" stroke-width="1.6"/>
+<text x="42.0" y="120.0" font-size="16" fill="#0F172A" text-anchor="start" font-weight="700">1 Deterministic analysers</text>
+<text x="42.0" y="142.8" font-size="13" fill="#0F172A" text-anchor="start">• Architecture rules: RPMsg on a data path, a queue too small for the</text>
+<text x="55.0" y="160.4" font-size="13" fill="#0F172A" text-anchor="start">producer, a deadline the receiver cannot meet, a managed part</text>
+<text x="55.0" y="178.1" font-size="13" fill="#0F172A" text-anchor="start">feeding a strict one</text>
+<text x="42.0" y="195.8" font-size="13" fill="#0F172A" text-anchor="start">• Code rules on user files: allocation, blocking calls in hooks, a</text>
+<text x="55.0" y="213.5" font-size="13" fill="#0F172A" text-anchor="start">retained msg pointer, unchecked send results, missing hooks</text>
+<rect x="317.6" y="256" width="133.4" height="22" rx="11" fill="#BE185D"/>
+<text x="384.3" y="271.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">no model, no cost</text>
+<rect x="483" y="90" width="433" height="196" rx="10" fill="#FCE1F0" stroke="#BE185D" stroke-width="1.6"/>
+<text x="495.0" y="120.0" font-size="16" fill="#0F172A" text-anchor="start" font-weight="700">2 Typed tool kernel and MCP server</text>
+<text x="495.0" y="142.8" font-size="13" fill="#0F172A" text-anchor="start">• Read and compute: catalogue search and get, model slice,</text>
+<text x="508.0" y="160.4" font-size="13" fill="#0F172A" text-anchor="start">validate, plan summary, legal transports, checks</text>
+<text x="495.0" y="178.1" font-size="13" fill="#0F172A" text-anchor="start">• Typed edits: add instance, connect ports, set property, place</text>
+<text x="508.0" y="195.8" font-size="13" fill="#0F172A" text-anchor="start">instance, bind transport</text>
+<text x="495.0" y="213.5" font-size="13" fill="#0F172A" text-anchor="start">• The same tools for any MCP client over stdio: wf mcp MODEL</text>
+<rect x="770.6" y="256" width="133.4" height="22" rx="11" fill="#BE185D"/>
+<text x="837.3" y="271.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">no model, no cost</text>
+<rect x="936" y="90" width="433" height="196" rx="10" fill="#FCE1F0" stroke="#BE185D" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="948.0" y="120.0" font-size="16" fill="#0F172A" text-anchor="start" font-weight="700">3 Bounded assistant</text>
+<text x="948.0" y="142.8" font-size="13" fill="#0F172A" text-anchor="start">• Explains diagnostics, ranks findings, proposes edits through the</text>
+<text x="961.0" y="160.4" font-size="13" fill="#0F172A" text-anchor="start">same tools</text>
+<text x="948.0" y="178.1" font-size="13" fill="#0F172A" text-anchor="start">• Drafts a model from a description; the compiler re-validates every</text>
+<text x="961.0" y="195.8" font-size="13" fill="#0F172A" text-anchor="start">draft</text>
+<text x="948.0" y="213.5" font-size="13" fill="#0F172A" text-anchor="start">• Hosted provider or a local OpenAI-compatible server; stable</text>
+<text x="961.0" y="231.2" font-size="13" fill="#0F172A" text-anchor="start">prompt prefix for caching</text>
+<rect x="1143.2" y="256" width="213.8" height="22" rx="11" fill="#BE185D"/>
+<text x="1250.1" y="271.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">only if a provider is configured</text>
+<text x="30.0" y="330.0" font-size="17" fill="#0F172A" text-anchor="start" font-weight="700">How a change reaches the model</text>
+<text x="30.0" y="352.0" font-size="13" fill="#475569" text-anchor="start">A proposal is never applied by the model. Applying needs a person, a flag on the server and a fresh validation.</text>
+<rect x="30" y="374" width="176" height="124" rx="10" fill="#FCE1F0" stroke="#BE185D" stroke-width="1.6"/>
+<text x="118.0" y="412.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Caller</text>
+<text x="118.0" y="434.7" font-size="13" fill="#0F172A" text-anchor="middle">Language model or MCP</text>
+<text x="118.0" y="452.4" font-size="13" fill="#0F172A" text-anchor="middle">client; typed tool calls</text>
+<text x="118.0" y="470.0" font-size="13" fill="#0F172A" text-anchor="middle">only</text>
+<rect x="224" y="374" width="176" height="124" rx="10" fill="#FCE1F0" stroke="#BE185D" stroke-width="1.6"/>
+<text x="312.0" y="412.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Tool kernel</text>
+<text x="312.0" y="434.7" font-size="13" fill="#0F172A" text-anchor="middle">Input checked against a</text>
+<text x="312.0" y="452.4" font-size="13" fill="#0F172A" text-anchor="middle">schema; output capped;</text>
+<text x="312.0" y="470.0" font-size="13" fill="#0F172A" text-anchor="middle">call audited</text>
+<polyline points="207.0,436.0 223.0,436.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="418" y="374" width="176" height="124" rx="10" fill="#FCE1F0" stroke="#BE185D" stroke-width="1.6"/>
+<text x="506.0" y="421.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Propose tool</text>
+<text x="506.0" y="443.5" font-size="13" fill="#0F172A" text-anchor="middle">Typed edit as a dry run;</text>
+<text x="506.0" y="461.2" font-size="13" fill="#0F172A" text-anchor="middle">never writes the model</text>
+<polyline points="401.0,436.0 417.0,436.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="612" y="374" width="176" height="124" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="700.0" y="412.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Pending proposal</text>
+<text x="700.0" y="434.7" font-size="13" fill="#0F172A" text-anchor="middle">Diff, diagnostics before</text>
+<text x="700.0" y="452.4" font-size="13" fill="#0F172A" text-anchor="middle">and after, digest of the</text>
+<text x="700.0" y="470.0" font-size="13" fill="#0F172A" text-anchor="middle">base model</text>
+<polyline points="595.0,436.0 611.0,436.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="806" y="374" width="176" height="124" rx="10" fill="#FEF3B4" stroke="#A16207" stroke-width="1.6"/>
+<text x="894.0" y="421.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Engineer approves</text>
+<text x="894.0" y="443.5" font-size="13" fill="#0F172A" text-anchor="middle">Explicit approval; server</text>
+<text x="894.0" y="461.2" font-size="13" fill="#0F172A" text-anchor="middle">started with --allow-apply</text>
+<polyline points="789.0,436.0 805.0,436.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="1000" y="374" width="176" height="124" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
+<text x="1088.0" y="402.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Compiler</text>
+<text x="1088.0" y="422.5" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">re-validates</text>
+<text x="1088.0" y="444.9" font-size="13" fill="#0F172A" text-anchor="middle">A stale base digest is</text>
+<text x="1088.0" y="462.6" font-size="13" fill="#0F172A" text-anchor="middle">refused; the real rules run</text>
+<text x="1088.0" y="480.2" font-size="13" fill="#0F172A" text-anchor="middle">again</text>
+<polyline points="983.0,436.0 999.0,436.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="1194" y="374" width="176" height="124" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
+<text x="1282.0" y="421.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">model.json</text>
+<text x="1282.0" y="443.5" font-size="13" fill="#0F172A" text-anchor="middle">Written atomically, with a</text>
+<text x="1282.0" y="461.2" font-size="13" fill="#0F172A" text-anchor="middle">backup</text>
+<polyline points="1177.0,436.0 1193.0,436.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="184" y="538" width="450" height="62" rx="10" fill="#FCE1F0" stroke="#BE185D" stroke-width="1.6"/>
+<text x="409.0" y="563.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Read and compute tools</text>
+<text x="409.0" y="585.4" font-size="13" fill="#0F172A" text-anchor="middle">validate, plan, checks, catalogue: no side effects</text>
+<polyline points="312.0,498.0 312.0,537.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="786" y="538" width="584" height="62" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="1078.0" y="563.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Without --allow-apply</text>
+<text x="1078.0" y="585.4" font-size="13" fill="#0F172A" text-anchor="middle">the apply, generate, build and run tools are not registered at all</text>
+<text x="30.0" y="640.0" font-size="17" fill="#0F172A" text-anchor="start" font-weight="700">Security controls</text>
+<rect x="30" y="658" width="320" height="104" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="190.0" y="695.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Off by default</text>
+<text x="190.0" y="717.5" font-size="13" fill="#0F172A" text-anchor="middle">No model calls and no network use unless a</text>
+<text x="190.0" y="735.2" font-size="13" fill="#0F172A" text-anchor="middle">provider is configured</text>
+<rect x="370" y="658" width="320" height="104" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="530.0" y="704.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">No general tools</text>
+<text x="530.0" y="726.4" font-size="13" fill="#0F172A" text-anchor="middle">No shell tool, no general file tool, no network tool</text>
+<rect x="710" y="658" width="320" height="104" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="870.0" y="695.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Project scope</text>
+<text x="870.0" y="717.5" font-size="13" fill="#0F172A" text-anchor="middle">Paths are resolved inside one project; traversal</text>
+<text x="870.0" y="735.2" font-size="13" fill="#0F172A" text-anchor="middle">and symlinks are rejected</text>
+<rect x="1050" y="658" width="320" height="104" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="1210.0" y="695.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Pinned tool manifest</text>
+<text x="1210.0" y="717.5" font-size="13" fill="#0F172A" text-anchor="middle">Names and schemas are hashed; a changed</text>
+<text x="1210.0" y="735.2" font-size="13" fill="#0F172A" text-anchor="middle">definition stops the server</text>
+<rect x="30" y="778" width="320" height="104" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="190.0" y="815.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Hard budgets</text>
+<text x="190.0" y="837.5" font-size="13" fill="#0F172A" text-anchor="middle">Steps, tokens, wall time and result size are</text>
+<text x="190.0" y="855.2" font-size="13" fill="#0F172A" text-anchor="middle">capped per run</text>
+<rect x="370" y="778" width="320" height="104" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="530.0" y="815.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Audit log</text>
+<text x="530.0" y="837.5" font-size="13" fill="#0F172A" text-anchor="middle">Every call is recorded with digests of its</text>
+<text x="530.0" y="855.2" font-size="13" fill="#0F172A" text-anchor="middle">arguments and result</text>
+<rect x="710" y="778" width="320" height="104" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="870.0" y="815.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Tool output is data</text>
+<text x="870.0" y="837.5" font-size="13" fill="#0F172A" text-anchor="middle">Results and file contents are delimited and never</text>
+<text x="870.0" y="855.2" font-size="13" fill="#0F172A" text-anchor="middle">treated as instructions</text>
+<rect x="1050" y="778" width="320" height="104" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="1210.0" y="815.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Catalogue ids only</text>
+<text x="1210.0" y="837.5" font-size="13" fill="#0F172A" text-anchor="middle">Components are chosen from the catalogue,</text>
+<text x="1210.0" y="855.2" font-size="13" fill="#0F172A" text-anchor="middle">never invented</text>
+<text x="30.0" y="926.0" font-size="13" fill="#475569" text-anchor="start" font-weight="700">Legend</text>
+<rect x="92" y="912" width="20" height="18" rx="4" fill="#FCE1F0" stroke="#BE185D" stroke-width="1.5"/>
+<text x="119.0" y="926.0" font-size="13" fill="#0F172A" text-anchor="start">Agent layer (optional)</text>
+<rect x="269.0815625" y="912" width="20" height="18" rx="4" fill="#E2E8F0" stroke="#475569" stroke-width="1.5"/>
+<text x="296.1" y="926.0" font-size="13" fill="#0F172A" text-anchor="start">Generated code</text>
+<rect x="415.21250000000003" y="912" width="20" height="18" rx="4" fill="#FEF3B4" stroke="#A16207" stroke-width="1.5"/>
+<text x="442.2" y="926.0" font-size="13" fill="#0F172A" text-anchor="start">User-owned code</text>
+<rect x="570.1728125" y="912" width="20" height="18" rx="4" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.5"/>
+<text x="597.2" y="926.0" font-size="13" fill="#0F172A" text-anchor="start">Tool and compiler</text>
+<rect x="725.133125" y="912" width="20" height="18" rx="4" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="752.1" y="926.0" font-size="13" fill="#0F172A" text-anchor="start">Limit or warning</text>
+</svg>

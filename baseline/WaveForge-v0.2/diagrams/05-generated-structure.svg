@@ -10,8 +10,8 @@
 <text x="190.0" y="207.2" font-size="13" fill="#0F172A" text-anchor="middle">hand edits</text>
 <rect x="350" y="130" width="280" height="104" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
 <text x="490.0" y="158.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">gen/CMakeLists.txt</text>
-<text x="490.0" y="180.7" font-size="13" fill="#0F172A" text-anchor="middle">One executable per process, the tests, the</text>
-<text x="490.0" y="198.4" font-size="13" fill="#0F172A" text-anchor="middle">SCA adapter library. gen/README.md</text>
+<text x="490.0" y="180.7" font-size="13" fill="#0F172A" text-anchor="middle">One executable per process and the</text>
+<text x="490.0" y="198.4" font-size="13" fill="#0F172A" text-anchor="middle">component tests. gen/README.md</text>
 <text x="490.0" y="216.0" font-size="13" fill="#0F172A" text-anchor="middle">describes the tree.</text>
 <rect x="650" y="130" width="280" height="104" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
 <text x="790.0" y="167.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">gen/common/</text>
@@ -84,11 +84,11 @@
 <text x="52.0" y="812.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_status MacScheduler_on_stop(MacScheduler *self);</text>
 <text x="52.0" y="835.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_status MacScheduler_on_release(MacScheduler *self);</text>
 <text x="52.0" y="858.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_status MacScheduler_on_configure(MacScheduler *self,</text>
-<text x="52.0" y="881.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">                                    uint32_t prop_index);</text>
+<text x="52.0" y="881.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">                                    uint32_t prop_index);</text>
 <text x="52.0" y="904.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">void MacScheduler_on_from_app(MacScheduler *self,</text>
-<text x="52.0" y="927.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">                              const Pdu *msg);</text>
+<text x="52.0" y="927.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">                              const Pdu *msg);</text>
 <text x="52.0" y="950.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">void MacScheduler_on_timer_slot(MacScheduler *self,</text>
-<text x="52.0" y="973.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">                                uint64_t now_us);</text>
+<text x="52.0" y="973.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">                                uint64_t now_us);</text>
 <rect x="710" y="708" width="660" height="316" rx="14" fill="#F5F7FA" stroke="#475569" stroke-width="1.5" stroke-dasharray="7 5"/>
 <text x="726.0" y="733.0" font-size="15" fill="#475569" text-anchor="start" font-weight="700">API the tool gives you</text>
 <text x="897.8" y="733.0" font-size="13" fill="#475569" text-anchor="start">one set per output port and property</text>
@@ -96,7 +96,7 @@
 <text x="728.0" y="789.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_status MacScheduler_to_phy_commit(MacScheduler *self, Burst *msg);</text>
 <text x="728.0" y="812.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_status MacScheduler_to_phy_cancel(MacScheduler *self, Burst *msg);</text>
 <text x="728.0" y="835.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_status MacScheduler_to_phy_send(MacScheduler *self,</text>
-<text x="728.0" y="858.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">                                   const Burst *msg);</text>
+<text x="728.0" y="858.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">                                   const Burst *msg);</text>
 <text x="728.0" y="881.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">uint32_t  MacScheduler_get_slot_budget(const MacScheduler *self);</text>
 <text x="728.0" y="904.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">void      MacScheduler_set_slots(MacScheduler *self, uint32_t v);</text>
 <text x="728.0" y="927.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">void      MacScheduler_request_stop(MacScheduler *self);</text>

@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 1010" width="1400" height="1010" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" role="img" aria-labelledby="t d"><title id="t">9. How the implementation is organised</title><desc id="d">Interfaces were frozen first, so seven packages could be built in parallel and meet at integration.</desc><defs><marker id="ae334155" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#334155"/></marker><marker id="as334155" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M10,0 L0,5 L10,10 z" fill="#334155"/></marker></defs><rect x="0" y="0" width="1400" height="1010" fill="#FFFFFF"/>
+<text x="30.0" y="42.0" font-size="26" fill="#0F172A" text-anchor="start" font-weight="700">9. How the implementation is organised</text>
+<text x="30.0" y="68.0" font-size="15" fill="#475569" text-anchor="start">Interfaces were frozen first, so seven packages could be built in parallel and meet at integration.</text>
+<rect x="30" y="90" width="1340" height="132" rx="14" fill="#F7F3FF" stroke="#6D28D9" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="46.0" y="115.0" font-size="15" fill="#6D28D9" text-anchor="start" font-weight="700">Step 1  Foundations, frozen before any parallel work</text>
+<rect x="46" y="128" width="204" height="80" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
+<text x="148.0" y="162.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Schemas</text>
+<text x="148.0" y="184.4" font-size="13" fill="#0F172A" text-anchor="middle">model and board pack</text>
+<rect x="266" y="128" width="204" height="80" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
+<text x="368.0" y="162.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Board packs</text>
+<text x="368.0" y="184.4" font-size="13" fill="#0F172A" text-anchor="middle">host_sim, zcu102</text>
+<rect x="486" y="128" width="204" height="80" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
+<text x="588.0" y="153.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Reference waveform</text>
+<text x="588.0" y="175.5" font-size="13" fill="#0F172A" text-anchor="middle">three components, four</text>
+<text x="588.0" y="193.2" font-size="13" fill="#0F172A" text-anchor="middle">deployments</text>
+<rect x="706" y="128" width="204" height="80" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
+<text x="808.0" y="162.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Compiler core</text>
+<text x="808.0" y="184.4" font-size="13" fill="#0F172A" text-anchor="middle">validate, plan, generate, writer</text>
+<rect x="926" y="128" width="204" height="80" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
+<text x="1028.0" y="162.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Runtime API</text>
+<text x="1028.0" y="184.4" font-size="13" fill="#0F172A" text-anchor="middle">wf.h, one header</text>
+<rect x="1146" y="128" width="204" height="80" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
+<text x="1248.0" y="153.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">contracts.md</text>
+<text x="1248.0" y="175.5" font-size="13" fill="#0F172A" text-anchor="middle">ownership, IR, wire format,</text>
+<text x="1248.0" y="193.2" font-size="13" fill="#0F172A" text-anchor="middle">process contract</text>
+<rect x="30" y="262" width="1340" height="300" rx="14" fill="#F5F7FA" stroke="#475569" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="46.0" y="287.0" font-size="15" fill="#475569" text-anchor="start" font-weight="700">Step 2  Seven work packages in parallel</text>
+<text x="1354.0" y="287.0" font-size="13" fill="#475569" text-anchor="end">each owns its directories; no package edits another&#x27;s files</text>
+<rect x="46" y="302" width="174" height="150" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="133.0" y="344.4" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">R  Runtime</text>
+<text x="133.0" y="366.8" font-size="13" fill="#0F172A" text-anchor="middle">Pools, contexts, timers,</text>
+<text x="133.0" y="384.5" font-size="13" fill="#0F172A" text-anchor="middle">connections, transports,</text>
+<text x="133.0" y="402.2" font-size="13" fill="#0F172A" text-anchor="middle">heap guard; POSIX and</text>
+<text x="133.0" y="419.9" font-size="13" fill="#0F172A" text-anchor="middle">FreeRTOS</text>
+<rect x="236" y="302" width="174" height="150" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="323.0" y="353.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">K  Native generator</text>
+<text x="323.0" y="375.7" font-size="13" fill="#0F172A" text-anchor="middle">Codecs, component</text>
+<text x="323.0" y="393.4" font-size="13" fill="#0F172A" text-anchor="middle">code, wiring, CMake,</text>
+<text x="323.0" y="411.0" font-size="13" fill="#0F172A" text-anchor="middle">tests; wf build, run, test</text>
+<rect x="426" y="302" width="174" height="150" rx="10" fill="#D5F5DF" stroke="#15803D" stroke-width="1.6"/>
+<text x="513.0" y="344.4" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">F  FPGA backend</text>
+<text x="513.0" y="366.8" font-size="13" fill="#0F172A" text-anchor="middle">Register block, stream</text>
+<text x="513.0" y="384.5" font-size="13" fill="#0F172A" text-anchor="middle">shell, top level,</text>
+<text x="513.0" y="402.2" font-size="13" fill="#0F172A" text-anchor="middle">testbench; Verilated</text>
+<text x="513.0" y="419.9" font-size="13" fill="#0F172A" text-anchor="middle">process</text>
+<rect x="616" y="302" width="174" height="150" rx="10" fill="#CCFBF1" stroke="#0F766E" stroke-width="1.6"/>
+<text x="703.0" y="334.2" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">C  SCA and</text>
+<text x="703.0" y="354.6" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">documents</text>
+<text x="703.0" y="377.0" font-size="13" fill="#0F172A" text-anchor="middle">Descriptors, IDL, C++</text>
+<text x="703.0" y="394.7" font-size="13" fill="#0F172A" text-anchor="middle">interfaces, adapters,</text>
+<text x="703.0" y="412.4" font-size="13" fill="#0F172A" text-anchor="middle">matrix; design</text>
+<text x="703.0" y="430.1" font-size="13" fill="#0F172A" text-anchor="middle">documents</text>
+<rect x="806" y="302" width="174" height="150" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
+<text x="893.0" y="353.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">S  Studio</text>
+<text x="893.0" y="375.7" font-size="13" fill="#0F172A" text-anchor="middle">Canvas, inspectors,</text>
+<text x="893.0" y="393.4" font-size="13" fill="#0F172A" text-anchor="middle">deployment view, local</text>
+<text x="893.0" y="411.0" font-size="13" fill="#0F172A" text-anchor="middle">service</text>
+<rect x="996" y="302" width="174" height="150" rx="10" fill="#FCE1F0" stroke="#BE185D" stroke-width="1.6"/>
+<text x="1083.0" y="353.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">M  Agent tools</text>
+<text x="1083.0" y="375.7" font-size="13" fill="#0F172A" text-anchor="middle">Analysers, tool kernel,</text>
+<text x="1083.0" y="393.4" font-size="13" fill="#0F172A" text-anchor="middle">MCP server, bounded</text>
+<text x="1083.0" y="411.0" font-size="13" fill="#0F172A" text-anchor="middle">assistant</text>
+<rect x="1186" y="302" width="174" height="150" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
+<text x="1273.0" y="362.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">P  Pack SDK</text>
+<text x="1273.0" y="384.5" font-size="13" fill="#0F172A" text-anchor="middle">new, validate, import,</text>
+<text x="1273.0" y="402.2" font-size="13" fill="#0F172A" text-anchor="middle">test; further board packs</text>
+<polyline points="113.0,452.0 113.0,482.0 323.0,482.0 323.0,454.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="153.0,452.0 153.0,516.0 513.0,516.0 513.0,454.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="412.1" y="473.0" width="511.7" height="20.9" rx="4" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="668.0" y="487.0" font-size="13" fill="#0F172A" text-anchor="middle">BUILD_READY marker: K runs its end-to-end tests once the POSIX runtime is usable</text>
+<rect x="657.4" y="507.0" width="501.1" height="20.9" rx="4" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="908.0" y="521.0" font-size="13" fill="#0F172A" text-anchor="middle">FREERTOS_READY marker: gates the RTOS split and the Verilated FPGA process</text>
+<polyline points="700.0,222.0 700.0,261.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="758.7" y="232.0" width="182.5" height="20.9" rx="4" fill="#FFFFFF" fill-opacity="0.94"/>
+<text x="850.0" y="246.0" font-size="13" fill="#0F172A" text-anchor="middle">contracts bind every package</text>
+<rect x="30" y="600" width="1340" height="76" rx="10" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.6"/>
+<text x="700.0" y="631.6" font-size="16" fill="#0F172A" text-anchor="middle" font-weight="700">Step 3  Integration</text>
+<text x="700.0" y="655.4" font-size="14" fill="#0F172A" text-anchor="middle">Bring the packages together, fix contract mismatches, run every test, check each command in the user guide, write the status report</text>
+<polyline points="700.0,562.0 700.0,599.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<text x="30.0" y="716.0" font-size="17" fill="#0F172A" text-anchor="start" font-weight="700">Acceptance ladder: the reference waveform, one rung at a time</text>
+<rect x="30" y="836" width="250" height="104" rx="10" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.6"/>
+<text x="155.0" y="864.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">1  host_linux</text>
+<text x="155.0" y="886.7" font-size="13" fill="#0F172A" text-anchor="middle">Demo minimum. One Linux process:</text>
+<text x="155.0" y="904.4" font-size="13" fill="#0F172A" text-anchor="middle">complete structure, SCA output, tests,</text>
+<text x="155.0" y="922.0" font-size="13" fill="#0F172A" text-anchor="middle">run</text>
+<rect x="302" y="814" width="250" height="104" rx="10" fill="#FFE0C2" stroke="#C2410C" stroke-width="1.6"/>
+<text x="427.0" y="842.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">2  host_split</text>
+<text x="427.0" y="864.7" font-size="13" fill="#0F172A" text-anchor="middle">MAC on the FreeRTOS simulator;</text>
+<text x="427.0" y="882.4" font-size="13" fill="#0F172A" text-anchor="middle">shared-memory rings between</text>
+<text x="427.0" y="900.0" font-size="13" fill="#0F172A" text-anchor="middle">processes</text>
+<polyline points="281.0,877.0 301.0,877.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="574" y="792" width="250" height="104" rx="10" fill="#D5F5DF" stroke="#15803D" stroke-width="1.6"/>
+<text x="699.0" y="829.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">3  host_full</text>
+<text x="699.0" y="851.5" font-size="13" fill="#0F172A" text-anchor="middle">PHY as RTL in Verilator; three</text>
+<text x="699.0" y="869.2" font-size="13" fill="#0F172A" text-anchor="middle">domains on the host</text>
+<polyline points="553.0,855.0 573.0,855.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="846" y="770" width="250" height="104" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="971.0" y="807.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">4  zcu102 cross-compile</text>
+<text x="971.0" y="829.5" font-size="13" fill="#0F172A" text-anchor="middle">Builds for AArch64 and the Cortex-R5;</text>
+<text x="971.0" y="847.2" font-size="13" fill="#0F172A" text-anchor="middle">nothing runs</text>
+<polyline points="825.0,833.0 845.0,833.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="1118" y="748" width="250" height="104" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2" stroke-dasharray="6 4"/>
+<text x="1243.0" y="785.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">5  Hardware</text>
+<text x="1243.0" y="807.5" font-size="13" fill="#0F172A" text-anchor="middle">Future gate: board bring-up, timing, a</text>
+<text x="1243.0" y="825.2" font-size="13" fill="#0F172A" text-anchor="middle">qualified pack</text>
+<polyline points="1097.0,811.0 1117.0,811.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<text x="30.0" y="740.0" font-size="13" fill="#475569" text-anchor="start">Each rung uses the same model and the same user code. Dashed rungs are outside what v0.2 runs.</text>
+<text x="30.0" y="986.0" font-size="13" fill="#475569" text-anchor="start" font-weight="700">Legend</text>
+<rect x="92" y="972" width="20" height="18" rx="4" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.5"/>
+<text x="119.0" y="986.0" font-size="13" fill="#0F172A" text-anchor="start">Tool and compiler</text>
+<rect x="246.9603125" y="972" width="20" height="18" rx="4" fill="#E2E8F0" stroke="#475569" stroke-width="1.5"/>
+<text x="274.0" y="986.0" font-size="13" fill="#0F172A" text-anchor="start">Generated code</text>
+<rect x="393.09125" y="972" width="20" height="18" rx="4" fill="#D5F5DF" stroke="#15803D" stroke-width="1.5"/>
+<text x="420.1" y="986.0" font-size="13" fill="#0F172A" text-anchor="start">FPGA domain</text>
+<rect x="526.6475" y="972" width="20" height="18" rx="4" fill="#CCFBF1" stroke="#0F766E" stroke-width="1.5"/>
+<text x="553.6" y="986.0" font-size="13" fill="#0F172A" text-anchor="start">SCA</text>
+<rect x="604.9165625" y="972" width="20" height="18" rx="4" fill="#FCE1F0" stroke="#BE185D" stroke-width="1.5"/>
+<text x="631.9" y="986.0" font-size="13" fill="#0F172A" text-anchor="start">Agent layer (optional)</text>
+<rect x="781.9981250000001" y="972" width="20" height="18" rx="4" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.5"/>
+<text x="809.0" y="986.0" font-size="13" fill="#0F172A" text-anchor="start">Linux domain</text>
+<rect x="911.9046875000001" y="972" width="20" height="18" rx="4" fill="#FFE0C2" stroke="#C2410C" stroke-width="1.5"/>
+<text x="938.9" y="986.0" font-size="13" fill="#0F172A" text-anchor="start">RTOS domain</text>
+<rect x="1046.4490625" y="972" width="20" height="18" rx="4" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="1073.4" y="986.0" font-size="13" fill="#0F172A" text-anchor="start">Limit or warning</text>
+</svg>

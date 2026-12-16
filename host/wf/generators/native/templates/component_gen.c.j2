@@ -80,7 +80,7 @@ void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, {{ p.c_type }} value)
 {% endif %}
 {% endfor %}
 
-const wf_property_desc {{ c.id }}_properties[{{ c.upper }}_PROP_COUNT] = {
+const wf_property_desc {{ c.id }}_properties[{{ c.upper }}_PROPERTY_COUNT] = {
 {% for p in c.properties %}
     [{{ p.macro }}] = {"{{ p.id }}", {{ p.wf_type }}, {{ "true" if p.readonly else "false" }}, (uint32_t)sizeof({{ p.c_type }})},
 {% endfor %}
@@ -124,7 +124,7 @@ static wf_status op_configure(void *instance, uint32_t prop_index, const void *v
     {{ c.id }} *self = ({{ c.id }} *)instance;
     wf_status st;
 
-    if (value == NULL || prop_index >= {{ c.upper }}_PROP_COUNT) {
+    if (value == NULL || prop_index >= {{ c.upper }}_PROPERTY_COUNT) {
         return WF_INVALID;
     }
     if ({{ c.id }}_properties[prop_index].readonly || bytes != {{ c.id }}_properties[prop_index].bytes) {
@@ -176,7 +176,7 @@ static wf_status op_query(void *instance, uint32_t prop_index, void *value, size
 {% if c.properties %}
     {{ c.id }} *self = ({{ c.id }} *)instance;
 
-    if (value == NULL || bytes == NULL || prop_index >= {{ c.upper }}_PROP_COUNT) {
+    if (value == NULL || bytes == NULL || prop_index >= {{ c.upper }}_PROPERTY_COUNT) {
         return WF_INVALID;
     }
     if (cap < {{ c.id }}_properties[prop_index].bytes) {

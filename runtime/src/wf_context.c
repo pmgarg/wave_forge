@@ -126,12 +126,6 @@ static void context_main(void *arg)
         }
         if (c->flush_list != NULL) {
             wf_conn_ctx_flush_all_(&c->flush_list, false);
-            if (c->flush_list != NULL) {
-                uint64_t retry = wf_osal_now_us() + WF_FLUSH_RETRY_US;
-                if (retry < next) {
-                    next = retry;
-                }
-            }
         }
 
         unsigned handled = 0u;
@@ -177,8 +171,12 @@ static void context_main(void *arg)
             continue;
         }
         uint64_t timeout = WF_OSAL_FOREVER;
+        uint64_t now = wf_osal_now_us();
+        if (c->flush_list != NULL && next > now && next - now > WF_FLUSH_RETRY_US) {
+            /* unsent REMOTE messages (possibly committed by the handlers that just ran) */
+            next = now + WF_FLUSH_RETRY_US;
+        }
         if (next != WF_OSAL_FOREVER) {
-            uint64_t now = wf_osal_now_us();
             if (next <= now) {
                 continue;
             }

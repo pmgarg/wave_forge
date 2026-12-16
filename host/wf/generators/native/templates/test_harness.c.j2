@@ -135,7 +135,7 @@ void {{ c.id }}_harness_reset(void)
     uut_component.ops = &{{ c.id }}_ops;
     uut_component.self = &uut;
     uut_component.properties = {{ c.id }}_properties;
-    uut_component.property_count = {{ c.upper }}_PROP_COUNT;
+    uut_component.property_count = {{ c.upper }}_PROPERTY_COUNT;
     uut_component.state = WF_STATE_NEW;
 
     uut_app.name = "{{ c.id }}.test";
