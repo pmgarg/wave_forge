@@ -38,7 +38,7 @@
 
 #define SHM_MAGIC 0x57465348u   /* "WFSH" */
 #define SHM_STATE_MAGIC 0x57465352u
-#define SHM_LAYOUT_ABI 2u
+#define SHM_LAYOUT_ABI 3u   /* 3: owner_beat / peer_beat (R20) */
 #define SHM_CACHE_LINE 64u
 #define SHM_END_NONE 0u
 #define SHM_END_ATTACHED 1u
@@ -71,6 +71,8 @@ typedef struct {
     WF_ALIGNAS(64) _Atomic uint32_t tail; /* written by the consumer only */
     _Atomic uint32_t owner_pid;       /* for the log line of a refused end, and the liveness */
     _Atomic uint32_t peer_pid;        /* check on systems without open-file-description locks */
+    _Atomic uint64_t owner_beat;      /* R20: heartbeat counters, each advanced by its own end */
+    _Atomic uint64_t peer_beat;
     WF_ALIGNAS(64) unsigned char data[];
 } shm_header;
 
@@ -93,6 +95,10 @@ typedef struct {
     _Atomic uint64_t sent, received, full, malformed, unavailable, resets;
     _Atomic uint32_t high_water;
     char name[160];
+    /* R20: heartbeat() runs on another thread than the data path. It takes map_lock, and so
+     * does every change of hdr / attached, so it never touches a mapping being replaced. */
+    wf_osal_lock map_lock;
+    bool map_lock_ready;
 } shm_state;
 
 _Static_assert(sizeof(shm_state) <= WF_TRANSPORT_STATE_MAX_BYTES, "shm_ring state size");
@@ -112,6 +118,8 @@ static size_t object_bytes(const shm_state *s)
     return sizeof(shm_header) + (size_t)s->slots * s->slot_bytes;
 }
 
+static void unmap_locked(shm_state *s);
+
 static uint64_t new_epoch(void)
 {
     static _Atomic uint32_t counter;
@@ -122,7 +130,28 @@ static uint64_t new_epoch(void)
     return (e == 0u) ? 1u : e;
 }
 
+static void map_lock(shm_state *s)
+{
+    if (s->map_lock_ready) {
+        wf_osal_lock_acquire(&s->map_lock);
+    }
+}
+
+static void map_unlock(shm_state *s)
+{
+    if (s->map_lock_ready) {
+        wf_osal_lock_release(&s->map_lock);
+    }
+}
+
 static void unmap(shm_state *s)
+{
+    map_lock(s);
+    unmap_locked(s);
+    map_unlock(s);
+}
+
+static void unmap_locked(shm_state *s)
 {
     if (s->hdr != NULL) {
         (void)munmap(s->hdr, s->map_bytes);
@@ -296,6 +325,10 @@ static wf_status shm_init(void *state, const wf_transport_config *cfg)
     if (st != WF_OK) {
         return st;
     }
+    if (wf_osal_lock_init(&s->map_lock) != WF_OK) {
+        return WF_IO;
+    }
+    s->map_lock_ready = true;
     s->magic = SHM_STATE_MAGIC;
     if (!s->owner) {
         return WF_OK; /* attaches in start() */
@@ -315,9 +348,11 @@ static wf_status shm_init(void *state, const wf_transport_config *cfg)
         void *map = (rc == 0) ? mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
         if (map != MAP_FAILED) {
             shm_header *h = (shm_header *)map;
+            map_lock(s);
             s->fd = fd;
             s->hdr = h;
             s->map_bytes = bytes;
+            map_unlock(s);
             s->epoch = new_epoch();
             s->index = SHM_INDEX_START;
             h->layout_abi = SHM_LAYOUT_ABI;
@@ -336,8 +371,12 @@ static wf_status shm_init(void *state, const wf_transport_config *cfg)
             atomic_store_explicit(&h->peer_generation, 0u, memory_order_relaxed);
             atomic_store_explicit(&h->head, SHM_INDEX_START, memory_order_relaxed);
             atomic_store_explicit(&h->tail, SHM_INDEX_START, memory_order_relaxed);
+            atomic_store_explicit(&h->owner_beat, 0u, memory_order_relaxed);
+            atomic_store_explicit(&h->peer_beat, 0u, memory_order_relaxed);
             atomic_store_explicit(&h->magic, SHM_MAGIC, memory_order_release); /* publish */
+            map_lock(s);
             s->attached = true;
+            map_unlock(s);
             st = WF_OK;
         } else {
             if (name_is_fd(s->name, fd)) {
@@ -396,9 +435,11 @@ static wf_status peer_attach(shm_state *s)
                     holder_pid = pid;
                     st = WF_STATE; /* one peer per ring: a second one would corrupt the stream */
                 } else {
+                    map_lock(s);
                     s->fd = fd;
                     s->hdr = h;
                     s->map_bytes = bytes;
+                    map_unlock(s);
                     s->epoch = h->epoch;
                     /* Continue where the previous peer of this ring stopped. A ring whose
                      * indices cannot both be right is emptied. */
@@ -422,7 +463,9 @@ static wf_status peer_attach(shm_state *s)
                     atomic_store_explicit(&h->peer_epoch, h->epoch, memory_order_release);
                     atomic_fetch_add_explicit(&h->peer_generation, 1u, memory_order_release);
                     atomic_store_explicit(&h->peer_state, SHM_END_ATTACHED, memory_order_release);
+                    map_lock(s);
                     s->attached = true;
+                    map_unlock(s);
                     st = WF_OK;
                 }
             }
@@ -547,7 +590,9 @@ static wf_status shm_start(void *state)
     }
     if (s->owner && s->hdr != NULL && !s->attached) {
         atomic_store_explicit(&s->hdr->owner_state, SHM_END_ATTACHED, memory_order_release); /* restart */
+        map_lock(s);
         s->attached = true;
+        map_unlock(s);
     }
     if (!s->owner) {
         s->last_attach_us = 0u; /* an explicit start always tries */
@@ -735,7 +780,9 @@ static wf_status shm_stop(void *state)
     if (s->hdr != NULL && s->attached) {
         if (s->owner) {
             atomic_store_explicit(&s->hdr->owner_state, SHM_END_CLOSED, memory_order_release);
+            map_lock(s);
             s->attached = false; /* the mapping and the owner's lock stay until release() */
+            map_unlock(s);
         } else {
             atomic_store_explicit(&s->hdr->peer_state, SHM_END_CLOSED, memory_order_release);
             wf_osal_hostcall_enter();
@@ -762,7 +809,43 @@ static wf_status shm_release(void *state)
     unmap(s);
     wf_osal_hostcall_exit();
     s->magic = 0u;
+    if (s->map_lock_ready) {
+        s->map_lock_ready = false;
+        wf_osal_lock_destroy(&s->map_lock);
+    }
     return WF_OK;
+}
+
+/* R20: advance this end's beat, read the other end's. WF_UNAVAILABLE while no peer is
+ * attached or after an orderly close (that end set its state to CLOSED). A peer killed
+ * with SIGKILL stays ATTACHED in the header: its beat stops, and the watch reports it lost. */
+static wf_status shm_heartbeat(void *state, uint64_t *peer_beat)
+{
+    shm_state *s = (shm_state *)state;
+    if (s == NULL || peer_beat == NULL || s->magic != SHM_STATE_MAGIC || !s->map_lock_ready) {
+        return WF_INVALID;
+    }
+    *peer_beat = 0u;
+    wf_status st = WF_UNAVAILABLE;
+    wf_osal_lock_acquire(&s->map_lock);
+    if (s->hdr != NULL && s->attached) {
+        shm_header *h = s->hdr;
+        if (s->owner) {
+            atomic_fetch_add_explicit(&h->owner_beat, 1u, memory_order_relaxed);
+            if (atomic_load_explicit(&h->peer_state, memory_order_acquire) == SHM_END_ATTACHED) {
+                *peer_beat = atomic_load_explicit(&h->peer_beat, memory_order_relaxed);
+                st = WF_OK;
+            }
+        } else {
+            atomic_fetch_add_explicit(&h->peer_beat, 1u, memory_order_relaxed);
+            if (atomic_load_explicit(&h->owner_state, memory_order_acquire) == SHM_END_ATTACHED) {
+                *peer_beat = atomic_load_explicit(&h->owner_beat, memory_order_relaxed);
+                st = WF_OK;
+            }
+        }
+    }
+    wf_osal_lock_release(&s->map_lock);
+    return st;
 }
 
 static wf_status shm_stats(const void *state, wf_transport_stats *out)
@@ -793,4 +876,5 @@ const wf_transport_v1 wf_transport_shm_ring = {
     .stop = shm_stop,
     .release = shm_release,
     .stats = shm_stats,
+    .heartbeat = shm_heartbeat,
 };

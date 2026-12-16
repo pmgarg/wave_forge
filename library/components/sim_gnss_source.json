@@ -1,5 +1,7 @@
 {
   "library_version": "0.1.0",
+  "version": "1.0.0",
+  "hash": "sha256:292bc1843256ca6c114b45f5d42ab02f5a81d72a430b25b8b437f86a7d336578",
   "title": "Simulated GNSS time source",
   "summary": "Host simulation only: emits one TAI reference per period from the terminal clock plus a configurable offset and jitter. No receiver, no PPS.",
   "tags": ["time", "source", "simulation"],

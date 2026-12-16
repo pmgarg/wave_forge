@@ -1,5 +1,7 @@
 {
   "library_version": "0.1.0",
+  "version": "1.0.0",
+  "hash": "sha256:3086574e5eaec3c0fa40cdaef6cb47c7e0ec79d16459bdcf453a7e4d2d924380",
   "title": "Traffic generator",
   "summary": "Sends PDUs at a fixed rate from a periodic timer. One output; connect it to anything that accepts PduPush.",
   "tags": [

@@ -965,6 +965,7 @@ wf_status wf_app_wait(wf_app *app, uint64_t duration_ms)
     uint64_t limit = (duration_ms > UINT64_MAX / 1000u) ? UINT64_MAX : duration_ms * 1000u;
     wf_wait_reason reason;
     for (;;) {
+        wf_link_watch_tick_all(wf_osal_now_us());   /* FIX-RT R20 hook: peer liveness of remote links */
         if (stop_flag_get(app) != 0) {
             reason = WF_WAIT_STOP_REQUESTED;
             break;

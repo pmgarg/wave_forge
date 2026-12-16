@@ -103,6 +103,15 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _with_library_record(name: str, frag: dict) -> dict:
+    """FIX-TOOLS n6: the library component with its provenance record (name, version, content hash)."""
+    from wf.library import entry_record, with_record
+    try:
+        return with_record(frag["component"], entry_record(name, frag))
+    except (TypeError, ValueError, AttributeError):
+        return frag["component"]
+
+
 def _atomic_write(path: Path, data: bytes) -> None:
     tmp = path.with_name(path.name + ".wf-tmp")
     with open(tmp, "wb") as handle:
@@ -367,7 +376,9 @@ class StudioService:
                             "summary": str(frag.get("summary", frag["component"].get("description", "")))[:500],
                             "tags": [str(t)[:32] for t in frag.get("tags", [])][:8] if isinstance(frag.get("tags", []), list) else [],
                             "messages": frag.get("messages", []), "interfaces": frag.get("interfaces", []),
-                            "component": frag["component"]})
+                            # FIX-TOOLS n6: the palette copies this component as it is, so the copy in the
+                            # model carries the library name, version and content hash (`wf library check`).
+                            "component": _with_library_record(path.stem, frag)})
         return entries, problems
 
     def _wf_argv(self, *args: str) -> list[str]:

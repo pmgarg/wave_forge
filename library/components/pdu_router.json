@@ -1,5 +1,7 @@
 {
   "library_version": "0.1.0",
+  "version": "1.0.0",
+  "hash": "sha256:132bcda970613ea3510d63bba4f4b845a964c87492a5051aeced1ad0940990d3",
   "title": "PDU router (two outputs)",
   "summary": "Forwards each PDU to one of two outputs by destination address. Output B is optional.",
   "tags": ["routing", "application"],

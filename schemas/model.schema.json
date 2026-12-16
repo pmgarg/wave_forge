@@ -236,7 +236,16 @@
         "description": {"$ref": "#/$defs/text2000"},
         "ports": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/port"}},
         "properties": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/property"}},
-        "implementations": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/implementation"}}
+        "implementations": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/implementation"}},
+        "library": {
+          "$comment": "FIX-TOOLS n6: where this definition was copied from (library/components/<name>.json), with the library version and content hash at copy time. Optional; checked by `wf library check`.",
+          "type": "object", "additionalProperties": false, "required": ["name", "version", "hash"],
+          "properties": {
+            "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"},
+            "version": {"$ref": "#/$defs/semver"},
+            "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+          }
+        }
       }
     },
     "instance": {

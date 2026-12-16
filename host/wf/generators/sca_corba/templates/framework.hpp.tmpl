@@ -13,6 +13,9 @@
 //                         and ODM_Channel (wf_event_*). registeringObject must be a
 //                         CosEventComm::PushConsumer; each StateChangeEventType or
 //                         ComponentChangeEventType of the channel is pushed to it as a CORBA::Any.
+//   logConsumer           WFLog::LogConsumer (idl/WFLog.idl, WaveForge-specific): the query side of
+//                         the runtime's lightweight log service (wf_logsvc_*): retrieve records by
+//                         id, level or producer id, and the record counts.
 //
 // The IDL is gen/sca/framework/idl (CF_framework.idl, CF_StandardEvent.idl, CosEventComm.idl).
 //
@@ -39,7 +42,7 @@ public:
     FrameworkServices &operator=(const FrameworkServices &) = delete;
 
     // Activates the objects and starts the dispatcher. Appends {name, reference} for the
-    // reference file: "fileManager", "eventChannelRegistry".
+    // reference file: "fileManager", "eventChannelRegistry", "logConsumer".
     void activate(std::vector<std::pair<std::string, CORBA::Object_var>> &published);
     // Disconnects the remote consumers from the runtime's channels and ends the dispatcher.
     // Events not yet pushed are dropped. Call before the ORB is shut down.

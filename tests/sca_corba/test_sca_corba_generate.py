@@ -28,7 +28,8 @@ HOST_LINUX_FILES = {
 }
 OPTIONAL_FILES = {"idl/WFPlaceholders.idl", "idl/RefWaveform_remote.idl",
                   # WP-G: when the sca backend writes the framework IDL and file services
-                  "include/wf_corba/framework.hpp", "src/framework.cpp", "client/sca_corba_client_framework.inc"}
+                  "include/wf_corba/framework.hpp", "src/framework.cpp", "client/sca_corba_client_framework.inc",
+                  "idl/WFLog.idl"}
 FORBIDDEN_WORDS = re.compile(r"\b(SCA[- ]compliant|compliant|conformant|conformance|certified)\b", re.IGNORECASE)
 
 

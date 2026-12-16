@@ -1,5 +1,7 @@
 {
   "library_version": "1",
+  "version": "1.0.0",
+  "hash": "sha256:a9b47b623e7ea69bb27f7f8c1311867b072a2019aa122b7f0f78112ef38ad07a",
   "title": "PDU accelerator",
   "summary": "Streaming PDU block with a Linux model and an FPGA core.",
   "tags": [

@@ -295,6 +295,8 @@ wf_status Server::initializeAll()
     // on ODM_Channel (as ApplicationFactory::create does in the facade, SCA101).
     (void)wf_event_publish_component_change(applicationIdentifier(), WF_CC_ADDED, applicationIdentifier(),
                                             WF_MODEL_ID ".sad.xml", 9u /* APPLICATION_MANAGER_COMPONENT */, nullptr);
+    (void)wf_logsvc_writef(applicationIdentifier(), WF_LOG_ADMINISTRATIVE_EVENT,
+                           "initialize: application %s of " WF_MODEL_ID " initialized", applicationIdentifier());
 #endif
     return WF_OK;
 }
@@ -358,6 +360,8 @@ wf_status Server::releaseAll()
         if (st == WF_OK) {   // WP-G hook: ComponentChangeEventType REMOVED on ODM_Channel
             (void)wf_event_publish_component_change(applicationIdentifier(), WF_CC_REMOVED, applicationIdentifier(),
                                                     WF_MODEL_ID ".sad.xml", 9u, nullptr);
+            (void)wf_logsvc_writef(applicationIdentifier(), WF_LOG_ADMINISTRATIVE_EVENT,
+                                   "releaseObject: application %s released", applicationIdentifier());
         }
 #endif
         if (result == WF_OK) {

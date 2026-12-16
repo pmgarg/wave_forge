@@ -1,5 +1,7 @@
 {
   "library_version": "0.1.0",
+  "version": "1.0.0",
+  "hash": "sha256:ffaab2c90465aa7dd9a8e0f49d87ca59acb46aa6d016a1fb9069ec4c58f9cd70",
   "title": "MAC scheduler (slotted)",
   "summary": "Queues PDUs from the application and releases a bounded number per slot tick as bursts; returns received bursts as PDUs.",
   "tags": ["mac", "application"],

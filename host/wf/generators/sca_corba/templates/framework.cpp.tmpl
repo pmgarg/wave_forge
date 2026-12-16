@@ -14,6 +14,7 @@
 #include "CF_framework.hh"
 #include "CF_StandardEvent.hh"
 #include "CosEventComm.hh"
+#include "WFLog.hh"
 
 // The facade's file services, with their namespace CF renamed to WFCF (see wf_corba/lightweight.hpp).
 #include "wf_corba/lightweight.hpp"
@@ -365,6 +366,7 @@ struct FrameworkServices::Impl {
     fw::DomainFileServices files;
     FileManagerServant *file_manager = nullptr;
     PortableServer::ServantBase *registry = nullptr;
+    PortableServer::ServantBase *log = nullptr;
 
     // Remote consumers (ORB threads, dispatcher) and the ring of events (any thread).
     std::mutex slots_mutex;
@@ -482,6 +484,86 @@ void FrameworkServices::Impl::dispatch()
 
 namespace {
 
+// ---------------------------------------------------------------------------- log service
+
+// WFLog::LogConsumer over the runtime's log (wf_logsvc_*, thread safe, no lock needed here).
+class LogConsumerServant final : public POA_WFLog::LogConsumer {
+public:
+    CORBA::ULongLong get_max_size() override { return wf_logsvc_max_size(); }
+    CORBA::ULongLong get_current_size() override { return wf_logsvc_num_records(); }
+    CORBA::ULongLong get_n_records() override { return wf_logsvc_num_records(); }
+
+    WFLog::RecordId get_record_id_from_time(const WFLog::LogTime &fromTime) override
+    {
+        const std::uint64_t from_us = static_cast<std::uint64_t>(fromTime.seconds) * 1000000u
+                                      + static_cast<std::uint64_t>(fromTime.nanoseconds) / 1000u;
+        std::uint64_t current = 0, next = 0;
+        wf_log_record record;
+        while (wf_logsvc_retrieve_by_id(&current, 1, &record) == 1) {
+            if (record.time_us >= from_us) {
+                return record.id;
+            }
+            next = record.id + 1;
+        }
+        return next;
+    }
+    WFLog::LogRecordSequence *retrieve_records(WFLog::RecordId &currentId, CORBA::ULong &howMany) override
+    {
+        return collect(currentId, howMany, [](const wf_log_record &) { return true; });
+    }
+    WFLog::LogRecordSequence *retrieve_records_by_level(WFLog::RecordId &currentId, CORBA::ULong &howMany,
+                                                        const WFLog::LogLevelSequence &valueList) override
+    {
+        return collect(currentId, howMany, [&](const wf_log_record &r) {
+            for (CORBA::ULong i = 0; i < valueList.length(); ++i) {
+                if (valueList[i] == r.level) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+    WFLog::LogRecordSequence *retrieve_records_by_producer_id(WFLog::RecordId &currentId, CORBA::ULong &howMany,
+                                                              const WFLog::StringSeq &valueList) override
+    {
+        return collect(currentId, howMany, [&](const wf_log_record &r) {
+            for (CORBA::ULong i = 0; i < valueList.length(); ++i) {
+                if (std::strcmp(valueList[i].in(), r.producer_id) == 0) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
+private:
+    template <class Keep>
+    WFLog::LogRecordSequence *collect(WFLog::RecordId &currentId, CORBA::ULong &howMany, const Keep &keep)
+    {
+        WFLog::LogRecordSequence_var out = new WFLog::LogRecordSequence();
+        std::uint64_t current = currentId;
+        wf_log_record record;
+        while (out->length() < howMany && wf_logsvc_retrieve_by_id(&current, 1, &record) == 1) {
+            if (!keep(record)) {
+                continue;
+            }
+            const CORBA::ULong k = out->length();
+            out->length(k + 1);
+            WFLog::LogRecord &o = out[k];
+            o.id = record.id;
+            o.time.seconds = static_cast<CORBA::LongLong>(record.time_us / 1000000u);
+            o.time.nanoseconds = static_cast<CORBA::Long>((record.time_us % 1000000u) * 1000u);
+            o.info.producerId = CORBA::string_dup(record.producer_id);
+            o.info.producerName = CORBA::string_dup(record.producer_name);
+            o.info.level = record.level;
+            o.info.logData = CORBA::string_dup(record.data);
+        }
+        currentId = current;
+        howMany = out->length();
+        return out._retn();
+    }
+};
+
 class EventChannelRegistryServant final : public POA_CF::EventChannelRegistry {
 public:
     explicit EventChannelRegistryServant(FrameworkServices::Impl &impl) : impl_(impl) {}
@@ -582,6 +664,9 @@ FrameworkServices::~FrameworkServices()
     if (impl_->registry != nullptr) {
         impl_->registry->_remove_ref();
     }
+    if (impl_->log != nullptr) {
+        impl_->log->_remove_ref();
+    }
     delete impl_;
 }
 
@@ -594,6 +679,9 @@ void FrameworkServices::activate(std::vector<std::pair<std::string, CORBA::Objec
     impl_->registry = new EventChannelRegistryServant(*impl_);
     PortableServer::ObjectId_var reg = impl_->poa->activate_object(impl_->registry);
     published.emplace_back("eventChannelRegistry", impl_->poa->id_to_reference(reg.in()));
+    impl_->log = new LogConsumerServant();
+    PortableServer::ObjectId_var log = impl_->poa->activate_object(impl_->log);
+    published.emplace_back("logConsumer", impl_->poa->id_to_reference(log.in()));
     impl_->dispatcher = std::thread([this]() { impl_->dispatch(); });
 }
 

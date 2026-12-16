@@ -40,13 +40,16 @@ def files():
 
 def test_framework_objects_are_generated(files):
     assert "#define WF_CORBA_HAS_FRAMEWORK 1" in files["include/wf_corba/idl_features.hpp"]
-    for name in ("include/wf_corba/framework.hpp", "src/framework.cpp", "client/sca_corba_client_framework.inc"):
+    for name in ("include/wf_corba/framework.hpp", "src/framework.cpp", "client/sca_corba_client_framework.inc",
+                 "idl/WFLog.idl"):
         assert name in files, name
     cmake = files["CMakeLists.txt"]
     for idl in ("framework/idl/CF_framework.idl", "framework/idl/CF_StandardEvent.idl", "framework/idl/CosEventComm.idl"):
         assert f"${{WF_CORBA_SCA_DIR}}/{idl}" in cmake, idl
     # CF_framework.idl defines CF::FileSystem: the empty placeholder is not compiled with it
     assert "idl/WFPlaceholders.idl\"" not in cmake.split("set(WF_CORBA_IDL_FILES", 1)[1].split(")", 1)[0]
+    assert '"${CMAKE_CURRENT_SOURCE_DIR}/idl/WFLog.idl"' in cmake
+    assert "WaveForge-specific" in files["idl/WFLog.idl"] and "interface LogConsumer : LogStatus" in files["idl/WFLog.idl"]
     assert "target_compile_definitions(wf_corba_file_services PRIVATE CF=WFCF)" in cmake
     assert "framework/src/FileServices.cpp" in cmake and "framework/src/framework_files.cpp" in cmake
     assert re.search(r"target_link_libraries\(refwaveform_corba_server PRIVATE wf_corba_servants wf_corba_framework",
@@ -54,7 +57,8 @@ def test_framework_objects_are_generated(files):
     server = files["src/server.cpp"]
     assert "WP-G hook" in server and "wf_event_publish_component_change" in server
     framework = files["src/framework.cpp"]
-    for servant in ("POA_CF::File", "POA_CF::FileSystem", "POA_CF::FileManager", "POA_CF::EventChannelRegistry"):
+    for servant in ("POA_CF::File", "POA_CF::FileSystem", "POA_CF::FileManager", "POA_CF::EventChannelRegistry",
+                    "POA_WFLog::LogConsumer"):
         assert servant in framework, servant
     client = files["client/sca_corba_client.cpp"]
     assert '#include "sca_corba_client_framework.inc"' in client

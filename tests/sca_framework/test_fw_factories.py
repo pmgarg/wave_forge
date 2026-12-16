@@ -208,7 +208,8 @@ def test_demo_shows_the_factory_steps_in_order(showcase):
     # create() obtained every application component from its factory before initialising it.
     ir = load_ir(SHOWCASE_MODEL, "host_linux")
     for inst in (i["id"] for i in ir["instances"] if i["kind"] == "application"):
-        assert re.search(rf"created MANAGEABLE_APPLICATION_COMPONENT {inst} \([\w.]+\.spd\.xml\): initialized", text), inst
+        # FIX-SCA S-13: the factory was given the SCA77 Component Identifier "<id>:<application name>".
+        assert re.search(rf"created MANAGEABLE_APPLICATION_COMPONENT {inst}:\w+ \([\w.]+\.spd\.xml\): initialized", text), inst
 
 
 def test_demo_failure_path_releases_through_the_factory(showcase):

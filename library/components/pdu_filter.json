@@ -1,5 +1,7 @@
 {
   "library_version": "1",
+  "version": "1.0.0",
+  "hash": "sha256:df1867a7c94f3fef43a1ab29d3c49c9f9a3a2ed5af1c664fafd4881c5b788607",
   "title": "PDU filter",
   "summary": "Drops PDUs below a destination threshold; one input, one output.",
   "tags": [

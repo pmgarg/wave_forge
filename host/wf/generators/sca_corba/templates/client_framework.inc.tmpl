@@ -8,6 +8,7 @@
 //   CF::EventChannelRegistry  this client registers a CosEventComm::PushConsumer on ODM_Channel and
 //                             on IDM_Channel, receives the ComponentChangeEventType of the
 //                             application and a StateChangeEventType of a device, and leaves both.
+//   WFLog::LogConsumer        the ADMINISTRATIVE_EVENT record the server wrote for initialize.
 
 // A PushConsumer served by this client: keeps the standard events it receives.
 class EventSink final : public POA_CosEventComm::PushConsumer {
@@ -50,6 +51,7 @@ struct FrameworkClient {
     bool present = false;
     CF::FileManager_var files;
     CF::EventChannelRegistry_var registry;
+    WFLog::LogConsumer_var log;
     EventSink *idm = nullptr;
     EventSink *odm = nullptr;
     CosEventComm::PushConsumer_var idm_ref;
@@ -139,8 +141,10 @@ void frameworkBegin(const Options &opt)
         g_fw.files = CF::FileManager::_narrow(f);
         CORBA::Object_var r = fwResolve(orb, opt, "eventChannelRegistry");
         g_fw.registry = CF::EventChannelRegistry::_narrow(r);
-        if (CORBA::is_nil(g_fw.files) || CORBA::is_nil(g_fw.registry)) {
-            throw Failure("the references are not a CF::FileManager and a CF::EventChannelRegistry");
+        CORBA::Object_var l = fwResolve(orb, opt, "logConsumer");
+        g_fw.log = WFLog::LogConsumer::_narrow(l);
+        if (CORBA::is_nil(g_fw.files) || CORBA::is_nil(g_fw.registry) || CORBA::is_nil(g_fw.log)) {
+            throw Failure("the references are not a CF::FileManager, a CF::EventChannelRegistry and a WFLog::LogConsumer");
         }
         // This client serves its two consumers.
         CORBA::Object_var poa_object = orb->resolve_initial_references("RootPOA");
@@ -155,7 +159,7 @@ void frameworkBegin(const Options &opt)
         CORBA::Object_var ib = poa->id_to_reference(b.in());
         g_fw.idm_ref = CosEventComm::PushConsumer::_narrow(ia);
         g_fw.odm_ref = CosEventComm::PushConsumer::_narrow(ib);
-        return std::string("fileManager, eventChannelRegistry");
+        return std::string("fileManager, eventChannelRegistry, logConsumer");
     });
     if (!g_fw.present) {
         return;
@@ -279,6 +283,36 @@ void frameworkInitialized(WFRemote::WaveformApplication_ptr app, const Options &
                           + " ms");
         }
         return "ComponentChangeEventType ADDED " + wanted + " from " + producer;
+    });
+}
+
+// After application.initialize: the server's ADMINISTRATIVE_EVENT record, through the log query.
+void frameworkLog(WFRemote::WaveformApplication_ptr app)
+{
+    if (!g_fw.present) {
+        return;
+    }
+    CORBA::String_var id = app->identifier();
+    step("LogConsumer.retrieve_records_by_producer_id", [&]() -> std::string {
+        WFLog::RecordId current = 0;
+        CORBA::ULong how_many = 16;
+        WFLog::StringSeq producers;
+        producers.length(1);
+        producers[0] = CORBA::string_dup(id.in());
+        WFLog::LogRecordSequence_var records = g_fw.log->retrieve_records_by_producer_id(current, how_many, producers);
+        std::string found;
+        for (CORBA::ULong n = 0; n < records->length(); ++n) {
+            const std::string data(records[n].info.logData.in());
+            if (records[n].info.level == 8 && data.compare(0, 11, "initialize:") == 0) {
+                found = data;
+            }
+        }
+        if (found.empty() || how_many != records->length()) {
+            throw Failure("no ADMINISTRATIVE_EVENT record of " + std::string(id.in()) + " for initialize ("
+                          + std::to_string(records->length()) + " record(s))");
+        }
+        const CORBA::ULongLong total = g_fw.log->get_n_records();
+        return "ADMINISTRATIVE_EVENT '" + found + "'; " + std::to_string(total) + " record(s) in the log";
     });
 }
 

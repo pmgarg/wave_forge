@@ -129,7 +129,9 @@ def test_full_scenario_2000_pdus_verified_through_corba(corba_build, tmp_path):
                                             "mac (MacScheduler, application)")
     # WP-G: the facade's file manager and event channel registry, served next to the application
     if "#define WF_CORBA_HAS_FRAMEWORK 1" in features:
-        assert log["resolve framework objects"][1] == "fileManager, eventChannelRegistry"
+        assert log["resolve framework objects"][1] == "fileManager, eventChannelRegistry, logConsumer"
+        assert log["LogConsumer.retrieve_records_by_producer_id"][1].startswith(
+            "ADMINISTRATIVE_EVENT 'initialize: application RefWaveform.apu_main of RefWaveform initialized'")
         assert log["FileManager.getMounts"][1] == "/domain"
         assert re.fullmatch(r"RefWaveform\.sad\.xml \(PLAIN, \d+ octets\)", log["FileManager.list /domain/*.sad.xml"][1])
         assert re.fullmatch(r"/domain/RefWaveform\.sad\.xml: \d+ octets, <softwareassembly> found, closed",
@@ -336,7 +338,7 @@ def test_server_releases_the_assembly_on_sigterm(corba_build, tmp_path):
         lines = server.ior_file.read_text().split("\n")
         names = [line.split(" ")[0] for line in lines if line]
         features = (corba_build["out"] / "gen/sca_corba/include/wf_corba/idl_features.hpp").read_text()
-        framework = ["fileManager", "eventChannelRegistry"] if "#define WF_CORBA_HAS_FRAMEWORK 1" in features else []
+        framework = ["fileManager", "eventChannelRegistry", "logConsumer"] if "#define WF_CORBA_HAS_FRAMEWORK 1" in features else []
         assert names == ["application", "component:phy", "component:app", "component:mac"] + framework   # WP-G
         assert all(line.split(" ")[1].startswith("IOR:") for line in lines if line)
         server.proc.send_signal(signal.SIGTERM)

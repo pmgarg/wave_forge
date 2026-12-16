@@ -92,6 +92,12 @@ def _read_library_file(path: Path) -> list[dict]:
     interfaces = doc.get("interfaces", []) if isinstance(doc.get("interfaces"), list) else []
     if isinstance(doc.get("component"), dict):
         comps = [doc["component"]]
+        # FIX-TOOLS n6: a library entry's name, version and content hash, recorded in the model copy.
+        try:
+            from wf.library import entry_record
+            meta["library_record"] = entry_record(path.stem, doc)
+        except (TypeError, ValueError, AttributeError):
+            pass
     elif isinstance(doc.get("components"), list):
         comps = [c for c in doc["components"] if isinstance(c, dict)]
     elif {"id", "kind", "ports", "implementations"} <= set(doc):
@@ -176,7 +182,7 @@ class Catalogue:
                                  "summary": pkg.get("summary", ""), "tags": list(pkg.get("tags", [])),
                                  **_component_summary(pkg["component"])}
             self._packages[eid] = {"component": pkg["component"], "messages": pkg["messages"],
-                                   "interfaces": pkg["interfaces"]}
+                                   "interfaces": pkg["interfaces"], "library_record": pkg.get("library_record")}
             added += 1
         return added
 
@@ -194,7 +200,10 @@ class Catalogue:
         interfaces = [i for i in pkg["interfaces"] if isinstance(i, dict) and i.get("id") in iface_ids]
         msg_ids = {name for i in interfaces for name in interface_messages(i)}
         messages = [m for m in pkg["messages"] if isinstance(m, dict) and m.get("id") in msg_ids]
-        return {"component": comp, "interfaces": interfaces, "messages": messages}
+        out = {"component": comp, "interfaces": interfaces, "messages": messages}
+        if pkg.get("library_record"):
+            out["library_record"] = dict(pkg["library_record"])   # FIX-TOOLS n6
+        return out
 
     def component_ids(self) -> list[str]:
         return sorted(self._packages)

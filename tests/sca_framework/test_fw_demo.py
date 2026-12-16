@@ -35,7 +35,7 @@ SEQUENCE = [
     r"FileManager\.create\(/\w+/\.\./escape\.txt\) -> INVALID_FILE_NAME, 41-character name -> INVALID_FILE_NAME",
     r"ApplicationManager\.configure\([\w.]+\) -> OK, query -> OK, value read back",
     r"\w+_ScaAssembly: \d+ adapter\(s\) bound, wf_sca::ApplicationManager\.getComponents -> OK",
-    r"\w+_(Resource|Device|Service)\(\w+\)\.identifier -> \w+",
+    r"\w+_(Resource|Device|Service)\(\w+\)\.identifier -> \w+(:\w+)?$",   # FIX-SCA S-13: SCA77 form
     r"\w+_(Resource|Device|Service)\(\w+\)\.query\(all properties\) -> OK",
     r"\w+_(Resource|Device|Service)\(\w+\)\.runTest\(1\) -> OK \(self check\)",
     r"\w+_(Resource|Device|Service)\(\w+\)\.runTest\(99\) -> UNKNOWN_TEST",
@@ -127,7 +127,8 @@ def assert_complete_run(built: dict) -> list[str]:
     for device in devices:
         assert text.index(f"registerDevice({device})") < first_create, f"{device} is registered before create()"
     for instance in applications:
-        assert re.search(rf"deployed MANAGEABLE_APPLICATION_COMPONENT {instance} \([\w.]+\.spd\.xml\): initialized", text)
+        # FIX-SCA S-13 (SCA77, SCA387): the deployed identifier is "<componentinstantiation id>:<application name>".
+        assert re.search(rf"deployed MANAGEABLE_APPLICATION_COMPONENT {instance}:\w+ \([\w.]+\.spd\.xml\): initialized", text)
     return lines
 
 
@@ -187,9 +188,14 @@ def assert_drives_the_adapters(built: dict) -> None:
     assert code == 0 and result["status"] == "ok", "\n".join(lines[-60:])
     found = assert_sequence(lines)
     titles = [title for _n, title, _ok in found]
+    # FIX-SCA S-13: CF::ComponentIdentifier::identifier is "<componentinstantiation id>:<create() name>"
+    # for an application component (SCA77) and the DCD componentinstantiation id for a device (SCA442).
+    app_name = next(m.group(1) for t in titles if (m := re.match(r"ApplicationFactory\.create\((\w+)\) -> OK", t)))
+    kinds = {i["id"]: i["kind"] for i in built["ir"]["instances"]}
     for instance, cls in classes.items():
         mine = [t for t in titles if t.startswith(f"{cls}({instance})")]
-        assert any(t == f"{cls}({instance}).identifier -> {instance}" for t in mine), mine
+        expected = f"{instance}:{app_name}" if kinds.get(instance) == "application" else instance
+        assert any(t == f"{cls}({instance}).identifier -> {expected}" for t in mine), mine
         assert any(re.match(rf"{cls}\({instance}\)\.query\(all properties\) -> OK: [1-9]\d* value", t) for t in mine), mine
         assert any(re.match(rf"{cls}\({instance}\)\.configure(\(\w+\) with its current value -> OK, query -> OK, "
                             r"value unchanged|: the component has no property of kind configure)", t) for t in mine), mine

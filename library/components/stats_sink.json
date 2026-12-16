@@ -1,5 +1,7 @@
 {
   "library_version": "0.1.0",
+  "version": "1.0.0",
+  "hash": "sha256:7331dd4583a88c70f77e689d3f9fcd53324465de1adaa4e1ebbe916b3c2ca4e2",
   "title": "Statistics sink",
   "summary": "Terminates a PDU stream and counts PDUs, payload bytes and sequence gaps. No outputs.",
   "tags": ["sink", "service"],

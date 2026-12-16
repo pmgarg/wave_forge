@@ -50,6 +50,7 @@
 #include "CF_framework.hh"      // WP-G: CF::FileManager, CF::EventChannelRegistry
 #include "CF_StandardEvent.hh"
 #include "CosEventComm.hh"
+#include "WFLog.hh"
 #endif
 
 namespace {
@@ -733,7 +734,8 @@ void scenarioFull(WFRemote::WaveformApplication_ptr app, std::vector<Component> 
         return;
     }
 #if WF_CORBA_HAS_FRAMEWORK
-    frameworkInitialized(app, opt);   // WP-G hook: ComponentChangeEventType ADDED on ODM_Channel
+    frameworkInitialized(app, opt);   // WP-G hook: ComponentChangeEventType ADDED on ODM_Channel, log records
+    frameworkLog(app);
 #endif
     for (Component &c : components) {
         step("query " + c.id, [&]() { return showProperties(queryAll(c)); });

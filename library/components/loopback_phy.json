@@ -1,5 +1,7 @@
 {
   "library_version": "0.1.0",
+  "version": "1.0.0",
+  "hash": "sha256:a34e77a5f83ffc0111d4f371cfd7adfa42b76daeebbc98f5723e3a46e9b43fbe",
   "title": "PHY loopback device",
   "summary": "Returns every transmitted burst to the receiver. Software model for Linux and RTOS, RTL wrapper for the FPGA.",
   "tags": ["phy", "device", "fpga"],

@@ -233,12 +233,64 @@ typedef struct {
     wf_status (*stop)(void *state);
     wf_status (*release)(void *state);
     wf_status (*stats)(const void *state, wf_transport_stats *out);
+    /* R20, optional (NULL: the transport has no heartbeat). Advances this end's heartbeat and
+     * reads the peer's into *peer_beat. WF_OK: a peer is attached (its beat may be stale);
+     * WF_UNAVAILABLE: no peer is attached, or it closed the link in an orderly way. Called
+     * from the thread in wf_app_wait, concurrently with the data path. (appended) */
+    wf_status (*heartbeat)(void *state, uint64_t *peer_beat);
 } wf_transport_v1;
 
 typedef struct { WF_ALIGNAS(16) unsigned char opaque[WF_TRANSPORT_STATE_MAX_BYTES]; } wf_transport_state;
 
 extern const wf_transport_v1 wf_transport_shm_ring;     /* shared-memory SPSC ring (POSIX shm on the host) */
 extern const wf_transport_v1 wf_transport_unix_socket;  /* SOCK_SEQPACKET, Linux only */
+
+/* ---- peer liveness on remote links (R20) -------------------------------- */
+/* One watch per link to another process. Every pass of wf_app_wait (about every 10 ms) ticks
+ * the registered watches: the transport's heartbeat advances this end's beat and reads the
+ * peer's. A peer whose beat has not moved for timeout_us while it is still attached is
+ * PEER_LOST (counted once per loss in peer_lost); when its beat moves again it is ALIVE again
+ * (peer_back). A peer that closed the link in an orderly way is CLOSED, not lost. This is
+ * detection of a dead or hung peer process, not security: a hostile local process can keep
+ * a beat going (README, "Trust model"). No heap: the watch is caller storage. */
+typedef enum {
+    WF_PEER_UNSUPPORTED = 0,  /* the transport has no heartbeat (unix_socket: the kernel reports a hang-up) */
+    WF_PEER_WAITING,          /* no peer seen yet */
+    WF_PEER_ALIVE,
+    WF_PEER_LOST,             /* attached, but no heartbeat for timeout_us */
+    WF_PEER_CLOSED            /* the peer closed the link in an orderly way */
+} wf_peer_state;
+
+#define WF_PEER_TIMEOUT_MS_DEFAULT 2000u
+
+typedef struct wf_link_watch {
+    const char *name;
+    const wf_transport_v1 *transport;
+    void *transport_state;
+    uint64_t timeout_us;
+    struct wf_link_watch *next;      /* registration list, owned by the runtime */
+    uint64_t last_beat, last_seen_us;
+    uint32_t state;                  /* wf_peer_state; these fields are accessed with atomic builtins */
+    uint64_t peer_lost, peer_back, beats_seen;
+} wf_link_watch;
+
+typedef struct {
+    wf_peer_state state;
+    uint64_t peer_lost;              /* ALIVE -> LOST transitions */
+    uint64_t peer_back;              /* LOST -> ALIVE transitions */
+    uint64_t beats_seen;             /* changes of the peer's beat observed */
+    uint64_t last_seen_age_us;       /* time since the peer's beat last moved (0: never seen) */
+    uint64_t timeout_us;
+} wf_link_watch_stats;
+
+wf_status wf_link_watch_init(wf_link_watch *w, const char *name, const wf_transport_v1 *transport,
+                             void *transport_state, uint64_t timeout_us);
+wf_status wf_link_watch_register(wf_link_watch *w);   /* ticked from wf_app_wait from now on */
+void wf_link_watch_unregister(wf_link_watch *w);
+wf_peer_state wf_link_watch_tick(wf_link_watch *w, uint64_t now_us);
+void wf_link_watch_tick_all(uint64_t now_us);          /* every registered watch */
+void wf_link_watch_get_stats(const wf_link_watch *w, uint64_t now_us, wf_link_watch_stats *out);
+const char *wf_peer_state_str(wf_peer_state state);
 
 /* ---- connections (the sending side of a model connection) ------------- */
 typedef enum { WF_OVF_RETURN_FULL = 0, WF_OVF_DROP_NEW, WF_OVF_DROP_OLDEST, WF_OVF_KEEP_LATEST } wf_overflow;

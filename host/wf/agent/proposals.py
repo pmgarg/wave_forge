@@ -406,10 +406,14 @@ class Editor:
                     raise OpError("conflict", f"{kind} '{item['id']}' already exists in the model with a different "
                                               f"definition than '{entry_id}' needs")
         _, have = _find(self.model["components"], "id", comp["id"])
+        # FIX-TOOLS n6: a copy from library/components records the entry's name, version and hash.
+        from wf.library import same_definition, with_record
+        record = pkg.get("library_record")
         if have is None:
-            self.model["components"].append(copy.deepcopy(comp))
-            notes.append(f"added component '{comp['id']}' from {entry_id}")
-        elif canonical_json(have) != canonical_json(comp):
+            self.model["components"].append(copy.deepcopy(with_record(comp, record) if record else comp))
+            notes.append(f"added component '{comp['id']}' from {entry_id}"
+                         + (f" (library {record['name']} {record['version']})" if record else ""))
+        elif not same_definition(have, comp):
             raise OpError("conflict", f"component '{comp['id']}' already exists in the model with a different definition")
         else:
             notes.append(f"component '{comp['id']}' is already in the model; nothing copied")

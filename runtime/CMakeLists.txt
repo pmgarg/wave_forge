@@ -73,6 +73,7 @@ add_library(wf_runtime STATIC
     src/wf_event.c
     src/wf_logsvc.c
     src/wf_ctl.c   # WP-F: control plane between CPU domains
+    src/wf_liveness.c   # FIX-RT R20: peer liveness of remote links
     transports/wf_transport_util.c
     transports/wf_shm_ring.c
     transports/wf_unix_socket.c)
@@ -150,6 +151,24 @@ else()
     message(STATUS "WaveForge runtime: FreeRTOS kernel not found in ${WF_FREERTOS_DIR}; "
                    "run third_party/fetch_freertos.sh to enable wf_platform_freertos_sim")
 endif()
+
+# ---- BAREMETAL hook: bare-metal executive, host build ---------------------------
+# wf_platform_baremetal_sim: the run-to-completion superloop of runtime/platform/baremetal
+# with its host port (POSIX monotonic clock as tick source, one thread). The target build of
+# the same OSAL needs no CMake target: `wf build` compile-checks it with the domain tool chain.
+add_library(wf_platform_baremetal_sim_obj OBJECT
+    platform/baremetal/wf_osal_baremetal.c
+    platform/baremetal/wf_bm_port_host.c
+    platform/baremetal/wf_main_baremetal.c)
+wf_runtime_private_settings(wf_platform_baremetal_sim_obj)
+target_compile_definitions(wf_platform_baremetal_sim_obj PRIVATE WF_BM_HOST=1)
+target_include_directories(wf_platform_baremetal_sim_obj PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                                                  ${CMAKE_CURRENT_SOURCE_DIR}/platform/baremetal)
+add_library(wf_platform_baremetal_sim INTERFACE)
+target_sources(wf_platform_baremetal_sim INTERFACE $<TARGET_OBJECTS:wf_platform_baremetal_sim_obj>)
+target_include_directories(wf_platform_baremetal_sim INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/platform/baremetal)
+target_link_libraries(wf_platform_baremetal_sim INTERFACE wf_runtime)
+# ---- end BAREMETAL hook ----
 
 # ---- heap guard --------------------------------------------------------------
 add_library(wf_heap_guard INTERFACE)

@@ -1,5 +1,7 @@
 {
   "library_version": "0.1.0",
+  "version": "1.0.0",
+  "hash": "sha256:be7b2f190f3c5047bd6f8e41ef2b8f35d6e61708e4537c7e7973e243de9aa689",
   "title": "Transceiver (host loopback model)",
   "summary": "Baseband transceiver device in WaveForge terms (aligned with the WInnForum Transceiver Facility, TS-0008): sample blocks with first-sample time stamps, bursts started now, after the previous burst or at an absolute time, tuning presets, gain lock, radio silence, reset, time access, events and errors. The Linux and RTOS models loop every transmitted block back to the receiver; there is no RF.",
   "tags": ["transceiver", "device", "rf", "time", "burst"],

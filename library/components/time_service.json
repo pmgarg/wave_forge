@@ -1,5 +1,7 @@
 {
   "library_version": "0.1.0",
+  "version": "1.0.0",
+  "hash": "sha256:cecf7de2fc43b6f21a6ccce025f2d5cb9e2c4f83d8d8c1ea10d4bdfb7cf42bf2",
   "title": "Time service",
   "summary": "Accepts time references (TAI, UTC, specific times) for the runtime time service and notifies them on. WInnForum TS-3004-aligned concepts with WaveForge names.",
   "tags": ["time", "service"],

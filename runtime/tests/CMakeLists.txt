@@ -77,7 +77,7 @@ if(WF_SIM_TESTS)
 endif()
 
 if(WF_PLATFORM STREQUAL "posix")
-    foreach(t test_shm_ring test_unix_socket test_sca_remote test_review02_transports)
+    foreach(t test_shm_ring test_unix_socket test_sca_remote test_review02_transports test_peer_liveness)   # FIX-RT R20: test_peer_liveness
         if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${t}.c)
             wf_test_target(${t} ${t}.c wf_platform_posix)
             wf_register_test(${t} ${t})
@@ -109,4 +109,21 @@ if(WF_PLATFORM STREQUAL "posix")
         wf_register_test(test_freertos_sim test_freertos_sim $<TARGET_FILE:wf_test_freertos_node>)
         set_tests_properties(test_freertos_sim PROPERTIES RUN_SERIAL ON)
     endif()
+endif()
+
+# ---- BAREMETAL hook: the bare-metal executive (host build) ----
+# test_baremetal: scheduler order, run-to-completion, timers, full queue, nested wait, stop.
+# Portable tests that also run unchanged on the superloop get a "<name>_baremetal" build.
+if(WF_SANITIZE STREQUAL "" AND TARGET wf_platform_baremetal_sim)
+    wf_test_target(test_baremetal test_baremetal.c wf_platform_baremetal_sim)
+    wf_register_test(test_baremetal test_baremetal)
+    set_tests_properties(test_baremetal PROPERTIES RUN_SERIAL ON)
+    set(WF_BAREMETAL_PORTABLE_TESTS test_pool test_context test_conn test_ingress test_app test_sca test_review02_local test_time test_events test_ctl test_loan_tag)
+    foreach(t IN LISTS WF_BAREMETAL_PORTABLE_TESTS)
+        if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${t}.c)
+            wf_test_target(${t}_baremetal ${t}.c wf_platform_baremetal_sim)
+            wf_register_test(${t}_baremetal ${t}_baremetal)
+            set_tests_properties(${t}_baremetal PROPERTIES RUN_SERIAL ON)
+        endif()
+    endforeach()
 endif()

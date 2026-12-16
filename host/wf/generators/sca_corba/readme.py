@@ -290,9 +290,10 @@ def render(plan) -> str:
         ["`client/sca_corba_client.cpp`", "the client"],
     ] + ([
         ["`include/wf_corba/framework.hpp`, `src/framework.cpp`",
-         "WP-G: `CF::FileManager` / `FileSystem` / `File` over the domain profile and `CF::EventChannelRegistry` "
-         "over the runtime's event channels"],
-        ["`client/sca_corba_client_framework.inc`", "the client steps on those two objects"],
+         "WP-G: `CF::FileManager` / `FileSystem` / `File` over the domain profile, `CF::EventChannelRegistry` "
+         "over the runtime's event channels and `WFLog::LogConsumer` over its log"],
+        ["`idl/WFLog.idl`", "WP-G: the query interface of the runtime's log (WaveForge-specific)"],
+        ["`client/sca_corba_client_framework.inc`", "the client steps on those objects"],
     ] if plan.has_framework else []))
     lines += [""]
     lines += _tooling(TOOLING, INSTALL_COMMAND)
@@ -323,7 +324,12 @@ def _framework_limits(plan) -> list[str]:
         "  the components, for example a device's adminState) and ComponentChangeEventType (the",
         "  application after `initialize` and after `releaseObject`) as an `any`. There is no",
         "  `CosEventChannelAdmin` (no event channel object, no pull model, no supplier side over CORBA).",
-        "  The repository ids of `CosEventComm.idl` carry no `omg.org` prefix. No log service object.",
+        "  The repository ids of `CosEventComm.idl` carry no `omg.org` prefix.",
+        "- **Log query: a WaveForge interface.** The object `logConsumer` is a `WFLog::LogConsumer`",
+        "  (`idl/WFLog.idl`): the record counts and `retrieve_records` / `_by_level` / `_by_producer_id`",
+        "  over the runtime's log ring. Names follow the OMG Lightweight Log Service, but it is a subset",
+        "  in its own module, not `CosLwLog`; there is no LogProducer or LogAdministrator over CORBA. The",
+        "  server writes one ADMINISTRATIVE_EVENT record after `initialize` and one after `releaseObject`.",
         "- The interfaces of these two objects were compared by structure with the official SCA 4.1",
         "  Appendix C IDL (`tests/sca_corba/test_sca_corba_framework.py`, when the git-ignored copy is",
         "  present): no difference in `CF::File`, `FileSystem`, `FileManager`, `EventChannelRegistry`",
