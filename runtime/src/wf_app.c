@@ -38,78 +38,343 @@ static bool app_valid(const wf_app *app)
     return app != NULL && (app->count == 0u || app->components != NULL);
 }
 
-static wf_status call_release(wf_component *c)
+/* ---- manager-owned component fields --------------------------------------
+ * wf_component is a public struct with plain fields. They are read by any thread that
+ * asks for a state or allocates capacity, so every access goes through atomic builtins. */
+static inline wf_lifecycle_state state_get(const wf_component *c)
 {
-    wf_status st = (c->ops != NULL && c->ops->release_object != NULL) ? c->ops->release_object(c->self) : WF_OK;
-    c->state = WF_STATE_RELEASED;
+    return __atomic_load_n(&c->state, __ATOMIC_ACQUIRE);
+}
+
+static inline void state_set(wf_component *c, wf_lifecycle_state s)
+{
+    __atomic_store_n(&c->state, s, __ATOMIC_RELEASE);
+}
+
+static inline bool state_live(wf_lifecycle_state s)
+{
+    return s == WF_STATE_INITIALIZED || s == WF_STATE_RUNNING || s == WF_STATE_STOPPED;
+}
+
+#define COMP_CLAIMED 1u /* a life-cycle operation is running on the component */
+#define COMP_MARKED 2u  /* changed by the whole-application call in progress (for its roll-back) */
+
+static inline bool comp_claim(wf_component *c)
+{
+    return (__atomic_fetch_or(&c->busy, COMP_CLAIMED, __ATOMIC_ACQ_REL) & COMP_CLAIMED) == 0u;
+}
+
+static inline void comp_unclaim(wf_component *c)
+{
+    (void)__atomic_fetch_and(&c->busy, ~COMP_CLAIMED, __ATOMIC_RELEASE);
+}
+
+static inline void comp_mark(wf_component *c)
+{
+    (void)__atomic_fetch_or(&c->busy, COMP_MARKED, __ATOMIC_RELEASE);
+}
+
+/* Clears the mark and tells whether it was set. */
+static inline bool comp_unmark(wf_component *c)
+{
+    return (__atomic_fetch_and(&c->busy, ~COMP_MARKED, __ATOMIC_ACQ_REL) & COMP_MARKED) != 0u;
+}
+
+/* ---- connection table ------------------------------------------------------ */
+
+static bool connections_valid(const wf_app *app)
+{
+    return app != NULL && app->connections != NULL && app->connection_count > 0u;
+}
+
+static inline bool same_id(const char *a, const char *b)
+{
+    return a != NULL && b != NULL && strcmp(a, b) == 0;
+}
+
+static void entry_set(wf_connection *e, bool connected)
+{
+    if (e->conn != NULL) {
+        (void)wf_conn_set_enabled(e->conn, connected);
+    }
+    __atomic_store_n(&e->connected, connected, __ATOMIC_RELEASE);
+}
+
+/* True when no end of the connection that lives in this process is uninitialised. */
+static bool entry_ends_live(wf_app *app, const wf_connection *e)
+{
+    const char *ends[2] = { e->from_instance, e->to_instance };
+    for (unsigned i = 0; i < 2u; i++) {
+        const wf_component *c = (ends[i] != NULL) ? wf_app_find(app, ends[i]) : NULL;
+        if (c != NULL && !state_live(state_get(c))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool entry_touches(const wf_connection *e, const wf_component *c)
+{
+    return same_id(e->from_instance, c->identifier) || same_id(e->to_instance, c->identifier);
+}
+
+/* After `c` was initialised: open the connections that are complete now. */
+static void connect_ready(wf_app *app, const wf_component *c)
+{
+    if (!connections_valid(app)) {
+        return;
+    }
+    for (uint32_t i = 0; i < app->connection_count; i++) {
+        wf_connection *e = &app->connections[i];
+        if (entry_touches(e, c) && entry_ends_live(app, e)) {
+            entry_set(e, true);
+        }
+    }
+}
+
+/* Before `c` is released: close its connections. */
+static void disconnect_of(wf_app *app, const wf_component *c)
+{
+    if (!connections_valid(app)) {
+        return;
+    }
+    for (uint32_t i = 0; i < app->connection_count; i++) {
+        wf_connection *e = &app->connections[i];
+        if (entry_touches(e, c)) {
+            entry_set(e, false);
+        }
+    }
+}
+
+wf_connection *wf_app_find_connection(wf_app *app, const char *connection_id)
+{
+    if (!connections_valid(app) || connection_id == NULL) {
+        return NULL;
+    }
+    for (uint32_t i = 0; i < app->connection_count; i++) {
+        if (same_id(app->connections[i].id, connection_id)) {
+            return &app->connections[i];
+        }
+    }
+    return NULL;
+}
+
+wf_status wf_app_connect(wf_app *app, const char *connection_id)
+{
+    wf_connection *e = wf_app_find_connection(app, connection_id);
+    if (e == NULL) {
+        return WF_INVALID;
+    }
+    if (!entry_ends_live(app, e)) {
+        return WF_STATE;
+    }
+    entry_set(e, true);
+    return WF_OK;
+}
+
+wf_status wf_app_disconnect(wf_app *app, const char *connection_id)
+{
+    wf_connection *e = wf_app_find_connection(app, connection_id);
+    if (e == NULL) {
+        return WF_INVALID;
+    }
+    entry_set(e, false);
+    return WF_OK;
+}
+
+/* ---- life cycle of one component ------------------------------------------- */
+
+typedef enum { OP_INITIALIZE, OP_START, OP_STOP, OP_RELEASE, OP_RUN_TEST } life_op;
+
+static bool op_allowed(life_op op, wf_lifecycle_state s)
+{
+    switch (op) {
+    case OP_INITIALIZE: return s == WF_STATE_NEW;
+    case OP_START: return s == WF_STATE_INITIALIZED || s == WF_STATE_STOPPED;
+    case OP_STOP: return s == WF_STATE_RUNNING;
+    case OP_RELEASE: return s == WF_STATE_INITIALIZED || s == WF_STATE_STOPPED || s == WF_STATE_FAILED;
+    case OP_RUN_TEST: return state_live(s);
+    default: return false;
+    }
+}
+
+/* The one place where a component operation is called and wf_component.state changes. */
+static wf_status comp_do(wf_app *app, wf_component *c, life_op op, uint32_t test_id)
+{
+    if (!comp_claim(c)) {
+        return WF_STATE; /* another life-cycle operation on this component is running */
+    }
+    wf_status st = WF_OK;
+    if (!op_allowed(op, state_get(c))) {
+        st = WF_STATE;
+    } else {
+        const wf_component_ops *ops = c->ops;
+        switch (op) {
+        case OP_INITIALIZE:
+            st = (ops != NULL && ops->initialize != NULL) ? ops->initialize(c->self) : WF_OK;
+            state_set(c, (st == WF_OK) ? WF_STATE_INITIALIZED : WF_STATE_FAILED);
+            if (st == WF_OK) {
+                connect_ready(app, c);
+            }
+            break;
+        case OP_START:
+            st = (ops != NULL && ops->start != NULL) ? ops->start(c->self) : WF_OK;
+            state_set(c, (st == WF_OK) ? WF_STATE_RUNNING : WF_STATE_FAILED);
+            break;
+        case OP_STOP:
+            st = (ops != NULL && ops->stop != NULL) ? ops->stop(c->self) : WF_OK;
+            state_set(c, (st == WF_OK) ? WF_STATE_STOPPED : WF_STATE_FAILED);
+            break;
+        case OP_RELEASE:
+            disconnect_of(app, c);
+            st = (ops != NULL && ops->release_object != NULL) ? ops->release_object(c->self) : WF_OK;
+            state_set(c, WF_STATE_RELEASED);
+            for (uint32_t i = 0; i < WF_CAPACITY_SLOTS; i++) {
+                __atomic_store_n(&c->capacity_used[i], (uint64_t)0u, __ATOMIC_RELEASE);
+            }
+            break;
+        case OP_RUN_TEST:
+        default:
+            st = (ops != NULL && ops->run_test != NULL) ? ops->run_test(c->self, test_id) : WF_UNAVAILABLE;
+            break;
+        }
+    }
+    comp_unclaim(c);
     return st;
+}
+
+static wf_status comp_call(wf_app *app, const char *identifier, life_op op, uint32_t test_id)
+{
+    wf_component *c = wf_app_find(app, identifier);
+    return (c == NULL) ? WF_INVALID : comp_do(app, c, op, test_id);
+}
+
+wf_status wf_app_component_initialize(wf_app *app, const char *identifier)
+{
+    return comp_call(app, identifier, OP_INITIALIZE, 0u);
+}
+
+wf_status wf_app_component_start(wf_app *app, const char *identifier)
+{
+    return comp_call(app, identifier, OP_START, 0u);
+}
+
+wf_status wf_app_component_stop(wf_app *app, const char *identifier)
+{
+    return comp_call(app, identifier, OP_STOP, 0u);
+}
+
+wf_status wf_app_component_release(wf_app *app, const char *identifier)
+{
+    return comp_call(app, identifier, OP_RELEASE, 0u);
+}
+
+wf_status wf_app_component_run_test(wf_app *app, const char *identifier, uint32_t test_id)
+{
+    return comp_call(app, identifier, OP_RUN_TEST, test_id);
+}
+
+/* ---- life cycle of the whole application ------------------------------------
+ * These work on the components that still need the step, so they can be mixed with the
+ * per-component calls. A step that fails is rolled back for the components this call
+ * changed, in reverse order. */
+
+static bool components_present(const wf_app *app)
+{
+    if (!app_valid(app)) {
+        return false;
+    }
+    for (uint32_t i = 0; i < app->count; i++) {
+        if (app->components[i] == NULL) {
+            return false;
+        }
+    }
+    return true;
 }
 
 wf_status wf_app_initialize(wf_app *app)
 {
-    if (!app_valid(app)) {
-        return WF_INVALID;
-    }
-    for (uint32_t i = 0; i < app->count; i++) {
-        if (app->components[i] == NULL) {
-            return WF_INVALID;
-        }
-        if (app->components[i]->state != WF_STATE_NEW) {
-            return WF_STATE;
-        }
-    }
-    stop_flag_set(app, 0);
-    for (uint32_t i = 0; i < app->count; i++) {
-        wf_component *c = app->components[i];
-        wf_status st = (c->ops != NULL && c->ops->initialize != NULL) ? c->ops->initialize(c->self) : WF_OK;
-        if (st != WF_OK) {
-            c->state = WF_STATE_FAILED;
-            for (uint32_t j = i; j > 0u; j--) {
-                (void)call_release(app->components[j - 1u]);
-            }
-            return st;
-        }
-        c->state = WF_STATE_INITIALIZED;
-    }
-    return WF_OK;
-}
-
-wf_status wf_app_start(wf_app *app)
-{
-    if (!app_valid(app)) {
-        return WF_INVALID;
-    }
-    for (uint32_t i = 0; i < app->count; i++) {
-        wf_lifecycle_state s = app->components[i]->state;
-        if (s != WF_STATE_INITIALIZED && s != WF_STATE_STOPPED) {
-            return WF_STATE;
-        }
-    }
-    for (uint32_t i = 0; i < app->count; i++) {
-        wf_component *c = app->components[i];
-        wf_status st = (c->ops != NULL && c->ops->start != NULL) ? c->ops->start(c->self) : WF_OK;
-        if (st != WF_OK) {
-            c->state = WF_STATE_FAILED;
-            for (uint32_t j = i; j > 0u; j--) {
-                wf_component *p = app->components[j - 1u];
-                wf_status ps = (p->ops != NULL && p->ops->stop != NULL) ? p->ops->stop(p->self) : WF_OK;
-                p->state = (ps == WF_OK) ? WF_STATE_STOPPED : WF_STATE_FAILED;
-            }
-            return st;
-        }
-        c->state = WF_STATE_RUNNING;
-    }
-    return WF_OK;
-}
-
-wf_status wf_app_stop(wf_app *app)
-{
-    if (!app_valid(app)) {
+    if (!components_present(app)) {
         return WF_INVALID;
     }
     bool any = false;
     for (uint32_t i = 0; i < app->count; i++) {
-        if (app->components[i]->state == WF_STATE_RUNNING) {
+        wf_lifecycle_state s = state_get(app->components[i]);
+        if (s == WF_STATE_NEW) {
+            any = true;
+        } else if (!state_live(s)) {
+            return WF_STATE; /* released or failed: this application cannot be initialised again */
+        }
+    }
+    if (!any && app->count > 0u) {
+        return WF_STATE; /* already initialised */
+    }
+    stop_flag_set(app, 0);
+    wf_status st = WF_OK;
+    for (uint32_t i = 0; i < app->count && st == WF_OK; i++) {
+        wf_component *c = app->components[i];
+        if (state_get(c) != WF_STATE_NEW) {
+            continue;
+        }
+        st = comp_do(app, c, OP_INITIALIZE, 0u);
+        if (st == WF_OK) {
+            comp_mark(c);
+        }
+    }
+    for (uint32_t i = app->count; i > 0u; i--) {
+        wf_component *c = app->components[i - 1u];
+        if (comp_unmark(c) && st != WF_OK) {
+            (void)comp_do(app, c, OP_RELEASE, 0u);
+        }
+    }
+    return st;
+}
+
+wf_status wf_app_start(wf_app *app)
+{
+    if (!components_present(app)) {
+        return WF_INVALID;
+    }
+    bool any = false;
+    for (uint32_t i = 0; i < app->count; i++) {
+        wf_lifecycle_state s = state_get(app->components[i]);
+        if (s == WF_STATE_INITIALIZED || s == WF_STATE_STOPPED) {
+            any = true;
+        } else if (s != WF_STATE_RUNNING) {
+            return WF_STATE;
+        }
+    }
+    if (!any && app->count > 0u) {
+        return WF_STATE; /* everything is running already */
+    }
+    wf_status st = WF_OK;
+    for (uint32_t i = 0; i < app->count && st == WF_OK; i++) {
+        wf_component *c = app->components[i];
+        if (state_get(c) == WF_STATE_RUNNING) {
+            continue;
+        }
+        st = comp_do(app, c, OP_START, 0u);
+        if (st == WF_OK) {
+            comp_mark(c);
+        }
+    }
+    for (uint32_t i = app->count; i > 0u; i--) {
+        wf_component *c = app->components[i - 1u];
+        if (comp_unmark(c) && st != WF_OK) {
+            (void)comp_do(app, c, OP_STOP, 0u);
+        }
+    }
+    return st;
+}
+
+wf_status wf_app_stop(wf_app *app)
+{
+    if (!components_present(app)) {
+        return WF_INVALID;
+    }
+    bool any = false;
+    for (uint32_t i = 0; i < app->count; i++) {
+        if (state_get(app->components[i]) == WF_STATE_RUNNING) {
             any = true;
         }
     }
@@ -119,11 +384,10 @@ wf_status wf_app_stop(wf_app *app)
     wf_status first = WF_OK;
     for (uint32_t i = app->count; i > 0u; i--) {
         wf_component *c = app->components[i - 1u];
-        if (c->state != WF_STATE_RUNNING) {
+        if (state_get(c) != WF_STATE_RUNNING) {
             continue;
         }
-        wf_status st = (c->ops != NULL && c->ops->stop != NULL) ? c->ops->stop(c->self) : WF_OK;
-        c->state = (st == WF_OK) ? WF_STATE_STOPPED : WF_STATE_FAILED;
+        wf_status st = comp_do(app, c, OP_STOP, 0u);
         if (st != WF_OK && first == WF_OK) {
             first = st;
         }
@@ -133,16 +397,16 @@ wf_status wf_app_stop(wf_app *app)
 
 wf_status wf_app_release(wf_app *app)
 {
-    if (!app_valid(app)) {
+    if (!components_present(app)) {
         return WF_INVALID;
     }
     bool any = false;
     for (uint32_t i = 0; i < app->count; i++) {
-        wf_lifecycle_state s = app->components[i]->state;
+        wf_lifecycle_state s = state_get(app->components[i]);
         if (s == WF_STATE_RUNNING) {
             return WF_STATE; /* stop first */
         }
-        if (s == WF_STATE_INITIALIZED || s == WF_STATE_STOPPED || s == WF_STATE_FAILED) {
+        if (op_allowed(OP_RELEASE, s)) {
             any = true;
         }
     }
@@ -152,12 +416,18 @@ wf_status wf_app_release(wf_app *app)
     wf_status first = WF_OK;
     for (uint32_t i = app->count; i > 0u; i--) {
         wf_component *c = app->components[i - 1u];
-        if (c->state != WF_STATE_INITIALIZED && c->state != WF_STATE_STOPPED && c->state != WF_STATE_FAILED) {
+        if (!op_allowed(OP_RELEASE, state_get(c))) {
             continue;
         }
-        wf_status st = call_release(c);
+        wf_status st = comp_do(app, c, OP_RELEASE, 0u);
         if (st != WF_OK && first == WF_OK) {
             first = st;
+        }
+    }
+    /* Entries that name no component of this process are closed here. */
+    if (connections_valid(app)) {
+        for (uint32_t i = 0; i < app->connection_count; i++) {
+            entry_set(&app->connections[i], false);
         }
     }
     return first;
@@ -177,6 +447,8 @@ wf_component *wf_app_find(wf_app *app, const char *identifier)
     return NULL;
 }
 
+/* ---- properties ------------------------------------------------------------- */
+
 static wf_status find_property(const wf_component *c, const char *prop, uint32_t *index)
 {
     if (prop == NULL || (c->property_count > 0u && c->properties == NULL)) {
@@ -191,6 +463,15 @@ static wf_status find_property(const wf_component *c, const char *prop, uint32_t
     return WF_INVALID;
 }
 
+/* kinds == 0 is a table written before the field existed: what `readonly` implied then. */
+static uint32_t prop_kinds(const wf_property_desc *d)
+{
+    if (d->kinds != 0u) {
+        return d->kinds;
+    }
+    return d->readonly ? WF_PK_QUERY : (WF_PK_CONFIGURE | WF_PK_QUERY);
+}
+
 wf_status wf_app_configure(wf_app *app, const char *identifier, const char *prop, const void *value, size_t bytes)
 {
     wf_component *c = wf_app_find(app, identifier);
@@ -198,12 +479,25 @@ wf_status wf_app_configure(wf_app *app, const char *identifier, const char *prop
     if (c == NULL || value == NULL || find_property(c, prop, &index) != WF_OK) {
         return WF_INVALID;
     }
-    if (c->state != WF_STATE_INITIALIZED && c->state != WF_STATE_RUNNING && c->state != WF_STATE_STOPPED) {
+    if (!state_live(state_get(c))) {
         return WF_STATE;
     }
     const wf_property_desc *d = &c->properties[index];
-    if (d->readonly || bytes != d->bytes) {
+    if (d->readonly || bytes != d->bytes || (prop_kinds(d) & WF_PK_CONFIGURE) == 0u) {
         return WF_INVALID;
+    }
+    if (d->type == WF_T_STRING && memchr(value, 0, bytes) == NULL) {
+        return WF_INVALID; /* not terminated inside its storage */
+    }
+    if (d->type == WF_T_SEQUENCE && d->max_count != 0u) {
+        uint32_t count = 0u;
+        if (bytes < sizeof(count)) {
+            return WF_INVALID;
+        }
+        memcpy(&count, value, sizeof(count));
+        if (count > d->max_count) {
+            return WF_INVALID;
+        }
     }
     if (c->ops == NULL || c->ops->configure == NULL) {
         return WF_UNAVAILABLE;
@@ -218,10 +512,14 @@ wf_status wf_app_query(wf_app *app, const char *identifier, const char *prop, vo
     if (c == NULL || value == NULL || find_property(c, prop, &index) != WF_OK) {
         return WF_INVALID;
     }
-    if (c->state == WF_STATE_NEW) {
+    if (state_get(c) == WF_STATE_NEW) {
         return WF_STATE;
     }
-    if (cap < c->properties[index].bytes) {
+    const wf_property_desc *d = &c->properties[index];
+    if ((prop_kinds(d) & WF_PK_QUERY) == 0u) {
+        return WF_INVALID;
+    }
+    if (cap < d->bytes) {
         return WF_TOO_SMALL;
     }
     if (c->ops == NULL || c->ops->query == NULL) {
@@ -229,10 +527,229 @@ wf_status wf_app_query(wf_app *app, const char *identifier, const char *prop, vo
     }
     size_t got = 0u;
     wf_status st = c->ops->query(c->self, index, value, cap, &got);
+    if (st == WF_OK && d->type == WF_T_STRING && d->bytes > 0u) {
+        ((char *)value)[d->bytes - 1u] = '\0'; /* a string value is always terminated */
+    }
     if (bytes != NULL) {
         *bytes = got;
     }
     return st;
+}
+
+/* ---- device state and capacity ---------------------------------------------- */
+
+static bool integer_type(wf_prop_type t)
+{
+    return t == WF_T_U8 || t == WF_T_U16 || t == WF_T_U32 || t == WF_T_U64 || t == WF_T_I8 || t == WF_T_I16 ||
+           t == WF_T_I32 || t == WF_T_I64;
+}
+
+/* Resolves an allocation property to its property index and capacity slot. */
+static wf_status capacity_slot(const wf_component *c, const char *prop, uint32_t *index, uint32_t *slot)
+{
+    if (find_property(c, prop, index) != WF_OK) {
+        return WF_INVALID;
+    }
+    const wf_property_desc *d = &c->properties[*index];
+    if ((d->kinds & WF_PK_ALLOCATION) == 0u || !integer_type(d->type)) {
+        return WF_INVALID;
+    }
+    uint32_t n = 0u;
+    for (uint32_t i = 0; i < *index; i++) {
+        if ((c->properties[i].kinds & WF_PK_ALLOCATION) != 0u) {
+            n++;
+        }
+    }
+    if (n >= WF_CAPACITY_SLOTS) {
+        return WF_EXHAUSTED;
+    }
+    *slot = n;
+    return WF_OK;
+}
+
+/* The total capacity is the current value of the property; a negative value counts as 0. */
+static wf_status capacity_total(wf_component *c, uint32_t index, uint64_t *total)
+{
+    if (c->ops == NULL || c->ops->query == NULL) {
+        return WF_UNAVAILABLE;
+    }
+    union {
+        uint8_t u8; uint16_t u16; uint32_t u32; uint64_t u64;
+        int8_t i8; int16_t i16; int32_t i32; int64_t i64;
+    } v;
+    memset(&v, 0, sizeof(v));
+    size_t got = 0u;
+    wf_status st = c->ops->query(c->self, index, &v, sizeof(v), &got);
+    if (st != WF_OK) {
+        return st;
+    }
+    int64_t sv = 0;
+    switch (c->properties[index].type) {
+    case WF_T_U8: *total = v.u8; return WF_OK;
+    case WF_T_U16: *total = v.u16; return WF_OK;
+    case WF_T_U32: *total = v.u32; return WF_OK;
+    case WF_T_U64: *total = v.u64; return WF_OK;
+    case WF_T_I8: sv = v.i8; break;
+    case WF_T_I16: sv = v.i16; break;
+    case WF_T_I32: sv = v.i32; break;
+    case WF_T_I64: sv = v.i64; break;
+    default: return WF_INVALID;
+    }
+    *total = (sv > 0) ? (uint64_t)sv : 0u;
+    return WF_OK;
+}
+
+static bool capacity_none_used(const wf_component *c)
+{
+    for (uint32_t i = 0; i < WF_CAPACITY_SLOTS; i++) {
+        if (__atomic_load_n(&c->capacity_used[i], __ATOMIC_ACQUIRE) != 0u) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static inline bool oper_disabled(const wf_component *c)
+{
+    return state_get(c) == WF_STATE_FAILED || __atomic_load_n(&c->oper_disabled, __ATOMIC_ACQUIRE) != 0u;
+}
+
+wf_status wf_app_allocate_capacity(wf_app *app, const char *identifier, const char *prop, uint64_t amount)
+{
+    wf_component *c = wf_app_find(app, identifier);
+    uint32_t index = 0u, slot = 0u;
+    if (c == NULL) {
+        return WF_INVALID;
+    }
+    wf_status st = capacity_slot(c, prop, &index, &slot);
+    if (st != WF_OK) {
+        return st;
+    }
+    if (!state_live(state_get(c)) || oper_disabled(c) ||
+        __atomic_load_n(&c->admin_state, __ATOMIC_ACQUIRE) != (uint32_t)WF_ADMIN_UNLOCKED) {
+        return WF_STATE;
+    }
+    if (amount == 0u) {
+        return WF_OK;
+    }
+    uint64_t total = 0u;
+    st = capacity_total(c, index, &total);
+    if (st != WF_OK) {
+        return st;
+    }
+    uint64_t used = __atomic_load_n(&c->capacity_used[slot], __ATOMIC_ACQUIRE);
+    do {
+        if (used > total || amount > total - used) {
+            return WF_ERR_CAPACITY;
+        }
+    } while (!__atomic_compare_exchange_n(&c->capacity_used[slot], &used, used + amount, true, __ATOMIC_ACQ_REL,
+                                          __ATOMIC_ACQUIRE));
+    return WF_OK;
+}
+
+wf_status wf_app_deallocate_capacity(wf_app *app, const char *identifier, const char *prop, uint64_t amount)
+{
+    wf_component *c = wf_app_find(app, identifier);
+    uint32_t index = 0u, slot = 0u;
+    if (c == NULL) {
+        return WF_INVALID;
+    }
+    wf_status st = capacity_slot(c, prop, &index, &slot);
+    if (st != WF_OK) {
+        return st;
+    }
+    uint64_t used = __atomic_load_n(&c->capacity_used[slot], __ATOMIC_ACQUIRE);
+    do {
+        if (amount > used) {
+            return WF_ERR_CAPACITY;
+        }
+    } while (!__atomic_compare_exchange_n(&c->capacity_used[slot], &used, used - amount, true, __ATOMIC_ACQ_REL,
+                                          __ATOMIC_ACQUIRE));
+    if (capacity_none_used(c)) {
+        /* a pending lock completes when the device has become idle */
+        uint32_t expected = (uint32_t)WF_ADMIN_SHUTTING_DOWN;
+        (void)__atomic_compare_exchange_n(&c->admin_state, &expected, (uint32_t)WF_ADMIN_LOCKED, false,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+    return WF_OK;
+}
+
+wf_usage_state wf_app_usage_state(wf_app *app, const char *identifier)
+{
+    wf_component *c = wf_app_find(app, identifier);
+    if (c == NULL || (c->property_count > 0u && c->properties == NULL)) {
+        return WF_USAGE_IDLE;
+    }
+    bool any_used = false, any_left = false;
+    uint32_t slot = 0u;
+    for (uint32_t i = 0; i < c->property_count && slot < WF_CAPACITY_SLOTS; i++) {
+        const wf_property_desc *d = &c->properties[i];
+        if ((d->kinds & WF_PK_ALLOCATION) == 0u) {
+            continue;
+        }
+        uint64_t used = __atomic_load_n(&c->capacity_used[slot], __ATOMIC_ACQUIRE);
+        uint64_t total = 0u;
+        slot++;
+        if (used != 0u) {
+            any_used = true;
+        }
+        if (integer_type(d->type) && capacity_total(c, i, &total) == WF_OK && used < total) {
+            any_left = true;
+        }
+    }
+    if (!any_used) {
+        return WF_USAGE_IDLE;
+    }
+    return any_left ? WF_USAGE_ACTIVE : WF_USAGE_BUSY;
+}
+
+wf_admin_state wf_app_admin_state(wf_app *app, const char *identifier)
+{
+    const wf_component *c = wf_app_find(app, identifier);
+    if (c == NULL) {
+        return WF_ADMIN_LOCKED;
+    }
+    return (wf_admin_state)__atomic_load_n(&c->admin_state, __ATOMIC_ACQUIRE);
+}
+
+wf_status wf_app_set_admin_state(wf_app *app, const char *identifier, wf_admin_state state)
+{
+    wf_component *c = wf_app_find(app, identifier);
+    if (c == NULL) {
+        return WF_INVALID;
+    }
+    if (state == WF_ADMIN_UNLOCKED) {
+        __atomic_store_n(&c->admin_state, (uint32_t)WF_ADMIN_UNLOCKED, __ATOMIC_RELEASE);
+        return WF_OK;
+    }
+    if (state != WF_ADMIN_LOCKED) {
+        return WF_INVALID; /* SHUTTING_DOWN is reached through LOCKED, never set */
+    }
+    /* No new allocation is accepted from here on. The lock is complete once nothing is
+     * allocated; a deallocation that empties the device meanwhile completes it as well. */
+    __atomic_store_n(&c->admin_state, (uint32_t)WF_ADMIN_SHUTTING_DOWN, __ATOMIC_RELEASE);
+    if (capacity_none_used(c)) {
+        uint32_t expected = (uint32_t)WF_ADMIN_SHUTTING_DOWN;
+        (void)__atomic_compare_exchange_n(&c->admin_state, &expected, (uint32_t)WF_ADMIN_LOCKED, false,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+    return WF_OK;
+}
+
+wf_operational_state wf_app_operational_state(wf_app *app, const char *identifier)
+{
+    const wf_component *c = wf_app_find(app, identifier);
+    return (c == NULL || oper_disabled(c)) ? WF_OPER_DISABLED : WF_OPER_ENABLED;
+}
+
+wf_status wf_app_set_operational_state(wf_app *app, const char *identifier, wf_operational_state state)
+{
+    wf_component *c = wf_app_find(app, identifier);
+    if (c == NULL || (state != WF_OPER_ENABLED && state != WF_OPER_DISABLED)) {
+        return WF_INVALID;
+    }
+    __atomic_store_n(&c->oper_disabled, (state == WF_OPER_DISABLED) ? 1u : 0u, __ATOMIC_RELEASE);
+    return WF_OK;
 }
 
 void wf_app_request_stop(wf_app *app)

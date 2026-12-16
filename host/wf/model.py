@@ -8,6 +8,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 from wf.diagnostics import Diagnostics
+from wf.lower import lower_model
 from wf.paths import packs_dir, schemas_dir
 
 MAX_MODEL_BYTES = 8 * 1024 * 1024
@@ -63,7 +64,8 @@ def validate_pack_schema(pack: dict, diags: Diagnostics) -> None:
     _schema_errors(pack, _schema("board-pack.schema.json"), diags, "E-SCHEMA-02")
 
 
-def load_model(path: Path, diags: Diagnostics) -> dict | None:
+def load_model_source(path: Path, diags: Diagnostics) -> dict | None:
+    """The schema-valid model as written in the file (what an editor shows and saves)."""
     try:
         model = load_json(path)
     except (OSError, ValueError) as exc:
@@ -74,6 +76,23 @@ def load_model(path: Path, diags: Diagnostics) -> dict | None:
         return None
     validate_model_schema(model, diags)
     return None if diags.has_errors else model
+
+
+def load_model(path: Path, diags: Diagnostics) -> dict | None:
+    """The model the compiler works on: schema-valid and lowered to push connections.
+
+    Request/reply and multi-operation interfaces are lowered here (wf.lower), after schema
+    validation of the model as written and before the semantic rules. A push-only model is
+    returned exactly as written. None means the file cannot be parsed or fails the schema.
+    When a lowering rule (E-IFACE-..) reports an error, the model is returned as written with
+    the errors in `diags`, like a model with any other rule error; validate() and resolve()
+    refuse it with the same diagnostics.
+    """
+    model = load_model_source(path, diags)
+    if model is None:
+        return None
+    lowered = lower_model(model, diags)
+    return model if lowered is None else lowered
 
 
 def find_pack(board_id: str, extra_dirs: list[Path] | None = None) -> Path | None:

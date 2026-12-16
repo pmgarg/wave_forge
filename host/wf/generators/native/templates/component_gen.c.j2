@@ -65,7 +65,32 @@ wf_status {{ c.id }}_{{ p.id }}_send({{ c.id }} *self, const {{ p.message }} *ms
 {% if c.properties %}
 
 /* ---- properties --------------------------------------------------------- */
+{% if c.needs_text_ok %}
+
+/* A string value must hold its terminator; what follows the terminator is cleared. */
+static bool text_ok(char *text, size_t cap)
+{
+    char *end = memchr(text, '\0', cap);
+
+    if (end == NULL) {
+        return false;
+    }
+    memset(end, 0, cap - (size_t)(end - text));
+    return true;
+}
+{% endif %}
+{% if c.needs_bool_ok %}
+
+static bool bool_ok(const bool *value)
+{
+    unsigned char raw;
+
+    memcpy(&raw, value, sizeof raw);
+    return raw <= 1u;
+}
+{% endif %}
 {% for p in c.properties %}
+{% if p.shape == "scalar" %}
 
 {{ p.c_type }} {{ c.id }}_get_{{ p.id }}(const {{ c.id }} *self)
 {
@@ -78,17 +103,88 @@ void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, {{ p.c_type }} value)
     atomic_store_explicit(&self->prop_{{ p.id }}, value, memory_order_relaxed);
 }
 {% endif %}
+{% else %}
+
+{% if p.shape == "struct" %}
+_Static_assert(sizeof({{ p.c_type }}) == {{ p.storage_bytes }}u, "{{ p.c_type }}: the compiler's layout differs from the model's");
+{% for f in p.fields %}
+_Static_assert(offsetof({{ p.c_type }}, {{ f.id }}) == {{ f.offset }}u, "{{ p.c_type }}.{{ f.id }}: unexpected offset");
+{% endfor %}
+{% elif p.shape == "sequence" %}
+_Static_assert(sizeof({{ p.c_type }}) == {{ p.storage_bytes }}u, "{{ p.c_type }}: the compiler's layout differs from the model's");
+_Static_assert(offsetof({{ p.c_type }}, items) == {{ p.items_offset }}u, "{{ p.c_type }}.items: unexpected offset");
+{% endif %}
+/* `{{ p.id }}` ({{ p.shape }}) is kept twice. The writer fills the copy that is not in use and
+ * then switches `version`; a reader copies the one in use and repeats when a switch happened
+ * meanwhile. Readers never wait. The one writer is {{ "the component (one context)" if p.readonly else "configure" }}. */
+static void read_{{ p.id }}(const {{ c.id }} *self, void *out)
+{
+    unsigned version;
+
+    do {
+        version = atomic_load_explicit(&self->prop_{{ p.id }}.version, memory_order_acquire);
+        memcpy(out, &self->prop_{{ p.id }}.value[version & 1u], sizeof self->prop_{{ p.id }}.value[0]);
+    } while (atomic_load_explicit(&self->prop_{{ p.id }}.version, memory_order_acquire) != version);
+}
+
+void {{ c.id }}_get_{{ p.id }}(const {{ c.id }} *self, {{ "char" if p.shape == "string" else p.c_type }} *out)
+{
+    read_{{ p.id }}(self, out);
+}
+{% if p.readonly %}
+
+{% if p.shape == "string" %}
+void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, const char *text)
+{
+    const unsigned version = atomic_load_explicit(&self->prop_{{ p.id }}.version, memory_order_relaxed);
+    char *next = self->prop_{{ p.id }}.value[(version + 1u) & 1u];
+    size_t n = 0;
+
+    while (text != NULL && n < {{ p.macro_max }} && text[n] != '\0') {
+        next[n] = text[n];
+        n++;
+    }
+    memset(next + n, 0, sizeof self->prop_{{ p.id }}.value[0] - n);
+    atomic_store_explicit(&self->prop_{{ p.id }}.version, version + 1u, memory_order_release);
+}
+{% else %}
+void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, const {{ p.c_type }} *value)
+{
+    const unsigned version = atomic_load_explicit(&self->prop_{{ p.id }}.version, memory_order_relaxed);
+    {{ p.c_type }} *next = &self->prop_{{ p.id }}.value[(version + 1u) & 1u];
+
+    memcpy(next, value, sizeof *next);
+{% if p.shape == "sequence" %}
+    if (next->count > {{ p.macro_max }}) {
+        next->count = {{ p.macro_max }};
+    }
+{% else %}
+{% for f in p.fields if f.string %}
+    next->{{ f.id }}[sizeof next->{{ f.id }} - 1u] = '\0';
+{% endfor %}
+{% endif %}
+    atomic_store_explicit(&self->prop_{{ p.id }}.version, version + 1u, memory_order_release);
+}
+{% endif %}
+{% endif %}
+{% endif %}
 {% endfor %}
 
 const wf_property_desc {{ c.id }}_properties[{{ c.upper }}_PROPERTY_COUNT] = {
 {% for p in c.properties %}
-    [{{ p.macro }}] = {"{{ p.id }}", {{ p.wf_type }}, {{ "true" if p.readonly else "false" }}, (uint32_t)sizeof({{ p.c_type }})},
+{% if p.shape == "scalar" %}
+    [{{ p.macro }}] = {"{{ p.id }}", {{ p.wf_type }}, {{ "true" if p.readonly else "false" }}, (uint32_t)sizeof({{ p.c_type }}), {{ p.kinds }}, 0u},
+{% elif p.shape == "string" %}
+    [{{ p.macro }}] = {"{{ p.id }}", {{ p.wf_type }}, {{ "true" if p.readonly else "false" }}, {{ p.cap }}u, {{ p.kinds }}, 0u},
+{% else %}
+    [{{ p.macro }}] = {"{{ p.id }}", {{ p.wf_type }}, {{ "true" if p.readonly else "false" }}, (uint32_t)sizeof({{ p.c_type }}), {{ p.kinds }}, {{ p.max_count }}u},
+{% endif %}
 {% endfor %}
 };
 {% else %}
 
 /* This component has no properties; the table holds one unused entry because C has no empty arrays. */
-const wf_property_desc {{ c.id }}_properties[1] = {{ '{{NULL, WF_T_U8, true, 0u}}' }};
+const wf_property_desc {{ c.id }}_properties[1] = {{ '{{NULL, WF_T_U8, true, 0u, 0u, 0u}}' }};
 {% endif %}
 
 /* ---- entry points called by the runtime ---------------------------------- */
@@ -133,7 +229,63 @@ static wf_status op_configure(void *instance, uint32_t prop_index, const void *v
     switch (prop_index) {
 {% for p in c.properties if not p.readonly %}
     case {{ p.macro }}: {
-{% if p.type == "bool" %}
+{% if p.shape != "scalar" %}
+        const unsigned version = atomic_load_explicit(&self->prop_{{ p.id }}.version, memory_order_relaxed);
+{% if p.shape == "string" %}
+        char *next = self->prop_{{ p.id }}.value[(version + 1u) & 1u];
+
+        memcpy(next, value, sizeof self->prop_{{ p.id }}.value[0]);
+        if (!text_ok(next, sizeof self->prop_{{ p.id }}.value[0])) {
+            return WF_INVALID;   /* not NUL terminated */
+        }
+{% elif p.shape == "struct" %}
+        {{ p.c_type }} *next = &self->prop_{{ p.id }}.value[(version + 1u) & 1u];
+
+        memcpy(next, value, sizeof *next);
+{% for f in p.fields if f.string %}
+        if (!text_ok(next->{{ f.id }}, sizeof next->{{ f.id }})) {
+            return WF_INVALID;   /* not NUL terminated */
+        }
+{% endfor %}
+{% for f in p.fields if f.type == "bool" %}
+        if (!bool_ok(&next->{{ f.id }})) {
+            return WF_INVALID;
+        }
+{% endfor %}
+{% else %}
+        {{ p.c_type }} *next = &self->prop_{{ p.id }}.value[(version + 1u) & 1u];
+
+        memcpy(next, value, sizeof *next);
+        if (next->count > {{ p.macro_max }}) {
+            return WF_INVALID;
+        }
+{% if p.elem == "bool" or p.range_checks %}
+        for (uint32_t i = 0; i < next->count; i++) {
+{% if p.elem == "bool" %}
+            if (!bool_ok(&next->items[i])) {
+                return WF_INVALID;
+            }
+{% endif %}
+{% if p.range_checks %}
+            if ({{ p.range_checks | join(" || ") }}) {
+                return WF_INVALID;   /* outside the declared range */
+            }
+{% endif %}
+        }
+{% endif %}
+        for (uint32_t i = next->count; i < {{ p.macro_max }}; i++) {
+            next->items[i] = 0;
+        }
+{% endif %}
+        atomic_store_explicit(&self->prop_{{ p.id }}.version, version + 1u, memory_order_release);
+        st = {{ c.id }}_on_configure(self, prop_index);
+        if (st != WF_OK) {
+            /* Switch back: the previous value is still in the other copy. */
+            atomic_store_explicit(&self->prop_{{ p.id }}.version, version + 2u, memory_order_release);
+        }
+        return st;
+    }
+{% elif p.type == "bool" %}
         uint8_t raw;
         bool next;
         bool prev;
@@ -148,7 +300,13 @@ static wf_status op_configure(void *instance, uint32_t prop_index, const void *v
         {{ p.c_type }} prev;
 
         memcpy(&next, value, sizeof next);
+{% if p.range_checks %}
+        if ({{ p.range_checks | join(" || ") }}) {
+            return WF_INVALID;   /* outside the declared range */
+        }
 {% endif %}
+{% endif %}
+{% if p.shape == "scalar" %}
         prev = atomic_exchange_explicit(&self->prop_{{ p.id }}, next, memory_order_relaxed);
         st = {{ c.id }}_on_configure(self, prop_index);
         if (st != WF_OK) {
@@ -156,6 +314,7 @@ static wf_status op_configure(void *instance, uint32_t prop_index, const void *v
         }
         return st;
     }
+{% endif %}
 {% endfor %}
     default:
         return WF_INVALID;
@@ -184,6 +343,7 @@ static wf_status op_query(void *instance, uint32_t prop_index, void *value, size
     }
     switch (prop_index) {
 {% for p in c.properties %}
+{% if p.shape == "scalar" %}
     case {{ p.macro }}: {
         const {{ p.c_type }} current = {{ c.id }}_get_{{ p.id }}(self);
 
@@ -191,6 +351,12 @@ static wf_status op_query(void *instance, uint32_t prop_index, void *value, size
         *bytes = sizeof current;
         return WF_OK;
     }
+{% else %}
+    case {{ p.macro }}:
+        read_{{ p.id }}(self, value);
+        *bytes = sizeof self->prop_{{ p.id }}.value[0];
+        return WF_OK;
+{% endif %}
 {% endfor %}
     default:
         return WF_INVALID;

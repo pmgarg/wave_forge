@@ -1,0 +1,190 @@
+{
+ "format_version": 1,
+ "label": "indicative: derived from POSIX option groups, unverified against the official SCA 4.1 Appendix B tables",
+ "notes": [
+  "Function allow-lists for rule A-CODE-10 of `wf agent check`.",
+  "The groups are POSIX subprofiling option groups and realtime options written from memory of POSIX.1-2008 and POSIX.13; group membership of individual functions can differ from the standard's tables.",
+  "The profiles say which groups each SCA 4.1 Application Environment Profile is assumed to draw on: the full AEP on a realtime-controller style set (threads, timers, semaphores, message queues, file system, device I/O, sockets), the Lightweight AEP on a minimal realtime set (no file system, no stdio streams, no math library, no sockets). These choices were not compared with SCA 4.1 Appendix B.",
+  "Correct this file, not the examples, when a function is wrongly listed or missing. A finding from this rule is a prompt to look the function up in Appendix B, not a statement about the standard."
+ ],
+ "always_allowed": {
+  "prefixes": [
+   "wf_",
+   "WF_",
+   "wfgen_",
+   "atomic_",
+   "__builtin_"
+  ],
+  "names": [
+   "INT16_C",
+   "INT32_C",
+   "INT64_C",
+   "INT8_C",
+   "INTMAX_C",
+   "UINT16_C",
+   "UINT32_C",
+   "UINT64_C",
+   "UINT8_C",
+   "UINTMAX_C",
+   "_Alignof",
+   "_Static_assert",
+   "alignof",
+   "assert",
+   "defined",
+   "offsetof",
+   "static_assert",
+   "va_arg",
+   "va_copy",
+   "va_end",
+   "va_start"
+  ],
+  "why": "the WaveForge runtime API, C11 atomics and C language macros are not operating-system calls"
+ },
+ "reported_elsewhere": {
+  "names": [
+   "aligned_alloc",
+   "asprintf",
+   "calloc",
+   "free",
+   "malloc",
+   "memalign",
+   "posix_memalign",
+   "realloc",
+   "reallocarray",
+   "strdup",
+   "strndup",
+   "valloc",
+   "vasprintf"
+  ],
+  "why": "dynamic memory is reported by A-CODE-01 and is not repeated here"
+ },
+ "groups": {
+  "POSIX_ASYNCHRONOUS_IO": ["aio_cancel", "aio_error", "aio_fsync", "aio_read", "aio_return", "aio_suspend", "aio_write", "lio_listio"],
+  "POSIX_BARRIERS": ["pthread_barrier_destroy", "pthread_barrier_init", "pthread_barrier_wait", "pthread_barrierattr_destroy", "pthread_barrierattr_init"],
+  "POSIX_CLOCK_SELECTION": ["clock_nanosleep", "pthread_condattr_getclock", "pthread_condattr_setclock"],
+  "POSIX_C_LANG_JUMP": ["longjmp", "setjmp"],
+  "POSIX_C_LANG_MATH": ["acos", "acosf", "acosh", "acoshf", "acoshl", "acosl", "asin", "asinf", "asinh", "asinhf", "asinhl", "asinl", "atan", "atan2", "atan2f", "atan2l", "atanf", "atanh", "atanhf", "atanhl", "atanl", "cbrt", "cbrtf", "cbrtl", "ceil", "ceilf", "ceill", "copysign", "copysignf", "copysignl", "cos", "cosf", "cosh", "coshf", "coshl", "cosl", "erf", "erfc", "erfcf", "erfcl", "erff", "erfl", "exp", "exp2", "exp2f", "exp2l", "expf", "expl", "expm1", "expm1f", "expm1l", "fabs", "fabsf", "fabsl", "fdim", "fdimf", "fdiml", "floor", "floorf", "floorl", "fma", "fmaf", "fmal", "fmax", "fmaxf", "fmaxl", "fmin", "fminf", "fminl", "fmod", "fmodf", "fmodl", "fpclassify", "frexp", "frexpf", "frexpl", "hypot", "hypotf", "hypotl", "ilogb", "ilogbf", "ilogbl", "isfinite", "isgreater", "isgreaterequal", "isinf", "isless", "islessequal", "islessgreater", "isnan", "isnormal", "isunordered", "ldexp", "ldexpf", "ldexpl", "lgamma", "lgammaf", "lgammal", "llrint", "llrintf", "llrintl", "llround", "llroundf", "llroundl", "log", "log10", "log10f", "log10l", "log1p", "log1pf", "log1pl", "log2", "log2f", "log2l", "logb", "logbf", "logbl", "logf", "logl", "lrint", "lrintf", "lrintl", "lround", "lroundf", "lroundl", "modf", "modff", "modfl", "nan", "nanf", "nanl", "nearbyint", "nearbyintf", "nearbyintl", "nextafter", "nextafterf", "nextafterl", "nexttoward", "nexttowardf", "nexttowardl", "pow", "powf", "powl", "remainder", "remainderf", "remainderl", "remquo", "remquof", "remquol", "rint", "rintf", "rintl", "round", "roundf", "roundl", "scalbln", "scalblnf", "scalblnl", "scalbn", "scalbnf", "scalbnl", "signbit", "sin", "sinf", "sinh", "sinhf", "sinhl", "sinl", "sqrt", "sqrtf", "sqrtl", "tan", "tanf", "tanh", "tanhf", "tanhl", "tanl", "tgamma", "tgammaf", "tgammal", "trunc", "truncf", "truncl"],
+  "POSIX_C_LANG_SUPPORT": ["abs", "asctime", "atof", "atoi", "atol", "atoll", "bsearch", "calloc", "ctime", "difftime", "div", "feclearexcept", "fegetenv", "fegetexceptflag", "fegetround", "feholdexcept", "feraiseexcept", "fesetenv", "fesetexceptflag", "fesetround", "fetestexcept", "feupdateenv", "free", "gmtime", "imaxabs", "imaxdiv", "isalnum", "isalpha", "isblank", "iscntrl", "isdigit", "isgraph", "islower", "isprint", "ispunct", "isspace", "isupper", "isxdigit", "labs", "ldiv", "llabs", "lldiv", "localeconv", "localtime", "malloc", "memchr", "memcmp", "memcpy", "memmove", "memset", "mktime", "qsort", "rand", "realloc", "setlocale", "snprintf", "sprintf", "srand", "sscanf", "strcat", "strchr", "strcmp", "strcoll", "strcpy", "strcspn", "strerror", "strftime", "strlen", "strncat", "strncmp", "strncpy", "strpbrk", "strrchr", "strspn", "strstr", "strtod", "strtof", "strtoimax", "strtok", "strtol", "strtold", "strtoll", "strtoul", "strtoull", "strtoumax", "strxfrm", "time", "tolower", "toupper", "tzset", "vsnprintf", "vsprintf", "vsscanf"],
+  "POSIX_C_LANG_SUPPORT_R": ["asctime_r", "ctime_r", "gmtime_r", "localtime_r", "rand_r", "strerror_r", "strtok_r"],
+  "POSIX_C_LANG_WIDE_CHAR": ["btowc", "iswalnum", "iswalpha", "iswblank", "iswcntrl", "iswctype", "iswdigit", "iswgraph", "iswlower", "iswprint", "iswpunct", "iswspace", "iswupper", "iswxdigit", "mblen", "mbrlen", "mbrtowc", "mbsinit", "mbsrtowcs", "mbstowcs", "mbtowc", "swprintf", "swscanf", "towctrans", "towlower", "towupper", "vswprintf", "vswscanf", "wcrtomb", "wcscat", "wcschr", "wcscmp", "wcscoll", "wcscpy", "wcscspn", "wcsftime", "wcslen", "wcsncat", "wcsncmp", "wcsncpy", "wcspbrk", "wcsrchr", "wcsrtombs", "wcsspn", "wcsstr", "wcstod", "wcstof", "wcstoimax", "wcstok", "wcstol", "wcstold", "wcstoll", "wcstombs", "wcstoul", "wcstoull", "wcstoumax", "wcsxfrm", "wctob", "wctomb", "wctrans", "wctype", "wmemchr", "wmemcmp", "wmemcpy", "wmemmove", "wmemset"],
+  "POSIX_C_LIB_EXT": ["fnmatch", "getopt", "getsubopt", "stpcpy", "stpncpy", "strcasecmp", "strdup", "strfmon", "strncasecmp", "strndup", "strnlen"],
+  "POSIX_DEVICE_IO": ["FD_CLR", "FD_ISSET", "FD_SET", "FD_ZERO", "clearerr", "close", "fclose", "fdopen", "feof", "ferror", "fflush", "fgetc", "fgets", "fileno", "fopen", "fprintf", "fputc", "fputs", "fread", "freopen", "fscanf", "fwrite", "getc", "getchar", "gets", "open", "perror", "poll", "pread", "printf", "pselect", "putc", "putchar", "puts", "pwrite", "read", "scanf", "select", "setbuf", "setvbuf", "ungetc", "vfprintf", "vfscanf", "vprintf", "vscanf", "write"],
+  "POSIX_DEVICE_SPECIFIC": ["cfgetispeed", "cfgetospeed", "cfsetispeed", "cfsetospeed", "ctermid", "ioctl", "isatty", "tcdrain", "tcflow", "tcflush", "tcgetattr", "tcsendbreak", "tcsetattr", "ttyname", "ttyname_r"],
+  "POSIX_DYNAMIC_LINKING": ["dlclose", "dlerror", "dlopen", "dlsym"],
+  "POSIX_FD_MGMT": ["dup", "dup2", "fcntl", "fgetpos", "fseek", "fseeko", "fsetpos", "ftell", "ftello", "ftruncate", "lseek", "rewind"],
+  "POSIX_FIFO": ["mkfifo"],
+  "POSIX_FILE_ATTRIBUTES": ["chmod", "chown", "fchmod", "fchown", "umask"],
+  "POSIX_FILE_LOCKING": ["flockfile", "ftrylockfile", "funlockfile", "getc_unlocked", "getchar_unlocked", "putc_unlocked", "putchar_unlocked"],
+  "POSIX_FILE_SYSTEM": ["access", "chdir", "closedir", "creat", "fchdir", "fpathconf", "fstat", "fstatvfs", "getcwd", "link", "mkdir", "mkstemp", "opendir", "pathconf", "readdir", "remove", "rename", "rewinddir", "rmdir", "stat", "statvfs", "tmpfile", "tmpnam", "truncate", "unlink", "utime"],
+  "POSIX_FILE_SYSTEM_EXT": ["alphasort", "dirfd", "getdelim", "getline", "mkdtemp", "readdir_r", "scandir"],
+  "POSIX_JOB_CONTROL": ["setpgid", "tcgetpgrp", "tcsetpgrp"],
+  "POSIX_MAPPED_FILES": ["mmap", "munmap"],
+  "POSIX_MEMLOCK": ["mlock", "mlockall", "munlock", "munlockall"],
+  "POSIX_MEMORY_PROTECTION": ["mprotect"],
+  "POSIX_MESSAGE_PASSING": ["mq_close", "mq_getattr", "mq_notify", "mq_open", "mq_receive", "mq_send", "mq_setattr", "mq_unlink"],
+  "POSIX_MULTI_PROCESS": ["WEXITSTATUS", "WIFEXITED", "WIFSIGNALED", "WTERMSIG", "_Exit", "_exit", "atexit", "clock", "execl", "execle", "execlp", "execv", "execve", "execvp", "exit", "fork", "getpgid", "getpgrp", "getpid", "getppid", "setsid", "sleep", "times", "wait", "waitid", "waitpid"],
+  "POSIX_NETWORKING": ["accept", "bind", "connect", "endhostent", "endnetent", "endprotoent", "endservent", "freeaddrinfo", "gai_strerror", "getaddrinfo", "gethostent", "gethostname", "getnameinfo", "getnetbyaddr", "getnetbyname", "getnetent", "getpeername", "getprotobyname", "getprotobynumber", "getprotoent", "getservbyname", "getservbyport", "getservent", "getsockname", "getsockopt", "htonl", "htons", "if_freenameindex", "if_indextoname", "if_nameindex", "if_nametoindex", "inet_addr", "inet_ntoa", "inet_ntop", "inet_pton", "listen", "ntohl", "ntohs", "recv", "recvfrom", "recvmsg", "send", "sendmsg", "sendto", "sethostent", "setnetent", "setprotoent", "setservent", "setsockopt", "shutdown", "sockatmark", "socket", "socketpair"],
+  "POSIX_PIPE": ["pipe"],
+  "POSIX_PRIORITY_SCHEDULING": ["sched_getparam", "sched_getscheduler", "sched_setparam", "sched_setscheduler"],
+  "POSIX_READER_WRITER_LOCKS": ["pthread_rwlock_destroy", "pthread_rwlock_init", "pthread_rwlock_rdlock", "pthread_rwlock_timedrdlock", "pthread_rwlock_timedwrlock", "pthread_rwlock_tryrdlock", "pthread_rwlock_trywrlock", "pthread_rwlock_unlock", "pthread_rwlock_wrlock", "pthread_rwlockattr_destroy", "pthread_rwlockattr_getpshared", "pthread_rwlockattr_init", "pthread_rwlockattr_setpshared"],
+  "POSIX_REALTIME_SIGNALS": ["sigqueue", "sigtimedwait", "sigwaitinfo"],
+  "POSIX_REGEXP": ["regcomp", "regerror", "regexec", "regfree"],
+  "POSIX_SEMAPHORES": ["sem_close", "sem_destroy", "sem_getvalue", "sem_init", "sem_open", "sem_post", "sem_trywait", "sem_unlink", "sem_wait"],
+  "POSIX_SHARED_MEMORY_OBJECTS": ["shm_open", "shm_unlink"],
+  "POSIX_SHELL_FUNC": ["pclose", "popen", "system", "wordexp", "wordfree"],
+  "POSIX_SIGNALS": ["abort", "alarm", "kill", "pause", "raise", "sigaction", "sigaddset", "sigdelset", "sigemptyset", "sigfillset", "sigismember", "signal", "sigpending", "sigprocmask", "sigsuspend", "sigwait"],
+  "POSIX_SIGNAL_JUMP": ["siglongjmp", "sigsetjmp"],
+  "POSIX_SINGLE_PROCESS": ["confstr", "getenv", "setenv", "sysconf", "uname", "unsetenv"],
+  "POSIX_SPIN_LOCKS": ["pthread_spin_destroy", "pthread_spin_init", "pthread_spin_lock", "pthread_spin_trylock", "pthread_spin_unlock"],
+  "POSIX_SYMBOLIC_LINKS": ["lstat", "readlink", "symlink"],
+  "POSIX_SYNCHRONIZED_IO": ["fdatasync", "fsync", "msync"],
+  "POSIX_SYSTEM_DATABASE": ["getgrgid", "getgrgid_r", "getgrnam", "getgrnam_r", "getpwnam", "getpwnam_r", "getpwuid", "getpwuid_r"],
+  "POSIX_THREADS_BASE": ["pthread_atfork", "pthread_attr_destroy", "pthread_attr_getdetachstate", "pthread_attr_getschedparam", "pthread_attr_init", "pthread_attr_setdetachstate", "pthread_attr_setschedparam", "pthread_cancel", "pthread_cleanup_pop", "pthread_cleanup_push", "pthread_cond_broadcast", "pthread_cond_destroy", "pthread_cond_init", "pthread_cond_signal", "pthread_cond_timedwait", "pthread_cond_wait", "pthread_condattr_destroy", "pthread_condattr_init", "pthread_create", "pthread_detach", "pthread_equal", "pthread_exit", "pthread_getspecific", "pthread_join", "pthread_key_create", "pthread_key_delete", "pthread_kill", "pthread_mutex_destroy", "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock", "pthread_mutexattr_destroy", "pthread_mutexattr_init", "pthread_once", "pthread_self", "pthread_setcancelstate", "pthread_setcanceltype", "pthread_setspecific", "pthread_sigmask", "pthread_testcancel", "sched_yield"],
+  "POSIX_THREADS_EXT": ["pthread_attr_getguardsize", "pthread_attr_setguardsize", "pthread_mutexattr_gettype", "pthread_mutexattr_settype"],
+  "POSIX_THREAD_ATTR_STACK": ["pthread_attr_getstack", "pthread_attr_getstacksize", "pthread_attr_setstack", "pthread_attr_setstacksize"],
+  "POSIX_THREAD_CPUTIME": ["clock_getcpuclockid", "pthread_getcpuclockid"],
+  "POSIX_THREAD_PRIORITY_SCHEDULING": ["pthread_attr_getinheritsched", "pthread_attr_getschedpolicy", "pthread_attr_getscope", "pthread_attr_setinheritsched", "pthread_attr_setschedpolicy", "pthread_attr_setscope", "pthread_getschedparam", "pthread_setschedparam", "pthread_setschedprio", "sched_get_priority_max", "sched_get_priority_min", "sched_rr_get_interval"],
+  "POSIX_THREAD_PRIO_INHERIT_PROTECT": ["pthread_mutex_getprioceiling", "pthread_mutex_setprioceiling", "pthread_mutexattr_getprioceiling", "pthread_mutexattr_getprotocol", "pthread_mutexattr_setprioceiling", "pthread_mutexattr_setprotocol"],
+  "POSIX_TIMEOUTS": ["mq_timedreceive", "mq_timedsend", "pthread_mutex_timedlock", "sem_timedwait"],
+  "POSIX_TIMERS": ["clock_getres", "clock_gettime", "clock_settime", "nanosleep", "timer_create", "timer_delete", "timer_getoverrun", "timer_gettime", "timer_settime"],
+  "POSIX_USER_GROUPS": ["getegid", "geteuid", "getgid", "getgroups", "getlogin", "getlogin_r", "getuid", "setegid", "seteuid", "setgid", "setuid"],
+  "XSI_LEGACY_TIME": ["getitimer", "gettimeofday", "setitimer", "ualarm", "usleep"]
+ },
+ "profiles": {
+  "sca_aep": {
+   "title": "SCA 4.1 AEP",
+   "default_for": [
+    "linux"
+   ],
+   "groups": [
+    "POSIX_CLOCK_SELECTION",
+    "POSIX_C_LANG_JUMP",
+    "POSIX_C_LANG_MATH",
+    "POSIX_C_LANG_SUPPORT",
+    "POSIX_C_LANG_SUPPORT_R",
+    "POSIX_DEVICE_IO",
+    "POSIX_FD_MGMT",
+    "POSIX_FILE_LOCKING",
+    "POSIX_FILE_SYSTEM",
+    "POSIX_MAPPED_FILES",
+    "POSIX_MEMLOCK",
+    "POSIX_MESSAGE_PASSING",
+    "POSIX_NETWORKING",
+    "POSIX_REALTIME_SIGNALS",
+    "POSIX_SEMAPHORES",
+    "POSIX_SHARED_MEMORY_OBJECTS",
+    "POSIX_SIGNALS",
+    "POSIX_SINGLE_PROCESS",
+    "POSIX_SYNCHRONIZED_IO",
+    "POSIX_THREADS_BASE",
+    "POSIX_THREADS_EXT",
+    "POSIX_THREAD_ATTR_STACK",
+    "POSIX_THREAD_PRIORITY_SCHEDULING",
+    "POSIX_THREAD_PRIO_INHERIT_PROTECT",
+    "POSIX_TIMEOUTS",
+    "POSIX_TIMERS"
+   ],
+   "partial": {
+    "POSIX_MULTI_PROCESS": [
+     "clock",
+     "getpid",
+     "sleep",
+     "times"
+    ]
+   }
+  },
+  "lw_aep": {
+   "title": "SCA 4.1 Lightweight AEP",
+   "default_for": [
+    "rtos"
+   ],
+   "groups": [
+    "POSIX_CLOCK_SELECTION",
+    "POSIX_C_LANG_JUMP",
+    "POSIX_C_LANG_SUPPORT",
+    "POSIX_C_LANG_SUPPORT_R",
+    "POSIX_MEMLOCK",
+    "POSIX_MESSAGE_PASSING",
+    "POSIX_REALTIME_SIGNALS",
+    "POSIX_SEMAPHORES",
+    "POSIX_SIGNALS",
+    "POSIX_SINGLE_PROCESS",
+    "POSIX_THREADS_BASE",
+    "POSIX_THREADS_EXT",
+    "POSIX_THREAD_ATTR_STACK",
+    "POSIX_THREAD_PRIORITY_SCHEDULING",
+    "POSIX_THREAD_PRIO_INHERIT_PROTECT",
+    "POSIX_TIMEOUTS",
+    "POSIX_TIMERS"
+   ],
+   "partial": {
+    "POSIX_DEVICE_IO": [
+     "close",
+     "open",
+     "read",
+     "write"
+    ]
+   }
+  }
+ }
+}

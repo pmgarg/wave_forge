@@ -146,7 +146,177 @@ property, struct property), `Modem` (application; string, struct, sequence prope
 
 ## R: final API
 
-(R writes the confirmed signatures, status codes and what the generator must emit here.)
+Status: declared and implemented in `runtime/include/wf/wf.h` and `runtime/src` (marker
+`runtime/SCA_API_READY`). The header is the reference; this is the summary. All names of
+section 1 are confirmed unchanged. Additions beyond section 1 are marked "(extra)".
+
+### Status codes
+
+| Code | Value | Meaning |
+|---|---|---|
+| `WF_ERR_NOT_CONNECTED` | 12 | loan / commit / send on a disconnected connection |
+| `WF_ERR_CAPACITY` | 13 | allocate: not enough capacity left; deallocate: more than is allocated |
+| `WF_STATE` | 6 (existing) | operation not allowed in the component's life-cycle, admin or operational state |
+| `WF_INVALID` | 3 (existing) | unknown component / property / connection id, property without the needed kind |
+
+`wf_status_str` returns `"not_connected"` and `"capacity"` for the new codes.
+
+### Properties
+
+```c
+typedef enum { ..., WF_T_F64, WF_T_STRING, WF_T_STRUCT, WF_T_SEQUENCE } wf_prop_type;
+#define WF_PK_CONFIGURE 1u  WF_PK_QUERY 2u  WF_PK_ALLOCATION 4u  WF_PK_EXECPARAM 8u
+        WF_PK_FACTORYPARAM 16u  WF_PK_TEST 32u  WF_PK_EVENT 64u
+typedef struct {
+    const char *id; wf_prop_type type; bool readonly; uint32_t bytes;
+    uint32_t kinds;       /* WF_PK_* mask; 0 = readonly ? QUERY : CONFIGURE|QUERY */
+    uint32_t max_count;   /* (extra) WF_T_SEQUENCE: capacity of items[]; 0 = not checked */
+} wf_property_desc;
+```
+
+- `wf_app_configure` returns `WF_INVALID` when the property is read-only, lacks
+  `WF_PK_CONFIGURE`, or `bytes != desc.bytes`. `readonly` wins over `kinds`.
+- `wf_app_query` returns `WF_INVALID` when the property lacks `WF_PK_QUERY`.
+- The runtime copies nothing itself: it passes `value` and `bytes` to the component's
+  `configure` / `query` operation. Values are always exactly `desc.bytes` long (layouts as in
+  section 1). Extra checks before the operation is called: a string must contain a NUL inside
+  its `bytes`; a sequence with `max_count != 0` must have `count <= max_count`. After a string
+  query the runtime forces the last byte to NUL.
+- No runtime path sets a property that lacks the configure kind. An `execparam` or
+  `factoryparam` property that must be settable at start-up (`--set`) needs `WF_PK_CONFIGURE`
+  in its mask as well, or the generated code must set the field directly before `initialize`.
+
+### Connections
+
+```c
+wf_status wf_conn_set_enabled(wf_conn *conn, bool enabled);   /* any thread */
+bool      wf_conn_enabled(const wf_conn *conn);
+typedef struct { ...; uint32_t high_water; uint64_t refused; } wf_conn_stats;   /* refused appended */
+
+typedef struct {
+    const char *id;
+    const char *from_instance, *from_port, *to_instance, *to_port;
+    wf_conn *conn;      /* sending end in this process, or NULL */
+    bool connected;     /* owned by the manager */
+} wf_connection;
+/* wf_app, appended */  wf_connection *connections; uint32_t connection_count;
+wf_connection *wf_app_find_connection(wf_app *app, const char *connection_id);
+wf_status wf_app_connect(wf_app *app, const char *connection_id);
+wf_status wf_app_disconnect(wf_app *app, const char *connection_id);
+```
+
+- A `wf_conn` is enabled after `wf_conn_init` (as before). While disabled, `wf_conn_loan`,
+  `wf_conn_commit` and `wf_conn_send` return `WF_ERR_NOT_CONNECTED` and add one to
+  `wf_conn_stats.refused` per refused call. Nothing stays out of the pool: a block loaned
+  before the disconnect and committed after it is put back by `wf_conn_commit` (commit still
+  takes ownership). `wf_conn_cancel` works in both states. `errors` is not incremented.
+- Messages accepted before the disconnect are still delivered (local queue) or sent (pending
+  frames of a shm_ring / unix_socket sending end); the receiving side drains normally.
+- `wf_app_connect`: `WF_OK` (also when already connected), `WF_INVALID` unknown id, `WF_STATE`
+  when an end that lives in this process is not initialised (`NEW`, `RELEASED`, `FAILED`).
+  `wf_app_disconnect`: `WF_OK` (also when already disconnected), `WF_INVALID` unknown id.
+- The manager connects by itself: after a component is initialised, every table entry that
+  names it and whose local ends are all initialised is connected (`wf_app_initialize` therefore
+  connects everything). Releasing a component disconnects its entries first; `wf_app_release`
+  leaves every entry disconnected.
+- An entry with `conn == NULL` only records `connected`. The traffic of a cross-process
+  connection is cut in the process that holds the sending end; adapters must route
+  disconnect / connect to that process.
+
+### Per-component life cycle
+
+```c
+wf_status wf_app_component_initialize(wf_app *app, const char *identifier);  /* NEW -> INITIALIZED */
+wf_status wf_app_component_start(wf_app *app, const char *identifier);       /* INITIALIZED|STOPPED -> RUNNING */
+wf_status wf_app_component_stop(wf_app *app, const char *identifier);        /* RUNNING -> STOPPED */
+wf_status wf_app_component_release(wf_app *app, const char *identifier);     /* INITIALIZED|STOPPED|FAILED -> RELEASED */
+wf_status wf_app_component_run_test(wf_app *app, const char *identifier, uint32_t test_id);  /* INITIALIZED|RUNNING|STOPPED */
+```
+
+- `WF_INVALID` unknown identifier; `WF_STATE` wrong state (nothing is called, nothing changes)
+  or another life-cycle call on the same component is in progress. A failing operation leaves
+  the component `FAILED` and its status is returned. `run_test` never changes the state and
+  returns `WF_UNAVAILABLE` when the component has no `run_test` operation.
+- The whole-application functions now act on the components that still need the step, so the
+  two styles mix: `wf_app_initialize` initialises the `NEW` ones (`WF_STATE` if none is `NEW`
+  or any is `RELEASED` / `FAILED`), `wf_app_start` starts the `INITIALIZED` / `STOPPED` ones
+  (`WF_STATE` if none, or any is `NEW` / `RELEASED` / `FAILED`), `wf_app_stop` and
+  `wf_app_release` as before. A failing step is rolled back only for the components that the
+  failing call itself changed. Used on their own they behave exactly as before.
+- Call life-cycle functions from one control thread. Concurrent calls on the same component are
+  refused with `WF_STATE` rather than queued.
+
+### Device state and capacity
+
+```c
+#define WF_CAPACITY_SLOTS 16u
+typedef enum { WF_USAGE_IDLE = 0, WF_USAGE_ACTIVE, WF_USAGE_BUSY } wf_usage_state;
+typedef enum { WF_ADMIN_UNLOCKED = 0, WF_ADMIN_LOCKED, WF_ADMIN_SHUTTING_DOWN } wf_admin_state;
+typedef enum { WF_OPER_ENABLED = 0, WF_OPER_DISABLED } wf_operational_state;
+wf_status wf_app_allocate_capacity(wf_app *app, const char *identifier, const char *prop, uint64_t amount);
+wf_status wf_app_deallocate_capacity(wf_app *app, const char *identifier, const char *prop, uint64_t amount);
+wf_usage_state wf_app_usage_state(wf_app *app, const char *identifier);
+wf_admin_state wf_app_admin_state(wf_app *app, const char *identifier);
+wf_status wf_app_set_admin_state(wf_app *app, const char *identifier, wf_admin_state state);
+wf_operational_state wf_app_operational_state(wf_app *app, const char *identifier);
+wf_status wf_app_set_operational_state(wf_app *app, const char *identifier, wf_operational_state state);  /* (extra) */
+```
+
+- Storage is inside `wf_component` (appended, manager-owned fields `admin_state`,
+  `oper_disabled`, `busy`, `capacity_used[WF_CAPACITY_SLOTS]`). The generator emits nothing for
+  it. At most 16 allocation-kind properties per component are tracked (`WF_EXHAUSTED` beyond).
+- The **total** capacity is the current value of the property, read through the component's
+  `query` operation (so the component needs one; the query kind is not required). The property
+  must have `WF_PK_ALLOCATION` set explicitly and an integer type, else `WF_INVALID`.
+- `allocate`: `WF_OK`; `WF_ERR_CAPACITY` when less than `amount` is left (nothing changes);
+  `WF_STATE` when the component is not initialised, admin state is not `UNLOCKED`, or the
+  operational state is `DISABLED`. `deallocate`: `WF_OK`; `WF_ERR_CAPACITY` when more than is
+  allocated; allowed in every admin state. One property per call: an adapter that allocates a
+  set must undo the earlier ones itself when a later one fails. Any thread may call.
+- Usage: `IDLE` nothing allocated; `BUSY` something allocated and no allocation property has
+  capacity left; `ACTIVE` otherwise.
+- Admin: `UNLOCKED` initially. Setting `LOCKED` while capacity is allocated gives
+  `SHUTTING_DOWN`, which becomes `LOCKED` when the last capacity is deallocated. Setting
+  `SHUTTING_DOWN` directly is `WF_INVALID`. The admin state only gates `allocate`.
+- Operational: `DISABLED` when the component is `FAILED` or was set so, else `ENABLED`.
+- Getters for an unknown identifier return `IDLE`, `LOCKED`, `DISABLED`.
+- Releasing a component clears its allocations.
+
+### What the native generator (K) must emit
+
+1. Property tables with **designated initialisers** and `.kinds`:
+   `[IDX] = { .id = "tx_power", .type = WF_T_U16, .readonly = false, .bytes = sizeof(uint16_t), .kinds = WF_PK_CONFIGURE | WF_PK_QUERY }`.
+   For sequences also `.max_count`. (Old positional tables still compile: `wf.h` switches
+   `-Wmissing-field-initializers` off for files that include it.)
+2. `configure` / `query` operations that copy exactly `desc.bytes` for the new types
+   (string `char[max_length + 1]`, struct, `{ uint32_t count; elem items[max_count]; }`).
+3. Per process, a static writable `wf_connection` table with one entry for every model
+   connection that has an end in the process; `.conn = &<wf_conn>` when the sending end is
+   there, `NULL` otherwise; `.connected` left zero. Set `wf_app.connections` and
+   `wf_app.connection_count`. Order in the life cycle is unchanged: `wf_conn_init` during
+   wiring, then `wf_app_initialize` (which connects the table).
+4. Treat `WF_ERR_NOT_CONNECTED` from `wf_conn_send` / `wf_conn_loan` / `wf_conn_commit` as
+   "port not connected", not as a failure of the component: do not count it into the error
+   status of `WF_RESULT`. `wf_conn_stats.refused` holds the count for the report.
+5. Nothing for capacity or device state. An allocation property is a normal integer property
+   whose `query` returns the total. Do not write the manager-owned fields of `wf_component`.
+6. After `wf_app_release` every table connection is disabled; code that still sends then gets
+   `WF_ERR_NOT_CONNECTED`.
+
+### What the SCA adapters and the framework facade (C, D) can rely on
+
+- `PortAccessor::connectUsesPorts` / `disconnectPorts` → `wf_app_connect` / `wf_app_disconnect`
+  by connection id (both idempotent). `wf_app_find_connection` gives the ends and the state.
+- `LifeCycle` / `ControllableInterface` / `TestableInterface` on one component →
+  `wf_app_component_*`. Do not call `wf_component_ops` directly: the state would go stale.
+- `CapacityManagement` → `wf_app_allocate_capacity` / `wf_app_deallocate_capacity`, one
+  property per call. `WF_ERR_CAPACITY` on allocate is "insufficient capacity" (result false);
+  `WF_INVALID` is an invalid capacity; `WF_STATE` an invalid state.
+- `usageState`, `adminState`, `operationalState` → the three getters; `adminState` writes →
+  `wf_app_set_admin_state` with `LOCKED` or `UNLOCKED`.
+- `PropertySet`: `wf_app_configure` / `wf_app_query` enforce the kinds mask; values are
+  fixed-size buffers of `desc.bytes`.
+- The header is usable from C++ as before.
 
 ## K: IR notes
 
@@ -365,3 +535,64 @@ Notes for C from that IDL: `CF::PortAccessor::InvalidPort` carries `ConnectionEr
 (struct of ConnectionIdType + unsigned short errorCode), not `errorCode + msg`; SCA 4.1 has no
 `registerDevice`: registration is `CF::ComponentRegistry::registerComponent(in CF::ComponentType)`
 and `CF::FullComponentRegistry::unregisterComponent(in string identifier)`.
+
+### D: interim status and requests (written at about 45 minutes)
+
+Status: references found (see above), design fixed, generator being written. Nothing of D is
+hooked into the backend yet; the hook line below goes in when `framework.extend` produces
+complete output.
+
+**The one line D adds to `host/wf/generators/sca/__init__.py`** (last statement of `plan` before
+the `return`, after `reports.plan`, with one import next to the others):
+
+```python
+from wf.generators.sca import framework   # owner D
+...
+    artifacts = framework.extend(view, artifacts)   # owner D: gen/sca/framework/** and DPD/DMD/PDD/ADD
+```
+
+What it returns in addition to C's artifacts (all `backend="sca"`, all generated-owned):
+- `gen/sca/framework/**` (C++ facade, IDL, tables, `sca_demo`, CMakeLists.txt, README.md,
+  `DomainManager.spd.xml`, `DeviceManager.spd.xml`);
+- next to the existing descriptors: `gen/sca/<Board>.dpd.xml`, `gen/sca/<Model>.dmd.xml`,
+  `gen/sca/<Board>_<deployment>.pdd.xml`, `gen/sca/<Model>.add.xml`;
+- it appends three marked lines to the content of C's `gen/sca/CMakeLists.txt` artifact
+  (`if(EXISTS .../framework/CMakeLists.txt) add_subdirectory(framework) endif()`), unless the text
+  already contains `add_subdirectory(framework)`.
+
+**Request to C (tests/sca):** tests that enumerate every file of `sca.plan()` will see D's files.
+One filter in `tests/sca/conftest.py::plan_files` keeps them out (D tests them in `tests/sca_framework`):
+
+```python
+from wf.generators.sca import framework
+...
+    for art in sca.plan(ir):
+        if framework.owns(art.path):      # owner D's files
+            continue
+```
+
+`framework.owns(path)` is true for `gen/sca/framework/**` and for `*.dpd.xml`, `*.dmd.xml`,
+`*.pdd.xml`, `*.add.xml`. The appended CMake lines stay visible in `CMakeLists.txt`; tell D if a test
+compares that file byte for byte.
+
+**Names D defines in C++ (so C and E do not collide):** header `gen/sca/framework/include/CF/CFFramework.hpp`,
+namespace `CF`: `FrameworkStatus`, `ComponentEnumType`, `ComponentType`, `ComponentSequence`
+(IDL `CF::Components`; renamed because `CF/CFApplication.hpp` uses `Components`),
+`DeviceAssignmentType`, `DeviceAssignmentSequence`, `ComponentRegistry`, `FullComponentRegistry`,
+`DomainManager`, `DomainInstallation`, `ApplicationFactory`, `DeploymentAttributes`,
+`ReleasableManager`, `EventChannelRegistry`, `ComponentFactory`, `FileSystem`, `FileManager`.
+D does NOT define `CF::ApplicationManager`, `CF::Components`, `CF::ComponentInfo`, or anything in
+namespace `wf_sca` outside `wf_sca::framework`. Library target `wf_sca_framework`, executable `sca_demo`.
+D depends on C only for `CF/CF.hpp` (`CF::Status`, `CF::Properties`, `CF::DataType`, the five base
+interfaces and `CF::PortAccessor`) and the target `wf_sca_adapters`.
+
+**Optional request to C (descriptors), from the reference DTDs:** `deviceconfiguration.4.1.dtd` allows
+`<devicepkgfile type="DPD"><localfile name="<Board>.dpd.xml"/></devicepkgfile>` inside `componentplacement`
+(after `componentfileref`); with it the DCD points at D's DPD. In the same DTD `domainmanager` is
+`<domainmanager name="..." type="..."/>` (attributes), and `softwareassembly` has `name` (type ID) and
+`deploymentprefs/localfile` (the ADD: `<Model>.add.xml`) but no `id` attribute and no `hostcollocation`.
+
+**Request to K (native generator):** `sca_demo` compiles `gen/processes/<process>/assembly.c` a second
+time and calls `wf_assembly_wire/link_up/start_contexts/activate/deactivate/unlink` and `wf_assembly_app`.
+Please keep those names, and emit `wf_assembly_app.connections` (section 1) so that the demo's
+disconnect/reconnect step is real; without the table the demo reports that step as not available.

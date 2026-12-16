@@ -49,14 +49,54 @@ wf_status {{ c.id }}_{{ p.id }}_commit({{ c.id }} *self, {{ p.message }} *msg);
 wf_status {{ c.id }}_{{ p.id }}_cancel({{ c.id }} *self, {{ p.message }} *msg);
 wf_status {{ c.id }}_{{ p.id }}_send({{ c.id }} *self, const {{ p.message }} *msg);
 {% endfor %}
+{% if c.has_nonscalar %}
+/* Value types of the string, struct and sequence properties. Fixed size: no heap. */
+{% for p in c.properties if p.shape != "scalar" %}
+{% if p.shape == "string" %}
+#define {{ p.macro_max }} {{ p.max_length }}u   /* characters of `{{ p.id }}`; the value is char[{{ p.cap }}], NUL terminated */
+{% elif p.shape == "struct" %}
+typedef struct {   /* property `{{ p.id }}` */
+{% for f in p.fields %}
+    {{ f.decl }};{% if f.string %}   /* at most {{ f.max_length }} characters, NUL terminated */{% endif %}
+
+{% endfor %}
+} {{ p.c_type }};
+{% else %}
+#define {{ p.macro_max }} {{ p.max_count }}u
+typedef struct {   /* property `{{ p.id }}` */
+    uint32_t count;   /* elements in use, at most {{ p.macro_max }} */
+    {{ p.elem_c_type }} items[{{ p.max_count }}];
+} {{ p.c_type }};
+{% endif %}
+{% endfor %}
+
+{% endif %}
 {% if c.properties %}
 /* Properties. Read-write properties are set through configure (model values at start-up,
  * wf_app_configure later); read-only properties are status values this component sets. */
 {% for p in c.properties %}
+{% if p.shape == "scalar" %}
 {{ p.c_type }} {{ c.id }}_get_{{ p.id }}(const {{ c.id }} *self);{% if p.description %}   /* {{ p.description }} */{% endif %}
 
 {% if p.readonly %}
 void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, {{ p.c_type }} value);
+{% endif %}
+{% elif p.shape == "string" %}
+/* Copies the current text, NUL terminated, into out[{{ p.cap }}]. */
+void {{ c.id }}_get_{{ p.id }}(const {{ c.id }} *self, char *out);{% if p.description %}   /* {{ p.description }} */{% endif %}
+
+{% if p.readonly %}
+/* Text longer than {{ p.macro_max }} characters is cut. Call from one context only. */
+void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, const char *text);
+{% endif %}
+{% else %}
+/* Copies the current value as a whole: a reader never sees half of an update. */
+void {{ c.id }}_get_{{ p.id }}(const {{ c.id }} *self, {{ p.c_type }} *out);{% if p.description %}   /* {{ p.description }} */{% endif %}
+
+{% if p.readonly %}
+/* Call from one context only. */
+void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, const {{ p.c_type }} *value);
+{% endif %}
 {% endif %}
 {% endfor %}
 {% endif %}

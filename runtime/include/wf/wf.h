@@ -21,6 +21,15 @@ extern "C" {
 #endif
 
 #define WF_RUNTIME_ABI 1u
+
+/* Structs of this header grow by appending fields, and a field that an initialiser
+ * leaves out is zero, which always selects the earlier behaviour. Tables written with
+ * positional initialisers before a field was appended must keep compiling under
+ * -Wextra -Werror, so this one warning is switched off for files that include wf.h.
+ * New code should use designated initialisers. */
+#if defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#endif
 #define WF_ALIGN_UP(n, a) ((((size_t)(n)) + ((size_t)(a) - 1u)) / (size_t)(a) * (size_t)(a))
 #ifdef __cplusplus
 #define WF_ALIGNAS(n) alignas(n)

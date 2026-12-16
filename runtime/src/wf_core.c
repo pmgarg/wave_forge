@@ -19,6 +19,8 @@ const char *wf_status_str(wf_status status)
     case WF_TOO_SMALL: return "too_small";
     case WF_VERSION: return "version";
     case WF_DROPPED: return "dropped";
+    case WF_ERR_NOT_CONNECTED: return "not_connected";
+    case WF_ERR_CAPACITY: return "capacity";
     default: return "unknown";
     }
 }

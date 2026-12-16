@@ -167,7 +167,7 @@
    "source": "user request",
    "owner": "agent",
    "state": "BLOCKED",
-   "reason": "No API key in this environment. The mock provider is tested; a live run needs the user's go-ahead to enter a key through the secure form."
+   "reason": "An OpenRouter credential is saved for this environment, but it is a management key: the account endpoints accept it and the chat endpoint refuses it (401). A live run needs a normal API key in its place. The mock provider is tested."
   },
   {
    "id": "REQ-10",

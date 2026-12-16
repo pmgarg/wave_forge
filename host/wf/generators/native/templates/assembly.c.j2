@@ -274,7 +274,11 @@ static {{ i.component }} {{ i.var }} = {
     .port_{{ u.id }} = {{ "&" ~ u.conn if u.conn else "NULL" }},
 {% endfor %}
 {% for pr in i.properties %}
+{% if pr.shape == "scalar" %}
     .prop_{{ pr.id }} = {{ pr.literal }},
+{% else %}
+    .prop_{{ pr.id }} = {.value = { {{- pr.literal }}, {{ pr.literal -}} }},
+{% endif %}
 {% endfor %}
 };
 static wf_component {{ i.comp_var }} = {
@@ -297,11 +301,28 @@ static wf_component *app_components[] = {
 {% endfor %}
 };
 
+{% if p.connections %}
+
+/* Every model connection with an end in this process. The manager connects an entry when its
+ * local ends are initialised; wf_app_disconnect / wf_app_connect switch it at run time. Traffic
+ * is cut at the sending end, so `conn` is NULL where the sender lives in another process. */
+static wf_connection app_connections[] = {
+{% for k in p.connections %}
+    {.id = "{{ k.id }}", .from_instance = "{{ k.from_instance }}", .from_port = "{{ k.from_port }}",
+     .to_instance = "{{ k.to_instance }}", .to_port = "{{ k.to_port }}", .conn = {{ "&" ~ k.conn if k.conn else "NULL" }}},
+{% endfor %}
+};
+{% endif %}
+
 wf_app wf_assembly_app = {
     .name = WF_MODEL_ID "." WF_PROCESS_ID,
     .components = app_components,
     .count = (uint32_t)COUNT_OF(app_components),
     .stop_requested = 0,
+{% if p.connections %}
+    .connections = app_connections,
+    .connection_count = (uint32_t)COUNT_OF(app_connections),
+{% endif %}
 };
 {% if p.other_instances %}
 
@@ -419,7 +440,7 @@ wf_status wf_assembly_configure(void)
 {
 {% set ns = namespace(any=false) %}
 {% for i in p.start_order %}
-{% for pr in i.properties if not pr.readonly %}
+{% for pr in i.properties if pr.configured %}
 {% set ns.any = true %}
 {% endfor %}
 {% endfor %}
@@ -427,9 +448,13 @@ wf_status wf_assembly_configure(void)
     wf_status st;
 
 {% for i in p.start_order %}
-{% for pr in i.properties if not pr.readonly %}
+{% for pr in i.properties if pr.configured %}
     {
+{% if pr.shape == "scalar" %}
         const {{ pr.c_type }} value = {{ pr.literal }};
+{% else %}
+        static const {{ pr.decl_fmt | format("value") }} = {{ pr.literal }};
+{% endif %}
 
         st = wf_app_configure(&wf_assembly_app, "{{ i.id }}", "{{ pr.id }}", &value, sizeof value);
         if (st != WF_OK) {

@@ -25,6 +25,10 @@ CONTEXT_STOP_TIMEOUT_US = 2000000
 WF_TYPES = {"u8": "WF_T_U8", "u16": "WF_T_U16", "u32": "WF_T_U32", "u64": "WF_T_U64",
             "i8": "WF_T_I8", "i16": "WF_T_I16", "i32": "WF_T_I32", "i64": "WF_T_I64",
             "bool": "WF_T_BOOL", "f32": "WF_T_F32", "f64": "WF_T_F64"}
+WF_TYPES.update({"string": "WF_T_STRING", "struct": "WF_T_STRUCT", "sequence": "WF_T_SEQUENCE"})
+PROPERTY_KIND_FLAGS = {"configure": "WF_PK_CONFIGURE", "query": "WF_PK_QUERY", "allocation": "WF_PK_ALLOCATION",
+                       "execparam": "WF_PK_EXECPARAM", "factoryparam": "WF_PK_FACTORYPARAM", "test": "WF_PK_TEST",
+                       "event": "WF_PK_EVENT"}
 SCALAR_BYTES = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i8": 1, "i16": 2, "i32": 4, "i64": 8,
                 "bool": 1, "f32": 4, "f64": 8}
 INT_RANGES = {"u8": (0, 2**8 - 1), "u16": (0, 2**16 - 1), "u32": (0, 2**32 - 1), "u64": (0, 2**64 - 1),
@@ -95,14 +99,146 @@ def c_literal(ptype: str, value) -> str:
     return str(v)
 
 
-def alternate_value(ptype: str, value):
-    """An in-range value different from `value`, used by the generated property tests."""
+def alternate_value(ptype: str, value, rng: dict | None = None):
+    """An in-range value different from `value`, used by the generated property tests.
+    Returns `value` itself when the declared range leaves no other choice."""
+    rng = rng or {}
     if ptype == "bool":
         return not value
     if ptype in ("f32", "f64"):
-        return float(value) + 1.5 if abs(float(value)) < 1e6 else 0.5
+        base = float(value)
+        for candidate in (base + 1.5, base - 1.5, base + 0.25, base - 0.25, 0.5):
+            if abs(candidate) < 1e6 and rng.get("min", candidate) <= candidate <= rng.get("max", candidate) \
+                    and candidate != base:
+                return candidate
+        return base
     lo, hi = INT_RANGES[ptype]
-    return int(value) + 1 if int(value) < hi else int(value) - 1 if int(value) > lo else int(value)
+    lo, hi = max(lo, int(rng.get("min", lo))), min(hi, int(rng.get("max", hi)))
+    v = int(value)
+    return v + 1 if v < hi else v - 1 if v > lo else v
+
+
+def c_string(text: str) -> str:
+    """A C string literal. Everything outside a small safe set is written as a three-digit octal
+    escape, so no quote, backslash, trigraph or comment marker of the model text reaches the C source."""
+    out = []
+    for ch in str(text):
+        if ch.isascii() and (ch.isalnum() or ch in " _.-"):
+            out.append(ch)
+        else:
+            out.extend(f"\\{byte:03o}" for byte in ch.encode("utf-8"))
+    return '"' + "".join(out) + '"'
+
+
+def _alternate_string(text: str, max_length: int) -> str:
+    if len(text) < max_length:
+        return text + "x"
+    return text[:-1] + ("y" if text[-1] != "y" else "z")
+
+
+def _range_checks(ptype: str, rng: dict | None, var: str) -> list[str]:
+    """C conditions that are true when `var` violates the declared range. A bound equal to the limit
+    of the type is left out (the comparison would be always false and a compiler warning)."""
+    if not rng or ptype == "bool":
+        return []
+    checks = []
+    if ptype in INT_RANGES:
+        lo, hi = INT_RANGES[ptype]
+        if "min" in rng and int(rng["min"]) > lo:
+            checks.append(f"{var} < {c_literal(ptype, int(rng['min']))}")
+        if "max" in rng and int(rng["max"]) < hi:
+            checks.append(f"{var} > {c_literal(ptype, int(rng['max']))}")
+    else:
+        if "min" in rng:
+            checks.append(f"{var} < {c_literal(ptype, rng['min'])}")
+        if "max" in rng:
+            checks.append(f"{var} > {c_literal(ptype, rng['max'])}")
+    return checks
+
+
+def property_shape(comp_id: str, p: dict) -> dict:
+    """The C view of one property declaration (an IR property of a component or of an instance)."""
+    ptype = p["type"]
+    shape = ptype if ptype in ("string", "struct", "sequence") else "scalar"
+    out = {
+        "shape": shape, "wf_type": WF_TYPES[ptype], "storage_bytes": p.get("storage_bytes", SCALAR_BYTES.get(ptype, 0)),
+        "kinds": " | ".join(PROPERTY_KIND_FLAGS[k] for k in PROPERTY_KIND_FLAGS if k in p.get("kinds", []))
+                 or "0u",
+        "kind_names": list(p.get("kinds", [])), "units": p.get("units", ""), "range": p.get("range"),
+        "max_count": 0, "fields": [], "range_checks": [],
+    }
+    if shape == "scalar":
+        out.update(c_type=C_TYPES[ptype], decl_fmt=f"{C_TYPES[ptype]} %s",
+                   range_checks=_range_checks(ptype, p.get("range"), "next"))
+    elif shape == "string":
+        cap = p["max_length"] + 1
+        out.update(c_type="char", decl_fmt=f"char %s[{cap}]", cap=cap, max_length=p["max_length"],
+                   macro_max=f"{comp_id.upper()}_{p['id'].upper()}_MAX_LENGTH")
+    elif shape == "sequence":
+        tname = f"{comp_id}_{p['id']}_t"
+        out.update(c_type=tname, decl_fmt=f"{tname} %s", elem=p["elem"], elem_c_type=C_TYPES[p["elem"]],
+                   elem_wf_type=WF_TYPES[p["elem"]], elem_bytes=SCALAR_BYTES[p["elem"]],
+                   max_count=p["max_count"], items_offset=p["items_offset"],
+                   macro_max=f"{comp_id.upper()}_{p['id'].upper()}_MAX_COUNT",
+                   range_checks=_range_checks(p["elem"], p.get("range"), "next->items[i]"))
+    else:
+        tname = f"{comp_id}_{p['id']}_t"
+        fields = []
+        for f in p["fields"]:
+            _check_c_name(f["id"], f"field of property '{p['id']}' of component '{comp_id}'")
+            is_string = f["type"] == "string"
+            fields.append({"id": f["id"], "type": f["type"], "string": is_string,
+                           "c_type": "char" if is_string else C_TYPES[f["type"]],
+                           "wf_type": WF_TYPES[f["type"]], "offset": f["offset"], "bytes": f["storage_bytes"],
+                           "cap": f["storage_bytes"] if is_string else 0,
+                           "max_length": f.get("max_length", 0), "description": f.get("description", ""),
+                           "is_float": f["type"] in ("f32", "f64"),
+                           "decl": f"char {f['id']}[{f['storage_bytes']}]" if is_string
+                                   else f"{C_TYPES[f['type']]} {f['id']}"})
+        out.update(c_type=tname, decl_fmt=f"{tname} %s", fields=fields)
+    return out
+
+
+def c_value(p: dict, value) -> str:
+    """C initializer for a property value in the shape of its type."""
+    ptype = p["type"]
+    if ptype == "string":
+        return c_string(value)
+    if ptype == "sequence":
+        items = ", ".join(c_literal(p["elem"], v) for v in value)
+        return f"{{.count = {len(value)}u, .items = {{{items}}}}}" if value else "{.count = 0u}"
+    if ptype == "struct":
+        parts = [f".{f['id']} = " + (c_string(value[f["id"]]) if f["type"] == "string"
+                                      else c_literal(f["type"], value[f["id"]])) for f in p["fields"]]
+        return "{" + ", ".join(parts) + "}"
+    return c_literal(ptype, value)
+
+
+def alternate_property_value(p: dict, value):
+    """A legal value of the property that differs from `value` (for the generated tests)."""
+    ptype = p["type"]
+    if ptype == "string":
+        return _alternate_string(value, p["max_length"])
+    if ptype == "sequence":
+        if len(value) < p["max_count"]:
+            return list(value) + [alternate_value(p["elem"], False if p["elem"] == "bool" else 0, p.get("range"))]
+        return [alternate_value(p["elem"], value[0], p.get("range"))] + list(value[1:])
+    if ptype == "struct":
+        return {f["id"]: (_alternate_string(value[f["id"]], f["max_length"]) if f["type"] == "string"
+                          else alternate_value(f["type"], value[f["id"]])) for f in p["fields"]}
+    return alternate_value(ptype, value, p.get("range"))
+
+
+def json_value_bytes(p: dict) -> int:
+    """Upper bound of the JSON text of one property value in the WF_RESULT line."""
+    ptype = p["type"]
+    if ptype == "string":
+        return p["max_length"] + 4
+    if ptype == "sequence":
+        return 4 + 28 * p["max_count"]
+    if ptype == "struct":
+        return 4 + sum(len(f["id"]) + 8 + (f["max_length"] + 4 if f["type"] == "string" else 28) for f in p["fields"])
+    return 28
 
 
 # --------------------------------------------------------------------------- messages
@@ -197,13 +333,19 @@ def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
         for p in first["properties"]:
             _check_c_name(p["id"], f"property of component '{comp_id}'")
             default = defaults[p["id"]]
+            shape = property_shape(comp_id, p)
+            alternate = alternate_property_value(p, default)
             props.append({
-                "id": p["id"], "index": p["index"], "type": p["type"], "c_type": p["c_type"],
-                "wf_type": WF_TYPES[p["type"]], "readonly": p["access"] == "readonly",
+                **shape,
+                "id": p["id"], "index": p["index"], "type": p["type"],
+                "readonly": p["access"] == "readonly",
+                # the application manager applies the model value through configure at start-up
+                "configured": p["access"] != "readonly" and "configure" in p.get("kinds", ["configure"]),
                 "macro": f"{comp_id.upper()}_PROP_{p['id'].upper()}",
                 "description": p.get("description", ""),
-                "default": c_literal(p["type"], default),
-                "alternate": c_literal(p["type"], alternate_value(p["type"], default)),
+                "default": c_value(p, default),
+                "alternate": c_value(p, alternate),
+                "has_alternate": alternate != default,
                 "is_float": p["type"] in ("f32", "f64"),
             })
         for p in ports:
@@ -223,6 +365,8 @@ def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
             names.append((f"{comp_id}_get_{p['id']}", f"property '{p['id']}'"))
             if p["readonly"]:
                 names.append((f"{comp_id}_set_{p['id']}", f"property '{p['id']}'"))
+            if p["shape"] in ("struct", "sequence"):
+                names.append((p["c_type"], f"the value type of property '{p['id']}'"))
         _unique_names(names, f"component '{comp_id}'")
         _unique_names([(p["macro"], f"property '{p['id']}'") for p in props]
                       + [(f"{comp_id.upper()}_PROPERTY_COUNT", "the property count")], f"component '{comp_id}'")
@@ -243,6 +387,12 @@ def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
             "strict": first["memory_profile"] in STRICT_PROFILES,
             "provides": provides, "uses": uses, "timers": timers, "properties": props,
             "has_rw": any(not p["readonly"] for p in props),
+            "has_nonscalar": any(p["shape"] != "scalar" for p in props),
+            "needs_text_ok": any(not p["readonly"] and (p["shape"] == "string" or any(f["string"] for f in p["fields"]))
+                                 for p in props),
+            "needs_bool_ok": any(not p["readonly"] and (any(f["type"] == "bool" for f in p["fields"])
+                                                        or (p["shape"] == "sequence" and p["elem"] == "bool"))
+                                 for p in props),
             "messages": messages,
             "contexts": [c["id"] for c in first["contexts"]],
             "dir": f"gen/components/{sub}",
@@ -353,6 +503,7 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
 
     # connections ---------------------------------------------------------
     senders, ingresses = [], []
+    table = []          # the wf_connection table of this process: every connection with an end here
     port_conn: dict[tuple[str, str], str] = {}
     for conn in ir["connections"]:
         cid = conn["id"]
@@ -361,6 +512,10 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
         dst_here = conn["to"]["process"] == pid
         if not (src_here or dst_here):
             continue
+        table.append({"id": cid, "from_instance": conn["from"]["instance"], "from_port": conn["from"]["port"],
+                      "to_instance": conn["to"]["instance"], "to_port": conn["to"]["port"],
+                      "conn": f"conn_{cid}" if src_here else None,
+                      "lowered_from": conn.get("lowered_from")})
         base = {
             "id": cid, "message": msg["c_name"], "message_upper": msg["c_name"].upper(),
             "queue_depth": conn["queue_depth"], "overflow": OVERFLOW[conn["overflow"]],
@@ -434,8 +589,10 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
         variant = variants[(inst["component"], inst["implementation"])]
         uses = [{"id": p["id"], "conn": port_conn.get((inst["id"], p["id"]))}
                 for p in inst["ports"] if p["direction"] == "uses"]
-        props = [{"id": p["id"], "type": p["type"], "c_type": p["c_type"], "readonly": p["access"] == "readonly",
-                  "literal": c_literal(p["type"], p["value"]),
+        props = [{**property_shape(inst["component"], p),
+                  "id": p["id"], "type": p["type"], "readonly": p["access"] == "readonly",
+                  "configured": p["access"] != "readonly" and "configure" in p.get("kinds", ["configure"]),
+                  "literal": c_value(p, p["value"]),
                   "macro": f"{inst['component'].upper()}_PROP_{p['id'].upper()}"} for p in inst["properties"]]
         inst_views.append({
             "id": inst["id"], "var": f"inst_{inst['id']}", "comp_var": f"comp_{inst['id']}",
@@ -458,7 +615,8 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
                         if l["transport"] not in ("wf_transport_shm_ring", "wf_transport_unix_socket")})
 
     n_props = sum(len(i["properties"]) for i in inst_views)
-    result_bytes = (512 + 96 * len(inst_views) + 112 * n_props + 320 * (len(senders) + len(ingresses))
+    extra_json = sum(json_value_bytes(p) for i in local for p in i["properties"] if p["type"] not in SCALAR_BYTES)
+    result_bytes = (512 + 96 * len(inst_views) + 112 * n_props + extra_json + 320 * (len(senders) + len(ingresses))
                     + 224 * (len(contexts) + 1))
     result_bytes = (result_bytes + 255) // 256 * 256
 
@@ -467,7 +625,7 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
         "execution": proc["execution"],
         "platform": _platform(proc), "rtos": rtos,
         "contexts": contexts, "io": io, "timers": timers, "senders": senders, "ingresses": ingresses,
-        "links": links, "instances": inst_views, "start_order": start_order, "variants": used_variants,
+        "links": links, "connections": table, "instances": inst_views, "start_order": start_order, "variants": used_variants,
         "messages": messages, "external_transports": externals,
         "strict_any": any(c["strict"] for c in contexts),
         "result_bytes": result_bytes,
@@ -484,7 +642,16 @@ def build(ir: dict) -> dict:
     processes = [process_view(ir, p, variants) for p in sorted(software_processes(ir), key=lambda p: p["id"])]
     _unique_names([(p["exe"], f"process '{p['id']}'") for p in processes], "deployment")
     messages = [message_view(m) for m in ir["messages"]]
+    # Shapes of the non-scalar properties, for the generic --set parser and report writer.
+    shapes = []
+    for comp in ir["components"]:
+        entries = [{**property_shape(comp["id"], q), "id": q["id"], "index": q["index"]}
+                   for q in comp["properties"] if q["type"] not in SCALAR_BYTES]
+        if entries:
+            shapes.append({"id": comp["id"], "properties": entries})
+    property_bytes_max = max([16] + [q.get("storage_bytes", 8) for comp in ir["components"] for q in comp["properties"]])
     return {
+        "shapes": shapes, "property_bytes_max": (property_bytes_max + 15) // 16 * 16,
         "model_id": ir["model_id"], "deployment": ir["deployment"],
         "deployment_description": ir.get("deployment_description", ""),
         "model_description": ir.get("model_description", ""),

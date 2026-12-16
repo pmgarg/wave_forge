@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from wf import __version__
 from wf.diagnostics import Diagnostics
+from wf.lower import lower_model, run_with_source_paths, source_interfaces_ir
 from wf.model import canonical_json, digest
 
 IR_VERSION = "0.2.0"
@@ -448,7 +449,9 @@ def _link_transports(pack: dict, dom_a: str, dom_b: str) -> list[dict]:
 
 def validate(model: dict, diags: Diagnostics) -> None:
     """Deployment-independent semantic checks."""
-    _resolve_common(model, diags)
+    model = lower_model(model, diags)       # nothing to do for a push-only or already lowered model
+    if model is not None:
+        run_with_source_paths(model, diags, lambda d: _resolve_common(model, d))
 
 
 def _resolve_common(model: dict, diags: Diagnostics) -> dict | None:
@@ -534,7 +537,19 @@ def _resolve_common(model: dict, diags: Diagnostics) -> dict | None:
 
 
 def resolve(model: dict, deployment_id: str, pack: dict, diags: Diagnostics) -> dict | None:
-    """Return the resolved IR for one deployment, or None when there are errors."""
+    """Return the resolved IR for one deployment, or None when there are errors.
+
+    The loader hands in a lowered model. A model that still has request/reply or operations
+    interfaces (a caller that parsed it itself) is lowered here; a push-only or already lowered
+    model is used as it is. Diagnostics always carry paths into the model as written.
+    """
+    model = lower_model(model, diags)
+    if model is None:
+        return None
+    return run_with_source_paths(model, diags, lambda d: _resolve_lowered(model, deployment_id, pack, d))
+
+
+def _resolve_lowered(model: dict, deployment_id: str, pack: dict, diags: Diagnostics) -> dict | None:
     common = _resolve_common(model, diags)
     if common is None:
         return None
@@ -684,6 +699,7 @@ def resolve(model: dict, deployment_id: str, pack: dict, diags: Diagnostics) -> 
                           "qualification": offered["qualification"],
                           "implementation": offered.get("implementation"),
                           "max_payload_bytes": limit},
+            **({"lowered_from": dict(conn["lowered_from"])} if "lowered_from" in conn else {}),
         })
         port_conns.setdefault(f"{f_inst}.{f_port['id']}", []).append(cid)
         port_conns.setdefault(f"{t_inst}.{t_port['id']}", []).append(cid)
@@ -706,7 +722,8 @@ def resolve(model: dict, deployment_id: str, pack: dict, diags: Diagnostics) -> 
                  for i, prop in enumerate(comp["properties"])]
         ports = [{"id": port["id"], "direction": port["direction"], "interface": port["interface"],
                   "message": interfaces[port["interface"]]["message"], "optional": port.get("optional", False),
-                  "connections": port_conns.get(f"{inst['id']}.{port['id']}", [])}
+                  "connections": port_conns.get(f"{inst['id']}.{port['id']}", []),
+                  **({"lowered_from": dict(port["lowered_from"])} if "lowered_from" in port else {})}
                  for port in comp["ports"]]
         contexts = [{"id": c["id"], "priority": c["priority"], "stack_bytes": c["stack_bytes"],
                      "affinity": c.get("affinity", [])} for c in impl.get("contexts", [])]
@@ -785,6 +802,9 @@ def resolve(model: dict, deployment_id: str, pack: dict, diags: Diagnostics) -> 
     }
     if pack["qualification"] == "illustrative":
         diags.info("I-QUAL-02", dpath, f"board pack '{pack['id']}' is illustrative: it has not been run on hardware")
+    source_interfaces = source_interfaces_ir(model, {i["id"] for i in ir["interfaces"]})
+    if source_interfaces:                   # absent for push-only models: their IR is unchanged
+        ir["source_interfaces"] = source_interfaces
     ir["ir_digest"] = digest(ir)
     return ir
 

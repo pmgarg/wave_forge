@@ -18,7 +18,8 @@ typedef struct wf_conn_impl {
     wf_conn_config cfg;
     wf_mq mq;
     struct wf_conn_impl *flush_next;  /* guarded by mq.lock */
-    _Atomic uint64_t sent, delivered, full, errors;
+    _Atomic uint64_t sent, delivered, full, errors, refused;
+    _Atomic bool enabled;             /* false while the connection is disconnected */
 } wf_conn_impl;
 
 WF_STATIC_ASSERT_FITS(wf_conn_impl, wf_conn);
@@ -68,6 +69,8 @@ wf_status wf_conn_init(wf_conn *conn, const wf_conn_config *cfg)
     atomic_init(&c->delivered, 0u);
     atomic_init(&c->full, 0u);
     atomic_init(&c->errors, 0u);
+    atomic_init(&c->refused, 0u);
+    atomic_init(&c->enabled, true);
     c->magic = WF_CONN_MAGIC;
     return WF_OK;
 }
@@ -226,6 +229,37 @@ uint32_t wf_conn_pending(const wf_conn *conn)
     return n;
 }
 
+/* ---- connect / disconnect ------------------------------------------------- */
+
+wf_status wf_conn_set_enabled(wf_conn *conn, bool enabled)
+{
+    if (conn == NULL || impl(conn)->magic != WF_CONN_MAGIC) {
+        return WF_INVALID;
+    }
+    atomic_store_explicit(&impl(conn)->enabled, enabled, memory_order_release);
+    return WF_OK;
+}
+
+bool wf_conn_enabled(const wf_conn *conn)
+{
+    if (conn == NULL) {
+        return false;
+    }
+    wf_conn_impl *c = (wf_conn_impl *)(uintptr_t)conn;
+    return c->magic == WF_CONN_MAGIC && atomic_load_explicit(&c->enabled, memory_order_acquire);
+}
+
+/* A sender on another thread sees the switch at its next loan or commit. A message
+ * that passed the check is accepted and delivered: it was sent before the disconnect. */
+static inline bool refuse(wf_conn_impl *c)
+{
+    if (atomic_load_explicit(&c->enabled, memory_order_acquire)) {
+        return false;
+    }
+    atomic_fetch_add_explicit(&c->refused, 1u, memory_order_relaxed);
+    return true;
+}
+
 /* ---- loan / commit / cancel / send --------------------------------------- */
 
 wf_status wf_conn_loan(wf_conn *conn, void **msg)
@@ -243,6 +277,9 @@ wf_status wf_conn_loan(wf_conn *conn, void **msg)
         }
         wf_osal_lock_release(&c->mq.lock);
     }
+    if (refuse(c)) {
+        return WF_ERR_NOT_CONNECTED; /* nothing was taken from the pool */
+    }
     wf_status st = wf_mq_acquire_(&c->mq, msg);
     if (st == WF_FULL) {
         atomic_fetch_add_explicit(&c->full, 1u, memory_order_relaxed);
@@ -259,6 +296,10 @@ wf_status wf_conn_commit(wf_conn *conn, void *msg)
     if (!wf_pool_mark_committed_(&c->mq.pool, msg)) {
         atomic_fetch_add_explicit(&c->errors, 1u, memory_order_relaxed);
         return WF_INVALID; /* not an outstanding loan of this connection */
+    }
+    if (refuse(c)) {
+        wf_pool_release_any_(&c->mq.pool, msg); /* loaned before the disconnect: the block goes home */
+        return WF_ERR_NOT_CONNECTED;
     }
     switch (c->cfg.kind) {
     case WF_CONN_DIRECT: {
@@ -331,4 +372,5 @@ void wf_conn_get_stats(const wf_conn *conn, wf_conn_stats *out)
     out->deadline_miss = atomic_load_explicit(&c->mq.deadline_miss, memory_order_relaxed);
     out->errors = atomic_load_explicit(&c->errors, memory_order_relaxed);
     out->high_water = ps.high_water;
+    out->refused = atomic_load_explicit(&c->refused, memory_order_relaxed);
 }

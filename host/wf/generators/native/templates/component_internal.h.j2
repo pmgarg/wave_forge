@@ -16,7 +16,14 @@ struct {{ c.id }} {
     wf_conn *port_{{ p.id }};        /* connection behind uses port `{{ p.id }}`; NULL when not connected */
 {% endfor %}
 {% for p in c.properties %}
+{% if p.shape == "scalar" %}
     _Atomic {{ p.c_type }} prop_{{ p.id }};
+{% else %}
+    struct {                         /* {{ p.shape }}: two copies, `version & 1` names the one in use */
+        atomic_uint version;
+        {{ p.decl_fmt | format("value[2]") }};
+    } prop_{{ p.id }};
+{% endif %}
 {% endfor %}
     {{ c.id }}_state state;          /* user state, by value */
 };
