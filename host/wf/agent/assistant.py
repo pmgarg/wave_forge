@@ -505,6 +505,24 @@ def record_usage(root: Path, kind: str, provider: Provider, usage: dict, ok: boo
     return True
 
 
+def _record_prompt(root: Path, provider: Provider, step: int, messages: list) -> None:
+    """Audit one request to a provider: a digest of what is sent and its size, never the text (WF-SEC-05)."""
+    try:
+        blob = json.dumps({"system": SYSTEM_PROMPT, "messages": messages}, sort_keys=True, default=str).encode("utf-8")
+    except (TypeError, ValueError):
+        blob = repr(messages).encode("utf-8")
+    record = {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds"),
+              "tool": "assistant.prompt", "effect": "provider", "caller": "assistant", "ok": True,
+              "provider": str(provider.name)[:40], "model": str(provider.model)[:120],
+              "provider_host": getattr(provider, "host", None), "step": int(step),
+              "prompt_sha256": hashlib.sha256(blob).hexdigest(), "prompt_bytes": len(blob),
+              "messages": len(messages)}
+    try:
+        append_audit(Path(root), record)
+    except (OSError, PathRejected):
+        pass
+
+
 _STOP_TEXT = {
     "max_steps": "the step budget was reached",
     "wall_time": "the time budget was reached",
@@ -541,8 +559,10 @@ def run_loop(kernel: ToolKernel, provider: Provider, question: str, budgets: Bud
         if why:
             stopped = why
             break
+        _record_prompt(kernel.project.root, provider, meter.steps + 1, messages)   # WF-SEC-05: digest, not text
         try:
-            response = meter.request(provider, SYSTEM_PROMPT, tools, messages)
+            with approvals.agent_context():      # WF-SEC-06: nothing in an agent turn can grant an approval
+                response = meter.request(provider, SYSTEM_PROMPT, tools, messages)
         except ProviderError as exc:
             stopped, error = "provider_error", str(exc)
             break
@@ -576,8 +596,9 @@ def run_loop(kernel: ToolKernel, provider: Provider, question: str, budgets: Bud
                 # Every call goes through the kernel, which validates, bounds and audits it. The effects filter
                 # keeps apply and job tools unreachable from here whatever the kernel was built with.
                 # The kernel cap is set a little below the remaining budget because escaping can add bytes.
-                out = kernel.call_safe(name, args, caller="assistant", max_bytes=max(1024, step_bytes * 9 // 10),
-                                       effects=SAFE_EFFECTS)
+                with approvals.agent_context():
+                    out = kernel.call_safe(name, args, caller="assistant", max_bytes=max(1024, step_bytes * 9 // 10),
+                                           effects=SAFE_EFFECTS)
                 ok = out["ok"]
                 payload = out["result"] if ok else {"error": out["error"]}
                 if ok and kernel.tools[name].effect == "propose" and isinstance(payload.get("id"), str) \

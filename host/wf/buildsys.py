@@ -62,6 +62,7 @@ RESULT_PREFIX = "WF_RESULT "
 TEST_RESULT_PREFIX = "WF_TEST_RESULT "
 STOP_MARKER = "WF_STOP_REQUESTED"       # printed by a process that decided to stop (see wf_main.c)
 LINGER_OPTION = "--linger-ms"
+CONTROL_OPTION = "--control"   # WP-F: an RTOS-simulator process driven over the control link
 LINGER_MS = 20000
 TERMINATE_GRACE_S = 5.0                 # after the first SIGTERM: the process stops in order and cleans up
 SECOND_TERM_GRACE_S = 2.0               # after the second one: the runtime ends the process without clean-up
@@ -692,6 +693,27 @@ def _sca_executables(o: Output, exes: dict[str, Path]) -> dict[str, Path]:
     return replaced
 
 
+def _controlled_processes(o: Output, plain: dict[str, Path], exes: dict[str, Path]) -> set[str]:
+    """WP-F, `wf run --sca`: the RTOS-simulator processes that a wf_<process>_sca of a Linux process drives
+    over the control link. They run with --control: they set up and wait, and the facade's
+    ApplicationFactory and ApplicationManager initialise, start, stop and release their components."""
+    procs = {p["id"]: p for p in o.ir["processes"]}
+    facade = [pid for pid in exes if exes[pid] != plain[pid]
+              and procs[pid].get("kind") == "linux" and procs[pid].get("execution") == "native_process"]
+    if not facade:
+        return set()
+    controlled = set()
+    for pid, proc in procs.items():
+        if (pid in exes and exes[pid] == plain[pid] and proc.get("kind") == "rtos" and proc.get("instances")
+                and proc.get("execution") == "freertos_posix_sim"):
+            try:
+                if exes[pid].stat().st_size <= 256 * 1024 * 1024 and CONTROL_OPTION.encode() in exes[pid].read_bytes():
+                    controlled.add(pid)
+            except OSError:
+                pass
+    return controlled
+
+
 def _parse_result(stdout: str) -> tuple[dict | None, str | None]:
     lines = [ln for ln in stdout.splitlines() if ln.startswith(RESULT_PREFIX)]
     if not lines:
@@ -1163,8 +1185,11 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
     if missing:
         raise BuildsysError(f"no executable for process(es) {', '.join(missing)} in {o.build}; "
                             "run `wf build` (it reports why a process cannot be built)", EXIT_MISSING)
+    controlled: set[str] = set()
     if sca:   # B1: the process(es) that have one run under the SCA framework facade (wf_<process>_sca)
+        plain = exes
         exes = _sca_executables(o, exes)
+        controlled = _controlled_processes(o, plain, exes)   # WP-F hook
 
     ir = o.ir
     kinds = {i["id"]: i["kind"] for i in ir["instances"]}
@@ -1226,6 +1251,8 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
                     extra = [LINGER_OPTION, str(LINGER_MS)] if _supports_linger(exes[pid]) else []
                     if extra:
                         tails[pid] = _Tail(run_dir / f"{pid}.stdout", STOP_MARKER)
+                    if pid in controlled:   # WP-F hook: started and stopped by the facade's process
+                        extra.append(CONTROL_OPTION)
                     children[pid] = subprocess.Popen([str(exes[pid]), *args, *extra], stdout=out_f, stderr=err_f,
                                                      env=env, cwd=run_dir, stdin=subprocess.DEVNULL,
                                                      preexec_fn=_child_setup())
@@ -1338,6 +1365,7 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
         reports[pid] = {
             "ok": ok, "exit_code": code, "kind": procs[pid]["kind"], "execution": procs[pid]["execution"],
             "primary": pid in primary,
+            "sca_control": pid in controlled,   # WP-F: driven over the control link by a wf_<process>_sca
             "stopped_by": "kill" if pid in killed else "sigterm" if pid in terminated or pid in forced else "self",
             "stop_requested": pid in requesters,
             "problem": problem, "result": result,

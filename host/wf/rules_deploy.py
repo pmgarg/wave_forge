@@ -27,6 +27,7 @@ ever call it, and when the call cannot come back to an instance that is still se
 """
 from __future__ import annotations
 
+from wf import rules_baremetal   # BAREMETAL hook
 from wf import rules_names
 from wf.diagnostics import Diagnostics
 
@@ -319,6 +320,7 @@ def check_deployment(model: dict, dep: dict, dpath: str, pack: dict, placed: dic
     _fpga_rules(model, dep, dpath, pack, placed, connections, ppaths, bpaths, diags)
     _affinity_rules(pack, placed, ppaths, dpath, diags)
     rules_names.check_deployment_names(model, dep, dpath, placed, connections, ppaths, diags)
+    rules_baremetal.check(dep, dpath, placed, connections, diags)   # BAREMETAL hook: E-BM-01..03
 
 
 __all__ = ["check_deployment", "direct_diagnostics"]

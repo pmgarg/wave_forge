@@ -139,8 +139,13 @@ public:
     CF::Status configure(CF::Properties &configProperties) noexcept override;
     CF::Status query(CF::Properties &configProperties) noexcept override;
 
-    // CF::TestableInterface -> the component's run_test operation. The runtime's tests take
-    // no values, so testValues is neither read nor changed.
+    // CF::TestableInterface -> the component's run_test operation (built-in tests 0 and 1, and
+    // the tests the model declares, which call the user's <Component>_test). FIX-SCA S-09
+    // (SCA19-SCA25): every entry of testValues must name a property of the component, else
+    // UNKNOWN_PROPERTIES and no test runs (the unknown entries are marked `invalid`). Entries
+    // that name a writable property are inputs: they are configured before the test (a value
+    // the component refuses is UNKNOWN_PROPERTIES, no test runs). After the test every entry
+    // is read back with query: that is how the results are returned (SCA21).
     CF::Status runTest(std::uint32_t testid, CF::Properties &testValues) noexcept override;
 
     // CF::PortAccessor. The set of possible connections is the model's (static storage, no
@@ -754,13 +759,41 @@ CF::Status Resource::query(CF::Properties &configProperties) noexcept {
 // ---- CF::TestableInterface --------------------------------------------------
 CF::Status Resource::runTest(std::uint32_t testid, CF::Properties &testValues) noexcept {
     const Gate gate(*this);   // FIX-SCA S-12
-    (void)testValues;
     if (component_ == nullptr) {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
     }
+    // FIX-SCA S-09: testValues (SCA19, SCA21, SCA24, SCA25).
+    if (testValues.length > testValues.capacity || (testValues.length > 0 && testValues.items == nullptr)) {
+        last_status_ = WF_INVALID;
+        return CF::Status::UNKNOWN_PROPERTIES;
+    }
+    bool unknown = false;
+    for (std::size_t n = 0; n < testValues.length; ++n) {
+        CF::DataType &entry = testValues.items[n];
+        entry.invalid = detail::findProperty(*component_, entry.id) == nullptr;
+        unknown = unknown || entry.invalid;
+    }
+    for (std::size_t n = 0; n < testValues.length && !unknown; ++n) {
+        CF::DataType &entry = testValues.items[n];
+        const wf_property_desc *desc = detail::findProperty(*component_, entry.id);
+        const std::uint32_t kinds = desc->kinds != 0 ? desc->kinds : (desc->readonly ? WF_PK_QUERY : (WF_PK_CONFIGURE | WF_PK_QUERY));
+        if (desc->readonly || (kinds & WF_PK_CONFIGURE) == 0) {
+            continue;   // a result
+        }
+        entry.invalid = detail::configureProperty(*app_, *component_, entry.id, entry) != WF_OK;
+        unknown = entry.invalid;
+    }
+    if (unknown) {
+        last_status_ = WF_INVALID;
+        return CF::Status::UNKNOWN_PROPERTIES;
+    }
     last_status_ = wf_app_component_run_test(app_, component_->identifier, testid);
     if (last_status_ == WF_OK) {
+        for (std::size_t n = 0; n < testValues.length; ++n) {
+            CF::DataType &entry = testValues.items[n];
+            entry.invalid = detail::queryProperty(*app_, *component_, entry.id, entry) != WF_OK;
+        }
         return CF::Status::OK;
     }
     if (last_status_ == WF_INVALID || last_status_ == WF_UNAVAILABLE) {
