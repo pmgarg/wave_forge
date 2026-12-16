@@ -1,8 +1,9 @@
 import { useStudio } from "../studio";
-import { checkScalar, endpoint, messageOfConnection, renameConnection, renameInstance } from "../modelOps";
+import { endpoint, messageOfConnection, renameConnection, renameInstance } from "../modelOps";
 import { Button, NumberField, QualBadge, Row, Section, Select, TextField, idCheck } from "../widgets";
 import { DeploymentPanel } from "./DeploymentPanel";
-import type { Connection, Instance, LinkClass, Overflow, Property } from "../types";
+import { PropertyMeta, ValueEditor, defaultOf, formatValue } from "./PropertyEditors";
+import type { Connection, Instance, LinkClass, Overflow, Property, PropertyValue } from "../types";
 
 const OVERFLOW_HELP: Record<Overflow, string> = {
   return_full: "the sender gets WF_FULL and decides",
@@ -15,10 +16,11 @@ function PropertyRow({ instance, property }: { instance: Instance; property: Pro
   const { edit } = useStudio();
   const override = instance.properties?.[property.id];
   const overridden = override !== undefined;
-  const setOverride = (value: number | boolean | undefined) => edit((draft) => {
+  const fallback = defaultOf(property);
+  const setOverride = (value: PropertyValue | undefined) => edit((draft) => {
     const target = draft.assembly.instances.find((i) => i.id === instance.id);
     if (!target) return;
-    if (value === undefined || value === property.default) {
+    if (value === undefined || JSON.stringify(value) === JSON.stringify(property.default)) {
       if (target.properties) {
         delete target.properties[property.id];
         if (Object.keys(target.properties).length === 0) delete target.properties;
@@ -28,36 +30,22 @@ function PropertyRow({ instance, property }: { instance: Instance; property: Pro
     }
   });
   const readonly = property.access === "readonly";
+  const shape = property.type === "sequence" ? `sequence of ${property.elem ?? "?"}${property.max_count ? `, at most ${property.max_count}` : ""}`
+    : property.type === "string" ? `string${property.max_length ? `, at most ${property.max_length}` : ""}`
+    : property.type;
   return (
     <tr className={overridden ? "overridden" : undefined} data-testid={`prop-${property.id}`}>
       <td>
         <div className="mono prop-id" title={property.description}>{property.id}</div>
-        <div className="muted prop-type">{property.type}{readonly ? " · status" : ""}</div>
+        <div className="muted prop-type">{shape}{readonly ? " · status" : ""}</div>
+        <PropertyMeta property={property} />
       </td>
-      <td className="mono muted prop-default">{String(property.default)}</td>
+      <td className="mono muted prop-default">{formatValue(fallback)}</td>
       <td>
         {readonly ? (
           <span className="muted" title="read-only properties are status values set by the component">set at run time</span>
-        ) : property.type === "bool" ? (
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={Boolean(overridden ? override : property.default)}
-              onChange={(e) => setOverride(e.target.checked)}
-              data-testid={`prop-input-${property.id}`}
-            />
-            <span>{String(overridden ? override : property.default)}</span>
-          </label>
         ) : (
-          <NumberField
-            value={typeof override === "number" ? override : undefined}
-            optional
-            placeholder={String(property.default)}
-            parse={(text) => checkScalar(property.type, text)}
-            onCommit={setOverride}
-            ariaLabel={`override of ${property.id}`}
-            testId={`prop-input-${property.id}`}
-          />
+          <ValueEditor property={property} value={override} onChange={setOverride} testId={`prop-input-${property.id}`} />
         )}
       </td>
     </tr>

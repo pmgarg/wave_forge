@@ -23,8 +23,17 @@ FREERTOS = REPO / "third_party" / "freertos"
 PORTABLE_TESTS = {"test_pool", "test_context", "test_conn", "test_ingress", "test_app", "test_sca", "test_verdict"}
 # test_verdict reports a failed run: its process must exit with 1 although wf_main returns 0.
 EXPECTED_EXIT = {"test_verdict": 1}
-POSIX_TESTS = PORTABLE_TESTS | {"test_shm_ring", "test_unix_socket", "test_sca_remote", "test_heap_guard"}
-FREERTOS_TESTS = {f"{name}_freertos" for name in PORTABLE_TESTS} | {"test_freertos_sim"}
+POSIX_TESTS = PORTABLE_TESTS | {"test_shm_ring", "test_unix_socket", "test_sca_remote", "test_heap_guard", "test_signal"}
+FREERTOS_TESTS = {f"{name}_freertos" for name in PORTABLE_TESTS} | {"test_freertos_sim", "test_signal_freertos"}
+# Regression tests for the findings of docs/review/02 are added by their own work package.
+REVIEW_PREFIX = "test_review02_"
+
+
+def assert_posix_tests_only(passed: set[str]) -> None:
+    """Every POSIX test ran and passed, and nothing else did except the review regression tests."""
+    assert POSIX_TESTS <= passed, f"missing: {sorted(POSIX_TESTS - passed)}"
+    extra = {name for name in passed - POSIX_TESTS if not name.startswith(REVIEW_PREFIX)}
+    assert not extra, f"unexpected tests in this configuration: {sorted(extra)}"
 
 ALLOCATORS = ("malloc", "calloc", "realloc", "free", "aligned_alloc", "posix_memalign", "memalign", "valloc",
               "strdup", "strndup", "asprintf", "vasprintf")
@@ -135,7 +144,7 @@ def test_posix_only_configuration(build_root: Path) -> None:
     build = build_root / "posix_only"
     configure_and_build(build, f"-DWF_FREERTOS_DIR={build_root / 'no-such-dir'}")
     passed, _ = ctest(build)
-    assert passed == POSIX_TESTS
+    assert_posix_tests_only(passed)
 
 
 def test_runtime_objects_do_not_reference_the_allocator(default_build: Path) -> None:
@@ -262,7 +271,7 @@ def test_address_and_undefined_sanitizers(build_root: Path) -> None:
     build = build_root / "asan"
     configure_and_build(build, "-DWF_SANITIZE=address")
     passed, _ = ctest(build, {"ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"})
-    assert passed == POSIX_TESTS
+    assert_posix_tests_only(passed)
 
 
 def test_thread_sanitizer(build_root: Path) -> None:
@@ -273,7 +282,7 @@ def test_thread_sanitizer(build_root: Path) -> None:
     build = build_root / "tsan"
     configure_and_build(build, "-DWF_SANITIZE=thread")
     passed, _ = ctest(build, {"TSAN_OPTIONS": "halt_on_error=0"})
-    assert passed == POSIX_TESTS
+    assert_posix_tests_only(passed)
 
 
 # ---------------------------------------------------------------------------------------

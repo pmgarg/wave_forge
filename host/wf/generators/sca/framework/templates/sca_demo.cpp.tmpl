@@ -439,7 +439,7 @@ int run(const Options &opt) {
     if (opt.fail_initialize != nullptr) {
         if (!step(inject_initialize_failure(opt.fail_initialize),
                   "fault injection: LifeCycle::initialize of '%s' will fail", opt.fail_initialize)) {
-            wf_log("       no application component '%s' in this process", opt.fail_initialize);
+            wf_log("       no component '%s' in this process", opt.fail_initialize);
             tear_down(false);
             return finish(connection_switch);
         }
