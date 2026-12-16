@@ -118,6 +118,13 @@ void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, const {{ p.c_type }} *value);
 {% endif %}
 {% endfor %}
 {% endif %}
+/* True while this instance is started: the manager records it RUNNING (wf_component_running)
+ * and no stop is in progress. Handlers and timer hooks of a stopped instance are not called:
+ * stop waits for the running ones, then calls on_stop; messages that arrive meanwhile are
+ * dropped and counted ("refused_while_stopped" in the run report), timer calls are skipped.
+ * If on_stop returns an error the instance stays RUNNING and its hooks are called again. */
+bool {{ c.id }}_is_running(const {{ c.id }} *self);
+
 /* Ask the application manager to stop the whole assembly. Callable from any hook. */
 void {{ c.id }}_request_stop({{ c.id }} *self);
 

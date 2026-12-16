@@ -21,6 +21,13 @@ typedef struct {
 {% endif %}
 {% endfor %}
     atomic_flag configuring;         /* one configure per instance at a time */
+    /* Stop gate (see {{ c.id }}_gen.c): closed by stop and release, opened by a successful start
+     * and by a stop that fails. While it is closed no handler or timer hook of the instance runs. */
+    atomic_bool gate_closed;
+    atomic_uint calls_in_progress;   /* handler and timer calls of this instance inside user code */
+    _Atomic uint64_t calls;                 /* handler and timer calls that reached user code */
+    _Atomic uint64_t refused_messages;      /* messages not handed to a handler: the gate was closed */
+    _Atomic uint64_t skipped_timer_calls;   /* timer calls not handed to a hook: the gate was closed */
     {{ c.id }}_state state;          /* user state, by value */
 } {{ c.id }}_data;
 
@@ -30,6 +37,7 @@ typedef struct {
 struct {{ c.id }} {
     const char *id;                  /* instance id from the model */
     wf_app *app;                     /* application manager, for request_stop; may be NULL */
+    const wf_component *component;   /* the manager's record of this instance; may be NULL */
 {% for p in c.uses %}
     wf_conn *port_{{ p.id }};        /* connection behind uses port `{{ p.id }}`; NULL when not connected */
 {% endfor %}

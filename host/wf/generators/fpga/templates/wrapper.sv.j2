@@ -17,10 +17,14 @@
 //
 {{ k.stream_contract('//', d.data_bits, d.keep_bits) }}
 //
-// The core is reset by `rst_n` or by CONTROL.SOFT_RESET (the shell merges and registers
-// them). The register block and the stream register slices are reset by `rst_n` only, so a
-// soft reset never breaks the AXI4-Stream rules on the shell's ports; a packet that is in
-// flight inside the core when soft reset is asserted is lost or truncated. Quiesce first.
+// Reset. `rst_n` resets everything in the same cycle, however short the pulse (one cycle is
+// enough): it enters the core's reset without a register. The core is also reset by
+// CONTROL.SOFT_RESET, and it is held in reset for CORE_RST_HOLD cycles after both are
+// released. While the core is in reset no beat crosses between it and the register slices,
+// so nothing from before a reset comes out after it and nothing offered is lost (the input
+// slice holds it). The register block and the slices are reset by `rst_n` only, so a soft
+// reset never breaks the AXI4-Stream rules on the shell's ports; a packet that is in flight
+// inside the core when soft reset is asserted is lost or truncated. Quiesce first.
 `default_nettype none
 
 module {{ c.id }}_wrapper
@@ -108,12 +112,28 @@ module {{ c.id }}_wrapper
     );
 
     // ------------------------------------------------------------------ core reset
-    // Synchronous reset of the core: the shell reset or CONTROL.SOFT_RESET, registered.
-    logic core_rst_n_q;
+    // Synchronous reset of the core: `rst_n` (direct, so it starts in the same cycle as the
+    // reset of the slices) or CONTROL.SOFT_RESET, stretched by a counter so that the core
+    // leaves reset CORE_RST_HOLD cycles after both are released, never before the slices.
+    localparam int unsigned CORE_RST_HOLD = 4;
+
+    logic [2:0] core_rst_cnt_q;
+    logic       core_rst_n_q;
+    logic       core_rst_n;
 
     always_ff @(posedge clk) begin
-        core_rst_n_q <= rst_n && !ctrl_soft_reset;
+        if (!rst_n || ctrl_soft_reset) begin
+            core_rst_cnt_q <= 3'd0;
+            core_rst_n_q   <= 1'b0;
+        end else if (core_rst_cnt_q != 3'(CORE_RST_HOLD)) begin
+            core_rst_cnt_q <= core_rst_cnt_q + 3'd1;
+            core_rst_n_q   <= 1'b0;
+        end else begin
+            core_rst_n_q   <= 1'b1;
+        end
     end
+
+    assign core_rst_n = core_rst_n_q && rst_n;
 {% for p in c.ports %}
 
     // ------------------------------------------------------------------ {{ 'provides' if p.role == 's' else 'uses' }} port '{{ p.id }}'
@@ -122,6 +142,17 @@ module {{ c.id }}_wrapper
     logic                     core_{{ p.sig }}_tlast;
     logic                     core_{{ p.sig }}_tvalid;
     logic                     core_{{ p.sig }}_tready;
+    logic                     slice_{{ p.sig }}_tvalid;
+    logic                     slice_{{ p.sig }}_tready;
+
+    // No handshake between the slice and the core while the core is in reset.
+{% if p.role == 's' %}
+    assign core_{{ p.sig }}_tvalid  = slice_{{ p.sig }}_tvalid && core_rst_n;
+    assign slice_{{ p.sig }}_tready = core_{{ p.sig }}_tready && core_rst_n;
+{% else %}
+    assign slice_{{ p.sig }}_tvalid = core_{{ p.sig }}_tvalid && core_rst_n;
+    assign core_{{ p.sig }}_tready  = slice_{{ p.sig }}_tready && core_rst_n;
+{% endif %}
 
     wf_axis_register_slice #(
         .DATA_W (STREAM_DATA_W)
@@ -137,14 +168,14 @@ module {{ c.id }}_wrapper
         .m_tdata  (core_{{ p.sig }}_tdata),
         .m_tkeep  (core_{{ p.sig }}_tkeep),
         .m_tlast  (core_{{ p.sig }}_tlast),
-        .m_tvalid (core_{{ p.sig }}_tvalid),
-        .m_tready (core_{{ p.sig }}_tready)
+        .m_tvalid (slice_{{ p.sig }}_tvalid),
+        .m_tready (slice_{{ p.sig }}_tready)
 {% else %}
         .s_tdata  (core_{{ p.sig }}_tdata),
         .s_tkeep  (core_{{ p.sig }}_tkeep),
         .s_tlast  (core_{{ p.sig }}_tlast),
-        .s_tvalid (core_{{ p.sig }}_tvalid),
-        .s_tready (core_{{ p.sig }}_tready),
+        .s_tvalid (slice_{{ p.sig }}_tvalid),
+        .s_tready (slice_{{ p.sig }}_tready),
         .m_tdata  ({{ p.sig }}_tdata),
         .m_tkeep  ({{ p.sig }}_tkeep),
         .m_tlast  ({{ p.sig }}_tlast),
@@ -159,7 +190,7 @@ module {{ c.id }}_wrapper
         .DATA_W ({{ c.data_bits }})
     ) u_core (
         .clk     (clk),
-        .rst_n   (core_rst_n_q),
+        .rst_n   (core_rst_n),
         .enable  (ctrl_enable),
         .status  (core_status){{ ',' if c.props or c.ports }}
 {% for p in c.props %}

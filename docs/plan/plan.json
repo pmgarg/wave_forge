@@ -1429,7 +1429,7 @@
    "checks": [
     {
      "type": "cmd",
-     "run": "python3 -m wf validate docs/review/assets/01/models/c33_binding_errors.json 2>&1",
+     "run": "python3 -m wf validate docs/review/assets/01/models/c33_binding_errors.json 2>&1; test $? -eq 2",
      "timeout": 120,
      "expect": "/deployments/2"
     }

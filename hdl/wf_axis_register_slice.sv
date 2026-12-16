@@ -2,7 +2,10 @@
 //
 // - Single clock, synchronous active-low reset.
 // - Every output (m_tdata, m_tkeep, m_tlast, m_tvalid and s_tready) comes straight from a
-//   flip-flop, so the slice cuts all combinational paths between its two sides.
+//   flip-flop (TVALID and TREADY gated with rst_n only), so the slice cuts all combinational
+//   paths between its two sides.
+// - While rst_n is low, s_tready and m_tvalid are low: no beat is accepted or offered during
+//   reset, however short the reset.
 // - Full throughput: one beat per cycle when the downstream side is ready.
 // - TVALID, once asserted on the master side, stays asserted with stable data until
 //   TREADY (AXI4-Stream rule); the slave side accepts TREADY-before-TVALID.
@@ -31,8 +34,14 @@ module wf_axis_register_slice #(
     input  wire logic               m_tready
 );
 
+    // Parameter guard: $error for the message, and an unresolvable module so that every tool
+    // (also those that ignore $error in a generate block) stops. Not for Verilator, which
+    // honours $error and would resolve the module even when the block is not elaborated.
     if (DATA_W < 8 || (DATA_W % 8) != 0) begin : g_bad_width
         $error("wf_axis_register_slice: DATA_W must be a multiple of 8");
+`ifndef VERILATOR
+        wf_axis_register_slice__DATA_W_must_be_a_multiple_of_8 u_bad_parameter ();
+`endif
     end
 
     localparam int unsigned BEAT_W = DATA_W + KEEP_W + 1;
@@ -47,7 +56,7 @@ module wf_axis_register_slice #(
     logic out_can_load;
 
     assign s_beat       = {s_tlast, s_tkeep, s_tdata};
-    assign s_tready     = !skid_valid_q;
+    assign s_tready     = rst_n && !skid_valid_q;
     assign s_fire       = s_tvalid && s_tready;
     assign out_can_load = m_tready || !out_valid_q;
 
@@ -76,7 +85,7 @@ module wf_axis_register_slice #(
     end
 
     assign {m_tlast, m_tkeep, m_tdata} = out_q;
-    assign m_tvalid                    = out_valid_q;
+    assign m_tvalid                    = rst_n && out_valid_q;
 
 endmodule
 

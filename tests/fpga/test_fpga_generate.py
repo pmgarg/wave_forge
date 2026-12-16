@@ -14,8 +14,8 @@ from wf.artifacts import Artifact
 from wf.generators import fpga
 from wf.generators.fpga import model as fpga_model
 
-from fpga_support import (REF_CORE, REPO, generate, host_pack, ir_from, ref_ir, ref_model, run, synthetic_model,
-                          with_reference_core)
+from fpga_support import (REF_CORE, REPO, compile_model, generate, host_pack, ir_from, ref_ir, ref_model, run,
+                          synthetic_model, with_reference_core)
 
 
 def digest(artifacts: list[Artifact]) -> str:
@@ -51,17 +51,17 @@ EXPECTED_COMMON = {
     "gen/fpga/rtl/RefWaveform_pl_top.sv",
     "gen/fpga/rtl/lib/wf_axis_register_slice.sv", "gen/fpga/rtl/lib/wf_sync_fifo.sv",
     "gen/fpga/sim/Makefile", "gen/fpga/sim/tb_PhyLoopback.cpp", "gen/fpga/sim/wf_fpga_sim.hpp",
-    "gen/fpga/vivado/create_project.tcl",
     "user/PhyLoopback/PhyLoopback_core.sv",
 }
 VERILATED_ONLY = {"gen/fpga/sim/CMakeLists.txt", "gen/fpga/sim/wf_pl_sim_main.cpp"}
+DEVICE_ONLY = {"gen/fpga/vivado/create_project.tcl"}     # review 05 F-07: only for a pack with a device part
 
 
 def test_artifact_set_host_full_and_zcu102():
     full = by_path(fpga.plan(ref_ir("host_full")))
     hw = by_path(fpga.plan(ref_ir("zcu102")))
-    assert set(full) == EXPECTED_COMMON | VERILATED_ONLY
-    assert set(hw) == EXPECTED_COMMON          # no Verilated process on a hardware deployment
+    assert set(full) == EXPECTED_COMMON | VERILATED_ONLY      # no Vivado script for part "verilator"
+    assert set(hw) == EXPECTED_COMMON | DEVICE_ONLY          # no Verilated process on a hardware deployment
     for arts in (full, hw):
         for path, art in arts.items():
             assert art.backend == "fpga"
@@ -93,7 +93,10 @@ def test_plan_is_deterministic_and_pure():
             "print(h.hexdigest())\n")
     for seed in ("0", "12345"):
         proc = subprocess.run([sys.executable, "-c", code, str(REPO / "examples" / "ref_waveform" / "model.json")],
-                              capture_output=True, text=True, cwd="/", env={"PYTHONHASHSEED": seed, "PATH": "/usr/bin:/bin"})
+                              capture_output=True, text=True, cwd="/",
+                              # PYTHONPATH: import wf from this checkout, not an installed copy of another tree.
+                              env={"PYTHONHASHSEED": seed, "PATH": "/usr/bin:/bin", "PYTHONPATH": str(REPO / "host"),
+                                   "PYTHONDONTWRITEBYTECODE": "1"})
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip() == digest(first)
 
@@ -247,8 +250,24 @@ def test_vivado_script_is_marked_untested_and_sets_the_part(zcu102, host_full):
     assert "Timing closure" in tcl and "belong to the user" in tcl
     # No constraints are generated or claimed.
     assert "create_clock" not in tcl and not list(zcu102["fpga"].rglob("*.xdc"))
-    host_tcl = (host_full["fpga"] / "vivado" / "create_project.tcl").read_text()
-    assert "UNTESTED" in host_tcl and "host-simulation pack" in host_tcl
+    assert "SOURCE PROJECT for packaging" in tcl and "not an implementable design" in tcl
+    # F-07: `create_project -part verilator` cannot work, so a simulation deployment gets no script.
+    assert not (host_full["fpga"] / "vivado").exists()
+    readme = " ".join((host_full["fpga"] / "README.md").read_text().split())
+    assert "No Vivado project script is generated" in readme and "create_project.tcl" not in readme
+
+
+@pytest.mark.parametrize("data_bits", [0, 4, 12])
+def test_stream_width_that_is_not_whole_bytes_is_rejected_by_the_generator(tmp_path, data_bits):
+    """F-05: a TDATA width the library RTL refuses never reaches an HDL tool (not all of them stop on it).
+
+    The board-pack schema refuses it first; the generator checks again for an IR built another way."""
+    ir, diags = compile_model(ref_model(), "host_full", tmp_path, pack=host_pack(data_bits=data_bits))
+    assert ir is None and any("axi_stream_data_bits" in d.format() for d in diags.items)
+    ir = ref_ir("host_full")
+    ir["board"]["fpga"]["axi_stream_data_bits"] = data_bits
+    with pytest.raises(fpga.FpgaBackendError, match="whole number of bytes"):
+        fpga.plan(ir)
 
 
 def test_docs_state_the_limits(zcu102):
@@ -285,6 +304,17 @@ def test_stream_framing_contract_is_in_comments_and_docs(host_full):
 
 
 # ---------------------------------------------------------------------------- limits are reported, not hidden
+def only_error(model: dict, deployment: str, tmp_path, pack: dict | None = None):
+    """Compile a model the semantic rules must reject; return its single error diagnostic.
+
+    These limits of the FPGA backend are checked by the compiler (with a model path), so the
+    model never reaches fpga.plan(); the backend keeps its own check as a second line."""
+    ir, diags = compile_model(model, deployment, tmp_path, pack)
+    errors = [d for d in diags.items if d.severity == "error"]
+    assert ir is None and len(errors) == 1, [d.format() for d in diags.items]
+    return errors[0]
+
+
 def test_fan_in_on_an_fpga_port_is_rejected(tmp_path):
     model = ref_model()
     model["components"].append({
@@ -298,24 +328,24 @@ def test_fan_in_on_an_fpga_port_is_rejected(tmp_path):
     dep = next(d for d in model["deployments"] if d["id"] == "host_full")
     dep["placements"].append({"instance": "second", "domain": "apu", "implementation": "linux_c"})
     dep["bindings"].append({"connection": "c_second_phy", "transport": "axi_stream"})
-    ir = ir_from(model, "host_full", tmp_path)
-    with pytest.raises(fpga.FpgaBackendError, match="Fan-in to an FPGA port"):
-        fpga.plan(ir)
+    err = only_error(model, "host_full", tmp_path)
+    assert err.rule_id == "E-FPGA-04" and err.path.startswith("/deployments/")
+    assert "'phy.tx'" in err.message and "2 connections" in err.message and "stream merger" in err.message
 
 
 def test_register_map_that_does_not_fit_is_rejected(tmp_path):
-    ir = ir_from(ref_model(), "host_full", tmp_path, pack=host_pack(addr_bits=4))     # 16 bytes: standard registers only
-    with pytest.raises(fpga.FpgaBackendError, match="register map needs 24 bytes"):
-        fpga.plan(ir)
+    err = only_error(ref_model(), "host_full", tmp_path, pack=host_pack(addr_bits=4))   # 16 bytes: standard registers only
+    assert err.rule_id == "E-FPGA-03" and err.path.startswith("/deployments/")
+    assert "register map needs 24 bytes" in err.message and "16 bytes" in err.message
 
 
 def test_property_ids_that_collide_in_upper_case_are_rejected(tmp_path):
     model = ref_model()
     phy = next(c for c in model["components"] if c["id"] == "PhyLoopback")
     phy["properties"].append({"id": "GAIN", "type": "u8", "default": 0, "access": "readwrite"})
-    ir = ir_from(model, "host_full", tmp_path)
-    with pytest.raises(fpga.FpgaBackendError, match="differ only in case"):
-        fpga.plan(ir)
+    err = only_error(model, "host_full", tmp_path)
+    assert err.rule_id == "E-NAME-01" and err.path.startswith("/components/")
+    assert "'GAIN'" in err.message and "'gain'" in err.message and "differ only in upper and lower case" in err.message
 
 
 # ---------------------------------------------------------------------------- C header

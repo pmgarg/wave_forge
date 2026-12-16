@@ -147,10 +147,16 @@ void {{ c.id }}_harness_reset(void)
 
     uut.id = INSTANCE_ID;
     uut.app = &uut_app;
+    uut.component = &uut_component;
     uut.d = &uut_data;
     uut.candidate = NULL;
     uut.candidate_index = 0u;
     atomic_flag_clear(&uut_data.configuring);
+    atomic_store(&uut_data.gate_closed, false);
+    atomic_store(&uut_data.calls_in_progress, 0u);
+    atomic_store(&uut_data.calls, 0u);
+    atomic_store(&uut_data.refused_messages, 0u);
+    atomic_store(&uut_data.skipped_timer_calls, 0u);
 {% for p in c.uses %}
     uut.port_{{ p.id }} = &conn_{{ p.id }};
 {% endfor %}
@@ -274,6 +280,26 @@ wf_status {{ c.id }}_harness_shut_down(void)
 bool {{ c.id }}_harness_stop_requested(void)
 {
     return wf_app_stop_requested(&uut_app);
+}
+
+wf_status {{ c.id }}_harness_component_stop(void)
+{
+    return wf_app_component_stop(&uut_app, INSTANCE_ID);
+}
+
+wf_status {{ c.id }}_harness_component_start(void)
+{
+    return wf_app_component_start(&uut_app, INSTANCE_ID);
+}
+
+uint64_t {{ c.id }}_harness_refused_messages(void)
+{
+    return atomic_load(&uut_data.refused_messages);
+}
+
+uint64_t {{ c.id }}_harness_skipped_timer_calls(void)
+{
+    return atomic_load(&uut_data.skipped_timer_calls);
 }
 {% if c.provides %}
 

@@ -95,6 +95,14 @@ function processResults(report: unknown, depth = 0): Json[] {
   return Object.values(report).flatMap((value) => processResults(value, depth + 1));
 }
 
+/** A value in a report table: a struct property as {a=1, b=2}, a sequence as [1, 2], an empty string as "". */
+function reportValue(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(reportValue).join(", ")}]`;
+  if (isObject(value)) return `{${Object.entries(value).map(([k, v]) => `${k}=${reportValue(v)}`).join(", ")}}`;
+  if (value === "") return '""';
+  return String(value);
+}
+
 function StatTable({ title, rows, columns, first }: { title: string; rows: Json; columns?: string[]; first: string }) {
   const entries = Object.entries(rows).filter(([, value]) => isObject(value)) as [string, Json][];
   if (entries.length === 0) return null;
@@ -110,7 +118,7 @@ function StatTable({ title, rows, columns, first }: { title: string; rows: Json;
             {cols.map((c) => {
               const cell = value[c];
               const bad = typeof cell === "number" && cell > 0 && ["dropped", "deadline_miss", "timer_overruns", "full"].includes(c);
-              return <td key={c} className={"num mono" + (bad ? " bad" : "")}>{cell === undefined ? "" : isObject(cell) ? Object.entries(cell).map(([k, v]) => `${k}=${String(v)}`).join("  ") : String(cell)}</td>;
+              return <td key={c} className={"num mono" + (bad ? " bad" : "")}>{cell === undefined ? "" : isObject(cell) ? Object.entries(cell).map(([k, v]) => `${k}=${reportValue(v)}`).join("  ") : String(cell)}</td>;
             })}
           </tr>
         ))}

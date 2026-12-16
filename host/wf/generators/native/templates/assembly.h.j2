@@ -32,6 +32,14 @@ wf_status wf_assembly_activate(void);
 void wf_assembly_deactivate(void);
 /* Stop and release the links. */
 void wf_assembly_unlink(void);
+/* What the stop gate of one instance of this process has let through and kept out. */
+typedef struct {
+    uint64_t calls;                  /* handler and timer calls that reached user code */
+    uint64_t refused_messages;       /* messages refused while the instance was stopped */
+    uint64_t skipped_timer_calls;    /* timer calls skipped while the instance was stopped */
+} wf_assembly_calls;
+/* false when the instance does not live in this process. Any thread. */
+bool wf_assembly_instance_calls(const char *instance, wf_assembly_calls *out);
 /* Write the "instances", "connections" and "contexts" members of the WF_RESULT object. */
 void wf_assembly_report(wfgen_json *json);
 

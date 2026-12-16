@@ -84,8 +84,11 @@ The shell puts a register slice (`wf_axis_register_slice`) on every stream port.
 ## Clock and reset
 
 One clock domain: every port of `{{ c.id }}_wrapper` is synchronous to `clk`. `rst_n` is a synchronous,
-active-low reset. The core's reset is `rst_n` combined with `CONTROL.SOFT_RESET` and registered
-by the shell; the register block and the stream register slices are reset by `rst_n` only. A
+active-low reset; one cycle low is enough. The core's reset is `rst_n` (taken directly, so the
+core enters reset in the same cycle as the rest of the shell) or `CONTROL.SOFT_RESET`, held for
+4 more cycles after both are released. While the core is in reset no beat passes between the
+core and the register slices, and the slices accept nothing while `rst_n` is low. The register
+block and the stream register slices are reset by `rst_n` only. A
 packet that is inside the core when soft reset is asserted is lost or truncated: disable the
 core and let it drain first.
 

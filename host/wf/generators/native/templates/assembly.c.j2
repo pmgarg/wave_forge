@@ -2,6 +2,8 @@
 {{ banner.c("Process " ~ p.id ~ " (domain " ~ p.domain ~ ", " ~ p.os ~ "): static objects and wiring.\n *\n * Every object below has static storage. Nothing in this file, and nothing it calls\n * in the runtime, allocates from the heap.") }}
 #include "assembly.h"
 
+#include <string.h>
+
 #include "wf_model.h"
 {% if p.external_transports %}
 #include "wf_target_transports.h"
@@ -19,6 +21,7 @@
 /* ---- component instances (defined further down; the wiring refers to them) ---- */
 {% for i in p.instances %}
 static {{ i.component }} {{ i.var }};
+static wf_component {{ i.comp_var }};
 {% endfor %}
 
 /* ---- execution contexts ---------------------------------------------------- */
@@ -280,6 +283,7 @@ static {{ i.component }}_data data_{{ i.id }} = {
 static {{ i.component }} {{ i.var }} = {
     .id = "{{ i.id }}",
     .app = &wf_assembly_app,
+    .component = &{{ i.comp_var }},
 {% for u in i.uses %}
     .port_{{ u.id }} = {{ "&" ~ u.conn if u.conn else "NULL" }},
 {% endfor %}
@@ -549,13 +553,28 @@ void wf_assembly_unlink(void)
 {% endif %}
 }
 
+bool wf_assembly_instance_calls(const char *instance, wf_assembly_calls *out)
+{
+{% for i in p.start_order %}
+    if (strcmp(instance, "{{ i.id }}") == 0) {
+        out->calls = atomic_load(&data_{{ i.id }}.calls);
+        out->refused_messages = atomic_load(&data_{{ i.id }}.refused_messages);
+        out->skipped_timer_calls = atomic_load(&data_{{ i.id }}.skipped_timer_calls);
+        return true;
+    }
+{% endfor %}
+    (void)out;
+    return false;
+}
+
 void wf_assembly_report(wfgen_json *json)
 {
     wfgen_json_key(json, "instances");
     wfgen_json_open(json);
-    for (size_t i = 0; i < COUNT_OF(app_components); i++) {
-        wfgen_report_component(json, app_components[i]);
-    }
+{% for i in p.start_order %}
+    wfgen_report_component(json, &{{ i.comp_var }}, atomic_load(&data_{{ i.id }}.refused_messages),
+                           atomic_load(&data_{{ i.id }}.skipped_timer_calls));
+{% endfor %}
     wfgen_json_close(json);
 
     wfgen_json_key(json, "connections");

@@ -592,6 +592,72 @@ static void test_handlers(void)
     }
 }
 
+/* ---- per-component stop ------------------------------------------------------------ */
+
+/* Stop and start of this one instance through the manager (wf_app_component_stop / _start, what
+ * the SCA ControllableInterface adapters call), three times in a row. A stopped instance runs
+ * none of its handlers or timer hooks: the calls are refused and counted. start brings them
+ * back. If your on_stop refuses the stop, the instance must stay RUNNING and keep working. */
+static void test_component_stop(void)
+{
+    const wf_component *component = {{ c.id }}_harness_component();
+{% for name in c.provides | map(attribute="message") | unique %}
+    static {{ name }} msg_{{ name }};
+{% endfor %}
+
+    if (!WF_TEST_STATUS({{ c.id }}_harness_bring_up(), WF_OK)) {
+        return;
+    }
+    WF_TEST_CHECK({{ c.id }}_is_running({{ c.id }}_harness_self()));
+    for (uint32_t round = 0; round < 3u; round++) {
+        const uint64_t refused = {{ c.id }}_harness_refused_messages();
+        const uint64_t skipped = {{ c.id }}_harness_skipped_timer_calls();
+        const wf_status st = {{ c.id }}_harness_component_stop();
+
+        SPY_RESET();
+        if (st != WF_OK) {
+            /* Your on_stop refused the stop: nothing may have changed. */
+            WF_TEST_CHECK(component->state == WF_STATE_RUNNING);
+            WF_TEST_CHECK({{ c.id }}_is_running({{ c.id }}_harness_self()));
+{% for p in c.provides %}
+            memset(&msg_{{ p.message }}, 0, sizeof msg_{{ p.message }});
+            {{ c.id }}_harness_inject_{{ p.id }}(&msg_{{ p.message }});
+            SPY_CHECK(spy.on_{{ p.id }} == 1u);
+{% endfor %}
+            WF_TEST_CHECK({{ c.id }}_harness_refused_messages() == refused);
+            return;
+        }
+        WF_TEST_CHECK(component->state == WF_STATE_STOPPED);
+        WF_TEST_CHECK(!{{ c.id }}_is_running({{ c.id }}_harness_self()));
+{% for p in c.provides %}
+        memset(&msg_{{ p.message }}, 0, sizeof msg_{{ p.message }});
+        {{ c.id }}_harness_inject_{{ p.id }}(&msg_{{ p.message }});
+        SPY_CHECK(spy.on_{{ p.id }} == 0u);   /* stopped: the handler is not called */
+{% endfor %}
+{% for t in c.timers %}
+        {{ c.id }}_harness_fire_{{ t.id }}((10u * round + 1u) * {{ t.period_us }}u);
+        SPY_CHECK(spy.timer_{{ t.id }} == 0u);   /* stopped: the timer hook is not called */
+{% endfor %}
+        WF_TEST_CHECK({{ c.id }}_harness_refused_messages() == refused + {{ c.provides | length }}u);
+        WF_TEST_CHECK({{ c.id }}_harness_skipped_timer_calls() == skipped + {{ c.timers | length }}u);
+
+        if (!WF_TEST_STATUS({{ c.id }}_harness_component_start(), WF_OK)) {
+            return;
+        }
+        WF_TEST_CHECK(component->state == WF_STATE_RUNNING);
+        WF_TEST_CHECK({{ c.id }}_is_running({{ c.id }}_harness_self()));
+{% for p in c.provides %}
+        {{ c.id }}_harness_inject_{{ p.id }}(&msg_{{ p.message }});
+        SPY_CHECK(spy.on_{{ p.id }} == 1u);   /* running again: the handler is called */
+{% endfor %}
+{% for t in c.timers %}
+        {{ c.id }}_harness_fire_{{ t.id }}((10u * round + 2u) * {{ t.period_us }}u);
+        SPY_CHECK(spy.timer_{{ t.id }} == 1u);
+{% endfor %}
+        WF_TEST_CHECK({{ c.id }}_harness_refused_messages() == refused + {{ c.provides | length }}u);
+    }
+}
+
 {% if c.uses %}
 /* ---- connections --------------------------------------------------------------------- */
 
@@ -681,6 +747,7 @@ int wf_main(int argc, char **argv)
     {{ c.id }}_harness_run("configure_candidate", test_configure_candidate);
 {% endif %}
     {{ c.id }}_harness_run("handlers", test_handlers);
+    {{ c.id }}_harness_run("component_stop", test_component_stop);
 {% if c.uses %}
     {{ c.id }}_harness_run("connections", test_connections);
 {% endif %}

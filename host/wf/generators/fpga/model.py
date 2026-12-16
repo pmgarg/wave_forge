@@ -79,6 +79,16 @@ def _port_view(port: dict, interfaces: dict, messages: dict) -> dict:
     }
 
 
+# Part names of board packs that are not devices (host simulation, generic packs).
+NOT_A_PART = {"", "verilator", "unspecified", "none"}
+
+
+def has_device_part(process: dict, fpga: dict) -> bool:
+    """True when the deployment targets a real device: a vendor project script makes sense."""
+    part = str(fpga.get("part") or "").strip()
+    return process["execution"] != "verilated_process" and part.lower() not in NOT_A_PART
+
+
 def build_component(comp: dict, ir: dict, instances: list[str]) -> dict:
     fpga = ir["board"].get("fpga") or {}
     for key in ("axi_lite_addr_bits", "axi_stream_data_bits"):
@@ -86,6 +96,14 @@ def build_component(comp: dict, ir: dict, instances: list[str]) -> dict:
             raise FpgaBackendError(f"board '{ir['board']['id']}' has FPGA instances but its pack does not define fpga.{key}")
     addr_bits = int(fpga["axi_lite_addr_bits"])
     data_bits = int(fpga["axi_stream_data_bits"])
+    # The library RTL refuses these values too (wf_axis_register_slice: DATA_W a multiple of 8),
+    # but not every HDL tool stops on it; say it here, where the value comes from.
+    if data_bits < 8 or data_bits % 8 != 0:
+        raise FpgaBackendError(f"board '{ir['board']['id']}': fpga.axi_stream_data_bits is {data_bits}; "
+                               "AXI4-Stream TDATA must be a whole number of bytes (8, 16, 32, ...)")
+    if not 4 <= addr_bits <= 32:
+        raise FpgaBackendError(f"board '{ir['board']['id']}': fpga.axi_lite_addr_bits is {addr_bits}; "
+                               "it must be between 4 (the standard registers) and 32")
     interfaces = {i["id"]: i for i in ir["interfaces"]}
     messages = {m["id"]: m for m in ir["messages"]}
     cid = comp["id"]
@@ -271,6 +289,7 @@ def build(ir: dict) -> dict | None:
         "model_id": ir["model_id"], "deployment": ir["deployment"], "tool_version": ir["tool_version"],
         "ir_digest": ir["ir_digest"], "board": ir["board"], "fpga": ir["board"].get("fpga") or {},
         "process": process, "verilated": process["execution"] == "verilated_process",
+        "has_device_part": has_device_part(process, ir["board"].get("fpga") or {}),
         "top": f"{ir['model_id']}_pl_top",
         "components": [components[c] for c in used],
         "instances": instances,

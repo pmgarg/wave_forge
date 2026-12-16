@@ -7,7 +7,8 @@
 //
 // What the shell gives you
 //   clk, rst_n   one clock domain; rst_n is a synchronous, active-low reset that is also
-//                asserted while software holds CONTROL.SOFT_RESET.
+//                asserted while software holds CONTROL.SOFT_RESET and held at least 4 cycles
+//                longer than either. No stream beat reaches or leaves the core while it is low.
 //   enable       CONTROL.ENABLE (0 after reset). Do not start new work while it is 0.
 //   status       your 32-bit STATUS register (read-only for software); the layout is yours.
 {% for p in c.props %}

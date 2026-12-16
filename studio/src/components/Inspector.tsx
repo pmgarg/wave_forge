@@ -33,22 +33,40 @@ function PropertyRow({ instance, property }: { instance: Instance; property: Pro
   const shape = property.type === "sequence" ? `sequence of ${property.elem ?? "?"}${property.max_count ? `, at most ${property.max_count}` : ""}`
     : property.type === "string" ? `string${property.max_length ? `, at most ${property.max_length}` : ""}`
     : property.type;
+  const struct = property.type === "struct";
+  const fieldCount = property.fields?.length ?? 0;
+  const setCount = override !== undefined && typeof override === "object" && !Array.isArray(override) ? Object.keys(override).length : 0;
   return (
-    <tr className={overridden ? "overridden" : undefined} data-testid={`prop-${property.id}`}>
-      <td>
-        <div className="mono prop-id" title={property.description}>{property.id}</div>
-        <div className="muted prop-type">{shape}{readonly ? " · status" : ""}</div>
-        <PropertyMeta property={property} />
-      </td>
-      <td className="mono muted prop-default">{formatValue(fallback)}</td>
-      <td>
-        {readonly ? (
-          <span className="muted" title="read-only properties are status values set by the component">set at run time</span>
+    <>
+      <tr className={(overridden ? "overridden" : "") + (struct ? " struct-head" : "") || undefined} data-testid={`prop-${property.id}`}>
+        <td>
+          <div className="mono prop-id" title={property.description}>{property.id}</div>
+          <div className="muted prop-type">{shape}{struct ? ` of ${fieldCount} field${fieldCount === 1 ? "" : "s"}` : ""}{readonly ? " · status" : ""}</div>
+          <PropertyMeta property={property} />
+        </td>
+        {struct ? (
+          <td colSpan={2} className="muted small">{readonly ? "set at run time" : setCount ? `${setCount} of ${fieldCount} fields set for this instance, below` : "every field at its default, below"}</td>
         ) : (
-          <ValueEditor property={property} value={override} onChange={setOverride} testId={`prop-input-${property.id}`} />
+          <>
+            <td className="mono muted prop-default">{formatValue(fallback)}</td>
+            <td>
+              {readonly ? (
+                <span className="muted" title="read-only properties are status values set by the component">set at run time</span>
+              ) : (
+                <ValueEditor property={property} value={override} onChange={setOverride} testId={`prop-input-${property.id}`} />
+              )}
+            </td>
+          </>
         )}
-      </td>
-    </tr>
+      </tr>
+      {struct && !readonly ? (
+        <tr className={"struct-row" + (overridden ? " overridden" : "")}>
+          <td colSpan={3}>
+            <ValueEditor property={property} value={override} onChange={setOverride} testId={`prop-input-${property.id}`} withDefaults />
+          </td>
+        </tr>
+      ) : null}
+    </>
   );
 }
 

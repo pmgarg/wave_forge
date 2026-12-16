@@ -303,14 +303,20 @@ const char *wfgen_state_str(wf_lifecycle_state state)
     }
 }
 
-void wfgen_report_component(wfgen_json *j, const wf_component *component)
+void wfgen_report_component(wfgen_json *j, const wf_component *component, uint64_t refused_while_stopped,
+                            uint64_t timer_calls_skipped)
 {
     wfgen_json_key(j, component->identifier);
     wfgen_json_open(j);
     wfgen_json_key(j, "component");
     wfgen_json_string(j, component->component_type);
     wfgen_json_key(j, "state");
-    wfgen_json_string(j, wfgen_state_str(component->state));
+    wfgen_json_string(j, wfgen_state_str(wf_component_state(component)));
+    /* Calls the stop gate kept from user code (S-01): a stopped component does no processing. */
+    wfgen_json_key(j, "refused_while_stopped");
+    wfgen_json_u64(j, refused_while_stopped);
+    wfgen_json_key(j, "timer_calls_skipped");
+    wfgen_json_u64(j, timer_calls_skipped);
     wfgen_json_key(j, "properties");
     wfgen_json_open(j);
     for (uint32_t i = 0; i < component->property_count; i++) {

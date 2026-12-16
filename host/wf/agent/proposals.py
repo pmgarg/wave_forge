@@ -13,7 +13,7 @@ import json
 import re
 from pathlib import Path
 
-from wf.agent import checks
+from wf.agent import checks, sharedstate
 from wf.agent.catalogue import Catalogue
 from wf.agent import jsonfmt
 from wf.agent.project import (MAX_USER_FILE_BYTES, Project, atomic_write, digest, sha256_bytes,
@@ -27,6 +27,9 @@ PROPOSAL_ID_RE = re.compile(r"^p[0-9a-f]{12}$")
 MAX_PROPOSALS = 500
 MAX_OPERATIONS = 200
 MAX_DIFF_BYTES = 256 * 1024
+# Operations that change which context runs a callback: after them, user state that two callbacks shared on
+# one context may be used from two threads (REQ-09c, rule A-CODE-11).
+CONTEXT_OPERATIONS = ("add_context", "set_handler_context", "set_timer_context", "remove_context")
 
 TRANSPORT_PREFERENCE = {
     "data": ["local_queue", "shm_ring", "axi_stream", "direct", "unix_socket", "rpmsg", "axi_lite"],
@@ -686,6 +689,35 @@ def unified(old_lines: list[str], new_lines: list[str], name: str) -> str:
 # Proposal store
 # ---------------------------------------------------------------------------
 
+def shared_state_delta(before_model: dict, after_model: dict, user_dir: Path, operations: list[dict]) -> list[dict]:
+    """State in user code that callbacks of one implementation share and that ``after_model`` puts on two or more
+    contexts while ``before_model`` did not (rule A-CODE-11), for the implementations the operations touch."""
+    targets = sorted({(o["args"].get("component"), o["args"].get("implementation")) for o in operations
+                      if o.get("op") in CONTEXT_OPERATIONS and isinstance(o.get("args"), dict)},
+                     key=lambda t: (str(t[0]), str(t[1])))
+    out: list[dict] = []
+    for comp, impl in targets:
+        if not isinstance(comp, str) or not isinstance(impl, str):
+            continue
+        try:
+            before = {s.key: s for s in sharedstate.shared_state(before_model, user_dir, comp, impl)}
+            after = sharedstate.shared_state(after_model, user_dir, comp, impl)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        for sh in after:
+            old = before.get(sh.key)
+            if old is not None and sorted(old.contexts) == sorted(sh.contexts):
+                continue
+            out.append({"rule_id": "A-CODE-11", "severity": "warning", "component": comp, "implementation": impl,
+                        "message": sharedstate.describe(sh, comp, impl), **sh.to_dict()})
+    return out
+
+
+_SHARED_STATE_NOTE = ("this proposal moves callbacks that share state in user code onto different contexts; they will "
+                      "run concurrently. Protect the state (a lock, atomics, or a message between the contexts) or keep "
+                      "the callbacks on one context")
+
+
 def _diag_key(d: dict) -> tuple:
     return (d.get("rule_id"), d.get("severity"), d.get("message"))
 
@@ -778,6 +810,17 @@ class ProposalStore:
                         "target": self.project.model_path.name, "base_model_digest": current_digest,
                         "operations": [], "revision": 0, "created_by": caller}
         proposal["operations"].append(record)
+        shared = shared_state_delta(current, working, self.project.user_dir, proposal["operations"])
+        if shared:
+            proposal["shared_state"] = shared
+            proposal["needs_acknowledgement"] = "shared_state"
+            if op in CONTEXT_OPERATIONS:
+                record["notes"].append("WARNING " + _SHARED_STATE_NOTE + ": " + "; ".join(
+                    d["what"] for d in shared[:6]) + ". Applying it needs an explicit acknowledgement "
+                    "(`wf agent apply ... --approve --accept-shared-state`)")
+        else:
+            proposal.pop("shared_state", None)
+            proposal.pop("needs_acknowledgement", None)
         proposal["revision"] = proposal.get("revision", 0) + 1
         proposal.update({
             "resulting_model": working,
@@ -835,11 +878,13 @@ class ProposalStore:
 
     # -- apply ---------------------------------------------------------------
     def apply(self, proposal_id: str, approved_by: str, accept_new_errors: bool = False, *,
-              approval_source: str | None = None) -> dict:
+              approval_source: str | None = None, accept_shared_state: bool = False) -> dict:
         """Apply a pending proposal.
 
         ``approval_source`` names the front end in which a person approved ("cli" or "studio"); it is set by
         that front end, not by whoever asked for the change. ``approved_by`` is the name kept for the record.
+        A model edit that puts callbacks sharing user state on different contexts (rule A-CODE-11, judged again
+        against the user files as they are now) is refused unless ``accept_shared_state`` is given.
         """
         if approval_source not in ("cli", "studio"):
             raise OpError("not_permitted", "a proposal is applied only from the command line (`wf agent apply MODEL ID "
@@ -867,6 +912,12 @@ class ProposalStore:
                 raise OpError("validation_failed",
                               f"re-validation found {len(new_errors)} new error(s), first: {new_errors[0]['rule_id']} "
                               f"{new_errors[0]['message']}; repair the proposal or pass accept_new_errors")
+            shared = shared_state_delta(current, result, self.project.user_dir, proposal.get("operations", []))
+            if shared and not accept_shared_state:
+                raise OpError("needs_acknowledgement",
+                              f"{_SHARED_STATE_NOTE}. First: {shared[0]['message']}. Nothing was applied; change the "
+                              "user code first, or apply with accept_shared_state (command line: --accept-shared-state) "
+                              "to take responsibility for it")
             backup = self.project.backups_dir / f"{self.project.model_path.stem}.{proposal['base_model_digest'][:12]}.json"
             atomic_write(backup, current_bytes)
             # Keep the file as its author laid it out: unchanged values are copied as written, objects keep
@@ -879,6 +930,7 @@ class ProposalStore:
                        "layout_kept": layout_kept,
                        "lines_changed": jsonfmt.changed_lines(current_bytes.decode("utf-8", "replace"), new_text),
                        "model_digest_after": digest(result), "new_errors": new_errors,
+                       "shared_state_accepted": shared,
                        "errors_after": sum(d["severity"] == "error" for d in after.to_list())}
         elif proposal["kind"] == "user_patch":
             op_args = proposal["operations"][0]["args"]

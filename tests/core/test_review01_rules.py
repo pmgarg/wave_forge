@@ -985,6 +985,22 @@ def test_reviewer_cases_that_build_still_validate(case: str) -> None:
 
 
 @needs_review_assets
+def test_validate_cli_reports_errors_of_all_deployments_f14() -> None:
+    """F-14: `wf validate` without --deployment reports every deployment's errors, exit 2."""
+    import os
+    import subprocess
+    import sys
+    env = dict(os.environ, PYTHONPATH=str(ROOT / "host"), PYTHONDONTWRITEBYTECODE="1")
+    proc = subprocess.run([sys.executable, "-m", "wf", "validate", str(REVIEW / "c33_binding_errors.json")],
+                          cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 2, out
+    for index in range(4):
+        assert f"/deployments/{index}" in out, out
+    assert "/deployments/2: connection 'c1' has no transport binding" in out
+
+
+@needs_review_assets
 def test_reviewer_warning_cases() -> None:
     assert rule_ids(compiler.validate_model_file(REVIEW / "f07_fpga_only.json")[1].items, "warning") == ["W-DEP-01"]
     assert rule_ids(compiler.validate_model_file(REVIEW / "r06_prio_affinity.json")[1].items, "warning") == ["W-EXEC-01"]

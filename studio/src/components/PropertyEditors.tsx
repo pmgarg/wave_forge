@@ -108,8 +108,10 @@ function FieldEditor({ field, value, onChange, testId }: {
  * string, one small input per field for a struct, a comma-separated list for a sequence.
  * `onChange(undefined)` clears the override.
  */
-export function ValueEditor({ property, value, onChange, testId }: {
+export function ValueEditor({ property, value, onChange, testId, withDefaults }: {
   property: Property; value: PropertyValue | undefined; onChange: (value: PropertyValue | undefined) => void; testId?: string;
+  /** Struct only: one line per field with its type and default beside the input (the Inspector's full-width form). */
+  withDefaults?: boolean;
 }) {
   if (property.type === "bool") {
     const shown = Boolean(value !== undefined ? value : property.default);
@@ -138,10 +140,12 @@ export function ValueEditor({ property, value, onChange, testId }: {
   if (property.type === "struct") {
     const current = value !== undefined && typeof value === "object" && !Array.isArray(value) ? value : {};
     return (
-      <div className="struct-form" data-testid={testId}>
+      <div className={"struct-form" + (withDefaults ? " with-defaults" : "")} data-testid={testId}>
         {(property.fields ?? []).map((field) => (
           <label key={field.id} className="struct-field">
             <span className="mono" title={`${field.type}${field.max_length ? `, at most ${field.max_length} characters` : ""}`}>{field.id}</span>
+            {withDefaults ? <span className="muted struct-field-type">{field.type}{field.max_length ? `, at most ${field.max_length}` : ""}</span> : null}
+            {withDefaults ? <span className="mono muted struct-field-default" title="default">{formatValue(field.default)}</span> : null}
             <FieldEditor field={field} value={current[field.id]} testId={testId ? `${testId}-${field.id}` : undefined}
               onChange={(next) => {
                 const merged = { ...current };

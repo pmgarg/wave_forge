@@ -18,7 +18,7 @@ Output tree (relative to the output directory):
     gen/fpga/include/wf_reg_io.h               register I/O interface for software
     gen/fpga/include/<Component>_regs.h        offsets, masks, reset values, accessors
     gen/fpga/<Component>_regs.json|.md         register map, machine and human readable
-    gen/fpga/vivado/create_project.tcl         vendor project script (untested)
+    gen/fpga/vivado/create_project.tcl         vendor project script (untested; only for a board pack with a device part)
     gen/fpga/sim/Makefile, wf_fpga_sim.hpp, tb_<Component>.cpp     Verilator testbenches
     gen/fpga/sim/CMakeLists.txt, wf_pl_sim_main.cpp                Verilated FPGA process
                                                (only for a "verilated_process" deployment)
@@ -206,7 +206,9 @@ def plan(ir: dict) -> list[Artifact]:
     emit(f"{BASE}/rtl/{design['top']}.sv", "pl_top.sv.j2", process_origin, port_groups=groups, open_ports=open_ports)
     emit(f"{BASE}/files.f", "files.f.j2", process_origin, lib_names=lib_names)
     emit(f"{BASE}/README.md", "README.md.j2", process_origin, lib_names=lib_names)
-    emit(f"{BASE}/vivado/create_project.tcl", "create_project.tcl.j2", process_origin, lib_names=lib_names)
+    if design["has_device_part"]:
+        # Only for a deployment on a real device: `create_project -part verilator` cannot work.
+        emit(f"{BASE}/vivado/create_project.tcl", "create_project.tcl.j2", process_origin, lib_names=lib_names)
     emit(f"{BASE}/sim/Makefile", "sim_Makefile.j2", process_origin, lib_names=lib_names)
     raw("include/wf_reg_io.h", "wf_reg_io.h.tmpl")
     raw("sim/wf_fpga_sim.hpp", "wf_fpga_sim.hpp.tmpl")

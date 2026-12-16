@@ -106,6 +106,48 @@ export function handlerPorts(interfaces: Interface[], comp: Component): { id: st
   return comp.ports.flatMap((port) => handlerIdsOfPort(interfaces, port));
 }
 
+/**
+ * Edit an interface and keep the handlers of every component that uses it in step: the handler ids of a
+ * request/reply or operations port depend on the style and the operation ids. `renamed` maps old operation
+ * ids to new ones so a renamed operation keeps the context its handler ran in; a handler that no longer
+ * exists is dropped and a new one runs in the implementation's first context.
+ */
+export function editInterface(model: Model, ifaceId: string, fn: (iface: Interface) => void, renamed: Record<string, string> = {}): void {
+  const iface = model.interfaces.find((i) => i.id === ifaceId);
+  if (!iface) return;
+  const users = model.components.flatMap((comp) => comp.ports.filter((p) => p.interface === ifaceId).map((port) => ({ comp, port })));
+  const before = users.map(({ port }) => handlerIdsOfPort(model.interfaces, port).map((h) => h.id));
+  fn(iface);
+  users.forEach(({ comp, port }, index) => {
+    const after = handlerIdsOfPort(model.interfaces, port).map((h) => h.id);
+    const carried = (old: string): string => {
+      for (const [from, to] of Object.entries(renamed)) {
+        if (old === `${port.id}_${from}`) return `${port.id}_${to}`;
+        if (old === `${port.id}_${from}_reply`) return `${port.id}_${to}_reply`;
+      }
+      return old;
+    };
+    for (const impl of comp.implementations) {
+      if (impl.target_kind === "fpga" || !impl.handlers) continue;
+      const contexts = new Map<string, string>();
+      impl.handlers = impl.handlers.filter((h) => {
+        if (!before[index].includes(h.port)) return true;
+        contexts.set(carried(h.port), h.context);
+        return false;
+      });
+      for (const id of after) {
+        const context = contexts.get(id) ?? impl.contexts?.[0]?.id;
+        if (context !== undefined) impl.handlers.push({ port: id, context });
+      }
+    }
+  });
+}
+
+/** The interfaces that carry a message, as request, reply or pushed message. */
+export function interfacesUsingMessage(model: Model, messageId: string): Interface[] {
+  return model.interfaces.filter((i) => interfaceMessages(i).includes(messageId));
+}
+
 export function messageOfConnection(model: Model, conn: Connection): string | undefined {
   const port = portOf(model, conn.from);
   return port ? interfaceLabel(model.interfaces.find((i) => i.id === port.interface)) || undefined : undefined;

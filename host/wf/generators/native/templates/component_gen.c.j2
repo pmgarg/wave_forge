@@ -226,21 +226,100 @@ const wf_property_desc {{ c.id }}_properties[{{ c.upper }}_PROPERTY_COUNT] = {
 const wf_property_desc {{ c.id }}_properties[1] = {{ '{{NULL, WF_T_U8, true, 0u, 0u, 0u}}' }};
 {% endif %}
 
+/* ---- stop gate ------------------------------------------------------------ */
+/* The runtime keeps delivering messages and timer calls to a stopped component: its contexts
+ * and connections serve other components as well. So the component quiesces itself. stop
+ * closes the gate, waits until no handler or timer hook of this instance is running, and only
+ * then calls on_stop; while the gate is closed every call is refused before user code runs and
+ * counted (refused_messages, skipped_timer_calls; the block of a refused message goes back to
+ * its pool as usual). A stop that fails opens the gate again: the component stays RUNNING and
+ * keeps working. A successful start opens it. release closes it for good.
+ *
+ * The gate is two sequentially consistent atomics: a call announces itself, then looks at the
+ * gate; stop closes the gate, then waits for the announced calls. Either the call sees the gate
+ * closed or stop sees the call. Calling stop of an instance from inside one of its own
+ * handlers cannot drain: such a stop fails with WF_TIMEOUT after STOP_DRAIN_TIMEOUT_US and
+ * changes nothing. */
+#define STOP_DRAIN_TIMEOUT_US 1000000u
+
+static bool gate_enter({{ c.id }} *self)
+{
+    atomic_fetch_add_explicit(&self->d->calls_in_progress, 1u, memory_order_seq_cst);
+    if (!atomic_load_explicit(&self->d->gate_closed, memory_order_seq_cst)) {
+        atomic_fetch_add_explicit(&self->d->calls, 1u, memory_order_relaxed);
+        return true;
+    }
+    atomic_fetch_sub_explicit(&self->d->calls_in_progress, 1u, memory_order_release);
+    return false;
+}
+
+static void gate_leave({{ c.id }} *self)
+{
+    atomic_fetch_sub_explicit(&self->d->calls_in_progress, 1u, memory_order_release);
+}
+
+static void gate_open({{ c.id }} *self)
+{
+    atomic_store_explicit(&self->d->gate_closed, false, memory_order_seq_cst);
+}
+
+/* Close the gate and wait for the calls already inside user code. On a timeout the gate is
+ * opened again when `reopen` is set (stop), or stays closed (release). */
+static wf_status gate_close({{ c.id }} *self, bool reopen)
+{
+    const uint64_t deadline_us = wf_now_us() + STOP_DRAIN_TIMEOUT_US;
+
+    atomic_store_explicit(&self->d->gate_closed, true, memory_order_seq_cst);
+    while (atomic_load_explicit(&self->d->calls_in_progress, memory_order_seq_cst) != 0u) {
+        if (wf_now_us() >= deadline_us) {
+            if (reopen) {
+                gate_open(self);
+            }
+            return WF_TIMEOUT;
+        }
+        wf_sleep_us(50u);
+    }
+    return WF_OK;
+}
+
+bool {{ c.id }}_is_running(const {{ c.id }} *self)
+{
+    if (atomic_load_explicit(&self->d->gate_closed, memory_order_seq_cst)) {
+        return false;   /* stopped, being stopped, or released */
+    }
+    return self->component == NULL || wf_component_running(self->component);
+}
+
 /* ---- entry points called by the runtime ---------------------------------- */
+/* Each one passes the stop gate first: the user hook of a stopped component is not called. */
 {% for p in c.provides %}
 
 void {{ c.id }}_handle_{{ p.id }}(void *instance, void *msg, uint64_t arg)
 {
+    {{ c.id }} *self = ({{ c.id }} *)instance;
+
     (void)arg;
-    {{ c.id }}_on_{{ p.id }}(({{ c.id }} *)instance, (const {{ p.message }} *)msg);
+    if (!gate_enter(self)) {
+        atomic_fetch_add_explicit(&self->d->refused_messages, 1u, memory_order_relaxed);
+        return;
+    }
+    {{ c.id }}_on_{{ p.id }}(self, (const {{ p.message }} *)msg);
+    gate_leave(self);
 }
 {% endfor %}
 {% for t in c.timers %}
 
 void {{ c.id }}_handle_timer_{{ t.id }}(void *instance, void *msg, uint64_t now_us)
 {
+    {{ c.id }} *self = ({{ c.id }} *)instance;
+
     (void)msg;
-    {{ c.id }}_on_timer_{{ t.id }}(({{ c.id }} *)instance, now_us);
+    if (!gate_enter(self)) {
+        atomic_fetch_add_explicit(&self->d->skipped_timer_calls, 1u, memory_order_relaxed);
+        return;
+    }
+    {{ c.id }}_on_timer_{{ t.id }}(self, now_us);
+    gate_leave(self);
 }
 {% endfor %}
 
@@ -442,19 +521,46 @@ static wf_status op_query(void *instance, uint32_t prop_index, void *value, size
 {% endif %}
 }
 
+/* ControllableInterface::start. The gate opens once on_start has succeeded. */
 static wf_status op_start(void *instance)
 {
-    return {{ c.id }}_on_start(({{ c.id }} *)instance);
+    {{ c.id }} *self = ({{ c.id }} *)instance;
+    const wf_status st = {{ c.id }}_on_start(self);
+
+    if (st == WF_OK) {
+        gate_open(self);
+    }
+    return st;
 }
 
+/* ControllableInterface::stop. Quiesce first (no handler or timer hook of this instance runs
+ * from here on), then on_stop. When on_stop or the drain fails the gate is opened again: the
+ * manager keeps the component RUNNING and it goes on working. */
 static wf_status op_stop(void *instance)
 {
-    return {{ c.id }}_on_stop(({{ c.id }} *)instance);
+    {{ c.id }} *self = ({{ c.id }} *)instance;
+    wf_status st = gate_close(self, true);
+
+    if (st != WF_OK) {
+        return st;
+    }
+    st = {{ c.id }}_on_stop(self);
+    if (st != WF_OK) {
+        gate_open(self);
+    }
+    return st;
 }
 
+/* LifeCycle::releaseObject. The gate closes for good before on_release. */
 static wf_status op_release_object(void *instance)
 {
-    return {{ c.id }}_on_release(({{ c.id }} *)instance);
+    {{ c.id }} *self = ({{ c.id }} *)instance;
+    const wf_status st = gate_close(self, false);
+
+    if (st != WF_OK) {
+        return st;   /* a call of this instance does not return: on_release would race with it */
+    }
+    return {{ c.id }}_on_release(self);
 }
 
 /* TestableInterface::runTest. Test 0 is the built-in presence check; there are no others. */

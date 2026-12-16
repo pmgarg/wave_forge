@@ -8,10 +8,11 @@
 # What it does: creates an RTL project for part "{{ d.fpga.get('part', '') }}" (board pack
 # {{ d.board.id }}, fpga.part), adds the generated RTL, the library RTL and the user cores,
 # and sets {{ d.top }} as the top module.
-{% if d.verilated %}
-# NOTE: board pack {{ d.board.id }} is a host-simulation pack; its part name is not a device.
-# Use this script only with a deployment on a hardware board pack.
-{% endif %}
+#
+# It creates a SOURCE PROJECT for packaging the RTL (for example as IP for a block design),
+# not an implementable design: the top level {{ d.top }} exposes every AXI signal as a
+# port, which cannot be placed as device I/O. A block design with the processing system,
+# a reset controller (proc_sys_reset), interconnect and DMA is still needed.
 # What it does NOT do: it creates no clock, I/O or timing constraints, no block design and
 # no address assignment, and it does not run synthesis or implementation. Timing closure
 # and clock-domain-crossing sign-off belong to the user.

@@ -38,6 +38,13 @@ wf_status {{ c.id }}_harness_bring_up(void);
 wf_status {{ c.id }}_harness_shut_down(void);
 /* True after the component called {{ c.id }}_request_stop(). */
 bool {{ c.id }}_harness_stop_requested(void);
+/* Per-component stop and start through the manager (wf_app_component_stop / _start), as the
+ * SCA ControllableInterface adapters call them. A stopped instance does not run its handlers
+ * or timer hooks: injected messages and timer ticks are refused and counted below. */
+wf_status {{ c.id }}_harness_component_stop(void);
+wf_status {{ c.id }}_harness_component_start(void);
+uint64_t {{ c.id }}_harness_refused_messages(void);
+uint64_t {{ c.id }}_harness_skipped_timer_calls(void);
 {% if c.provides %}
 
 /* ---- provides ports: deliver one message to the component ------------------------ */

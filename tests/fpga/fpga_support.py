@@ -41,6 +41,13 @@ def ref_ir(deployment: str) -> dict:
 
 def ir_from(model: dict, deployment: str, tmp: Path, pack: dict | None = None) -> dict:
     """Resolve an in-memory model (and optionally an in-memory board pack) into an IR."""
+    ir, diags = compile_model(model, deployment, tmp, pack)
+    assert ir is not None, [d.format() for d in diags.items]
+    return ir
+
+
+def compile_model(model: dict, deployment: str, tmp: Path, pack: dict | None = None):
+    """Compile an in-memory model; returns (ir or None, Diagnostics) without asserting success."""
     tmp.mkdir(parents=True, exist_ok=True)
     pack_dirs = None
     if pack is not None:
@@ -50,9 +57,7 @@ def ir_from(model: dict, deployment: str, tmp: Path, pack: dict | None = None) -
         pack_dirs = [pack_dir]
     path = tmp / "model.json"
     path.write_text(json.dumps(model))
-    ir, diags = compiler.compile_file(path, deployment, pack_dirs)
-    assert ir is not None, [d.format() for d in diags.items]
-    return ir
+    return compiler.compile_file(path, deployment, pack_dirs)
 
 
 def generate(ir: dict, out: Path, user_dir: Path) -> dict:
@@ -100,7 +105,7 @@ def env_with(**extra) -> dict:
 
 
 __all__ = ["HAVE_VERILATOR", "HAVE_CMAKE", "REPO", "REF_MODEL", "REF_CORE", "HDL", "TWOPROC", "Diagnostics", "needs_verilator", "needs_cmake", "run",
-           "ref_ir", "ir_from", "generate", "with_reference_core", "host_pack", "ref_model", "lint", "result_line",
+           "ref_ir", "ir_from", "compile_model", "generate", "with_reference_core", "host_pack", "ref_model", "lint", "result_line",
            "env_with"]
 
 

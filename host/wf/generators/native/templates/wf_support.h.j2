@@ -37,7 +37,9 @@ void wfgen_json_property(wfgen_json *j, wf_prop_type type, const void *value);
 /* ---- report sections --------------------------------------------------- */
 const char *wfgen_state_str(wf_lifecycle_state state);
 /* "<identifier>": {"state": "...", "properties": {...}} read through the query operation. */
-void wfgen_report_component(wfgen_json *j, const wf_component *component);
+/* One instance: state, the calls its stop gate refused, and its properties. */
+void wfgen_report_component(wfgen_json *j, const wf_component *component, uint64_t refused_while_stopped,
+                            uint64_t timer_calls_skipped);
 /* "<id>": {"role": "local"|"tx", "sent": n, "delivered": n, "full": n, "dropped": n, "deadline_miss": n, ...} */
 void wfgen_report_conn(wfgen_json *j, const char *id, const char *role, const wf_conn *conn);
 /* "<id>": {"role": "rx", "received": n, "delivered": n, ...} for the receiving end of a link. */
