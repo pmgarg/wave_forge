@@ -1,0 +1,64 @@
+{
+  "library_version": "0.1.0",
+  "title": "PHY loopback device",
+  "summary": "Returns every transmitted burst to the receiver. Software model for Linux and RTOS, RTL wrapper for the FPGA.",
+  "tags": ["phy", "device", "fpga"],
+  "messages": [
+    {
+      "id": "Burst",
+      "version": "1.0.0",
+      "description": "PHY burst carrying one PDU in a slot",
+      "fields": [
+        {"id": "slot", "type": "u32"},
+        {"id": "seq", "type": "u32"},
+        {"id": "payload", "type": "bytes", "max_bytes": 256}
+      ]
+    }
+  ],
+  "interfaces": [
+    {"id": "BurstPush", "version": "1.0.0", "style": "push", "message": "Burst"}
+  ],
+  "component": {
+    "id": "LoopbackPhy",
+    "kind": "device",
+    "description": "Digital loopback: each burst received on tx is sent back on rx. No RF and no modem algorithm; a stand-in for a real PHY while the layers above are developed.",
+    "ports": [
+      {"id": "tx", "direction": "provides", "interface": "BurstPush"},
+      {"id": "rx", "direction": "uses", "interface": "BurstPush"}
+    ],
+    "properties": [
+      {"id": "enabled", "type": "bool", "default": true, "access": "readwrite", "description": "When false, bursts are discarded instead of looped back"},
+      {"id": "loop_count", "type": "u32", "default": 0, "access": "readonly", "description": "Bursts looped back"},
+      {"id": "discarded", "type": "u32", "default": 0, "access": "readonly", "description": "Bursts discarded (disabled or receiver full)"}
+    ],
+    "implementations": [
+      {
+        "id": "linux_c",
+        "target_kind": "linux",
+        "language": "c",
+        "memory_profile": "STATIC_ONLY",
+        "contexts": [
+          {"id": "phy", "priority": 60, "stack_bytes": 65536}
+        ],
+        "timers": [],
+        "handlers": [
+          {"port": "tx", "context": "phy"}
+        ]
+      },
+      {
+        "id": "rtos_c",
+        "target_kind": "rtos",
+        "language": "c",
+        "memory_profile": "STATIC_ONLY",
+        "contexts": [
+          {"id": "phy", "priority": 6, "stack_bytes": 4096}
+        ],
+        "timers": [],
+        "handlers": [
+          {"port": "tx", "context": "phy"}
+        ]
+      },
+      {"id": "fpga_sv", "target_kind": "fpga", "language": "sv", "memory_profile": "STATIC_ONLY"}
+    ]
+  }
+}

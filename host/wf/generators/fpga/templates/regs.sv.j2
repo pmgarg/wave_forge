@@ -1,0 +1,227 @@
+{% import '_banner.j2' as b with context %}
+{{ b.banner('//', 'AXI4-Lite register block of component ' ~ c.id ~ '.') }}
+//
+// AXI4-Lite slave, 32-bit data, {{ c.addr_bits }}-bit address, single clock, synchronous active-low reset.
+//   - AW and W are accepted independently, in either order; one write is in flight at a time.
+//   - BRESP/RRESP are OKAY for every mapped register and SLVERR for an unmapped address
+//     (an unmapped read returns 0, an unmapped write changes nothing).
+//   - WSTRB is honoured byte by byte. Writes to read-only registers are ignored (OKAY).
+//   - The two low address bits are ignored (word-aligned decode). AxPROT is ignored.
+//   - A 64-bit read-only property is read LO word first: that read captures the HI word,
+//     so the pair is consistent. A 64-bit read-write property is written as two
+//     independent words; the core sees the intermediate value.
+//
+// Register map (also in {{ c.id }}_regs.md / .json and include/{{ c.id }}_regs.h):
+{% for r in c.regs %}
+//   0x{{ '%03X' % r.offset }}  {{ '%-24s' % r.name }} {{ r.access }}  {{ r.bits }} bit{{ 's' if r.bits != 1 }}
+{% endfor %}
+`default_nettype none
+
+module {{ c.id }}_regs
+    import {{ c.id }}_regs_pkg::*;
+(
+    input  wire logic               clk,
+    input  wire logic               rst_n,
+
+    // AXI4-Lite slave
+    input  wire logic [ADDR_W-1:0]  s_axi_awaddr,
+    input  wire logic [2:0]         s_axi_awprot,
+    input  wire logic               s_axi_awvalid,
+    output      logic               s_axi_awready,
+    input  wire logic [31:0]        s_axi_wdata,
+    input  wire logic [3:0]         s_axi_wstrb,
+    input  wire logic               s_axi_wvalid,
+    output      logic               s_axi_wready,
+    output      logic [1:0]         s_axi_bresp,
+    output      logic               s_axi_bvalid,
+    input  wire logic               s_axi_bready,
+    input  wire logic [ADDR_W-1:0]  s_axi_araddr,
+    input  wire logic [2:0]         s_axi_arprot,
+    input  wire logic               s_axi_arvalid,
+    output      logic               s_axi_arready,
+    output      logic [31:0]        s_axi_rdata,
+    output      logic [1:0]         s_axi_rresp,
+    output      logic               s_axi_rvalid,
+    input  wire logic               s_axi_rready,
+
+    // CONTROL and STATUS
+    output      logic               ctrl_enable_o,
+    output      logic               ctrl_soft_reset_o,
+    input  wire logic [31:0]        status_i{{ ',' if c.props }}
+{% if c.props %}
+
+    // Properties: read-write ones are outputs to the core, read-only ones inputs from it.
+{% for p in c.props %}
+{% if p.rw %}
+    output      logic {{ p.bits | rng(13) }} {{ p.sig }}_o{{ ',' if not loop.last }}
+{% else %}
+    input  wire logic {{ p.bits | rng(13) }} {{ p.sig }}_i{{ ',' if not loop.last }}
+{% endif %}
+{% endfor %}
+{% endif %}
+);
+
+    localparam logic [1:0] RESP_OKAY   = 2'b00;
+    localparam logic [1:0] RESP_SLVERR = 2'b10;
+
+    // ------------------------------------------------------------------ write channel
+    logic [IDX_W-1:0] aw_idx_q;
+    logic             aw_pending_q;
+    logic [31:0]      w_data_q;
+    logic [3:0]       w_strb_q;
+    logic             w_pending_q;
+    logic             wr_do;
+    logic             wr_mapped;
+
+    assign s_axi_awready = !aw_pending_q;
+    assign s_axi_wready  = !w_pending_q;
+    assign wr_do         = aw_pending_q && w_pending_q && !s_axi_bvalid;
+
+    always_comb begin
+        case (aw_idx_q)
+{% for r in c.regs %}
+            REG_{{ r.name }}_IDX{{ ',' if not loop.last else ':' }}
+{% endfor %}
+                wr_mapped = 1'b1;
+            default:
+                wr_mapped = 1'b0;
+        endcase
+    end
+
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            aw_idx_q     <= '0;
+            aw_pending_q <= 1'b0;
+            w_data_q     <= '0;
+            w_strb_q     <= '0;
+            w_pending_q  <= 1'b0;
+            s_axi_bvalid <= 1'b0;
+            s_axi_bresp  <= RESP_OKAY;
+        end else begin
+            if (s_axi_awvalid && s_axi_awready) begin
+                aw_idx_q     <= s_axi_awaddr[ADDR_W-1:2];
+                aw_pending_q <= 1'b1;
+            end
+            if (s_axi_wvalid && s_axi_wready) begin
+                w_data_q    <= s_axi_wdata;
+                w_strb_q    <= s_axi_wstrb;
+                w_pending_q <= 1'b1;
+            end
+            if (wr_do) begin
+                aw_pending_q <= 1'b0;
+                w_pending_q  <= 1'b0;
+                s_axi_bvalid <= 1'b1;
+                s_axi_bresp  <= wr_mapped ? RESP_OKAY : RESP_SLVERR;
+            end else if (s_axi_bvalid && s_axi_bready) begin
+                s_axi_bvalid <= 1'b0;
+            end
+        end
+    end
+
+    // ------------------------------------------------------------------ software-written registers
+    logic [1:0] control_q;
+{% for p in c.props if p.rw %}
+    logic [{{ p.bits - 1 }}:0] {{ p.sig }}_q;
+{% endfor %}
+
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            control_q <= 2'b00;
+{% for p in c.props if p.rw %}
+            {{ p.sig }}_q <= PROP_{{ p.upper }}_RESET;
+{% endfor %}
+        end else if (wr_do) begin
+            case (aw_idx_q)
+                REG_CONTROL_IDX: begin
+                    if (w_strb_q[0]) control_q <= w_data_q[1:0];
+                end
+{% for p in c.props if p.rw %}
+{% for w in range(p.words) %}
+{% set base = 32 * w %}
+{% set wbits = 32 if p.words == 2 else p.bits %}
+                REG_{{ p.reg_names[w] }}_IDX: begin
+{% for lane in range(4) if 8 * lane < wbits %}
+{% set hi = [8 * lane + 7, wbits - 1] | min %}
+                    if (w_strb_q[{{ lane }}]) {{ p.sig }}_q[{{ base + hi }}:{{ base + 8 * lane }}] <= w_data_q[{{ hi }}:{{ 8 * lane }}];
+{% endfor %}
+                end
+{% endfor %}
+{% endfor %}
+                default: ;
+            endcase
+        end
+    end
+
+    assign ctrl_enable_o     = control_q[CONTROL_ENABLE_BIT];
+    assign ctrl_soft_reset_o = control_q[CONTROL_SOFT_RESET_BIT];
+{% for p in c.props if p.rw %}
+    assign {{ p.sig }}_o = {{ p.sig }}_q;
+{% endfor %}
+
+    // ------------------------------------------------------------------ read channel
+    logic [IDX_W-1:0] ar_idx;
+    logic             ar_fire;
+    logic [31:0]      rd_value;
+    logic             rd_mapped;
+{% for p in c.props if not p.rw and p.words == 2 %}
+    logic [31:0]      {{ p.sig }}_hi_q;      // HI word captured when LO is read
+{% endfor %}
+
+    assign ar_idx        = s_axi_araddr[ADDR_W-1:2];
+    assign s_axi_arready = !s_axi_rvalid;
+    assign ar_fire       = s_axi_arvalid && s_axi_arready;
+
+    always_comb begin
+        rd_mapped = 1'b1;
+        case (ar_idx)
+            REG_ID_IDX:      rd_value = ID_VALUE;
+            REG_VERSION_IDX: rd_value = VERSION_VALUE;
+            REG_CONTROL_IDX: rd_value = {30'd0, control_q};
+            REG_STATUS_IDX:  rd_value = status_i;
+{% for p in c.props %}
+{% if p.words == 1 %}
+{% set src = p.sig ~ ('_q' if p.rw else '_i') %}
+            REG_{{ p.reg_names[0] }}_IDX: rd_value = {{ src if p.bits == 32 else '{' ~ (32 - p.bits) ~ "'d0, " ~ src ~ '}' }};
+{% elif p.rw %}
+            REG_{{ p.reg_names[0] }}_IDX: rd_value = {{ p.sig }}_q[31:0];
+            REG_{{ p.reg_names[1] }}_IDX: rd_value = {{ p.sig }}_q[63:32];
+{% else %}
+            REG_{{ p.reg_names[0] }}_IDX: rd_value = {{ p.sig }}_i[31:0];
+            REG_{{ p.reg_names[1] }}_IDX: rd_value = {{ p.sig }}_hi_q;
+{% endif %}
+{% endfor %}
+            default: begin
+                rd_value  = 32'd0;
+                rd_mapped = 1'b0;
+            end
+        endcase
+    end
+
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            s_axi_rvalid <= 1'b0;
+            s_axi_rdata  <= 32'd0;
+            s_axi_rresp  <= RESP_OKAY;
+{% for p in c.props if not p.rw and p.words == 2 %}
+            {{ p.sig }}_hi_q <= 32'd0;
+{% endfor %}
+        end else if (ar_fire) begin
+            s_axi_rvalid <= 1'b1;
+            s_axi_rdata  <= rd_value;
+            s_axi_rresp  <= rd_mapped ? RESP_OKAY : RESP_SLVERR;
+{% for p in c.props if not p.rw and p.words == 2 %}
+            if (ar_idx == REG_{{ p.reg_names[0] }}_IDX) {{ p.sig }}_hi_q <= {{ p.sig }}_i[63:32];
+{% endfor %}
+        end else if (s_axi_rvalid && s_axi_rready) begin
+            s_axi_rvalid <= 1'b0;
+        end
+    end
+
+    // Inputs this block ignores on purpose (AxPROT, the two low address bits).
+    logic unused_ok;
+    assign unused_ok = &{1'b0, s_axi_awprot, s_axi_arprot, s_axi_awaddr[1:0], s_axi_araddr[1:0],
+                         w_data_q, w_strb_q};
+
+endmodule
+
+`default_nettype wire

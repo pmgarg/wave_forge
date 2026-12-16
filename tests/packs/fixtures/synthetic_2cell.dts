@@ -1,0 +1,73 @@
+/*
+ * SYNTHETIC FIXTURE written by hand for the WaveForge pack SDK tests.
+ * It is NOT the device tree of any real board; the addresses are made up for the test.
+ * 64-bit layout: #address-cells = <2>, #size-cells = <2>.
+ */
+/dts-v1/;
+/memreserve/ 0x0000000070000000 0x0000000000001000;
+
+/ {
+	model = "WaveForge synthetic fixture (2-cell)";
+	compatible = "waveforge,fixture";
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	chosen {
+		bootargs = "console=ttyS0 // not a comment; /* nor this */";
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x0 0x0 0x80000000>, <0x8 0x0 0x0 0x80000000>;	// two banks
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		rproc_0_reserved: rproc@60000000 {
+			no-map;
+			reg = <0x0 0x60000000 0x0 0x40000>;
+		};
+
+		/* A shared-memory region for the Linux <-> RTOS data rings. */
+		wf_ipc_shm: shm@60400000 {
+			compatible = "waveforge,ipc-shm";
+			no-map;
+			reg = <0x00 0x60400000 0x00 (4 * 1024 * 1024)>;
+		};
+
+		high_shm: shm@800000000 {
+			reg = /bits/ 64 <0x800000000 0x100000>;
+		};
+
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x0 0x10000000>;
+			linux,cma-default;
+		};
+	};
+
+	soc {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		uart0: serial@ff000000 {
+			compatible = "synthetic,uart";
+			reg = <0x0 0xff000000 0x0 0x1000>;
+			interrupts = <0 21 4>;
+			status = "okay";
+			mac = [00 0a 35 00 00 01];
+			clocks = <&clk 3>, <&clk 4>;
+		};
+	};
+};
+
+&uart0 {
+	status = "disabled";
+};
+
+&wf_ipc_shm {
+	label-added-later;
+};

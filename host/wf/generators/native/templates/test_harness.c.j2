@@ -1,0 +1,256 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("Test harness of component " ~ c.id ~ " (see " ~ c.id ~ "_harness.h).") }}
+#include "{{ c.id }}_harness.h"
+
+#include <string.h>
+
+#include "{{ c.id }}_internal.h"
+
+#define INSTANCE_ID "uut"
+#define QUEUE_DEPTH {{ c.upper }}_HARNESS_QUEUE_DEPTH
+
+static {{ c.id }} uut;
+static wf_component uut_component;
+static wf_component *uut_components[1] = {&uut_component};
+static wf_app uut_app;
+static bool wired;
+static bool frozen;
+{% for p in c.uses %}
+
+/* Uses port `{{ p.id }}`: a direct connection into a capture stub. */
+static struct {
+    {{ p.message }} kept[{{ c.upper }}_HARNESS_{{ p.id | upper }}_CAPTURE_MAX];
+    uint32_t count;
+    void *held[QUEUE_DEPTH];   /* blocks the harness holds to make the port report WF_FULL */
+    uint32_t held_count;
+} cap_{{ p.id }};
+static WF_ALIGNAS(16) uint8_t pool_{{ p.id }}[WF_POOL_STORAGE_BYTES(sizeof({{ p.message }}), QUEUE_DEPTH)];
+static wf_conn conn_{{ p.id }};
+
+static void capture_{{ p.id }}(void *instance, void *msg, uint64_t arg)
+{
+    (void)instance;
+    (void)arg;
+    if (cap_{{ p.id }}.count < {{ c.upper }}_HARNESS_{{ p.id | upper }}_CAPTURE_MAX) {
+        memcpy(&cap_{{ p.id }}.kept[cap_{{ p.id }}.count], msg, sizeof({{ p.message }}));
+    }
+    cap_{{ p.id }}.count++;
+}
+
+static const wf_conn_config cfg_conn_{{ p.id }} = {
+    .name = "{{ p.id }}",
+    .kind = WF_CONN_DIRECT,
+    .overflow = WF_OVF_RETURN_FULL,
+    .msg_bytes = (uint32_t)sizeof({{ p.message }}),
+    .queue_depth = QUEUE_DEPTH,
+    .pool_storage = pool_{{ p.id }},
+    .pool_storage_bytes = sizeof pool_{{ p.id }},
+    .deadline_us = 0u,
+    .dst_ctx = NULL,
+    .dst_handler = capture_{{ p.id }},
+    .dst_instance = &cap_{{ p.id }},
+};
+
+uint32_t {{ c.id }}_harness_{{ p.id }}_count(void)
+{
+    return cap_{{ p.id }}.count;
+}
+
+const {{ p.message }} *{{ c.id }}_harness_{{ p.id }}_at(uint32_t index)
+{
+    if (index >= cap_{{ p.id }}.count || index >= {{ c.upper }}_HARNESS_{{ p.id | upper }}_CAPTURE_MAX) {
+        return NULL;
+    }
+    return &cap_{{ p.id }}.kept[index];
+}
+
+void {{ c.id }}_harness_{{ p.id }}_clear(void)
+{
+    cap_{{ p.id }}.count = 0;
+}
+
+void {{ c.id }}_harness_{{ p.id }}_set_full(bool full)
+{
+    if (full) {
+        void *block = NULL;
+
+        while (cap_{{ p.id }}.held_count < QUEUE_DEPTH && wf_conn_loan(&conn_{{ p.id }}, &block) == WF_OK) {
+            cap_{{ p.id }}.held[cap_{{ p.id }}.held_count++] = block;
+        }
+    } else {
+        while (cap_{{ p.id }}.held_count > 0u) {
+            (void)wf_conn_cancel(&conn_{{ p.id }}, cap_{{ p.id }}.held[--cap_{{ p.id }}.held_count]);
+        }
+    }
+}
+{% endfor %}
+
+/* ---- the instance under test --------------------------------------------------- */
+
+{{ c.id }} *{{ c.id }}_harness_self(void)
+{
+    return &uut;
+}
+
+wf_component *{{ c.id }}_harness_component(void)
+{
+    return &uut_component;
+}
+
+static void thaw(void)
+{
+    if (frozen) {
+        wf_heap_thaw();
+        frozen = false;
+    }
+}
+
+void {{ c.id }}_harness_reset(void)
+{
+    thaw();
+    if (!wired) {
+{% for p in c.uses %}
+        (void)WF_TEST_STATUS(wf_conn_init(&conn_{{ p.id }}, &cfg_conn_{{ p.id }}), WF_OK);
+{% endfor %}
+        wired = true;
+    }
+{% for p in c.uses %}
+    {{ c.id }}_harness_{{ p.id }}_set_full(false);
+    {{ c.id }}_harness_{{ p.id }}_clear();
+{% endfor %}
+
+    uut.id = INSTANCE_ID;
+    uut.app = &uut_app;
+{% for p in c.uses %}
+    uut.port_{{ p.id }} = &conn_{{ p.id }};
+{% endfor %}
+{% for p in c.properties %}
+    atomic_store(&uut.prop_{{ p.id }}, {{ p.default }});
+{% endfor %}
+    memset(&uut.state, 0, sizeof uut.state);
+
+    uut_component.identifier = INSTANCE_ID;
+    uut_component.component_type = "{{ c.id }}";
+    uut_component.kind = {{ c.wf_kind }};
+    uut_component.ops = &{{ c.id }}_ops;
+    uut_component.self = &uut;
+    uut_component.properties = {{ c.id }}_properties;
+    uut_component.property_count = {{ c.upper }}_PROP_COUNT;
+    uut_component.state = WF_STATE_NEW;
+
+    uut_app.name = "{{ c.id }}.test";
+    uut_app.components = uut_components;
+    uut_app.count = 1u;
+    uut_app.stop_requested = 0;
+}
+
+void {{ c.id }}_harness_run(const char *name, void (*test)(void))
+{
+    {{ c.id }}_harness_reset();
+    wf_test_begin("{{ c.id }}", name);
+    test();
+    (void){{ c.id }}_harness_shut_down();
+    (void)wf_test_end();
+}
+
+/* ---- lifecycle -------------------------------------------------------------------- */
+
+wf_status {{ c.id }}_harness_initialize(void)
+{
+    return wf_app_initialize(&uut_app);
+}
+
+wf_status {{ c.id }}_harness_start(void)
+{
+    return wf_app_start(&uut_app);
+}
+
+wf_status {{ c.id }}_harness_stop(void)
+{
+    return wf_app_stop(&uut_app);
+}
+
+wf_status {{ c.id }}_harness_release(void)
+{
+    const wf_status st = wf_app_release(&uut_app);
+
+    thaw();
+    return st;
+}
+
+wf_status {{ c.id }}_harness_bring_up(void)
+{
+    wf_status st = wf_app_initialize(&uut_app);
+
+{% for p in c.properties if not p.readonly %}
+    if (st == WF_OK) {
+        st = {{ c.id }}_harness_configure_{{ p.id }}({{ p.default }});
+    }
+{% endfor %}
+    if (st == WF_OK) {
+        /* Same point as in a generated process: after configure, before start. */
+        wf_heap_freeze();
+        frozen = true;
+        st = wf_app_start(&uut_app);
+    }
+    return st;
+}
+
+wf_status {{ c.id }}_harness_shut_down(void)
+{
+    wf_status first = WF_OK;
+
+    if (uut_component.state == WF_STATE_RUNNING) {
+        first = wf_app_stop(&uut_app);
+    }
+    if (uut_component.state == WF_STATE_INITIALIZED || uut_component.state == WF_STATE_STOPPED) {
+        const wf_status st = wf_app_release(&uut_app);
+
+        if (first == WF_OK) {
+            first = st;
+        }
+    }
+    thaw();
+    return first;
+}
+
+bool {{ c.id }}_harness_stop_requested(void)
+{
+    return wf_app_stop_requested(&uut_app);
+}
+{% if c.provides %}
+
+/* ---- provides ports ---------------------------------------------------------------- */
+{% for p in c.provides %}
+
+void {{ c.id }}_harness_inject_{{ p.id }}(const {{ p.message }} *msg)
+{
+    static {{ p.message }} copy;   /* the handler gets its own block, as it does from a queue */
+
+    copy = *msg;
+    {{ c.id }}_handle_{{ p.id }}(&uut, &copy, 0u);
+}
+{% endfor %}
+{% endif %}
+{% if c.timers %}
+
+/* ---- timers --------------------------------------------------------------------------- */
+{% for t in c.timers %}
+
+void {{ c.id }}_harness_fire_{{ t.id }}(uint64_t now_us)
+{
+    {{ c.id }}_handle_timer_{{ t.id }}(&uut, NULL, now_us);
+}
+{% endfor %}
+{% endif %}
+{% if c.has_rw %}
+
+/* ---- properties ------------------------------------------------------------------------ */
+{% for p in c.properties if not p.readonly %}
+
+wf_status {{ c.id }}_harness_configure_{{ p.id }}({{ p.c_type }} value)
+{
+    return wf_app_configure(&uut_app, INSTANCE_ID, "{{ p.id }}", &value, sizeof value);
+}
+{% endfor %}
+{% endif %}

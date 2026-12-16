@@ -1,0 +1,75 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("Component " ~ c.id ~ " (" ~ c.kind ~ ", implementation " ~ c.impl ~ "): hooks you implement and the API generated for you.") }}
+#ifndef WF_COMPONENT_{{ c.upper }}_H
+#define WF_COMPONENT_{{ c.upper }}_H
+
+#include "wf/wf.h"
+{% for msg in c.messages %}
+#include "{{ msg }}.h"
+{% endfor %}
+#include "{{ c.id }}_state.h"   /* user file: typedef struct { ... } {{ c.id }}_state; */
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+{% if c.description %}
+/* {{ c.description }} */
+{% endif %}
+typedef struct {{ c.id }} {{ c.id }};   /* one generated instance; embeds {{ c.id }}_state by value */
+
+{{ c.id }}_state *{{ c.id }}_state_of({{ c.id }} *self);
+const char *{{ c.id }}_instance_id(const {{ c.id }} *self);
+
+/* ---- hooks: implement these in {{ c.user_source }} ------------------------
+ * Handlers and timers run in the execution context the model assigns; everything in
+ * one context is serialised. Hooks must not block, allocate or keep `msg`. */
+wf_status {{ c.id }}_on_initialize({{ c.id }} *self);
+wf_status {{ c.id }}_on_start({{ c.id }} *self);
+wf_status {{ c.id }}_on_stop({{ c.id }} *self);
+wf_status {{ c.id }}_on_release({{ c.id }} *self);
+/* Called after read-write property `prop_index` was set; return an error to reject the value. */
+wf_status {{ c.id }}_on_configure({{ c.id }} *self, uint32_t prop_index);
+{% for p in c.provides %}
+/* Provides port `{{ p.id }}` ({{ p.message }}), context `{{ p.context }}`. msg is valid during the call only. */
+void {{ c.id }}_on_{{ p.id }}({{ c.id }} *self, const {{ p.message }} *msg);
+{% endfor %}
+{% for t in c.timers %}
+/* Timer `{{ t.id }}`: every {{ t.period_us }} us in context `{{ t.context }}` (overrun policy: {{ t.overrun }}). */
+void {{ c.id }}_on_timer_{{ t.id }}({{ c.id }} *self, uint64_t now_us);
+{% endfor %}
+
+/* ---- API generated for your code ---------------------------------------- */
+{% for p in c.uses %}
+/* Uses port `{{ p.id }}` ({{ p.message }}). Zero-copy: loan a block, fill it, commit (or cancel).
+ * send copies *msg instead. WF_FULL means the bounded queue is full and nothing was
+ * consumed; WF_UNAVAILABLE means the port is not connected in this deployment. */
+wf_status {{ c.id }}_{{ p.id }}_loan({{ c.id }} *self, {{ p.message }} **msg);
+wf_status {{ c.id }}_{{ p.id }}_commit({{ c.id }} *self, {{ p.message }} *msg);
+wf_status {{ c.id }}_{{ p.id }}_cancel({{ c.id }} *self, {{ p.message }} *msg);
+wf_status {{ c.id }}_{{ p.id }}_send({{ c.id }} *self, const {{ p.message }} *msg);
+{% endfor %}
+{% if c.properties %}
+/* Properties. Read-write properties are set through configure (model values at start-up,
+ * wf_app_configure later); read-only properties are status values this component sets. */
+{% for p in c.properties %}
+{{ p.c_type }} {{ c.id }}_get_{{ p.id }}(const {{ c.id }} *self);{% if p.description %}   /* {{ p.description }} */{% endif %}
+
+{% if p.readonly %}
+void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, {{ p.c_type }} value);
+{% endif %}
+{% endfor %}
+{% endif %}
+/* Ask the application manager to stop the whole assembly. Callable from any hook. */
+void {{ c.id }}_request_stop({{ c.id }} *self);
+
+/* Property indices (the prop_index of on_configure). */
+{% for p in c.properties %}
+#define {{ p.macro }} {{ p.index }}u
+{% endfor %}
+#define {{ c.upper }}_PROP_COUNT {{ c.properties | length }}u
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* WF_COMPONENT_{{ c.upper }}_H */

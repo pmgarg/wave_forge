@@ -1,0 +1,71 @@
+{% import '_banner.j2' as b with context %}
+{{ b.banner('#', 'Vivado project script for the FPGA domain of ' ~ d.model_id ~ '.') }}
+#
+# UNTESTED: this script has never been run. No Vivado installation was available when the
+# generator was developed, so neither the Tcl nor the synthesizability of the sources has
+# been checked with a vendor tool. Treat it as a starting point.
+#
+# What it does: creates an RTL project for part "{{ d.fpga.get('part', '') }}" (board pack
+# {{ d.board.id }}, fpga.part), adds the generated RTL, the library RTL and the user cores,
+# and sets {{ d.top }} as the top module.
+{% if d.verilated %}
+# NOTE: board pack {{ d.board.id }} is a host-simulation pack; its part name is not a device.
+# Use this script only with a deployment on a hardware board pack.
+{% endif %}
+# What it does NOT do: it creates no clock, I/O or timing constraints, no block design and
+# no address assignment, and it does not run synthesis or implementation. Timing closure
+# and clock-domain-crossing sign-off belong to the user.
+#
+# Usage:  vivado -mode batch -source create_project.tcl [-tclargs <user dir> [<project dir>]]
+#   <user dir>     directory of the user-owned cores (default: env WF_USER_DIR, else <out>/user)
+#   <project dir>  where the project is created (default: ./{{ d.model_id }}_pl)
+
+set script_dir [file dirname [file normalize [info script]]]
+set fpga_dir   [file normalize [file join $script_dir ..]]
+set out_dir    [file normalize [file join $fpga_dir .. ..]]
+
+if {[llength $argv] >= 1} {
+    set user_dir [file normalize [lindex $argv 0]]
+} elseif {[info exists ::env(WF_USER_DIR)]} {
+    set user_dir [file normalize $::env(WF_USER_DIR)]
+} else {
+    set user_dir [file join $out_dir user]
+}
+if {[llength $argv] >= 2} {
+    set proj_dir [file normalize [lindex $argv 1]]
+} else {
+    set proj_dir [file normalize [file join [pwd] {{ d.model_id }}_pl]]
+}
+
+set part "{{ d.fpga.get('part', '') }}"
+set top  "{{ d.top }}"
+
+set sources [list \
+{% for name in lib_names %}
+    [file join $fpga_dir rtl lib {{ name }}] \
+{% endfor %}
+{% for c in d.components %}
+    [file join $fpga_dir rtl {{ c.id }}_regs_pkg.sv] \
+    [file join $fpga_dir rtl {{ c.id }}_regs.sv] \
+    [file join $fpga_dir rtl {{ c.id }}_wrapper.sv] \
+{% endfor %}
+    [file join $fpga_dir rtl {{ d.top }}.sv] \
+{% for c in d.components %}
+    [file join $user_dir {{ c.id }} {{ c.id }}_core.sv]{{ ' \\' if not loop.last }}
+{% endfor %}
+]
+
+foreach f $sources {
+    if {![file exists $f]} {
+        error "create_project.tcl: source file not found: $f"
+    }
+}
+
+create_project -force {{ d.model_id }}_pl $proj_dir -part $part
+add_files -norecurse $sources
+set_property file_type SystemVerilog [get_files -of_objects [get_filesets sources_1] *.sv]
+set_property top $top [get_filesets sources_1]
+update_compile_order -fileset sources_1
+
+puts "WaveForge: created project {{ d.model_id }}_pl in $proj_dir (top $top, part $part)."
+puts "WaveForge: this script is untested; add your constraints. Timing closure and CDC sign-off belong to the user."

@@ -1,0 +1,135 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.hash("Build of deployment " ~ m.deployment ~ " of model " ~ m.model_id ~ ": one executable per software process.") }}
+#
+# Normally driven by `wf build OUT`. By hand:
+#   cmake -S gen -B build -G Ninja -DWF_RUNTIME_DIR=<waveforge>/runtime -DWF_USER_DIR=<user code dir> [-DWF_STRICT=ON]
+#   cmake --build build && ctest --test-dir build
+cmake_minimum_required(VERSION 3.16)
+project(wf_{{ m.model_id }}_{{ m.deployment }} LANGUAGES C{{ " CXX" if m.uses_cpp else "" }})
+
+if(NOT DEFINED WF_RUNTIME_DIR)
+  message(FATAL_ERROR "Set WF_RUNTIME_DIR to the WaveForge runtime directory (wf build does this).")
+endif()
+if(NOT DEFINED WF_USER_DIR)
+  message(FATAL_ERROR "Set WF_USER_DIR to the directory with the user-owned component code (wf build does this).")
+endif()
+option(WF_STRICT "Link the heap guard: allocator calls from strict contexts after start-up are violations" OFF)
+option(WF_BUILD_TESTS "Build the generated component tests" ON)
+set(WF_DOMAIN "" CACHE STRING "Build only the processes of this domain (empty: every domain)")
+{% if m.target_transports %}
+set(WF_TARGET_TRANSPORTS "${CMAKE_CURRENT_SOURCE_DIR}/target_stubs/wf_target_transports.c" CACHE FILEPATH
+    "Source file with the board support transports; the default is a stub that reports WF_UNAVAILABLE")
+{% endif %}
+
+enable_testing()
+add_subdirectory("${WF_RUNTIME_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/wf_runtime")
+
+# Generated code must compile clean; user code gets the warnings but not -Werror.
+set(WF_GEN_FLAGS -std=c11 -Wall -Wextra -Wpedantic -Werror)
+set(WF_USER_C_FLAGS -std=c11 -Wall -Wextra)
+set(WF_USER_CXX_FLAGS -std=c++17 -Wall -Wextra)
+
+function(wf_generated)   # generated sources: warnings are errors
+  set_source_files_properties(${ARGN} PROPERTIES COMPILE_OPTIONS "${WF_GEN_FLAGS}")
+endfunction()
+
+function(wf_link_strict target)
+  if(WF_STRICT)
+    target_link_libraries(${target} PRIVATE wf_heap_guard)
+  endif()
+endfunction()
+
+# ---- messages and process support -----------------------------------------
+add_library(wf_gen_common STATIC EXCLUDE_FROM_ALL
+{% for msg in m.messages %}
+  common/{{ msg.name }}_codec.c
+{% endfor %}
+  common/wf_support.c
+{% if m.target_transports %}
+  "${WF_TARGET_TRANSPORTS}"
+{% endif %}
+)
+wf_generated(
+{% for msg in m.messages %}
+  common/{{ msg.name }}_codec.c
+{% endfor %}
+  common/wf_support.c
+)
+target_include_directories(wf_gen_common PUBLIC common "${WF_RUNTIME_DIR}/include")
+target_link_libraries(wf_gen_common PUBLIC wf_runtime)
+
+# ---- components: generated half + user half ----------------------------------
+{% for c in m.variants %}
+add_library(wf_component_{{ c.id }}_{{ c.impl }} STATIC EXCLUDE_FROM_ALL
+  {{ c.cmake_dir }}/{{ c.id }}_gen.c
+  "${WF_USER_DIR}/{{ c.user_source }}"
+)
+wf_generated({{ c.cmake_dir }}/{{ c.id }}_gen.c)
+set_source_files_properties("${WF_USER_DIR}/{{ c.user_source }}" PROPERTIES COMPILE_OPTIONS "{{ "${WF_USER_CXX_FLAGS}" if c.language == "cpp" else "${WF_USER_C_FLAGS}" }}")
+target_include_directories(wf_component_{{ c.id }}_{{ c.impl }} PUBLIC {{ c.cmake_dir }} "${WF_USER_DIR}/{{ c.id }}")
+target_link_libraries(wf_component_{{ c.id }}_{{ c.impl }} PUBLIC wf_gen_common)
+
+{% endfor %}
+# ---- processes ----------------------------------------------------------------
+{% for p in m.processes %}
+{% if p.platform %}
+# {{ p.id }}: domain {{ p.domain }} ({{ p.os }}, {{ p.execution }}); instances: {{ p.instances | map(attribute="id") | join(", ") }}
+if(WF_DOMAIN STREQUAL "" OR WF_DOMAIN STREQUAL "{{ p.domain }}")
+  add_executable({{ p.exe }}
+    {{ p.cmake_dir }}/assembly.c
+    {{ p.cmake_dir }}/wf_main.c
+  )
+  wf_generated({{ p.cmake_dir }}/assembly.c {{ p.cmake_dir }}/wf_main.c)
+  target_include_directories({{ p.exe }} PRIVATE {{ p.cmake_dir }})
+  target_link_libraries({{ p.exe }} PRIVATE
+{% for v in p.variants %}
+    wf_component_{{ v.id }}_{{ v.impl }}
+{% endfor %}
+    wf_gen_common wf_runtime {{ p.platform }})
+  wf_link_strict({{ p.exe }})
+endif()
+{% else %}
+# {{ p.id }}: domain {{ p.domain }} ({{ p.os }}, {{ p.execution }}). No executable is built here: an RTOS
+# target image needs the board support package. `wf build` compiles its sources with the
+# domain toolchain as a check; nothing is linked or run.
+{% endif %}
+
+{% endfor %}
+{% set tests = m.variants | selectattr("testable") | list %}
+{% if tests %}
+# ---- component tests (ctest) ------------------------------------------------------
+# One executable per component: the generated checks in tests/<Component>/ plus your
+# tests in <user dir>/<Component>/test_<Component>.c when that file exists.
+if(WF_BUILD_TESTS)
+  add_library(wf_gen_test STATIC EXCLUDE_FROM_ALL tests/wf_test.c)
+  target_include_directories(wf_gen_test PUBLIC tests)
+  wf_generated(tests/wf_test.c)
+  target_link_libraries(wf_gen_test PUBLIC wf_gen_common)
+{% for c in tests %}
+
+  if(WF_DOMAIN STREQUAL "" OR WF_DOMAIN STREQUAL "{{ c.domain }}")
+    add_executable({{ c.test_target }}
+      {{ c.cmake_test_dir }}/test_{{ c.id }}_gen.c
+      {{ c.cmake_test_dir }}/{{ c.id }}_harness.c
+    )
+    target_include_directories({{ c.test_target }} PRIVATE {{ c.cmake_test_dir }})
+    wf_generated({{ c.cmake_test_dir }}/test_{{ c.id }}_gen.c {{ c.cmake_test_dir }}/{{ c.id }}_harness.c)
+    if(EXISTS "${WF_USER_DIR}/{{ c.user_test }}")
+      target_sources({{ c.test_target }} PRIVATE "${WF_USER_DIR}/{{ c.user_test }}")
+      set_source_files_properties("${WF_USER_DIR}/{{ c.user_test }}" PROPERTIES COMPILE_OPTIONS "${WF_USER_C_FLAGS}")
+      target_compile_definitions({{ c.test_target }} PRIVATE WF_HAVE_USER_TESTS=1)
+    endif()
+    target_link_libraries({{ c.test_target }} PRIVATE wf_component_{{ c.id }}_{{ c.impl }} wf_gen_test wf_gen_common wf_runtime {{ c.platform }})
+    wf_link_strict({{ c.test_target }})
+    add_test(NAME {{ c.test_target }} COMMAND {{ c.test_target }})
+  endif()
+{% endfor %}
+endif()
+
+{% endif %}
+# ---- FPGA simulation process (generated by the FPGA backend when the deployment has one) ----
+# It defines the Verilated process executable and uses the targets wf_runtime and wf_platform_posix.
+if(WF_DOMAIN STREQUAL "" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fpga/sim/CMakeLists.txt")
+  enable_language(CXX)
+  add_subdirectory(fpga/sim)
+endif()

@@ -1,0 +1,238 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("Component " ~ c.id ~ " (implementation " ~ c.impl ~ "): generated half. Port and property API,\n * runtime entry points and the SCA-shaped operations. The user half is " ~ c.user_source ~ ".") }}
+#include "{{ c.id }}_internal.h"
+
+#include <string.h>
+
+/* ---- instance access ---------------------------------------------------- */
+
+{{ c.id }}_state *{{ c.id }}_state_of({{ c.id }} *self)
+{
+    return &self->state;
+}
+
+const char *{{ c.id }}_instance_id(const {{ c.id }} *self)
+{
+    return self->id;
+}
+
+void {{ c.id }}_request_stop({{ c.id }} *self)
+{
+    if (self->app != NULL) {
+        wf_app_request_stop(self->app);
+    }
+}
+{% if c.uses %}
+
+/* ---- uses ports --------------------------------------------------------- */
+{% for p in c.uses %}
+
+wf_status {{ c.id }}_{{ p.id }}_loan({{ c.id }} *self, {{ p.message }} **msg)
+{
+    void *block = NULL;
+    wf_status st;
+
+    if (msg == NULL) {
+        return WF_INVALID;
+    }
+    *msg = NULL;
+    if (self->port_{{ p.id }} == NULL) {
+        return WF_UNAVAILABLE;
+    }
+    st = wf_conn_loan(self->port_{{ p.id }}, &block);
+    if (st == WF_OK) {
+        *msg = ({{ p.message }} *)block;
+    }
+    return st;
+}
+
+wf_status {{ c.id }}_{{ p.id }}_commit({{ c.id }} *self, {{ p.message }} *msg)
+{
+    return (self->port_{{ p.id }} != NULL) ? wf_conn_commit(self->port_{{ p.id }}, msg) : WF_UNAVAILABLE;
+}
+
+wf_status {{ c.id }}_{{ p.id }}_cancel({{ c.id }} *self, {{ p.message }} *msg)
+{
+    return (self->port_{{ p.id }} != NULL) ? wf_conn_cancel(self->port_{{ p.id }}, msg) : WF_UNAVAILABLE;
+}
+
+wf_status {{ c.id }}_{{ p.id }}_send({{ c.id }} *self, const {{ p.message }} *msg)
+{
+    return (self->port_{{ p.id }} != NULL) ? wf_conn_send(self->port_{{ p.id }}, msg) : WF_UNAVAILABLE;
+}
+{% endfor %}
+{% endif %}
+{% if c.properties %}
+
+/* ---- properties --------------------------------------------------------- */
+{% for p in c.properties %}
+
+{{ p.c_type }} {{ c.id }}_get_{{ p.id }}(const {{ c.id }} *self)
+{
+    return atomic_load_explicit(&self->prop_{{ p.id }}, memory_order_relaxed);
+}
+{% if p.readonly %}
+
+void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, {{ p.c_type }} value)
+{
+    atomic_store_explicit(&self->prop_{{ p.id }}, value, memory_order_relaxed);
+}
+{% endif %}
+{% endfor %}
+
+const wf_property_desc {{ c.id }}_properties[{{ c.upper }}_PROP_COUNT] = {
+{% for p in c.properties %}
+    [{{ p.macro }}] = {"{{ p.id }}", {{ p.wf_type }}, {{ "true" if p.readonly else "false" }}, (uint32_t)sizeof({{ p.c_type }})},
+{% endfor %}
+};
+{% else %}
+
+/* This component has no properties; the table holds one unused entry because C has no empty arrays. */
+const wf_property_desc {{ c.id }}_properties[1] = {{ '{{NULL, WF_T_U8, true, 0u}}' }};
+{% endif %}
+
+/* ---- entry points called by the runtime ---------------------------------- */
+{% for p in c.provides %}
+
+void {{ c.id }}_handle_{{ p.id }}(void *instance, void *msg, uint64_t arg)
+{
+    (void)arg;
+    {{ c.id }}_on_{{ p.id }}(({{ c.id }} *)instance, (const {{ p.message }} *)msg);
+}
+{% endfor %}
+{% for t in c.timers %}
+
+void {{ c.id }}_handle_timer_{{ t.id }}(void *instance, void *msg, uint64_t now_us)
+{
+    (void)msg;
+    {{ c.id }}_on_timer_{{ t.id }}(({{ c.id }} *)instance, now_us);
+}
+{% endfor %}
+
+/* ---- SCA-shaped operations ------------------------------------------------ */
+
+static wf_status op_initialize(void *instance)
+{
+    return {{ c.id }}_on_initialize(({{ c.id }} *)instance);
+}
+
+/* PropertySet::configure. Checks the index, the access mode and the size, stores the
+ * value, then asks the user hook; a hook error restores the previous value. */
+static wf_status op_configure(void *instance, uint32_t prop_index, const void *value, size_t bytes)
+{
+{% if c.has_rw %}
+    {{ c.id }} *self = ({{ c.id }} *)instance;
+    wf_status st;
+
+    if (value == NULL || prop_index >= {{ c.upper }}_PROP_COUNT) {
+        return WF_INVALID;
+    }
+    if ({{ c.id }}_properties[prop_index].readonly || bytes != {{ c.id }}_properties[prop_index].bytes) {
+        return WF_INVALID;
+    }
+    switch (prop_index) {
+{% for p in c.properties if not p.readonly %}
+    case {{ p.macro }}: {
+{% if p.type == "bool" %}
+        uint8_t raw;
+        bool next;
+        bool prev;
+
+        memcpy(&raw, value, sizeof raw);
+        if (raw > 1u) {
+            return WF_INVALID;
+        }
+        next = (raw != 0u);
+{% else %}
+        {{ p.c_type }} next;
+        {{ p.c_type }} prev;
+
+        memcpy(&next, value, sizeof next);
+{% endif %}
+        prev = atomic_exchange_explicit(&self->prop_{{ p.id }}, next, memory_order_relaxed);
+        st = {{ c.id }}_on_configure(self, prop_index);
+        if (st != WF_OK) {
+            atomic_store_explicit(&self->prop_{{ p.id }}, prev, memory_order_relaxed);
+        }
+        return st;
+    }
+{% endfor %}
+    default:
+        return WF_INVALID;
+    }
+{% else %}
+    /* No read-write property: every configure request is invalid. */
+    (void)instance;
+    (void)prop_index;
+    (void)value;
+    (void)bytes;
+    return WF_INVALID;
+{% endif %}
+}
+
+/* PropertySet::query. Copies the current value of one property. */
+static wf_status op_query(void *instance, uint32_t prop_index, void *value, size_t cap, size_t *bytes)
+{
+{% if c.properties %}
+    {{ c.id }} *self = ({{ c.id }} *)instance;
+
+    if (value == NULL || bytes == NULL || prop_index >= {{ c.upper }}_PROP_COUNT) {
+        return WF_INVALID;
+    }
+    if (cap < {{ c.id }}_properties[prop_index].bytes) {
+        return WF_TOO_SMALL;
+    }
+    switch (prop_index) {
+{% for p in c.properties %}
+    case {{ p.macro }}: {
+        const {{ p.c_type }} current = {{ c.id }}_get_{{ p.id }}(self);
+
+        memcpy(value, &current, sizeof current);
+        *bytes = sizeof current;
+        return WF_OK;
+    }
+{% endfor %}
+    default:
+        return WF_INVALID;
+    }
+{% else %}
+    (void)instance;
+    (void)prop_index;
+    (void)value;
+    (void)cap;
+    (void)bytes;
+    return WF_INVALID;
+{% endif %}
+}
+
+static wf_status op_start(void *instance)
+{
+    return {{ c.id }}_on_start(({{ c.id }} *)instance);
+}
+
+static wf_status op_stop(void *instance)
+{
+    return {{ c.id }}_on_stop(({{ c.id }} *)instance);
+}
+
+static wf_status op_release_object(void *instance)
+{
+    return {{ c.id }}_on_release(({{ c.id }} *)instance);
+}
+
+/* TestableInterface::runTest. Test 0 is the built-in presence check; there are no others. */
+static wf_status op_run_test(void *instance, uint32_t test_id)
+{
+    (void)instance;
+    return (test_id == 0u) ? WF_OK : WF_INVALID;
+}
+
+const wf_component_ops {{ c.id }}_ops = {
+    .initialize = op_initialize,
+    .configure = op_configure,
+    .query = op_query,
+    .start = op_start,
+    .stop = op_stop,
+    .release_object = op_release_object,
+    .run_test = op_run_test,
+};

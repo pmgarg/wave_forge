@@ -1,0 +1,450 @@
+{% import '_banner.j2' as b with context %}
+{{ b.banner('//', 'Verilator testbench of the ' ~ c.id ~ ' shell (' ~ c.id ~ '_wrapper with the user core).') }}
+//
+// What it checks
+//   registers  reset state; ID and VERSION constants; reset value, write/read-back
+//              (all ones, all zeros, two checkerboards, random) and byte strobes of every
+//              read-write register; writes to read-only registers are ignored; an unmapped
+//              address answers SLVERR; AW/W in either order with random response delays.
+//   streams    according to the stream model the user core declares (`// wf:tb ...` line):
+//                none      not checked (the default skeleton accepts and sends nothing)
+//                loopback  the i-th provides port must return every packet unchanged and in
+//                          order on the i-th uses port, under random TVALID gaps and TREADY
+//                          backpressure; nothing may come out while CONTROL.ENABLE is 0;
+//                          with packet-counter=<property> that read-only property must
+//                          equal the number of looped packets and clear on soft reset.
+//
+// Arguments (key=value): seed=1 packets=200 stream-model=none|loopback packet-counter=<property>
+// Exit code 0 and a line starting with "PASS" on success, 1 and "FAIL" otherwise.
+// Functional simulation only: it says nothing about timing.
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "V{{ c.id }}_wrapper.h"
+#include "verilated.h"
+#include "wf_fpga_sim.hpp"
+
+namespace {
+
+using Top = V{{ c.id }}_wrapper;
+
+struct Reg {
+    const char *name;
+    uint32_t offset;
+    uint32_t mask;         // implemented bits
+    bool writable;
+    bool reset_known;      // false for registers the core drives
+    uint32_t reset;
+};
+const Reg kRegs[] = {
+{% for r in c.regs %}
+    {"{{ r.name }}", 0x{{ '%03X' % r.offset }}u, 0x{{ '%08X' % r.mask }}u, {{ 'true' if r.access == 'rw' else 'false' }}, {{ 'true' if r.reset is not none else 'false' }}, 0x{{ '%08X' % (r.reset or 0) }}u},
+{% endfor %}
+};
+const uint32_t kIdValue = 0x{{ '%08X' % c.id_value }}u;
+const uint32_t kVersionValue = 0x{{ '%08X' % c.version_value }}u;
+const uint32_t kRegControl = 0x008u;
+const uint32_t kControlEnable = 0x1u;
+const uint32_t kControlSoftReset = 0x2u;
+const bool kHasUnmapped = {{ 'true' if c.has_unmapped else 'false' }};
+const uint32_t kFirstUnmapped = 0x{{ '%X' % c.span }}u;
+const uint32_t kLastWord = 0x{{ '%X' % (2 ** c.addr_bits - 4) }}u;
+
+struct Prop {
+    const char *id;
+    uint32_t offset;
+    unsigned bits;
+    bool writable;
+};
+const Prop kProps[] = {
+{% for p in c.props %}
+    {{ '{' }}{{ p.id | c_str }}, 0x{{ '%03X' % p.offset }}u, {{ p.bits }}u, {{ 'true' if p.rw else 'false' }}},
+{% endfor %}
+    {nullptr, 0u, 0u, false},
+};
+
+const unsigned kBytesPerBeat = {{ c.keep_bits }}u;
+const unsigned kProvides = {{ c.provides | length }}u;
+const unsigned kUses = {{ c.uses | length }}u;
+
+struct Options {
+    uint64_t seed = 1;
+    unsigned packets = 200;
+    std::string stream_model = "none";
+    std::string packet_counter;
+};
+
+struct Checker {
+    unsigned long checks = 0, errors = 0;
+    void operator()(bool ok, const char *fmt, ...) __attribute__((format(printf, 3, 4))) {
+        checks++;
+        if (ok) return;
+        if (errors++ < 20) {
+            va_list ap;
+            va_start(ap, fmt);
+            std::printf("  error: ");
+            std::vprintf(fmt, ap);
+            std::printf("\n");
+            va_end(ap);
+        }
+    }
+};
+
+struct Bench {
+    VerilatedContext ctx;
+    Top top{&ctx};
+    wfsim::Harness<Top> h{&top};
+    wfsim::Rng rng;
+    Checker chk;
+    wfsim::AxilMaster<wfsim::sig_t<decltype(Top::s_axi_awaddr)>> axil{
+        top.s_axi_awaddr, top.s_axi_awprot, top.s_axi_awvalid, top.s_axi_awready, top.s_axi_wdata, top.s_axi_wstrb,
+        top.s_axi_wvalid, top.s_axi_wready, top.s_axi_bresp, top.s_axi_bvalid, top.s_axi_bready, top.s_axi_araddr,
+        top.s_axi_arprot, top.s_axi_arvalid, top.s_axi_arready, top.s_axi_rdata, top.s_axi_rresp, top.s_axi_rvalid,
+        top.s_axi_rready};
+{% for p in c.provides %}
+    wfsim::AxisSource<wfsim::sig_t<decltype(Top::{{ p.sig }}_tdata)>, wfsim::sig_t<decltype(Top::{{ p.sig }}_tkeep)>> src_{{ p.id }}{
+        top.{{ p.sig }}_tdata, top.{{ p.sig }}_tkeep, top.{{ p.sig }}_tlast, top.{{ p.sig }}_tvalid, top.{{ p.sig }}_tready, kBytesPerBeat};
+{% endfor %}
+{% for p in c.uses %}
+    wfsim::AxisSink<wfsim::sig_t<decltype(Top::{{ p.sig }}_tdata)>, wfsim::sig_t<decltype(Top::{{ p.sig }}_tkeep)>> snk_{{ p.id }}{
+        top.{{ p.sig }}_tdata, top.{{ p.sig }}_tkeep, top.{{ p.sig }}_tlast, top.{{ p.sig }}_tvalid, top.{{ p.sig }}_tready, kBytesPerBeat};
+{% endfor %}
+    std::vector<wfsim::AxisSourceBase *> sources{ {%- for p in c.provides %}&src_{{ p.id }}{{ ', ' if not loop.last }}{% endfor -%} };
+    std::vector<wfsim::AxisSinkBase *> sinks{ {%- for p in c.uses %}&snk_{{ p.id }}{{ ', ' if not loop.last }}{% endfor -%} };
+    std::vector<const char *> source_ids{ {%- for p in c.provides %}{{ p.id | c_str }}{{ ', ' if not loop.last }}{% endfor -%} };
+    std::vector<const char *> sink_ids{ {%- for p in c.uses %}{{ p.id | c_str }}{{ ', ' if not loop.last }}{% endfor -%} };
+    std::vector<std::size_t> source_max{ {%- for p in c.provides %}{{ p.max_bytes }}u{{ ', ' if not loop.last }}{% endfor -%} };
+    std::vector<std::size_t> sink_max{ {%- for p in c.uses %}{{ p.max_bytes }}u{{ ', ' if not loop.last }}{% endfor -%} };
+
+    explicit Bench(uint64_t seed) : rng(seed) {
+        axil.rng = &rng;
+        h.add(&axil);
+        for (std::size_t i = 0; i < sources.size(); i++) {
+            sources[i]->junk = &rng;
+            h.add(sources[i]);
+        }
+        for (std::size_t i = 0; i < sinks.size(); i++) {
+            sinks[i]->max_bytes = sink_max[i];
+            h.add(sinks[i]);
+        }
+    }
+
+    [[noreturn]] void fatal(const char *what) {
+        std::printf("FAIL tb_{{ c.id }}: %s (cycle %llu)\n", what, static_cast<unsigned long long>(h.cycles));
+        std::exit(1);
+    }
+    uint32_t rd(uint32_t addr, uint8_t *resp = nullptr) {
+        uint32_t data = 0;
+        uint8_t r = 0;
+        if (!wfsim::axil_read(h, axil, addr, &data, &r)) fatal("AXI4-Lite read timed out");
+        if (resp) *resp = r;
+        else chk(r == 0, "read of 0x%03X answered RRESP %u", addr, r);
+        return data;
+    }
+    void wr(uint32_t addr, uint32_t data, uint8_t strb = 0xF, uint8_t *resp = nullptr) {
+        uint8_t r = 0;
+        if (!wfsim::axil_write(h, axil, addr, data, strb, &r)) fatal("AXI4-Lite write timed out");
+        if (resp) *resp = r;
+        else chk(r == 0, "write of 0x%03X answered BRESP %u", addr, r);
+    }
+    const Prop *find_prop(const std::string &id) const {
+        for (const Prop *p = kProps; p->id; p++)
+            if (id == p->id) return p;
+        return nullptr;
+    }
+    uint64_t read_prop(const Prop &p) {
+        uint64_t v = rd(p.offset);                       // LO first: captures HI of a 64-bit status property
+        if (p.bits == 64) v |= static_cast<uint64_t>(rd(p.offset + 4u)) << 32;
+        return v;
+    }
+};
+
+// ------------------------------------------------------------------ registers
+void test_registers(Bench &t) {
+    Checker &chk = t.chk;
+    chk(t.top.s_axi_bvalid == 0 && t.top.s_axi_rvalid == 0, "response channels are not idle after reset");
+{% for p in c.uses %}
+    chk(t.top.{{ p.sig }}_tvalid == 0, "{{ p.sig }}_tvalid is high right after reset");
+{% endfor %}
+
+    const uint32_t id = t.rd(0x000u), version = t.rd(0x004u);
+    chk(id == kIdValue, "ID register is 0x%08X, expected 0x%08X", id, kIdValue);
+    chk(version == kVersionValue, "VERSION register is 0x%08X, expected 0x%08X", version, kVersionValue);
+
+    for (const Reg &r : kRegs) {
+        const uint32_t v = t.rd(r.offset);
+        if (r.reset_known) chk(v == r.reset, "%s resets to 0x%08X, expected 0x%08X", r.name, v, r.reset);
+    }
+
+    // Write and read back every read-write register; the others must ignore writes.
+    for (const Reg &r : kRegs) {
+        if (r.writable) {
+            const uint32_t patterns[] = {0xFFFFFFFFu, 0x00000000u, 0xA5A5A5A5u, 0x5A5A5A5Au, t.rng.next(), t.rng.next()};
+            for (uint32_t p : patterns) {
+                t.wr(r.offset, p);
+                const uint32_t v = t.rd(r.offset);
+                chk(v == (p & r.mask), "%s reads 0x%08X after writing 0x%08X (mask 0x%08X)", r.name, v, p, r.mask);
+            }
+            // Byte strobes: only the strobed bytes may change.
+            for (unsigned strb = 0; strb < 16; strb++) {
+                const uint32_t before = t.rng.next(), value = t.rng.next();
+                uint32_t lanes = 0;
+                for (unsigned lane = 0; lane < 4; lane++)
+                    if (strb & (1u << lane)) lanes |= 0xFFu << (8 * lane);
+                t.wr(r.offset, before);
+                t.wr(r.offset, value, static_cast<uint8_t>(strb));
+                const uint32_t expect = ((before & ~lanes) | (value & lanes)) & r.mask;
+                const uint32_t v = t.rd(r.offset);
+                chk(v == expect, "%s reads 0x%08X after a write with WSTRB 0x%X, expected 0x%08X", r.name, v, strb, expect);
+            }
+            t.wr(r.offset, r.reset);
+        } else if (r.reset_known) {
+            t.wr(r.offset, ~r.reset);
+            const uint32_t v = t.rd(r.offset);
+            chk(v == r.reset, "read-only register %s changed to 0x%08X after a write", r.name, v);
+        } else {
+            uint8_t resp = 0xFF;
+            t.wr(r.offset, t.rng.next(), 0xF, &resp);
+            chk(resp == 0, "write to read-only register %s answered BRESP %u, expected OKAY", r.name, resp);
+        }
+    }
+    // Read-write registers must not alias each other.
+    for (const Reg &r : kRegs)
+        if (r.writable) t.wr(r.offset, (0x01010101u * (r.offset >> 2)) ^ 0x80C0E0F0u);
+    for (const Reg &r : kRegs)
+        if (r.writable) {
+            const uint32_t expect = ((0x01010101u * (r.offset >> 2)) ^ 0x80C0E0F0u) & r.mask;
+            const uint32_t v = t.rd(r.offset);
+            chk(v == expect, "%s reads 0x%08X, expected 0x%08X (aliasing?)", r.name, v, expect);
+        }
+    for (const Reg &r : kRegs)
+        if (r.writable) t.wr(r.offset, r.reset);
+
+    // Unmapped addresses answer SLVERR, read as zero and change nothing.
+    if (kHasUnmapped) {
+        const uint32_t addrs[] = {kFirstUnmapped, kLastWord};
+        for (uint32_t a : addrs) {
+            uint8_t resp = 0;
+            const uint32_t v = t.rd(a, &resp);
+            chk(resp == 2, "read of unmapped 0x%03X answered RRESP %u, expected SLVERR (2)", a, resp);
+            chk(v == 0, "read of unmapped 0x%03X returned 0x%08X, expected 0", a, v);
+            resp = 0;
+            t.wr(a, 0xFFFFFFFFu, 0xF, &resp);
+            chk(resp == 2, "write to unmapped 0x%03X answered BRESP %u, expected SLVERR (2)", a, resp);
+        }
+        for (const Reg &r : kRegs)
+            if (r.reset_known) {
+                const uint32_t v = t.rd(r.offset);
+                chk(v == r.reset, "%s is 0x%08X after the unmapped accesses, expected 0x%08X", r.name, v, r.reset);
+            }
+    }
+    // The two low address bits are ignored.
+    chk(t.rd(0x000u + 3u) == kIdValue, "an unaligned read of ID does not return the ID");
+
+    // Leave the core freshly reset and disabled.
+    t.wr(kRegControl, kControlSoftReset);
+    t.h.run(4);
+    t.wr(kRegControl, 0u);
+    t.h.run(4);
+}
+
+// ------------------------------------------------------------------ streams: loopback model
+std::vector<uint8_t> random_packet(wfsim::Rng &rng, std::size_t len) {
+    std::vector<uint8_t> p(len);
+    for (std::size_t i = 0; i < len; i++) p[i] = static_cast<uint8_t>(rng.next());
+    return p;
+}
+
+std::size_t packet_length(wfsim::Rng &rng, unsigned index, std::size_t max_bytes) {
+    // Directed lengths first (1 byte, around the beat size, exact multiples, the largest
+    // message), then random ones with a bias towards short packets.
+    const std::size_t b = kBytesPerBeat;
+    const std::size_t directed[] = {1, b, b + 1, 2 * b, max_bytes, b > 1 ? b - 1 : 1, 3 * b, max_bytes - (max_bytes > 1 ? 1 : 0),
+                                    (max_bytes / b) * b ? (max_bytes / b) * b : 1};
+    const unsigned n = sizeof(directed) / sizeof(directed[0]);
+    std::size_t len = index < n ? directed[index] : (rng.chance(30) ? 1 + rng.below(static_cast<uint32_t>(2 * b)) : 1 + rng.below(static_cast<uint32_t>(max_bytes)));
+    if (len < 1) len = 1;
+    if (len > max_bytes) len = max_bytes;
+    return len;
+}
+
+void run_loopback(Bench &t, unsigned packets, bool check_disabled_first, const Prop *counter, uint64_t counter_base,
+                  uint64_t *total_packets) {
+    Checker &chk = t.chk;
+    const std::size_t pairs = t.sources.size();
+    std::vector<std::deque<std::vector<uint8_t>>> expected(pairs);
+    std::vector<unsigned long> received(pairs, 0);
+
+    for (std::size_t i = 0; i < pairs; i++) {
+        const char *id = t.sink_ids[i];
+        t.sinks[i]->on_packet = [&, i, id](std::vector<uint8_t> &pkt) {
+            received[i]++;
+            if (expected[i].empty()) {
+                chk(false, "port %s produced a packet of %zu bytes that nobody sent", id, pkt.size());
+                return;
+            }
+            const std::vector<uint8_t> &want = expected[i].front();
+            if (pkt != want) {
+                std::size_t at = 0;
+                while (at < pkt.size() && at < want.size() && pkt[at] == want[at]) at++;
+                chk(false, "port %s packet %lu differs: %zu bytes received, %zu expected, first difference at byte %zu",
+                    id, received[i], pkt.size(), want.size(), at);
+            } else {
+                chk(true, "ok");
+            }
+            expected[i].pop_front();
+        };
+    }
+    // Stimulus pressure changes every 2000 cycles: stalled sink, slow source, both random, full speed.
+    auto phase = [&t]() { return static_cast<unsigned>((t.h.cycles / 2000u) % 4u); };
+    for (std::size_t i = 0; i < pairs; i++) {
+        t.sources[i]->may_start = [&t, phase]() {
+            const unsigned pct[] = {90, 25, 50, 100};
+            return t.rng.chance(pct[phase()]);
+        };
+        t.sinks[i]->may_accept = [&t, phase]() {
+            const unsigned pct[] = {20, 90, 50, 100};
+            return t.rng.chance(pct[phase()]);
+        };
+    }
+    auto enqueue = [&](unsigned first, unsigned count) {
+        for (unsigned n = first; n < first + count; n++)
+            for (std::size_t i = 0; i < pairs; i++) {
+                const std::size_t max_bytes = std::min(t.source_max[i], t.sink_max[i]);
+                std::vector<uint8_t> pkt = random_packet(t.rng, packet_length(t.rng, n, max_bytes));
+                expected[i].push_back(pkt);
+                t.sources[i]->push(std::move(pkt));
+            }
+    };
+
+    unsigned queued = 0;
+    if (check_disabled_first && packets > 0) {
+        // CONTROL.ENABLE is 0: the first packet is offered but nothing may come out.
+        enqueue(0, 1);
+        queued = 1;
+        t.h.run(400);
+        for (std::size_t i = 0; i < pairs; i++)
+            chk(t.sinks[i]->beats == 0, "port %s sent %llu beats while CONTROL.ENABLE was 0", t.sink_ids[i],
+                static_cast<unsigned long long>(t.sinks[i]->beats));
+    }
+    t.wr(kRegControl, kControlEnable);
+    enqueue(queued, packets - queued);
+
+    std::size_t max_bytes = 1;
+    for (std::size_t i = 0; i < pairs; i++) max_bytes = std::max(max_bytes, t.source_max[i]);
+    const uint64_t budget = t.h.cycles + 20000u + static_cast<uint64_t>(packets) * (max_bytes / kBytesPerBeat + 8u) * 12u;
+    auto pending = [&]() {
+        for (std::size_t i = 0; i < pairs; i++)
+            if (!expected[i].empty()) return true;
+        return false;
+    };
+    while (pending() && t.h.cycles < budget) t.h.tick();
+    for (std::size_t i = 0; i < pairs; i++)
+        chk(expected[i].empty(), "port %s: %zu of %u packets never came back (timeout)", t.sink_ids[i], expected[i].size(), packets);
+    t.h.run(200);   // nothing more may arrive
+    for (std::size_t i = 0; i < pairs; i++) {
+        chk(received[i] == packets, "port %s returned %lu packets, expected %u", t.sink_ids[i], received[i], packets);
+        chk(!t.sinks[i]->in_packet(), "port %s stopped in the middle of a packet", t.sink_ids[i]);
+        t.sinks[i]->on_packet = nullptr;
+    }
+    *total_packets += static_cast<uint64_t>(packets) * pairs;
+    if (counter) {
+        const uint64_t mask = counter->bits >= 64 ? ~0ull : ((1ull << counter->bits) - 1ull);
+        const uint64_t want = (counter_base + static_cast<uint64_t>(packets) * pairs) & mask;
+        const uint64_t got = t.read_prop(*counter);
+        chk(got == want, "property %s is %llu, expected %llu looped packets", counter->id,
+            static_cast<unsigned long long>(got), static_cast<unsigned long long>(want));
+    }
+}
+
+void test_loopback(Bench &t, const Options &opt, uint64_t *total_packets) {
+    Checker &chk = t.chk;
+    if (kProvides != kUses || kProvides == 0) {
+        chk(false, "stream-model=loopback needs as many provides ports as uses ports (and at least one); "
+                   "this component has %u and %u", kProvides, kUses);
+        return;
+    }
+    const Prop *counter = nullptr;
+    if (!opt.packet_counter.empty()) {
+        counter = t.find_prop(opt.packet_counter);
+        chk(counter != nullptr && !counter->writable, "packet-counter=%s does not name a read-only property",
+            opt.packet_counter.c_str());
+        if (counter && counter->writable) counter = nullptr;
+    }
+    run_loopback(t, opt.packets, true, counter, 0, total_packets);
+
+    // Soft reset clears the core; afterwards it must loop packets again.
+    t.wr(kRegControl, kControlSoftReset);
+    t.h.run(8);
+    if (counter) {
+        const uint64_t got = t.read_prop(*counter);
+        chk(got == 0, "property %s is %llu during soft reset, expected 0", counter->id, static_cast<unsigned long long>(got));
+    }
+    t.wr(kRegControl, 0u);
+    t.h.run(8);
+    run_loopback(t, 16, false, counter, 0, total_packets);
+}
+
+}   // namespace
+
+int main(int argc, char **argv) {
+    Options opt;
+    for (int i = 1; i < argc; i++) {
+        const std::string arg = argv[i];
+        const std::size_t eq = arg.find('=');
+        const std::string key = arg.substr(0, eq), value = eq == std::string::npos ? "" : arg.substr(eq + 1);
+        if (key == "seed") opt.seed = std::strtoull(value.c_str(), nullptr, 0);
+        else if (key == "packets") opt.packets = static_cast<unsigned>(std::strtoul(value.c_str(), nullptr, 0));
+        else if (key == "stream-model") opt.stream_model = value;
+        else if (key == "packet-counter") opt.packet_counter = value;
+        else {
+            std::printf("FAIL tb_{{ c.id }}: unknown argument '%s' (seed= packets= stream-model= packet-counter=)\n", arg.c_str());
+            return 1;
+        }
+    }
+    if (opt.stream_model != "none" && opt.stream_model != "loopback") {
+        std::printf("FAIL tb_{{ c.id }}: unknown stream-model '%s' (none, loopback)\n", opt.stream_model.c_str());
+        return 1;
+    }
+
+    const std::unique_ptr<Bench> bench{new Bench(opt.seed)};
+    Bench &t = *bench;
+    t.h.reset(8);
+    test_registers(t);
+    const unsigned long reg_checks = t.chk.checks;
+
+    uint64_t packets = 0;
+    if (opt.stream_model == "loopback") {
+        test_loopback(t, opt, &packets);
+    } else {
+        t.h.run(200);
+    }
+    uint64_t beats = 0;
+    for (std::size_t i = 0; i < t.sinks.size(); i++) {
+        beats += t.sinks[i]->beats;
+        t.chk(t.sinks[i]->protocol_errors == 0, "port %s broke the AXI4-Stream contract %llu time(s), first: %s", t.sink_ids[i],
+              static_cast<unsigned long long>(t.sinks[i]->protocol_errors), t.sinks[i]->first_error.c_str());
+        if (opt.stream_model == "none")
+            t.chk(t.sinks[i]->packets == 0, "port %s sent %llu packet(s) although nothing was sent to the core", t.sink_ids[i],
+                  static_cast<unsigned long long>(t.sinks[i]->packets));
+    }
+    t.chk(t.axil.protocol_errors == 0, "the register block broke the AXI4-Lite handshake %llu time(s), first: %s",
+          static_cast<unsigned long long>(t.axil.protocol_errors), t.axil.first_error.c_str());
+    t.top.final();
+
+    const bool ok = t.chk.errors == 0;
+    std::printf("%s tb_{{ c.id }}: registers=%zu register_checks=%lu axil_writes=%llu axil_reads=%llu stream_model=%s "
+                "packets=%llu beats=%llu cycles=%llu seed=%llu errors=%lu\n",
+                ok ? "PASS" : "FAIL", sizeof(kRegs) / sizeof(kRegs[0]), reg_checks,
+                static_cast<unsigned long long>(t.axil.writes), static_cast<unsigned long long>(t.axil.reads),
+                opt.stream_model.c_str(), static_cast<unsigned long long>(packets), static_cast<unsigned long long>(beats),
+                static_cast<unsigned long long>(t.h.cycles), static_cast<unsigned long long>(opt.seed), t.chk.errors);
+    return ok ? 0 : 1;
+}

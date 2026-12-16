@@ -1,0 +1,338 @@
+/* OSAL for POSIX/Linux.
+ *
+ * Nothing here calls the allocator. What glibc does inside pthread_create
+ * (thread descriptor, TLS vector, and the stack when none is supplied) is
+ * outside the runtime's control; it happens once per context at start-up. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <limits.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "wf/wf_osal.h"
+
+/* ---- process ------------------------------------------------------------ */
+
+static volatile sig_atomic_t g_terminate;
+static int g_initialised;
+static struct sigaction g_old_int, g_old_term;
+
+static void on_terminate(int sig)
+{
+    (void)sig;
+    g_terminate = 1;
+}
+
+wf_status wf_osal_init(void)
+{
+    if (g_initialised) {
+        return WF_OK;
+    }
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_terminate;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    if (sigaction(SIGINT, &sa, &g_old_int) != 0 || sigaction(SIGTERM, &sa, &g_old_term) != 0) {
+        return WF_IO;
+    }
+    g_initialised = 1;
+    return WF_OK;
+}
+
+void wf_osal_shutdown(void)
+{
+    if (g_initialised) {
+        (void)sigaction(SIGINT, &g_old_int, NULL);
+        (void)sigaction(SIGTERM, &g_old_term, NULL);
+        g_initialised = 0;
+    }
+}
+
+bool wf_osal_termination_requested(void) { return g_terminate != 0; }
+
+/* ---- time --------------------------------------------------------------- */
+
+uint64_t wf_osal_now_us(void)
+{
+    struct timespec ts;
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+void wf_osal_sleep_us(uint64_t us)
+{
+    struct timespec ts = { .tv_sec = (time_t)(us / 1000000u), .tv_nsec = (long)(us % 1000000u) * 1000L };
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
+        if (g_terminate != 0) {
+            break; /* let the caller notice the signal */
+        }
+    }
+}
+
+/* ---- lock --------------------------------------------------------------- */
+
+typedef struct { pthread_mutex_t mutex; } lock_impl;
+_Static_assert(sizeof(lock_impl) <= sizeof(wf_osal_lock), "lock storage");
+_Static_assert(_Alignof(lock_impl) <= _Alignof(wf_osal_lock), "lock alignment");
+
+wf_status wf_osal_lock_init(wf_osal_lock *lock)
+{
+    lock_impl *l = (lock_impl *)(void *)lock;
+    pthread_mutexattr_t attr;
+    if (pthread_mutexattr_init(&attr) != 0) {
+        return WF_IO;
+    }
+    /* Priority inheritance bounds inversion when contexts run with real-time priorities. */
+    (void)pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT);
+    int rc = pthread_mutex_init(&l->mutex, &attr);
+    (void)pthread_mutexattr_destroy(&attr);
+    return (rc == 0) ? WF_OK : WF_IO;
+}
+
+void wf_osal_lock_acquire(wf_osal_lock *lock) { (void)pthread_mutex_lock(&((lock_impl *)(void *)lock)->mutex); }
+void wf_osal_lock_release(wf_osal_lock *lock) { (void)pthread_mutex_unlock(&((lock_impl *)(void *)lock)->mutex); }
+void wf_osal_lock_destroy(wf_osal_lock *lock) { (void)pthread_mutex_destroy(&((lock_impl *)(void *)lock)->mutex); }
+
+/* ---- event -------------------------------------------------------------- */
+
+typedef struct {
+    pthread_mutex_t mutex;
+    pthread_cond_t cond;
+    bool set;
+} event_impl;
+_Static_assert(sizeof(event_impl) <= sizeof(wf_osal_event), "event storage");
+_Static_assert(_Alignof(event_impl) <= _Alignof(wf_osal_event), "event alignment");
+
+wf_status wf_osal_event_init(wf_osal_event *event)
+{
+    event_impl *e = (event_impl *)(void *)event;
+    pthread_condattr_t ca;
+    if (pthread_condattr_init(&ca) != 0) {
+        return WF_IO;
+    }
+    (void)pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    int rc = pthread_cond_init(&e->cond, &ca);
+    (void)pthread_condattr_destroy(&ca);
+    if (rc != 0 || pthread_mutex_init(&e->mutex, NULL) != 0) {
+        return WF_IO;
+    }
+    e->set = false;
+    return WF_OK;
+}
+
+void wf_osal_event_signal(wf_osal_event *event)
+{
+    event_impl *e = (event_impl *)(void *)event;
+    (void)pthread_mutex_lock(&e->mutex);
+    e->set = true;
+    (void)pthread_cond_signal(&e->cond);
+    (void)pthread_mutex_unlock(&e->mutex);
+}
+
+bool wf_osal_event_wait(wf_osal_event *event, uint64_t timeout_us)
+{
+    event_impl *e = (event_impl *)(void *)event;
+    struct timespec until;
+    if (timeout_us != WF_OSAL_FOREVER) {
+        (void)clock_gettime(CLOCK_MONOTONIC, &until);
+        uint64_t ns = (uint64_t)until.tv_nsec + (timeout_us % 1000000u) * 1000u;
+        until.tv_sec += (time_t)(timeout_us / 1000000u) + (time_t)(ns / 1000000000u);
+        until.tv_nsec = (long)(ns % 1000000000u);
+    }
+    (void)pthread_mutex_lock(&e->mutex);
+    while (!e->set) {
+        int rc = (timeout_us == WF_OSAL_FOREVER) ? pthread_cond_wait(&e->cond, &e->mutex)
+                                                 : pthread_cond_timedwait(&e->cond, &e->mutex, &until);
+        if (rc == ETIMEDOUT) {
+            break;
+        }
+    }
+    bool got = e->set;
+    e->set = false;
+    (void)pthread_mutex_unlock(&e->mutex);
+    return got;
+}
+
+void wf_osal_event_destroy(wf_osal_event *event)
+{
+    event_impl *e = (event_impl *)(void *)event;
+    (void)pthread_cond_destroy(&e->cond);
+    (void)pthread_mutex_destroy(&e->mutex);
+}
+
+/* ---- threads ------------------------------------------------------------ */
+
+typedef struct {
+    pthread_t thread;
+    wf_osal_thread_fn fn;
+    void *arg;
+    wf_osal_event done;
+    bool joinable;
+} thread_impl;
+_Static_assert(sizeof(thread_impl) <= sizeof(wf_osal_thread), "thread storage");
+_Static_assert(_Alignof(thread_impl) <= _Alignof(wf_osal_thread), "thread alignment");
+
+#define WF_POSIX_DEFAULT_STACK 262144u
+
+static void *thread_entry(void *arg)
+{
+    thread_impl *t = (thread_impl *)arg;
+    t->fn(t->arg);
+    wf_osal_event_signal(&t->done);
+    return NULL;
+}
+
+static bool env_enabled(const char *name)
+{
+    const char *v = getenv(name);
+    return v != NULL && v[0] != '\0' && v[0] != '0';
+}
+
+wf_status wf_osal_thread_create(wf_osal_thread *thread, const wf_osal_thread_config *cfg, wf_osal_thread_fn fn,
+                                void *arg)
+{
+    if (thread == NULL || cfg == NULL || fn == NULL) {
+        return WF_INVALID;
+    }
+    thread_impl *t = (thread_impl *)(void *)thread;
+    memset(t, 0, sizeof(*t));
+    t->fn = fn;
+    t->arg = arg;
+    if (wf_osal_event_init(&t->done) != WF_OK) {
+        return WF_IO;
+    }
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) {
+        return WF_IO;
+    }
+    long min_stack = sysconf(_SC_THREAD_STACK_MIN);
+    if (min_stack < 16384) {
+        min_stack = 16384;
+    }
+    /* Room for the dispatch loop, libc and a signal frame on top of the model's figure. */
+    size_t floor_bytes = (size_t)min_stack + 49152u;
+    bool own_stack = false;
+    if (cfg->stack != NULL && cfg->stack_bytes >= floor_bytes) {
+        /* Caller-provided static stack: page-align inside the storage. */
+        long page = sysconf(_SC_PAGESIZE);
+        uintptr_t mask = (uintptr_t)((page > 0) ? page : 4096) - 1u;
+        uintptr_t lo = ((uintptr_t)cfg->stack + mask) & ~mask;
+        uintptr_t hi = ((uintptr_t)cfg->stack + cfg->stack_bytes) & ~mask;
+        if (hi > lo && (size_t)(hi - lo) >= (size_t)min_stack &&
+            pthread_attr_setstack(&attr, (void *)lo, (size_t)(hi - lo)) == 0) {
+            own_stack = true;
+        }
+    }
+    if (!own_stack) {
+        /* The C library maps the stack; address space is cheap, so be generous. */
+        size_t want = (cfg->stack_bytes > WF_POSIX_DEFAULT_STACK) ? cfg->stack_bytes : WF_POSIX_DEFAULT_STACK;
+        (void)pthread_attr_setstacksize(&attr, want);
+    }
+    int rc = pthread_create(&t->thread, &attr, thread_entry, t);
+    (void)pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        wf_osal_event_destroy(&t->done);
+        return (rc == EAGAIN) ? WF_EXHAUSTED : WF_IO;
+    }
+    t->joinable = true;
+
+    if (cfg->name != NULL) {
+        char name[16];
+        size_t n = strlen(cfg->name);
+        if (n > sizeof(name) - 1u) {
+            n = sizeof(name) - 1u;
+        }
+        memcpy(name, cfg->name, n);
+        name[n] = '\0';
+        (void)pthread_setname_np(t->thread, name);
+    }
+    if (cfg->affinity != NULL && cfg->affinity_count > 0u) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        for (uint32_t i = 0; i < cfg->affinity_count; i++) {
+            if (cfg->affinity[i] >= 0 && cfg->affinity[i] < CPU_SETSIZE) {
+                CPU_SET((size_t)cfg->affinity[i], &set);
+            }
+        }
+        (void)pthread_setaffinity_np(t->thread, sizeof(set), &set); /* best effort */
+    }
+    /* Real-time scheduling needs privileges, so it is opt-in: WF_RT_SCHED=1 maps
+     * model priority 1..99 onto SCHED_FIFO 1..99. Priority 0 stays SCHED_OTHER. */
+    if (cfg->priority > 0u && env_enabled("WF_RT_SCHED")) {
+        struct sched_param sp;
+        memset(&sp, 0, sizeof(sp));
+        int lo = sched_get_priority_min(SCHED_FIFO);
+        int hi = sched_get_priority_max(SCHED_FIFO);
+        int p = (int)cfg->priority;
+        sp.sched_priority = (p < lo) ? lo : (p > hi) ? hi : p;
+        (void)pthread_setschedparam(t->thread, SCHED_FIFO, &sp); /* best effort */
+    }
+    return WF_OK;
+}
+
+wf_status wf_osal_thread_join(wf_osal_thread *thread, uint64_t timeout_us)
+{
+    thread_impl *t = (thread_impl *)(void *)thread;
+    if (!t->joinable) {
+        return WF_STATE;
+    }
+    uint64_t start = wf_osal_now_us();
+    for (;;) {
+        uint64_t elapsed = wf_osal_now_us() - start;
+        if (wf_osal_event_wait(&t->done, (timeout_us == WF_OSAL_FOREVER) ? WF_OSAL_FOREVER
+                                             : (elapsed < timeout_us) ? timeout_us - elapsed : 0u)) {
+            break;
+        }
+        if (timeout_us != WF_OSAL_FOREVER && wf_osal_now_us() - start >= timeout_us) {
+            return WF_TIMEOUT;
+        }
+    }
+    (void)pthread_join(t->thread, NULL);
+    t->joinable = false;
+    wf_osal_event_destroy(&t->done);
+    return WF_OK;
+}
+
+/* ---- per-thread slots ----------------------------------------------------- */
+
+static _Thread_local void *g_tls[WF_OSAL_TLS_SLOTS];
+
+void *wf_osal_tls_get(unsigned slot) { return (slot < WF_OSAL_TLS_SLOTS) ? g_tls[slot] : NULL; }
+
+void wf_osal_tls_set(unsigned slot, void *value)
+{
+    if (slot < WF_OSAL_TLS_SLOTS) {
+        g_tls[slot] = value;
+    }
+}
+
+/* ---- console ------------------------------------------------------------ */
+
+static pthread_mutex_t g_console = PTHREAD_MUTEX_INITIALIZER;
+
+void wf_osal_console_lock(void) { (void)pthread_mutex_lock(&g_console); }
+void wf_osal_console_unlock(void) { (void)pthread_mutex_unlock(&g_console); }
+
+void wf_osal_console_write(const char *buf, size_t len)
+{
+    while (len > 0u) {
+        ssize_t n = write(STDOUT_FILENO, buf, len);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return;
+        }
+        buf += n;
+        len -= (size_t)n;
+    }
+}
+
+void wf_osal_hostcall_enter(void) {}
+void wf_osal_hostcall_exit(void) {}

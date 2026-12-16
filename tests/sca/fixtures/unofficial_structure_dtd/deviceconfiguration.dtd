@@ -1,0 +1,55 @@
+<!-- NOT AN OFFICIAL SCA DTD.
+     Reconstructed from memory of the SCA domain-profile structure (2.2.2-era element order).
+     Used only as a regression check that the WaveForge SCA backend keeps writing the
+     structure it intends to write. Passing this check says nothing about the official
+     SCA 4.1 DTDs. For that, set WF_SCA_DTD_DIR to a directory with the official files. -->
+<!ELEMENT deviceconfiguration (description?, devicemanagersoftpkg, componentfiles?, partitioning?, connections?, domainmanager, filesystemnames?)>
+<!ATTLIST deviceconfiguration id ID #REQUIRED name CDATA #IMPLIED>
+<!ELEMENT devicemanagersoftpkg (localfile)>
+<!ELEMENT partitioning (componentplacement)*>
+<!ELEMENT componentplacement (componentfileref, deployondevice?, compositepartofdevice?, devicepkgfile?, componentinstantiation+)>
+<!ELEMENT deployondevice EMPTY>
+<!ATTLIST deployondevice refid CDATA #REQUIRED>
+<!ELEMENT compositepartofdevice EMPTY>
+<!ATTLIST compositepartofdevice refid CDATA #REQUIRED>
+<!ELEMENT devicepkgfile (localfile)>
+<!ATTLIST devicepkgfile type CDATA #IMPLIED>
+<!ELEMENT componentinstantiation (usagename?, componentproperties?)>
+<!ATTLIST componentinstantiation id ID #REQUIRED>
+<!ELEMENT domainmanager (namingservice)>
+<!ELEMENT filesystemnames ANY>
+<!ELEMENT description (#PCDATA)>
+<!ELEMENT componentfiles (componentfile+)>
+<!ELEMENT componentfile (localfile)>
+<!ATTLIST componentfile id ID #REQUIRED type CDATA #IMPLIED>
+<!ELEMENT localfile EMPTY>
+<!ATTLIST localfile name CDATA #REQUIRED>
+<!ELEMENT componentfileref EMPTY>
+<!ATTLIST componentfileref refid IDREF #REQUIRED>
+<!ELEMENT usagename (#PCDATA)>
+<!ELEMENT componentproperties (simpleref | simplesequenceref | structref | structsequenceref)+>
+<!ELEMENT simpleref EMPTY>
+<!ATTLIST simpleref refid CDATA #REQUIRED value CDATA #REQUIRED>
+<!ELEMENT simplesequenceref ANY>
+<!ELEMENT structref ANY>
+<!ELEMENT structsequenceref ANY>
+<!ELEMENT namingservice EMPTY>
+<!ATTLIST namingservice name CDATA #REQUIRED>
+<!ELEMENT componentinstantiationref EMPTY>
+<!ATTLIST componentinstantiationref refid IDREF #REQUIRED>
+<!ELEMENT connections (connectinterface)*>
+<!ELEMENT connectinterface (usesport, (providesport | componentsupportedinterface | findby))>
+<!ATTLIST connectinterface id ID #IMPLIED>
+<!ELEMENT usesport (usesidentifier, (componentinstantiationref | devicethatloadedthiscomponentref | deviceusedbythiscomponentref | findby))>
+<!ELEMENT usesidentifier (#PCDATA)>
+<!ELEMENT providesport (providesidentifier, (componentinstantiationref | devicethatloadedthiscomponentref | deviceusedbythiscomponentref | findby))>
+<!ELEMENT providesidentifier (#PCDATA)>
+<!ELEMENT componentsupportedinterface (supportedidentifier, (componentinstantiationref | findby))>
+<!ELEMENT supportedidentifier (#PCDATA)>
+<!ELEMENT devicethatloadedthiscomponentref EMPTY>
+<!ATTLIST devicethatloadedthiscomponentref refid CDATA #REQUIRED>
+<!ELEMENT deviceusedbythiscomponentref EMPTY>
+<!ATTLIST deviceusedbythiscomponentref refid CDATA #REQUIRED usesrefid CDATA #REQUIRED>
+<!ELEMENT findby (namingservice | domainfinder)>
+<!ELEMENT domainfinder EMPTY>
+<!ATTLIST domainfinder type CDATA #REQUIRED name CDATA #IMPLIED>

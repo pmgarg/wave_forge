@@ -1,0 +1,55 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.user_c("Your tests for component " ~ c.id ~ ".") }}
+/* Built into the test_{{ c.id }} executable next to the generated checks and run by
+ * `wf test` (ctest). The harness API is in {{ c.id }}_harness.h (generated): it drives
+ * one instance in the calling thread, so there is nothing to synchronise.
+ *
+ *   {{ c.id }}_harness_bring_up()                  initialize, configure defaults, start
+{% for p in c.provides %}
+ *   {{ c.id }}_harness_inject_{{ p.id }}(&msg)     deliver a {{ p.message }} to port `{{ p.id }}`
+{% endfor %}
+{% for t in c.timers %}
+ *   {{ c.id }}_harness_fire_{{ t.id }}(now_us)     one tick of timer `{{ t.id }}`
+{% endfor %}
+{% for p in c.uses %}
+ *   {{ c.id }}_harness_{{ p.id }}_count() / _at(i) / _clear() / _set_full(bool)   what was sent on `{{ p.id }}`
+{% endfor %}
+{% for p in c.properties if not p.readonly %}
+ *   {{ c.id }}_harness_configure_{{ p.id }}(value)  set property `{{ p.id }}` through configure
+{% endfor %}
+ *   {{ c.id }}_get_<property>({{ c.id }}_harness_self())   read any property
+ *
+ * Use WF_TEST_CHECK(condition) and WF_TEST_STATUS(call, WF_OK). Print with wf_log(),
+ * not printf: the tests run with the heap guard armed when built with --strict. */
+#include <string.h>
+
+#include "{{ c.id }}_harness.h"
+
+/* Example: the component comes up, takes one message per port and one tick per timer. */
+static void test_example(void)
+{
+{% for name in c.provides | map(attribute="message") | unique %}
+    {{ name }} msg_{{ name }};
+{% endfor %}
+
+    WF_TEST_STATUS({{ c.id }}_harness_bring_up(), WF_OK);
+{% for p in c.provides %}
+
+    memset(&msg_{{ p.message }}, 0, sizeof msg_{{ p.message }});
+    {{ c.id }}_harness_inject_{{ p.id }}(&msg_{{ p.message }});
+{% endfor %}
+{% for t in c.timers %}
+
+    {{ c.id }}_harness_fire_{{ t.id }}({{ t.period_us }}u);
+{% endfor %}
+
+    /* TODO: replace with what your logic should have done{% if c.uses %}, for example:
+     *     WF_TEST_CHECK({{ c.id }}_harness_{{ c.uses[0].id }}_count() == 1u);
+     *     WF_TEST_CHECK({{ c.id }}_harness_{{ c.uses[0].id }}_at(0) != NULL);{% else %}.{% endif %} */
+    WF_TEST_CHECK({{ c.id }}_harness_component()->state == WF_STATE_RUNNING);
+}
+
+void {{ c.id }}_user_tests(void)
+{
+    {{ c.id }}_harness_run("example", test_example);
+}

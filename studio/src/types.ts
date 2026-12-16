@@ -1,0 +1,112 @@
+// Mirrors schemas/model.schema.json (v0.2) and the service responses. The schema is the
+// authority; these types only describe what the editor reads and writes.
+
+export type Scalar = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "bool" | "f32" | "f64";
+export type FieldType = Scalar | "bytes" | "array";
+export type ComponentKind = "application" | "device" | "service";
+export type TargetKind = "linux" | "rtos" | "fpga";
+export type LinkClass = "control" | "data" | "event";
+export type Overflow = "return_full" | "drop_new" | "drop_oldest" | "keep_latest";
+export type Qualification = "illustrative" | "experimental" | "qualified";
+
+export interface Field { id: string; type: FieldType; max_bytes?: number; elem?: Scalar; count?: number }
+export interface Message { id: string; version: string; description?: string; fields: Field[] }
+export interface Interface { id: string; version: string; style: "push"; message: string; description?: string }
+export interface Port { id: string; direction: "uses" | "provides"; interface: string; optional?: boolean }
+export interface Property {
+  id: string; type: Scalar; default: number | boolean; access: "readwrite" | "readonly"; description?: string;
+}
+export interface Context { id: string; priority: number; stack_bytes: number; affinity?: number[] }
+export interface Timer { id: string; period_us: number; overrun: "skip" | "coalesce"; context: string }
+export interface Handler { port: string; context: string }
+export interface Implementation {
+  id: string; target_kind: TargetKind; language: "c" | "cpp" | "sv";
+  memory_profile: "STATIC_ONLY" | "NO_HEAP" | "INIT_ONLY" | "MANAGED";
+  contexts?: Context[]; timers?: Timer[]; handlers?: Handler[];
+}
+export interface Component {
+  id: string; kind: ComponentKind; description?: string;
+  ports: Port[]; properties: Property[]; implementations: Implementation[];
+}
+export interface Instance { id: string; component: string; properties?: Record<string, number | boolean> }
+export interface Connection {
+  id: string; from: string; to: string; class: LinkClass; queue_depth: number; overflow: Overflow; deadline_us?: number;
+}
+export interface Placement { instance: string; domain: string; implementation: string; process?: string }
+export interface Binding { connection: string; transport: string; config?: Record<string, unknown> }
+export interface Deployment { id: string; description?: string; board: string; placements: Placement[]; bindings: Binding[] }
+export interface Model {
+  schema_version: string; id: string; description?: string;
+  standard: { name: "sca" | "native"; version?: string; profile?: "lightweight" | "medium" | "full" };
+  messages: Message[]; interfaces: Interface[]; components: Component[];
+  assembly: { instances: Instance[]; connections: Connection[] };
+  deployments: Deployment[];
+}
+
+export interface Layout { version: number; nodes: Record<string, { x: number; y: number }> }
+
+export interface Diagnostic { rule_id: string; severity: "error" | "warning" | "info"; path: string; message: string; hint: string }
+
+export interface PackDomain { id: string; kind: TargetKind; os: string; cluster?: string; arch?: string; cores?: number; execution?: string }
+export interface PackTransport {
+  id: string; classes: LinkClass[]; qualification: Qualification; max_payload_bytes?: number | null;
+  implementation?: string | null; scope?: string | null;
+}
+export interface PackSummary {
+  id: string; valid: boolean; name?: string; description?: string; soc_family?: string;
+  qualification?: Qualification; provenance?: string; domains?: PackDomain[];
+  links?: { a: string; b: string; transports: PackTransport[] }[]; diagnostics?: Diagnostic[];
+}
+export interface LibraryEntry {
+  file: string; title: string; summary: string; tags: string[];
+  messages: Message[]; interfaces: Interface[]; component: Component;
+}
+export interface Session {
+  model_path: string; model_name: string; model: Model | null; model_sha256: string | null;
+  diagnostics: Diagnostic[]; layout: Layout; layout_path: string; packs: PackSummary[];
+  library: LibraryEntry[]; library_errors: { file: string; message: string }[];
+  backends: string[]; known_backends: string[]; capabilities: { build: boolean; run: boolean };
+  warnings: { code: string; message: string; paths?: string[] }[]; tool_version: string; token: string;
+}
+
+export interface TransportOption extends PackTransport {
+  selected: boolean; legal: boolean; reason: string; rule_ids: string[];
+  notes: { rule_id: string; severity: string; message: string; hint: string }[];
+}
+export interface ConnectionTransports {
+  connection: string; class: LinkClass; available: boolean; reason?: string; selected?: string | null;
+  selected_reason?: string;
+  link?: { from_domain: string; to_domain: string; scope: string };
+  message?: { id: string; max_wire_bytes: number } | null;
+  transports: TransportOption[];
+}
+export interface TransportsResponse {
+  deployment: string; board?: string; source?: "compiler" | "pack_rules"; message?: string;
+  connections: Record<string, ConnectionTransports>;
+}
+
+export interface SaveResponse {
+  saved: boolean; layout_saved: boolean; conflict: boolean; diagnostics: Diagnostic[]; message?: string;
+  model_sha256: string | null;
+}
+export interface GenerateResponse {
+  ok: boolean; deployment?: string; out?: string; user_dir?: string; diagnostics: Diagnostic[]; message?: string;
+  conflict?: string; board_qualification?: Qualification;
+  summary?: { written: string[]; kept_user_files: string[]; removed: string[]; orphan_user_files: string[]; backends: string[] };
+}
+export interface JobResponse {
+  available: boolean; message?: string; exit_code?: number | null; timed_out?: boolean; duration_s?: number;
+  stdout_tail?: string; stderr_tail?: string; stdout_truncated?: boolean; stderr_truncated?: boolean;
+  command?: string; deployment?: string; report?: unknown;
+}
+export interface FileEntry { path: string; size: number }
+export interface FileContent { path: string; size: number; truncated: boolean; binary: boolean; content: string }
+
+export type Selection =
+  | { kind: "instance"; id: string }
+  | { kind: "connection"; id: string }
+  | null;
+
+export const SCALARS: Scalar[] = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "bool", "f32", "f64"];
+export const FIELD_TYPES: FieldType[] = [...SCALARS, "bytes", "array"];
+export const ID_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;

@@ -1,0 +1,544 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("Process " ~ p.id ~ " (domain " ~ p.domain ~ ", " ~ p.os ~ "): static objects and wiring.\n *\n * Every object below has static storage. Nothing in this file, and nothing it calls\n * in the runtime, allocates from the heap.") }}
+#include "assembly.h"
+
+#include "wf_model.h"
+{% if p.external_transports %}
+#include "wf_target_transports.h"
+{% endif %}
+{% for msg in p.messages %}
+#include "{{ msg }}.h"
+{% endfor %}
+{% for v in p.variants %}
+#include "{{ v.id }}_internal.h"
+{% endfor %}
+
+#define COUNT_OF(a) (sizeof(a) / sizeof((a)[0]))
+#define CONTEXT_STOP_TIMEOUT_US {{ m.context_stop_timeout_us }}u
+
+/* ---- component instances (defined further down; the wiring refers to them) ---- */
+{% for i in p.instances %}
+static {{ i.component }} {{ i.var }};
+{% endfor %}
+
+/* ---- execution contexts ---------------------------------------------------- */
+{% for c in p.contexts %}
+
+/* Context {{ c.name }}: priority {{ c.priority }}; memory profile {{ c.memory_profile }}{{ ", checked by the heap guard" if c.strict else "" }}. */
+static wf_event queue_{{ c.var }}[{{ c.queue_capacity }}];   /* {{ c.queue_note }} */
+{% if c.static_stack %}
+static WF_ALIGNAS(16) uint8_t stack_{{ c.var }}[{{ c.stack_bytes }}];
+{% endif %}
+{% if c.affinity %}
+static const int affinity_{{ c.var }}[] = { {{- c.affinity | join(", ") -}} };
+{% endif %}
+static wf_context {{ c.var }};
+static const wf_context_config cfg_{{ c.var }} = {
+    .name = "{{ c.name }}",
+    .priority = {{ c.priority }}u,
+    .stack_bytes = {{ c.stack_bytes }}u,
+    .stack = {{ "stack_" ~ c.var if c.static_stack else "NULL" }},
+    .queue_storage = queue_{{ c.var }},
+    .queue_capacity = {{ c.queue_capacity }}u,
+    .affinity = {{ "affinity_" ~ c.var if c.affinity else "NULL" }},
+    .affinity_count = {{ c.affinity | length }}u,
+    .strict_heap = {{ "true" if c.strict else "false" }},
+};
+{% endfor %}
+{% if p.io %}
+
+/* I/O context: polls the receiving end of every link of this process. */
+static wf_event queue_{{ p.io.var }}[{{ p.io.queue_capacity }}];
+{% if p.io.static_stack %}
+static WF_ALIGNAS(16) uint8_t stack_{{ p.io.var }}[{{ p.io.stack_bytes }}];
+{% endif %}
+static wf_context {{ p.io.var }};
+static const wf_context_config cfg_{{ p.io.var }} = {
+    .name = "{{ p.io.name }}",
+    .priority = {{ p.io.priority }}u,
+    .stack_bytes = {{ p.io.stack_bytes }}u,
+    .stack = {{ "stack_" ~ p.io.var if p.io.static_stack else "NULL" }},
+    .queue_storage = queue_{{ p.io.var }},
+    .queue_capacity = {{ p.io.queue_capacity }}u,
+    .affinity = NULL,
+    .affinity_count = 0u,
+    .strict_heap = true,
+};
+{% endif %}
+
+typedef struct {
+    wf_context *ctx;
+    const wf_context_config *cfg;
+} context_entry;
+
+static const context_entry k_contexts[] = {
+{% for c in p.contexts %}
+    {&{{ c.var }}, &cfg_{{ c.var }}},
+{% endfor %}
+{% if p.io %}
+    {&{{ p.io.var }}, &cfg_{{ p.io.var }}},   /* started last, stopped first */
+{% endif %}
+};
+static bool context_started[COUNT_OF(k_contexts)];
+{% if p.links %}
+
+/* ---- links to other processes and domains ------------------------------------ */
+/* One link per connection that leaves this process. The sending end owns the
+ * underlying resource. Frames are 24-byte headers followed by the encoded message.
+ * Both ends name the link "<model id>.<connection id>"; the runtime appends WF_RUN_ID. */
+{% for l in p.links %}
+
+/* {{ l.id }}: this process {{ l.role }} process {{ l.peer }} over {{ l.transport }}. */
+static wf_transport_state {{ l.var }};
+static uint8_t scratch_{{ l.id }}[WF_FRAME_HEADER_BYTES + {{ l.message_upper }}_MAX_WIRE_BYTES];
+static const wf_transport_config cfg_{{ l.var }} = {
+    .endpoint = WF_ENDPOINT_{{ l.id | upper }},   /* the runtime appends WF_RUN_ID */
+    .max_frame_bytes = WF_FRAME_HEADER_BYTES + {{ l.message_upper }}_MAX_WIRE_BYTES,
+    .queue_depth = {{ l.queue_depth }}u,
+    .sender = {{ "true" if l.sender else "false" }},
+    .owner = {{ "true" if l.sender else "false" }},
+    .plugin_config = NULL,
+};
+{% endfor %}
+
+typedef struct {
+    const char *id;                 /* connection id */
+    const char *peer;               /* process at the other end */
+    const wf_transport_v1 *transport;
+    wf_transport_state *state;
+    const wf_transport_config *cfg;
+} link_entry;
+
+static const link_entry k_links[] = {
+{% for l in p.links %}
+    {"{{ l.id }}", "{{ l.peer }}", &{{ l.transport }}, &{{ l.var }}, &cfg_{{ l.var }}},
+{% endfor %}
+};
+static bool link_initialized[COUNT_OF(k_links)];
+static bool link_started[COUNT_OF(k_links)];
+{% endif %}
+{% if p.senders %}
+
+/* ---- connections (sending side) ---------------------------------------------- */
+{% for s in p.senders %}
+
+{% if s.remote %}
+/* {{ s.id }}: {{ s.from }} -> {{ s.to }} ({{ s.message }}), {{ s.scope }}: encoded and sent over the link. */
+{% elif s.dst_ctx %}
+/* {{ s.id }}: {{ s.from }} -> {{ s.to }} ({{ s.message }}), queue of {{ s.queue_depth }} into the receiving context. */
+{% else %}
+/* {{ s.id }}: {{ s.from }} -> {{ s.to }} ({{ s.message }}), direct call in the sender's context. */
+{% endif %}
+static WF_ALIGNAS(16) uint8_t pool_{{ s.id }}[WF_POOL_STORAGE_BYTES(sizeof({{ s.message }}), {{ s.queue_depth }}u)];
+static wf_conn {{ s.var }};
+static const wf_conn_config cfg_{{ s.var }} = {
+    .name = "{{ s.id }}",
+    .kind = {{ s.kind }},
+    .overflow = {{ s.overflow }},
+    .msg_bytes = (uint32_t)sizeof({{ s.message }}),
+    .queue_depth = {{ s.queue_depth }}u,
+    .pool_storage = pool_{{ s.id }},
+    .pool_storage_bytes = sizeof pool_{{ s.id }},
+    .deadline_us = {{ s.deadline_us }}u,
+{% if s.remote %}
+    .transport = &{{ s.transport }},
+    .transport_state = &{{ s.link_var }},
+    .encode = {{ s.message }}_encode,
+    .max_wire_bytes = {{ s.message_upper }}_MAX_WIRE_BYTES,
+    .type_hash32 = {{ s.message_upper }}_TYPE_HASH32,
+    .frame_scratch = scratch_{{ s.id }},
+{% else %}
+    .dst_ctx = {{ "&" ~ s.dst_ctx if s.dst_ctx else "NULL" }},
+    .dst_handler = {{ s.dst_handler }},
+    .dst_instance = &{{ s.dst_instance }},
+{% endif %}
+};
+{% endfor %}
+
+typedef struct {
+    const char *id;
+    const char *role;               /* "local" inside the process, "tx" for the sending end of a link */
+    wf_conn *conn;
+    const wf_conn_config *cfg;
+} conn_entry;
+
+static const conn_entry k_conns[] = {
+{% for s in p.senders %}
+    {"{{ s.id }}", "{{ s.role }}", &{{ s.var }}, &cfg_{{ s.var }}},
+{% endfor %}
+};
+{% endif %}
+{% if p.ingresses %}
+
+/* ---- connections (receiving end of a link) ------------------------------------- */
+{% for g in p.ingresses %}
+
+/* {{ g.id }}: {{ g.from }} -> {{ g.to }} ({{ g.message }}): frames are checked, decoded into a pool
+ * block and posted to context {{ g.dst_ctx[4:] }}. */
+static WF_ALIGNAS(16) uint8_t pool_{{ g.id }}[WF_POOL_STORAGE_BYTES(sizeof({{ g.message }}), {{ g.queue_depth }}u)];
+static wf_ingress {{ g.var }};
+static const wf_ingress_config cfg_{{ g.var }} = {
+    .name = "{{ g.id }}",
+    .transport = &{{ g.transport }},
+    .transport_state = &{{ g.link_var }},
+    .decode = {{ g.message }}_decode,
+    .msg_bytes = (uint32_t)sizeof({{ g.message }}),
+    .max_wire_bytes = {{ g.message_upper }}_MAX_WIRE_BYTES,
+    .type_hash32 = {{ g.message_upper }}_TYPE_HASH32,
+    .queue_depth = {{ g.queue_depth }}u,
+    .pool_storage = pool_{{ g.id }},
+    .pool_storage_bytes = sizeof pool_{{ g.id }},
+    .overflow = {{ g.overflow }},
+    .deadline_us = {{ g.deadline_us }}u,
+    .dst_ctx = &{{ g.dst_ctx }},
+    .dst_handler = {{ g.dst_handler }},
+    .dst_instance = &{{ g.dst_instance }},
+    .frame_scratch = scratch_{{ g.id }},
+};
+{% endfor %}
+
+typedef struct {
+    const char *id;
+    wf_ingress *ingress;
+    const wf_ingress_config *cfg;
+} ingress_entry;
+
+static const ingress_entry k_ingresses[] = {
+{% for g in p.ingresses %}
+    {"{{ g.id }}", &{{ g.var }}, &cfg_{{ g.var }}},
+{% endfor %}
+};
+
+/* Runs every {{ p.io.period_us }} us in the I/O context. */
+static void io_poll(void *instance, void *msg, uint64_t now_us)
+{
+    (void)instance;
+    (void)msg;
+    (void)now_us;
+    for (size_t i = 0; i < COUNT_OF(k_ingresses); i++) {
+        uint32_t done = 0;
+
+        (void)wf_ingress_poll(k_ingresses[i].ingress, k_ingresses[i].cfg->queue_depth, &done);
+    }
+}
+{% endif %}
+{% if p.timers or p.io %}
+
+/* ---- timers -------------------------------------------------------------------- */
+{% for t in p.timers %}
+static wf_timer {{ t.var }};
+static const wf_timer_config cfg_{{ t.var }} = {
+    .name = "{{ t.name }}",
+    .period_us = {{ t.period_us }}u,
+    .overrun = {{ t.overrun }},
+    .fn = {{ t.handler }},
+    .instance = &{{ t.instance_var }},
+};
+{% endfor %}
+{% if p.io %}
+static wf_timer timer_wf_io;
+static const wf_timer_config cfg_timer_wf_io = {
+    .name = "wf_io.poll",
+    .period_us = {{ p.io.period_us }}u,
+    .overrun = WF_OVERRUN_COALESCE,
+    .fn = io_poll,
+    .instance = NULL,
+};
+{% endif %}
+
+typedef struct {
+    wf_timer *timer;
+    wf_context *ctx;
+    const wf_timer_config *cfg;
+} timer_entry;
+
+static const timer_entry k_timers[] = {
+{% for t in p.timers %}
+    {&{{ t.var }}, &{{ t.ctx_var }}, &cfg_{{ t.var }}},
+{% endfor %}
+{% if p.io %}
+    {&timer_wf_io, &{{ p.io.var }}, &cfg_timer_wf_io},
+{% endif %}
+};
+static bool timer_started[COUNT_OF(k_timers)];
+{% endif %}
+
+/* ---- component instances ----------------------------------------------------- */
+{% for i in p.instances %}
+
+/* Instance {{ i.id }}: {{ i.component }}, implementation {{ i.implementation }}, memory profile {{ i.memory_profile }}. */
+static {{ i.component }} {{ i.var }} = {
+    .id = "{{ i.id }}",
+    .app = &wf_assembly_app,
+{% for u in i.uses %}
+    .port_{{ u.id }} = {{ "&" ~ u.conn if u.conn else "NULL" }},
+{% endfor %}
+{% for pr in i.properties %}
+    .prop_{{ pr.id }} = {{ pr.literal }},
+{% endfor %}
+};
+static wf_component {{ i.comp_var }} = {
+    .identifier = "{{ i.id }}",
+    .component_type = "{{ i.component }}",
+    .kind = {{ i.wf_kind }},
+    .ops = &{{ i.component }}_ops,
+    .self = &{{ i.var }},
+    .properties = {{ i.component }}_properties,
+    .property_count = {{ i.upper }}_PROP_COUNT,
+    .state = WF_STATE_NEW,
+};
+{% endfor %}
+
+/* ---- application manager ------------------------------------------------------ */
+/* Start order: devices, then services, then applications. Stop and release run in reverse. */
+static wf_component *app_components[] = {
+{% for i in p.start_order %}
+    &{{ i.comp_var }},   /* {{ i.kind }} */
+{% endfor %}
+};
+
+wf_app wf_assembly_app = {
+    .name = WF_MODEL_ID "." WF_PROCESS_ID,
+    .components = app_components,
+    .count = (uint32_t)COUNT_OF(app_components),
+    .stop_requested = 0,
+};
+{% if p.other_instances %}
+
+/* Instances of the model that live in other processes of this deployment. */
+static const char *const k_elsewhere[] = { {%- for o in p.other_instances %}"{{ o }}"{{ ", " if not loop.last }}{% endfor -%} };
+{% endif %}
+
+/* ---- wiring ---------------------------------------------------------------------- */
+
+static wf_status failed(const char *what, const char *name, wf_status st)
+{
+    wf_log("wf: %s: %s %s failed: %s", WF_PROCESS_ID, what, name, wf_status_str(st));
+    return st;
+}
+
+wf_status wf_assembly_wire(void)
+{
+    wf_status st;
+
+    for (size_t i = 0; i < COUNT_OF(k_contexts); i++) {
+        st = wf_context_init(k_contexts[i].ctx, k_contexts[i].cfg);
+        if (st != WF_OK) {
+            return failed("context", k_contexts[i].cfg->name, st);
+        }
+    }
+{% if p.timers or p.io %}
+    for (size_t i = 0; i < COUNT_OF(k_timers); i++) {
+        st = wf_timer_init(k_timers[i].timer, k_timers[i].ctx, k_timers[i].cfg);
+        if (st != WF_OK) {
+            return failed("timer", k_timers[i].cfg->name, st);
+        }
+    }
+{% endif %}
+{% if p.links %}
+    for (size_t i = 0; i < COUNT_OF(k_links); i++) {
+        const link_entry *link = &k_links[i];
+
+        if (link->transport->abi_version != WF_RUNTIME_ABI || link->transport->state_bytes > sizeof(wf_transport_state)) {
+            return failed("link", link->id, WF_VERSION);
+        }
+        st = link->transport->init(link->state, link->cfg);
+        if (st != WF_OK) {
+            return failed("link", link->id, st);
+        }
+        link_initialized[i] = true;
+    }
+{% endif %}
+{% if p.senders %}
+    for (size_t i = 0; i < COUNT_OF(k_conns); i++) {
+        st = wf_conn_init(k_conns[i].conn, k_conns[i].cfg);
+        if (st != WF_OK) {
+            return failed("connection", k_conns[i].id, st);
+        }
+    }
+{% endif %}
+{% if p.ingresses %}
+    for (size_t i = 0; i < COUNT_OF(k_ingresses); i++) {
+        st = wf_ingress_init(k_ingresses[i].ingress, k_ingresses[i].cfg);
+        if (st != WF_OK) {
+            return failed("ingress", k_ingresses[i].id, st);
+        }
+    }
+{% endif %}
+    return WF_OK;
+}
+
+wf_status wf_assembly_link_up(uint64_t timeout_ms)
+{
+{% if p.links %}
+    const uint64_t deadline_us = wf_now_us() + timeout_ms * 1000u;
+
+    for (;;) {
+        size_t waiting = 0;
+
+        for (size_t i = 0; i < COUNT_OF(k_links); i++) {
+            wf_status st;
+
+            if (link_started[i]) {
+                continue;
+            }
+            st = k_links[i].transport->start(k_links[i].state);
+            if (st == WF_OK) {
+                link_started[i] = true;
+            } else if (st == WF_UNAVAILABLE) {
+                waiting++;   /* the peer has not opened its end yet */
+            } else {
+                return failed("link", k_links[i].id, st);
+            }
+        }
+        if (waiting == 0u) {
+            return WF_OK;
+        }
+        if (wf_app_stop_requested(&wf_assembly_app)) {
+            return WF_UNAVAILABLE;
+        }
+        if (wf_now_us() >= deadline_us) {
+            break;
+        }
+        wf_sleep_us(1000u);
+    }
+    for (size_t i = 0; i < COUNT_OF(k_links); i++) {
+        if (!link_started[i]) {
+            wf_log("wf: %s: link %s: process %s was not ready after %lu ms", WF_PROCESS_ID, k_links[i].id,
+                   k_links[i].peer, (unsigned long)timeout_ms);
+        }
+    }
+    return WF_TIMEOUT;
+{% else %}
+    (void)timeout_ms;   /* this process has no link to another process */
+    return WF_OK;
+{% endif %}
+}
+
+wf_status wf_assembly_configure(void)
+{
+{% set ns = namespace(any=false) %}
+{% for i in p.start_order %}
+{% for pr in i.properties if not pr.readonly %}
+{% set ns.any = true %}
+{% endfor %}
+{% endfor %}
+{% if ns.any %}
+    wf_status st;
+
+{% for i in p.start_order %}
+{% for pr in i.properties if not pr.readonly %}
+    {
+        const {{ pr.c_type }} value = {{ pr.literal }};
+
+        st = wf_app_configure(&wf_assembly_app, "{{ i.id }}", "{{ pr.id }}", &value, sizeof value);
+        if (st != WF_OK) {
+            return failed("configure", "{{ i.id }}.{{ pr.id }}", st);
+        }
+    }
+{% endfor %}
+{% endfor %}
+{% endif %}
+    return WF_OK;
+}
+
+wf_status wf_assembly_override(const char *spec)
+{
+{% if p.other_instances %}
+    return wfgen_apply_override(&wf_assembly_app, spec, k_elsewhere, COUNT_OF(k_elsewhere));
+{% else %}
+    return wfgen_apply_override(&wf_assembly_app, spec, NULL, 0u);
+{% endif %}
+}
+
+wf_status wf_assembly_activate(void)
+{
+    wf_status st;
+
+    for (size_t i = 0; i < COUNT_OF(k_contexts); i++) {
+        st = wf_context_start(k_contexts[i].ctx);
+        if (st != WF_OK) {
+            return failed("context start", k_contexts[i].cfg->name, st);
+        }
+        context_started[i] = true;
+    }
+{% if p.timers or p.io %}
+    for (size_t i = 0; i < COUNT_OF(k_timers); i++) {
+        st = wf_timer_start(k_timers[i].timer);
+        if (st != WF_OK) {
+            return failed("timer start", k_timers[i].cfg->name, st);
+        }
+        timer_started[i] = true;
+    }
+{% endif %}
+    return WF_OK;
+}
+
+void wf_assembly_deactivate(void)
+{
+{% if p.timers or p.io %}
+    for (size_t i = COUNT_OF(k_timers); i-- > 0u;) {
+        if (timer_started[i]) {
+            (void)wf_timer_stop(k_timers[i].timer);
+            timer_started[i] = false;
+        }
+    }
+{% endif %}
+    for (size_t i = COUNT_OF(k_contexts); i-- > 0u;) {
+        if (context_started[i]) {
+            const wf_status st = wf_context_stop(k_contexts[i].ctx, CONTEXT_STOP_TIMEOUT_US);
+
+            if (st != WF_OK) {
+                (void)failed("context stop", k_contexts[i].cfg->name, st);
+            }
+            context_started[i] = false;
+        }
+    }
+}
+
+void wf_assembly_unlink(void)
+{
+{% if p.links %}
+    for (size_t i = COUNT_OF(k_links); i-- > 0u;) {
+        if (link_started[i]) {
+            (void)k_links[i].transport->stop(k_links[i].state);
+            link_started[i] = false;
+        }
+        if (link_initialized[i]) {
+            (void)k_links[i].transport->release(k_links[i].state);
+            link_initialized[i] = false;
+        }
+    }
+{% endif %}
+}
+
+void wf_assembly_report(wfgen_json *json)
+{
+    wfgen_json_key(json, "instances");
+    wfgen_json_open(json);
+    for (size_t i = 0; i < COUNT_OF(app_components); i++) {
+        wfgen_report_component(json, app_components[i]);
+    }
+    wfgen_json_close(json);
+
+    wfgen_json_key(json, "connections");
+    wfgen_json_open(json);
+{% if p.senders %}
+    for (size_t i = 0; i < COUNT_OF(k_conns); i++) {
+        wfgen_report_conn(json, k_conns[i].id, k_conns[i].role, k_conns[i].conn);
+    }
+{% endif %}
+{% if p.ingresses %}
+    for (size_t i = 0; i < COUNT_OF(k_ingresses); i++) {
+        wfgen_report_ingress(json, k_ingresses[i].id, k_ingresses[i].ingress);
+    }
+{% endif %}
+    wfgen_json_close(json);
+
+    wfgen_json_key(json, "contexts");
+    wfgen_json_open(json);
+    for (size_t i = 0; i < COUNT_OF(k_contexts); i++) {
+        wfgen_report_context(json, k_contexts[i].cfg->name, k_contexts[i].ctx);
+    }
+    wfgen_json_close(json);
+}

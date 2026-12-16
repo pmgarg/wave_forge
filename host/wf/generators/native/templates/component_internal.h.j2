@@ -1,0 +1,36 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("Component " ~ c.id ~ ": instance layout and entry points used by the generated assembly.\n * User code includes " ~ c.id ~ ".h, never this file.") }}
+#ifndef WF_COMPONENT_{{ c.upper }}_INTERNAL_H
+#define WF_COMPONENT_{{ c.upper }}_INTERNAL_H
+
+#include <stdatomic.h>
+
+#include "{{ c.id }}.h"
+
+/* One instance. The assembly defines these as static objects and fills in the wiring.
+ * Properties are atomics: any context may read them while configure writes them. */
+struct {{ c.id }} {
+    const char *id;                  /* instance id from the model */
+    wf_app *app;                     /* application manager, for request_stop; may be NULL */
+{% for p in c.uses %}
+    wf_conn *port_{{ p.id }};        /* connection behind uses port `{{ p.id }}`; NULL when not connected */
+{% endfor %}
+{% for p in c.properties %}
+    _Atomic {{ p.c_type }} prop_{{ p.id }};
+{% endfor %}
+    {{ c.id }}_state state;          /* user state, by value */
+};
+
+/* SCA-shaped operations (initialize, configure, query, start, stop, releaseObject, runTest). */
+extern const wf_component_ops {{ c.id }}_ops;
+extern const wf_property_desc {{ c.id }}_properties[];
+
+/* Entry points the runtime calls; each forwards to the typed user hook. */
+{% for p in c.provides %}
+void {{ c.id }}_handle_{{ p.id }}(void *instance, void *msg, uint64_t arg);
+{% endfor %}
+{% for t in c.timers %}
+void {{ c.id }}_handle_timer_{{ t.id }}(void *instance, void *msg, uint64_t now_us);
+{% endfor %}
+
+#endif /* WF_COMPONENT_{{ c.upper }}_INTERNAL_H */

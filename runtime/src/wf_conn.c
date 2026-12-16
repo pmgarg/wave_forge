@@ -1,0 +1,334 @@
+/* Connections: the sending side of a model connection.
+ *
+ * DIRECT       commit calls the destination handler in the caller, then frees the block.
+ * LOCAL_QUEUE  commit queues the block for the destination context (see wf_mq.c).
+ * REMOTE       commit frames the message and hands it to the transport. When the
+ *              transport is full or the peer is not ready the message stays in the
+ *              connection's bounded FIFO and is retried, so backpressure reaches the
+ *              sender through wf_conn_loan() (WF_FULL) instead of losing messages. */
+#include "wf_internal.h"
+
+#define WF_CONN_MAGIC 0x5746434Eu /* "WFCN" */
+
+typedef struct wf_conn_impl {
+    uint32_t magic;
+    bool tx_started;                  /* guarded by mq.lock */
+    bool flush_registered;            /* guarded by mq.lock */
+    uint32_t seq;                     /* guarded by mq.lock */
+    wf_conn_config cfg;
+    wf_mq mq;
+    struct wf_conn_impl *flush_next;  /* guarded by mq.lock */
+    _Atomic uint64_t sent, delivered, full, errors;
+} wf_conn_impl;
+
+WF_STATIC_ASSERT_FITS(wf_conn_impl, wf_conn);
+
+static inline wf_conn_impl *impl(wf_conn *conn) { return (wf_conn_impl *)(void *)conn; }
+
+wf_status wf_conn_init(wf_conn *conn, const wf_conn_config *cfg)
+{
+    if (conn == NULL || cfg == NULL || cfg->msg_bytes == 0u || cfg->queue_depth == 0u || cfg->pool_storage == NULL) {
+        return WF_INVALID;
+    }
+    if ((unsigned)cfg->overflow > (unsigned)WF_OVF_KEEP_LATEST) {
+        return WF_INVALID;
+    }
+    switch (cfg->kind) {
+    case WF_CONN_DIRECT:
+        if (cfg->dst_handler == NULL) {
+            return WF_INVALID;
+        }
+        break;
+    case WF_CONN_LOCAL_QUEUE:
+        if (cfg->dst_handler == NULL || cfg->dst_ctx == NULL) {
+            return WF_INVALID;
+        }
+        break;
+    case WF_CONN_REMOTE:
+        if (cfg->transport == NULL || cfg->transport_state == NULL || cfg->encode == NULL ||
+            cfg->frame_scratch == NULL || cfg->transport->try_send == NULL ||
+            cfg->transport->abi_version != WF_RUNTIME_ABI) {
+            return WF_INVALID;
+        }
+        break;
+    default:
+        return WF_INVALID;
+    }
+    wf_conn_impl *c = impl(conn);
+    memset(c, 0, sizeof(*c));
+    c->cfg = *cfg;
+    wf_status st = wf_mq_init_(&c->mq, cfg->pool_storage, cfg->pool_storage_bytes, cfg->msg_bytes, cfg->queue_depth,
+                               cfg->overflow, cfg->deadline_us,
+                               (cfg->kind == WF_CONN_LOCAL_QUEUE) ? cfg->dst_ctx : NULL, cfg->dst_handler,
+                               cfg->dst_instance);
+    if (st != WF_OK) {
+        return st;
+    }
+    atomic_init(&c->sent, 0u);
+    atomic_init(&c->delivered, 0u);
+    atomic_init(&c->full, 0u);
+    atomic_init(&c->errors, 0u);
+    c->magic = WF_CONN_MAGIC;
+    return WF_OK;
+}
+
+/* ---- REMOTE ------------------------------------------------------------- */
+
+/* Frame and send one message. Caller holds mq.lock, which also guards frame_scratch. */
+static wf_status remote_xmit(wf_conn_impl *c, const void *msg, uint64_t commit_time_us)
+{
+    const wf_transport_v1 *tp = c->cfg.transport;
+    if (!c->tx_started) {
+        wf_status st = (tp->start != NULL) ? tp->start(c->cfg.transport_state) : WF_OK;
+        if (st != WF_OK) {
+            return st;
+        }
+        c->tx_started = true;
+    }
+    uint8_t *frame = c->cfg.frame_scratch;
+    size_t len = 0u;
+    wf_status st = c->cfg.encode(msg, frame + WF_FRAME_HEADER_BYTES, c->cfg.max_wire_bytes, &len);
+    if (st != WF_OK || len > c->cfg.max_wire_bytes) {
+        return WF_INVALID;
+    }
+    wf_wr_u32le(frame + 0, c->cfg.type_hash32);
+    wf_wr_u32le(frame + 4, c->seq);
+    wf_wr_u32le(frame + 8, (uint32_t)len);
+    wf_wr_u32le(frame + 12, 0u);
+    wf_wr_u64le(frame + 16, commit_time_us);
+    st = tp->try_send(c->cfg.transport_state, frame, WF_FRAME_HEADER_BYTES + len);
+    if (st == WF_OK) {
+        c->seq++;
+    }
+    return st;
+}
+
+static inline bool retry_later(wf_status st) { return st == WF_FULL || st == WF_UNAVAILABLE; }
+
+/* Send as much of the unsent FIFO as the transport takes. Caller holds mq.lock. */
+static void remote_flush_locked(wf_conn_impl *c)
+{
+    void *block;
+    while ((block = wf_mq_peek_locked_(&c->mq)) != NULL) {
+        wf_status st = remote_xmit(c, block, wf_block_hdr_of(block)->tag);
+        if (retry_later(st)) {
+            break;
+        }
+        (void)wf_mq_pop_locked_(&c->mq);
+        wf_pool_release_any_(&c->mq.pool, block);
+        if (st == WF_OK) {
+            atomic_fetch_add_explicit(&c->sent, 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(&c->delivered, 1u, memory_order_relaxed);
+        } else {
+            atomic_fetch_add_explicit(&c->errors, 1u, memory_order_relaxed);
+        }
+    }
+}
+
+static wf_status remote_commit(wf_conn_impl *c, void *msg)
+{
+    uint64_t now = wf_osal_now_us();
+    wf_status st = WF_OK;
+    bool release = false;
+    void *replaced = NULL;
+    wf_osal_lock_acquire(&c->mq.lock);
+    if (c->mq.count == 0u) {
+        st = remote_xmit(c, msg, now);
+        if (st == WF_OK) {
+            atomic_fetch_add_explicit(&c->sent, 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(&c->delivered, 1u, memory_order_relaxed);
+            release = true;
+        } else if (!retry_later(st)) {
+            atomic_fetch_add_explicit(&c->errors, 1u, memory_order_relaxed);
+            release = true;
+        } else if (c->cfg.overflow == WF_OVF_DROP_NEW) {
+            atomic_fetch_add_explicit(&c->mq.dropped, 1u, memory_order_relaxed);
+            st = WF_DROPPED;
+            release = true;
+        } else {
+            wf_mq_push_locked_(&c->mq, msg, now);
+            st = WF_OK;
+        }
+    } else {
+        /* Keep the order: older messages are still waiting for the transport. */
+        if (c->cfg.overflow == WF_OVF_KEEP_LATEST) {
+            replaced = wf_mq_pop_locked_(&c->mq);
+        }
+        wf_mq_push_locked_(&c->mq, msg, now);
+        remote_flush_locked(c);
+    }
+    if (c->mq.count > 0u && !c->flush_registered) {
+        struct wf_conn_impl **list = wf_context_current_flush_list_();
+        if (list != NULL) {
+            c->flush_next = *list;
+            *list = c;
+            c->flush_registered = true;
+        }
+    }
+    wf_osal_lock_release(&c->mq.lock);
+    if (replaced != NULL) {
+        wf_pool_release_any_(&c->mq.pool, replaced);
+        atomic_fetch_add_explicit(&c->mq.dropped, 1u, memory_order_relaxed);
+    }
+    if (release) {
+        wf_pool_release_any_(&c->mq.pool, msg);
+    }
+    return st;
+}
+
+void wf_conn_ctx_flush_all_(struct wf_conn_impl **list, bool detach)
+{
+    struct wf_conn_impl **link = list;
+    while (*link != NULL) {
+        wf_conn_impl *c = *link;
+        wf_osal_lock_acquire(&c->mq.lock);
+        remote_flush_locked(c);
+        bool leave = detach || c->mq.count == 0u;
+        if (leave) {
+            *link = c->flush_next;
+            c->flush_next = NULL;
+            c->flush_registered = false;
+        } else {
+            link = &c->flush_next;
+        }
+        wf_osal_lock_release(&c->mq.lock);
+    }
+}
+
+wf_status wf_conn_flush(wf_conn *conn)
+{
+    if (conn == NULL || impl(conn)->magic != WF_CONN_MAGIC) {
+        return WF_INVALID;
+    }
+    wf_conn_impl *c = impl(conn);
+    if (c->cfg.kind != WF_CONN_REMOTE) {
+        return WF_OK;
+    }
+    wf_osal_lock_acquire(&c->mq.lock);
+    remote_flush_locked(c);
+    bool pending = c->mq.count > 0u;
+    wf_osal_lock_release(&c->mq.lock);
+    return pending ? WF_FULL : WF_OK;
+}
+
+uint32_t wf_conn_pending(const wf_conn *conn)
+{
+    if (conn == NULL) {
+        return 0u;
+    }
+    wf_conn_impl *c = (wf_conn_impl *)(uintptr_t)conn;
+    if (c->magic != WF_CONN_MAGIC) {
+        return 0u;
+    }
+    wf_osal_lock_acquire(&c->mq.lock);
+    uint32_t n = c->mq.count;
+    wf_osal_lock_release(&c->mq.lock);
+    return n;
+}
+
+/* ---- loan / commit / cancel / send --------------------------------------- */
+
+wf_status wf_conn_loan(wf_conn *conn, void **msg)
+{
+    if (conn == NULL || msg == NULL || impl(conn)->magic != WF_CONN_MAGIC) {
+        return WF_INVALID;
+    }
+    wf_conn_impl *c = impl(conn);
+    *msg = NULL;
+    if (c->cfg.kind == WF_CONN_REMOTE) {
+        /* Give waiting messages another chance first; this is what frees blocks. */
+        wf_osal_lock_acquire(&c->mq.lock);
+        if (c->mq.count > 0u) {
+            remote_flush_locked(c);
+        }
+        wf_osal_lock_release(&c->mq.lock);
+    }
+    wf_status st = wf_mq_acquire_(&c->mq, msg);
+    if (st == WF_FULL) {
+        atomic_fetch_add_explicit(&c->full, 1u, memory_order_relaxed);
+    }
+    return st;
+}
+
+wf_status wf_conn_commit(wf_conn *conn, void *msg)
+{
+    if (conn == NULL || msg == NULL || impl(conn)->magic != WF_CONN_MAGIC) {
+        return WF_INVALID;
+    }
+    wf_conn_impl *c = impl(conn);
+    if (!wf_pool_mark_committed_(&c->mq.pool, msg)) {
+        atomic_fetch_add_explicit(&c->errors, 1u, memory_order_relaxed);
+        return WF_INVALID; /* not an outstanding loan of this connection */
+    }
+    switch (c->cfg.kind) {
+    case WF_CONN_DIRECT: {
+        atomic_fetch_add_explicit(&c->sent, 1u, memory_order_relaxed);
+        c->cfg.dst_handler(c->cfg.dst_instance, msg, wf_osal_now_us());
+        wf_pool_release_any_(&c->mq.pool, msg);
+        atomic_fetch_add_explicit(&c->mq.delivered, 1u, memory_order_relaxed);
+        return WF_OK;
+    }
+    case WF_CONN_LOCAL_QUEUE: {
+        wf_status st = wf_mq_enqueue_(&c->mq, msg, wf_osal_now_us());
+        if (st == WF_OK) {
+            atomic_fetch_add_explicit(&c->sent, 1u, memory_order_relaxed);
+        } else if (st == WF_FULL) {
+            atomic_fetch_add_explicit(&c->full, 1u, memory_order_relaxed);
+        } else if (st != WF_DROPPED) {
+            atomic_fetch_add_explicit(&c->errors, 1u, memory_order_relaxed);
+        }
+        return st;
+    }
+    case WF_CONN_REMOTE:
+    default:
+        return remote_commit(c, msg);
+    }
+}
+
+wf_status wf_conn_cancel(wf_conn *conn, void *msg)
+{
+    if (conn == NULL || msg == NULL || impl(conn)->magic != WF_CONN_MAGIC) {
+        return WF_INVALID;
+    }
+    return wf_pool_release(&impl(conn)->mq.pool, msg);
+}
+
+wf_status wf_conn_send(wf_conn *conn, const void *msg)
+{
+    if (msg == NULL) {
+        return WF_INVALID;
+    }
+    void *block = NULL;
+    wf_status st = wf_conn_loan(conn, &block);
+    if (st != WF_OK) {
+        return st;
+    }
+    memcpy(block, msg, impl(conn)->cfg.msg_bytes);
+    return wf_conn_commit(conn, block);
+}
+
+void wf_conn_get_stats(const wf_conn *conn, wf_conn_stats *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (conn == NULL) {
+        return;
+    }
+    wf_conn_impl *c = (wf_conn_impl *)(uintptr_t)conn; /* atomics are loaded, not modified */
+    if (c->magic != WF_CONN_MAGIC) {
+        return;
+    }
+    wf_pool_stats ps;
+    wf_pool_get_stats(&c->mq.pool, &ps);
+    out->sent = atomic_load_explicit(&c->sent, memory_order_relaxed);
+    out->delivered = (c->cfg.kind == WF_CONN_REMOTE)
+                         ? atomic_load_explicit(&c->delivered, memory_order_relaxed)
+                         : atomic_load_explicit(&c->mq.delivered, memory_order_relaxed);
+    out->full = atomic_load_explicit(&c->full, memory_order_relaxed);
+    out->dropped = atomic_load_explicit(&c->mq.dropped, memory_order_relaxed);
+    out->deadline_miss = atomic_load_explicit(&c->mq.deadline_miss, memory_order_relaxed);
+    out->errors = atomic_load_explicit(&c->errors, memory_order_relaxed);
+    out->high_water = ps.high_water;
+}

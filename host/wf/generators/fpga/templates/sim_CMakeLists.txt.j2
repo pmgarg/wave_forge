@@ -1,0 +1,107 @@
+{% import '_banner.j2' as b with context %}
+{{ b.banner('#', 'Build of the Verilated FPGA process wf_' ~ d.process.id ~ ' (' ~ d.top ~ ' + software bridge).') }}
+#
+# Normally included by gen/CMakeLists.txt (add_subdirectory(fpga/sim)) after the targets
+# wf_runtime and wf_platform_posix exist. Stand-alone use:
+#   cmake -S gen/fpga/sim -B build -DWF_RUNTIME_DIR=<waveforge>/runtime -DWF_USER_DIR=<user code dir>
+#   cmake --build build
+#
+# Variables
+#   WF_USER_DIR        directory of the user-owned cores (<dir>/<Component>/<Component>_core.sv).
+#                      Default: the "user_dir" recorded in wf-manifest.json, else <out>/user.
+#   WF_BUILD_FPGA_SIM  OFF skips this target (default ON).
+#   VERILATOR_ROOT     optional hint for find_package(verilator).
+#
+# Linking: wf_{{ d.process.id }} defines wf_main() and links wf_runtime. main() comes from
+# wf_platform_posix when that target exists (it also carries the OS layer the runtime needs);
+# otherwise the bridge is compiled with WF_PL_SIM_OWN_MAIN and supplies main() itself. Either
+# way there is exactly one main().
+cmake_minimum_required(VERSION 3.16)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  project(wf_{{ d.model_id }}_{{ d.deployment }}_fpga_sim LANGUAGES C CXX)
+endif()
+enable_language(CXX)
+
+option(WF_BUILD_FPGA_SIM "Build the Verilated FPGA process wf_{{ d.process.id }}" ON)
+if(NOT WF_BUILD_FPGA_SIM)
+  message(STATUS "WaveForge: WF_BUILD_FPGA_SIM is OFF, wf_{{ d.process.id }} is not built")
+  return()
+endif()
+
+set(WF_FPGA_SIM_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+get_filename_component(WF_FPGA_DIR "${WF_FPGA_SIM_DIR}/.." ABSOLUTE)
+get_filename_component(WF_FPGA_OUT_DIR "${WF_FPGA_SIM_DIR}/../../.." ABSOLUTE)
+
+if(NOT DEFINED WF_USER_DIR)
+  set(WF_USER_DIR "${WF_FPGA_OUT_DIR}/user")
+  if(EXISTS "${WF_FPGA_OUT_DIR}/wf-manifest.json")
+    file(READ "${WF_FPGA_OUT_DIR}/wf-manifest.json" _wf_manifest)
+    string(JSON _wf_user_dir ERROR_VARIABLE _wf_json_error GET "${_wf_manifest}" user_dir)
+    if(NOT _wf_json_error AND IS_ABSOLUTE "${_wf_user_dir}")
+      set(WF_USER_DIR "${_wf_user_dir}")
+    endif()
+  endif()
+endif()
+
+if(NOT TARGET wf_runtime)
+  if(NOT DEFINED WF_RUNTIME_DIR)
+    message(FATAL_ERROR "WaveForge: the target wf_runtime does not exist; set WF_RUNTIME_DIR to the WaveForge runtime directory.")
+  endif()
+  add_subdirectory("${WF_RUNTIME_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/wf_runtime")
+endif()
+
+find_package(verilator HINTS $ENV{VERILATOR_ROOT} ${VERILATOR_ROOT})
+if(NOT verilator_FOUND)
+  message(FATAL_ERROR "WaveForge: deployment {{ d.deployment }} runs its FPGA domain as a Verilated process, but Verilator was "
+                      "not found. Install Verilator 5 (or set VERILATOR_ROOT), or configure with -DWF_BUILD_FPGA_SIM=OFF "
+                      "to build the software processes only.")
+endif()
+
+set(WF_FPGA_RTL
+{% for name in lib_names %}
+  "${WF_FPGA_DIR}/rtl/lib/{{ name }}"
+{% endfor %}
+{% for c in d.components %}
+  "${WF_FPGA_DIR}/rtl/{{ c.id }}_regs_pkg.sv"
+  "${WF_FPGA_DIR}/rtl/{{ c.id }}_regs.sv"
+  "${WF_FPGA_DIR}/rtl/{{ c.id }}_wrapper.sv"
+{% endfor %}
+  "${WF_FPGA_DIR}/rtl/{{ d.top }}.sv"
+)
+set(WF_FPGA_USER_CORES
+{% for c in d.components %}
+  "${WF_USER_DIR}/{{ c.id }}/{{ c.id }}_core.sv"
+{% endfor %}
+)
+foreach(_wf_core IN LISTS WF_FPGA_USER_CORES)
+  if(NOT EXISTS "${_wf_core}")
+    message(FATAL_ERROR "WaveForge: user core not found: ${_wf_core} (set WF_USER_DIR to the user code directory)")
+  endif()
+endforeach()
+
+add_executable(wf_{{ d.process.id }} "${WF_FPGA_SIM_DIR}/wf_pl_sim_main.cpp")
+set_target_properties(wf_{{ d.process.id }} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+if(NOT CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+  # Next to the software process executables of the top-level build.
+  set_target_properties(wf_{{ d.process.id }} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+endif()
+target_include_directories(wf_{{ d.process.id }} PRIVATE "${WF_FPGA_SIM_DIR}" "${WF_FPGA_DIR}/include")
+if(DEFINED WF_RUNTIME_DIR)
+  target_include_directories(wf_{{ d.process.id }} PRIVATE "${WF_RUNTIME_DIR}/include")
+endif()
+
+verilate(wf_{{ d.process.id }}
+  SOURCES ${WF_FPGA_RTL} ${WF_FPGA_USER_CORES}
+  TOP_MODULE {{ d.top }}
+  PREFIX V{{ d.top }}
+  INCLUDE_DIRS "${WF_FPGA_DIR}/rtl/lib"{% for c in d.components %} "${WF_USER_DIR}/{{ c.id }}"{% endfor %}
+
+  VERILATOR_ARGS --assert -Wno-fatal
+)
+
+target_link_libraries(wf_{{ d.process.id }} PRIVATE wf_runtime)
+if(TARGET wf_platform_posix)
+  target_link_libraries(wf_{{ d.process.id }} PRIVATE wf_platform_posix)
+else()
+  target_compile_definitions(wf_{{ d.process.id }} PRIVATE WF_PL_SIM_OWN_MAIN=1)
+endif()

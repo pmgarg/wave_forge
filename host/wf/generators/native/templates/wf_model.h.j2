@@ -1,0 +1,30 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("Identity of the model and deployment this tree was generated from.") }}
+#ifndef WF_MODEL_H
+#define WF_MODEL_H
+
+#define WF_MODEL_ID "{{ m.model_id }}"
+#define WF_MODEL_DEPLOYMENT "{{ m.deployment }}"
+#define WF_MODEL_BOARD "{{ m.board.id }}"
+#define WF_MODEL_DIGEST "{{ m.model_digest }}"
+#define WF_MODEL_PACK_DIGEST "{{ m.pack_digest }}"
+#define WF_MODEL_IR_DIGEST "{{ m.ir_digest }}"
+#define WF_MODEL_TOOL_VERSION "{{ m.tool_version }}"
+
+/* Instance ids (assembly order). */
+#define WF_INSTANCE_COUNT {{ m.instances | length }}u
+{% for i in m.instances %}
+#define WF_INSTANCE_{{ i.upper }} "{{ i.id }}"   /* {{ i.component }} in process {{ i.process }} */
+{% endfor %}
+
+/* Connection ids (assembly order). A connection that crosses a process or domain
+ * boundary uses the link endpoint "<model id>.<connection id>". */
+#define WF_CONNECTION_COUNT {{ m.connections | length }}u
+{% for c in m.connections %}
+#define WF_CONNECTION_{{ c.upper }} "{{ c.id }}"   /* {{ c.from }} -> {{ c.to }}, {{ c.scope }} over {{ c.transport }} */
+{% endfor %}
+{% for c in m.connections if c.scope != "intra_process" %}
+#define WF_ENDPOINT_{{ c.upper }} "{{ c.endpoint }}"
+{% endfor %}
+
+#endif /* WF_MODEL_H */

@@ -1,0 +1,122 @@
+{
+  "manifest_version": 1,
+  "note": "Pinned sha256 of each tool's name, effect, description and schemas. Regenerate with `wf agent manifest --write` after a reviewed change.",
+  "tools": {
+    "add_component_from_library": {
+      "effect": "propose",
+      "sha256": "4af4921fb3ade669a37e0a1977c7d7f3a79943d3f098bf070337c9ed59c63fa2"
+    },
+    "add_deployment": {
+      "effect": "propose",
+      "sha256": "7e4ab152c709779e3b9d93d342d33290fd118a32cd9a0e2464f62e547d61e055"
+    },
+    "add_instance": {
+      "effect": "propose",
+      "sha256": "62ce7a050b007d46b83af674513e2be49b8f2c9fdabfec820218a04b3c2e28e1"
+    },
+    "apply_proposal": {
+      "effect": "apply",
+      "sha256": "73192e35d61534f05abe52544c77d40a69ade966a60fdc675cf581b81bb77603"
+    },
+    "bind_transport": {
+      "effect": "propose",
+      "sha256": "937f659b0bfef5b1eb2180e18255722597210e4b87dfa1019c3a7f43e61cb6fe"
+    },
+    "build": {
+      "effect": "job",
+      "sha256": "666054d175462571f8ca03d707eb2f743d1f5974174ddd524501c4db01c71df2"
+    },
+    "catalogue_get": {
+      "effect": "read",
+      "sha256": "bca9d90f273646e0cac055c37dcce2513cd4a649e5f1cadbace8b3dc64a42995"
+    },
+    "catalogue_search": {
+      "effect": "read",
+      "sha256": "43394220d7cf5f14e29be29f7294826e26798b09efd1574fe5f82eca49fd0401"
+    },
+    "connect_ports": {
+      "effect": "propose",
+      "sha256": "6403c3a824e4bcf73c9a2891f42dad0904614a69c42c27a3ac63315a8bcd1f6c"
+    },
+    "disconnect": {
+      "effect": "propose",
+      "sha256": "c27b3db913fc7727a120b2369143cb02f3761024af08e19c8faa64aeccaba896"
+    },
+    "explain_rule": {
+      "effect": "read",
+      "sha256": "abf644e6a85e02eaf7a4bb288b7f0b8131d236b29ee8795750a167fc65bf7588"
+    },
+    "generate": {
+      "effect": "job",
+      "sha256": "2b807624c2a7a391fd269d4ec664eb639f572ff773462811443902c823e8174e"
+    },
+    "interface_diff": {
+      "effect": "compute",
+      "sha256": "ca34b346469e8646bbdaa0c0376907a3cbd6a87b5bdbfe77888f58290ae16212"
+    },
+    "list_transports": {
+      "effect": "compute",
+      "sha256": "48d21bb23c2efdeefcd2f2bf94c6a30e264cdd43b7ca9ae38cd97c1d31698973"
+    },
+    "list_user_files": {
+      "effect": "read",
+      "sha256": "9b73fb80e76556e64c43df1b7d2d92a703de81942f4a546e74f75d8a7c849d80"
+    },
+    "model_slice": {
+      "effect": "read",
+      "sha256": "0ac9affa0c9eb2908bed8be21ec920cbf5b4a3a6932e03f68f96a75867960ab3"
+    },
+    "place_instance": {
+      "effect": "propose",
+      "sha256": "15577fbadd063428d6447a3b774341c456ce595e1381fa06eeb0c9259d372736"
+    },
+    "plan_summary": {
+      "effect": "compute",
+      "sha256": "b1b55b9cd44ee5d792e88799b08b231ff6143c2fcaaa3ba004e264a4de123784"
+    },
+    "project_summary": {
+      "effect": "read",
+      "sha256": "7eca33b9f1d3e3bc866bd2057c6744c965e3bc621648fc867ce0b1613d1fb0b5"
+    },
+    "proposal_get": {
+      "effect": "read",
+      "sha256": "6c1e2caaa6f08b7e286b5614166407b168581ce31d31fd5fb0aba688e12b0b13"
+    },
+    "proposal_list": {
+      "effect": "read",
+      "sha256": "4390b6767ce759c31a011733ca57b60d27ea096cb17e50b31cf0953c361950b1"
+    },
+    "propose_user_patch": {
+      "effect": "propose",
+      "sha256": "4abd8b7a6a665c830fcdf9a81d5beb13225196445fec2c1c1bac1e2e6a077bad"
+    },
+    "read_user_file": {
+      "effect": "read",
+      "sha256": "c9328a686f9aaa9e7a122bb31a4fd6a7a8ff0f2aed5b73ac8e97e1cc0b9d76cd"
+    },
+    "remove_instance": {
+      "effect": "propose",
+      "sha256": "8585a9ebd531e43124dcdf4afd9fc6efa8fa3b81c04b52debfe61535447ed7e5"
+    },
+    "run": {
+      "effect": "job",
+      "sha256": "5e05006c1d4fffecd0b740451426c5accccc924653ad40d0c11c56ea4deb85b3"
+    },
+    "run_checks": {
+      "effect": "compute",
+      "sha256": "a6e45a6e20202275c82bcb06fc81da06301d72186d8bb3bf9aef34378b278caa"
+    },
+    "set_connection_qos": {
+      "effect": "propose",
+      "sha256": "270285fbd66d6005da28ea61cef135ef35612bf9672b9a1e41bd27f0b37f95d8"
+    },
+    "set_property": {
+      "effect": "propose",
+      "sha256": "e43c8d24833133a720d058bc7d9e7c2666855a8066432479884812e9e9b0886e"
+    },
+    "validate": {
+      "effect": "compute",
+      "sha256": "78b0f75adff0a38b72a332d62f4a40426d50cd886dc6eb9b72fdb4f5bfceb78e"
+    }
+  }
+}

@@ -1,0 +1,523 @@
+{
+  "schema_version": "0.2.0",
+  "id": "RefWaveformNative",
+  "description": "Copy of the reference waveform with standard 'native': the SCA backend must emit nothing for it.",
+  "standard": {
+    "name": "native"
+  },
+  "messages": [
+    {
+      "id": "Pdu",
+      "version": "1.0.0",
+      "description": "Application protocol data unit",
+      "fields": [
+        {
+          "id": "seq",
+          "type": "u32"
+        },
+        {
+          "id": "dst",
+          "type": "u16"
+        },
+        {
+          "id": "payload",
+          "type": "bytes",
+          "max_bytes": 256
+        }
+      ]
+    },
+    {
+      "id": "Burst",
+      "version": "1.0.0",
+      "description": "PHY burst carrying one PDU in a slot",
+      "fields": [
+        {
+          "id": "slot",
+          "type": "u32"
+        },
+        {
+          "id": "seq",
+          "type": "u32"
+        },
+        {
+          "id": "payload",
+          "type": "bytes",
+          "max_bytes": 256
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "id": "PduPush",
+      "version": "1.0.0",
+      "style": "push",
+      "message": "Pdu"
+    },
+    {
+      "id": "BurstPush",
+      "version": "1.0.0",
+      "style": "push",
+      "message": "Burst"
+    }
+  ],
+  "components": [
+    {
+      "id": "AppSource",
+      "kind": "application",
+      "description": "Generates PDUs on a timer and checks the PDUs that come back.",
+      "ports": [
+        {
+          "id": "tx",
+          "direction": "uses",
+          "interface": "PduPush"
+        },
+        {
+          "id": "rx",
+          "direction": "provides",
+          "interface": "PduPush"
+        }
+      ],
+      "properties": [
+        {
+          "id": "total_pdus",
+          "type": "u32",
+          "default": 1000,
+          "access": "readwrite",
+          "description": "PDUs to send before stopping"
+        },
+        {
+          "id": "payload_len",
+          "type": "u16",
+          "default": 64,
+          "access": "readwrite"
+        },
+        {
+          "id": "pdus_ok",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "PDUs received back intact"
+        }
+      ],
+      "implementations": [
+        {
+          "id": "linux_c",
+          "target_kind": "linux",
+          "language": "c",
+          "memory_profile": "INIT_ONLY",
+          "contexts": [
+            {
+              "id": "gen",
+              "priority": 20,
+              "stack_bytes": 65536
+            },
+            {
+              "id": "rxc",
+              "priority": 30,
+              "stack_bytes": 65536
+            }
+          ],
+          "timers": [
+            {
+              "id": "tick",
+              "period_us": 1000,
+              "overrun": "skip",
+              "context": "gen"
+            }
+          ],
+          "handlers": [
+            {
+              "port": "rx",
+              "context": "rxc"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "MacScheduler",
+      "kind": "application",
+      "description": "Queues PDUs and releases them to the PHY on slot ticks; returns received bursts to the application.",
+      "ports": [
+        {
+          "id": "from_app",
+          "direction": "provides",
+          "interface": "PduPush"
+        },
+        {
+          "id": "to_phy",
+          "direction": "uses",
+          "interface": "BurstPush"
+        },
+        {
+          "id": "from_phy",
+          "direction": "provides",
+          "interface": "BurstPush"
+        },
+        {
+          "id": "to_app",
+          "direction": "uses",
+          "interface": "PduPush"
+        }
+      ],
+      "properties": [
+        {
+          "id": "slot_budget",
+          "type": "u32",
+          "default": 4,
+          "access": "readwrite",
+          "description": "Maximum bursts released per slot"
+        },
+        {
+          "id": "slots",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly"
+        }
+      ],
+      "implementations": [
+        {
+          "id": "linux_c",
+          "target_kind": "linux",
+          "language": "c",
+          "memory_profile": "NO_HEAP",
+          "contexts": [
+            {
+              "id": "sched",
+              "priority": 50,
+              "stack_bytes": 65536
+            }
+          ],
+          "timers": [
+            {
+              "id": "slot",
+              "period_us": 500,
+              "overrun": "coalesce",
+              "context": "sched"
+            }
+          ],
+          "handlers": [
+            {
+              "port": "from_app",
+              "context": "sched"
+            },
+            {
+              "port": "from_phy",
+              "context": "sched"
+            }
+          ]
+        },
+        {
+          "id": "rtos_c",
+          "target_kind": "rtos",
+          "language": "c",
+          "memory_profile": "NO_HEAP",
+          "contexts": [
+            {
+              "id": "sched",
+              "priority": 5,
+              "stack_bytes": 8192
+            }
+          ],
+          "timers": [
+            {
+              "id": "slot",
+              "period_us": 1000,
+              "overrun": "coalesce",
+              "context": "sched"
+            }
+          ],
+          "handlers": [
+            {
+              "port": "from_app",
+              "context": "sched"
+            },
+            {
+              "port": "from_phy",
+              "context": "sched"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "PhyLoopback",
+      "kind": "device",
+      "description": "Loops every transmitted burst back to the receiver. Software model on Linux, RTL wrapper on the FPGA.",
+      "ports": [
+        {
+          "id": "tx",
+          "direction": "provides",
+          "interface": "BurstPush"
+        },
+        {
+          "id": "rx",
+          "direction": "uses",
+          "interface": "BurstPush"
+        }
+      ],
+      "properties": [
+        {
+          "id": "gain",
+          "type": "u32",
+          "default": 1,
+          "access": "readwrite"
+        },
+        {
+          "id": "loop_count",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly"
+        }
+      ],
+      "implementations": [
+        {
+          "id": "linux_c",
+          "target_kind": "linux",
+          "language": "c",
+          "memory_profile": "STATIC_ONLY",
+          "contexts": [
+            {
+              "id": "phy",
+              "priority": 60,
+              "stack_bytes": 65536
+            }
+          ],
+          "timers": [],
+          "handlers": [
+            {
+              "port": "tx",
+              "context": "phy"
+            }
+          ]
+        },
+        {
+          "id": "fpga_sv",
+          "target_kind": "fpga",
+          "language": "sv",
+          "memory_profile": "STATIC_ONLY"
+        }
+      ]
+    }
+  ],
+  "assembly": {
+    "instances": [
+      {
+        "id": "app",
+        "component": "AppSource",
+        "properties": {
+          "total_pdus": 2000
+        }
+      },
+      {
+        "id": "mac",
+        "component": "MacScheduler",
+        "properties": {
+          "slot_budget": 8
+        }
+      },
+      {
+        "id": "phy",
+        "component": "PhyLoopback"
+      }
+    ],
+    "connections": [
+      {
+        "id": "c_app_mac",
+        "from": "app.tx",
+        "to": "mac.from_app",
+        "class": "data",
+        "queue_depth": 64,
+        "overflow": "return_full"
+      },
+      {
+        "id": "c_mac_phy",
+        "from": "mac.to_phy",
+        "to": "phy.tx",
+        "class": "data",
+        "queue_depth": 32,
+        "overflow": "return_full",
+        "deadline_us": 2000
+      },
+      {
+        "id": "c_phy_mac",
+        "from": "phy.rx",
+        "to": "mac.from_phy",
+        "class": "data",
+        "queue_depth": 32,
+        "overflow": "return_full"
+      },
+      {
+        "id": "c_mac_app",
+        "from": "mac.to_app",
+        "to": "app.rx",
+        "class": "data",
+        "queue_depth": 64,
+        "overflow": "return_full"
+      }
+    ]
+  },
+  "deployments": [
+    {
+      "id": "host_linux",
+      "board": "host_sim",
+      "description": "Everything in one Linux process: four threads, in-process queues.",
+      "placements": [
+        {
+          "instance": "app",
+          "domain": "apu",
+          "implementation": "linux_c"
+        },
+        {
+          "instance": "mac",
+          "domain": "apu",
+          "implementation": "linux_c"
+        },
+        {
+          "instance": "phy",
+          "domain": "apu",
+          "implementation": "linux_c"
+        }
+      ],
+      "bindings": [
+        {
+          "connection": "c_app_mac",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_mac_phy",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_phy_mac",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_mac_app",
+          "transport": "local_queue"
+        }
+      ]
+    },
+    {
+      "id": "host_split",
+      "board": "host_sim",
+      "description": "Application and PHY software model on Linux, MAC on the RTOS simulator; shared-memory rings between the two processes.",
+      "placements": [
+        {
+          "instance": "app",
+          "domain": "apu",
+          "implementation": "linux_c"
+        },
+        {
+          "instance": "mac",
+          "domain": "rpu",
+          "implementation": "rtos_c"
+        },
+        {
+          "instance": "phy",
+          "domain": "apu",
+          "implementation": "linux_c"
+        }
+      ],
+      "bindings": [
+        {
+          "connection": "c_app_mac",
+          "transport": "shm_ring"
+        },
+        {
+          "connection": "c_mac_phy",
+          "transport": "shm_ring"
+        },
+        {
+          "connection": "c_phy_mac",
+          "transport": "shm_ring"
+        },
+        {
+          "connection": "c_mac_app",
+          "transport": "shm_ring"
+        }
+      ]
+    },
+    {
+      "id": "host_full",
+      "board": "host_sim",
+      "description": "Three domains on the host: application on Linux, MAC on the RTOS simulator, PHY as a Verilated FPGA model.",
+      "placements": [
+        {
+          "instance": "app",
+          "domain": "apu",
+          "implementation": "linux_c"
+        },
+        {
+          "instance": "mac",
+          "domain": "rpu",
+          "implementation": "rtos_c"
+        },
+        {
+          "instance": "phy",
+          "domain": "pl",
+          "implementation": "fpga_sv"
+        }
+      ],
+      "bindings": [
+        {
+          "connection": "c_app_mac",
+          "transport": "shm_ring"
+        },
+        {
+          "connection": "c_mac_phy",
+          "transport": "axi_stream"
+        },
+        {
+          "connection": "c_phy_mac",
+          "transport": "axi_stream"
+        },
+        {
+          "connection": "c_mac_app",
+          "transport": "shm_ring"
+        }
+      ]
+    },
+    {
+      "id": "zcu102",
+      "board": "zcu102",
+      "description": "Target split on a Zynq UltraScale+ board: application on the A53 cores, MAC on the R5 cores, PHY in the programmable logic. Generation and cross-compilation only; not run on hardware.",
+      "placements": [
+        {
+          "instance": "app",
+          "domain": "apu",
+          "implementation": "linux_c"
+        },
+        {
+          "instance": "mac",
+          "domain": "rpu",
+          "implementation": "rtos_c"
+        },
+        {
+          "instance": "phy",
+          "domain": "pl",
+          "implementation": "fpga_sv"
+        }
+      ],
+      "bindings": [
+        {
+          "connection": "c_app_mac",
+          "transport": "shm_ring"
+        },
+        {
+          "connection": "c_mac_phy",
+          "transport": "axi_stream"
+        },
+        {
+          "connection": "c_phy_mac",
+          "transport": "axi_stream"
+        },
+        {
+          "connection": "c_mac_app",
+          "transport": "shm_ring"
+        }
+      ]
+    }
+  ]
+}

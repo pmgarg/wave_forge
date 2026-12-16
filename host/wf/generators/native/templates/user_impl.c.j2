@@ -1,0 +1,133 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.user_c("Component " ~ c.id ~ ", implementation " ~ c.impl ~ " (" ~ c.target_kind ~ ", memory profile " ~ c.memory_profile ~ "): your logic.") }}
+/* Every hook below is called by generated code; the declarations and the API you can
+ * call are in {{ c.id }}.h (generated). Rules for hooks: do not block, do not call
+ * malloc/free, do not keep a pointer to `msg` after the handler returns. */
+{% if c.language == "cpp" %}
+#include <cstring>
+
+extern "C" {
+#include "{{ c.id }}.h"
+}
+{% else %}
+#include <string.h>
+
+#include "{{ c.id }}.h"
+{% endif %}
+{% if c.language == "cpp" %}
+
+/* C++ containers must not reach the global heap. Give them a std::pmr resource that
+ * draws from a static buffer and fails loudly when it is exhausted, for example:
+ *
+ *     #include <memory_resource>
+ *     static std::byte arena[4096];
+ *     static std::pmr::monotonic_buffer_resource pool(arena, sizeof arena, std::pmr::null_memory_resource());
+ *     std::pmr::vector<int> values(&pool);
+ */
+{% endif %}
+{% if c.language == "cpp" %}
+
+extern "C" {
+{% endif %}
+
+/* Called once, before any other hook. Set up the state here.{% if c.memory_profile == "INIT_ONLY" %} With profile INIT_ONLY this is
+ * the last place where an allocation is tolerated.{% endif %} */
+wf_status {{ c.id }}_on_initialize({{ c.id }} *self)
+{
+    {{ c.id }}_state *state = {{ c.id }}_state_of(self);
+
+    memset(state, 0, sizeof *state);
+    return WF_OK;
+}
+
+/* Called when the assembly starts. Handlers and timers begin to run after every
+ * component has started. */
+wf_status {{ c.id }}_on_start({{ c.id }} *self)
+{
+    (void)self;
+    return WF_OK;
+}
+
+/* Called when the assembly stops; no handler or timer of this process runs any more.
+ * Return an error to make the process report "failed". */
+wf_status {{ c.id }}_on_stop({{ c.id }} *self)
+{
+    (void)self;
+    return WF_OK;
+}
+
+/* Called once at the end of the life of the instance. */
+wf_status {{ c.id }}_on_release({{ c.id }} *self)
+{
+    (void)self;
+    return WF_OK;
+}
+
+/* Called after a read-write property was set (model value at start-up, --set, or
+ * wf_app_configure). The new value is already visible through the getter.
+ * Return WF_INVALID to reject it: the previous value is restored. */
+wf_status {{ c.id }}_on_configure({{ c.id }} *self, uint32_t prop_index)
+{
+    (void)self;
+{% if c.has_rw %}
+    switch (prop_index) {
+{% for p in c.properties if not p.readonly %}
+    case {{ p.macro }}:   /* {{ c.id }}_get_{{ p.id }}(self) */
+        return WF_OK;
+{% endfor %}
+    default:
+        return WF_OK;
+    }
+{% else %}
+    (void)prop_index;
+    return WF_OK;
+{% endif %}
+}
+{% for p in c.provides %}
+
+/* One {{ p.message }} arrived on provides port `{{ p.id }}`. Runs in context `{{ p.context }}`. */
+void {{ c.id }}_on_{{ p.id }}({{ c.id }} *self, const {{ p.message }} *msg)
+{
+    /* TODO: handle *msg. */
+    (void)self;
+    (void)msg;
+}
+{% endfor %}
+{% for t in c.timers %}
+
+/* Timer `{{ t.id }}` fired (every {{ t.period_us }} us, context `{{ t.context }}`). now_us is monotonic time. */
+void {{ c.id }}_on_timer_{{ t.id }}({{ c.id }} *self, uint64_t now_us)
+{
+    /* TODO: periodic work. */
+    (void)self;
+    (void)now_us;
+}
+{% endfor %}
+{% if c.uses or c.properties %}
+
+/* What you can call from the hooks above:
+{% for p in c.uses %}
+ *
+ *   Send a {{ p.message }} on uses port `{{ p.id }}` without copying:
+ *       {{ p.message }} *out;
+ *       if ({{ c.id }}_{{ p.id }}_loan(self, &out) == WF_OK) {
+ *           ... fill *out ...
+ *           (void){{ c.id }}_{{ p.id }}_commit(self, out);
+ *       }   // WF_FULL: the queue is full, try again later (for example on the next timer tick)
+{% endfor %}
+{% for p in c.properties %}
+ *
+{% if p.readonly %}
+ *   Publish status property `{{ p.id }}`:   {{ c.id }}_set_{{ p.id }}(self, value);
+{% else %}
+ *   Read property `{{ p.id }}`:   {{ p.c_type }} v = {{ c.id }}_get_{{ p.id }}(self);
+{% endif %}
+{% endfor %}
+ *
+ *   Stop the whole assembly:   {{ c.id }}_request_stop(self);
+ */
+{% endif %}
+{% if c.language == "cpp" %}
+
+}   /* extern "C" */
+{% endif %}

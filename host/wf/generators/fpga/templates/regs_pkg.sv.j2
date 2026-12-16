@@ -1,0 +1,58 @@
+{% import '_banner.j2' as b with context %}
+{{ b.banner('//', 'Register map constants of component ' ~ c.id ~ '.') }}
+`default_nettype none
+
+package {{ c.id }}_regs_pkg;
+
+    // AXI4-Lite slave: 32-bit data, {{ c.addr_bits }}-bit byte address ({{ 2 ** c.addr_bits }}-byte window, {{ c.span }} bytes mapped).
+    localparam int unsigned ADDR_W = {{ c.addr_bits }};
+    localparam int unsigned IDX_W  = {{ c.idx_bits }};      // word index = address[ADDR_W-1:2]
+
+    // AXI4-Stream ports: TDATA width and TKEEP width (board.fpga.axi_stream_data_bits).
+    localparam int unsigned STREAM_DATA_W = {{ c.data_bits }};
+    localparam int unsigned STREAM_KEEP_W = {{ c.keep_bits }};
+
+    // Read-only constants.
+    localparam logic [31:0] ID_VALUE      = 32'h{{ '%08X' % c.id_value }};
+    localparam logic [31:0] VERSION_VALUE = 32'h{{ '%08X' % c.version_value }};
+
+    // Register byte offsets. Exported for user cores and testbenches; the generated RTL
+    // decodes word indices, so these are unreferenced there: UNUSEDPARAM is waived for
+    // exactly these declarations.
+    // verilator lint_off UNUSEDPARAM
+{% for r in c.regs %}
+    localparam logic [ADDR_W-1:0] REG_{{ r.name }}_OFFSET = {{ c.addr_bits }}'h{{ '%03X' % r.offset }};
+{% endfor %}
+    // verilator lint_on UNUSEDPARAM
+
+    // Register word indices (offset / 4).
+{% for r in c.regs %}
+    localparam logic [IDX_W-1:0] REG_{{ r.name }}_IDX = {{ c.idx_bits }}'d{{ r.index }};
+{% endfor %}
+
+    // CONTROL bits.
+    localparam int unsigned CONTROL_ENABLE_BIT     = 0;
+    localparam int unsigned CONTROL_SOFT_RESET_BIT = 1;
+
+{% if c.props | selectattr('rw') | list %}
+    // Reset values of the read-write properties (the component definition's defaults).
+{% for p in c.props if p.rw %}
+    localparam logic [{{ p.bits - 1 }}:0] {{ ('PROP_' ~ p.upper ~ '_RESET') }} = {{ p.bits }}'h{{ '%X' % p.default_raw }};
+{% endfor %}
+
+{% endif %}
+{% if c.ports %}
+    // Stream ports: largest packet (encoded message) in bytes and the message type hash.
+    // Exported for user cores (buffer sizing, checks); unreferenced by the generated RTL:
+    // UNUSEDPARAM is waived for exactly these declarations.
+    // verilator lint_off UNUSEDPARAM
+{% for p in c.ports %}
+    localparam int unsigned PORT_{{ p.upper }}_MAX_BYTES   = {{ p.max_bytes }};   // message {{ p.message }}
+    localparam logic [31:0] PORT_{{ p.upper }}_TYPE_HASH32 = 32'h{{ '%08X' % p.type_hash32 }};
+{% endfor %}
+    // verilator lint_on UNUSEDPARAM
+
+{% endif %}
+endpackage
+
+`default_nettype wire

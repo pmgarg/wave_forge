@@ -1,0 +1,17 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.user_c("State of one " ~ c.id ~ " instance.") }}
+#ifndef {{ c.upper }}_STATE_H
+#define {{ c.upper }}_STATE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* The generated instance embeds this struct by value, so every instance has its own
+ * copy in static storage. Use fixed-size members only: counters, flags, arrays with a
+ * capacity chosen at compile time. No pointers to heap memory.
+ * Reach it from a hook with {{ c.id }}_state_of(self). */
+typedef struct {
+    uint32_t reserved;   /* replace with your fields */
+} {{ c.id }}_state;
+
+#endif /* {{ c.upper }}_STATE_H */

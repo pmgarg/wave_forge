@@ -1,0 +1,442 @@
+/* Execution contexts and timers.
+ *
+ * One thread/task per context runs: due timers first, then a bounded batch of
+ * queued events, then it sleeps until the next timer deadline or a post. The
+ * event queue is a ring in caller-provided storage guarded by a short lock, so
+ * any thread may post without blocking. */
+#include "wf_internal.h"
+
+#define WF_CONTEXT_MAGIC 0x57464358u /* "WFCX" */
+#define WF_TIMER_MAGIC 0x5746544Du   /* "WFTM" */
+
+#define WF_EVENT_BATCH 8u            /* events dispatched between two timer checks */
+#define WF_FLUSH_RETRY_US 500u       /* retry interval for unsent REMOTE messages */
+#define WF_JOIN_GRACE_US 2000000u    /* extra wait for the thread to exit after the drain window */
+
+enum { CTX_INIT = 0, CTX_RUNNING, CTX_STOPPING, CTX_STOPPED };
+
+struct wf_context_impl;
+
+typedef struct wf_timer_impl {
+    uint32_t magic;
+    bool active;                  /* guarded by the context lock */
+    wf_timer_config cfg;
+    struct wf_context_impl *ctx;
+    struct wf_timer_impl *next;
+    uint64_t deadline;            /* absolute, monotonic; guarded by the context lock */
+    _Atomic uint64_t missed;
+} wf_timer_impl;
+
+typedef struct wf_context_impl {
+    uint32_t magic;
+    _Atomic int state;
+    wf_context_config cfg;
+    wf_osal_lock lock;
+    wf_osal_event wake;
+    wf_osal_thread thread;
+    uint32_t head, count;         /* event ring (guarded by lock) */
+    bool waiting;                 /* the thread is about to sleep or sleeping (guarded by lock) */
+    _Atomic uint64_t stop_deadline;
+    wf_timer_impl *timers;        /* append-only list (guarded by lock) */
+    struct wf_conn_impl *flush_list; /* touched only by the context thread */
+    _Atomic uint64_t dispatched, posted, post_full, timer_fired, timer_overruns, max_handler_us;
+    _Atomic uint32_t queue_high_water;
+} wf_context_impl;
+
+WF_STATIC_ASSERT_FITS(wf_context_impl, wf_context);
+WF_STATIC_ASSERT_FITS(wf_timer_impl, wf_timer);
+
+static inline wf_context_impl *cimpl(wf_context *ctx) { return (wf_context_impl *)(void *)ctx; }
+static inline wf_timer_impl *timpl(wf_timer *t) { return (wf_timer_impl *)(void *)t; }
+
+static void note_handler_time(wf_context_impl *c, uint64_t t0, uint64_t t1)
+{
+    uint64_t d = t1 - t0;
+    if (d > atomic_load_explicit(&c->max_handler_us, memory_order_relaxed)) {
+        atomic_store_explicit(&c->max_handler_us, d, memory_order_relaxed); /* single writer */
+    }
+}
+
+/* Fires every due timer once (twice for a coalesced catch-up) and returns the
+ * earliest next deadline, or WF_OSAL_FOREVER when no timer is active. */
+static uint64_t run_timers(wf_context_impl *c)
+{
+    uint64_t earliest = WF_OSAL_FOREVER;
+    wf_osal_lock_acquire(&c->lock);
+    for (wf_timer_impl *t = c->timers; t != NULL; t = t->next) {
+        if (!t->active) {
+            continue;
+        }
+        uint64_t now = wf_osal_now_us();
+        if (now >= t->deadline) {
+            uint64_t period = t->cfg.period_us;
+            uint64_t missed = (now - t->deadline) / period; /* whole periods that passed unserved */
+            t->deadline += (missed + 1u) * period;           /* stays on the original grid */
+            wf_handler_fn fn = t->cfg.fn;
+            void *instance = t->cfg.instance;
+            unsigned calls = 1u;
+            if (missed > 0u) {
+                atomic_fetch_add_explicit(&t->missed, missed, memory_order_relaxed);
+                atomic_fetch_add_explicit(&c->timer_overruns, missed, memory_order_relaxed);
+                if (t->cfg.overrun == WF_OVERRUN_COALESCE) {
+                    calls = 2u; /* one catch-up call for all missed periods, then the current one */
+                }
+            }
+            wf_osal_lock_release(&c->lock);
+            for (unsigned i = 0; i < calls; i++) {
+                uint64_t t0 = wf_osal_now_us();
+                fn(instance, NULL, t0);
+                note_handler_time(c, t0, wf_osal_now_us());
+                atomic_fetch_add_explicit(&c->timer_fired, 1u, memory_order_relaxed);
+            }
+            wf_osal_lock_acquire(&c->lock);
+        }
+        if (t->active && t->deadline < earliest) {
+            earliest = t->deadline;
+        }
+    }
+    wf_osal_lock_release(&c->lock);
+    return earliest;
+}
+
+static bool pop_event(wf_context_impl *c, wf_event *ev)
+{
+    bool got = false;
+    wf_osal_lock_acquire(&c->lock);
+    if (c->count > 0u) {
+        *ev = c->cfg.queue_storage[c->head];
+        c->head = (c->head + 1u == c->cfg.queue_capacity) ? 0u : c->head + 1u;
+        c->count--;
+        got = true;
+    }
+    wf_osal_lock_release(&c->lock);
+    return got;
+}
+
+static void context_main(void *arg)
+{
+    wf_context_impl *c = (wf_context_impl *)arg;
+    wf_osal_tls_set(WF_OSAL_TLS_CONTEXT, c);
+    wf_osal_tls_set(WF_OSAL_TLS_STRICT, c->cfg.strict_heap ? (void *)c : NULL);
+
+    for (;;) {
+        uint64_t next = WF_OSAL_FOREVER;
+        if (atomic_load_explicit(&c->state, memory_order_acquire) == CTX_RUNNING) {
+            next = run_timers(c);
+        }
+        if (c->flush_list != NULL) {
+            wf_conn_ctx_flush_all_(&c->flush_list, false);
+            if (c->flush_list != NULL) {
+                uint64_t retry = wf_osal_now_us() + WF_FLUSH_RETRY_US;
+                if (retry < next) {
+                    next = retry;
+                }
+            }
+        }
+
+        unsigned handled = 0u;
+        bool expired = false;
+        wf_event ev;
+        while (handled < WF_EVENT_BATCH) {
+            if (atomic_load_explicit(&c->state, memory_order_acquire) == CTX_STOPPING &&
+                wf_osal_now_us() >= atomic_load_explicit(&c->stop_deadline, memory_order_relaxed)) {
+                expired = true;
+                break;
+            }
+            if (!pop_event(c, &ev)) {
+                break;
+            }
+            uint64_t t0 = wf_osal_now_us();
+            if (ev.fn != NULL) {
+                ev.fn(ev.instance, ev.msg, ev.arg);
+            }
+            note_handler_time(c, t0, wf_osal_now_us());
+            if (ev.msg_pool != NULL && ev.msg != NULL) {
+                (void)wf_pool_release(ev.msg_pool, ev.msg);
+            }
+            atomic_fetch_add_explicit(&c->dispatched, 1u, memory_order_relaxed);
+            handled++;
+        }
+        if (expired) {
+            break;
+        }
+        if (handled == WF_EVENT_BATCH) {
+            continue; /* more may be queued; look at the timers first */
+        }
+        if (atomic_load_explicit(&c->state, memory_order_acquire) == CTX_STOPPING) {
+            break; /* queue drained */
+        }
+
+        wf_osal_lock_acquire(&c->lock);
+        bool empty = (c->count == 0u);
+        if (empty) {
+            c->waiting = true;
+        }
+        wf_osal_lock_release(&c->lock);
+        if (!empty) {
+            continue;
+        }
+        uint64_t timeout = WF_OSAL_FOREVER;
+        if (next != WF_OSAL_FOREVER) {
+            uint64_t now = wf_osal_now_us();
+            if (next <= now) {
+                continue;
+            }
+            timeout = next - now;
+        }
+        (void)wf_osal_event_wait(&c->wake, timeout);
+    }
+
+    /* Whatever the drain window left behind is discarded; loaned blocks go home. */
+    wf_event ev;
+    while (pop_event(c, &ev)) {
+        if (ev.msg_pool != NULL && ev.msg != NULL) {
+            (void)wf_pool_release(ev.msg_pool, ev.msg);
+        }
+    }
+    if (c->flush_list != NULL) {
+        wf_conn_ctx_flush_all_(&c->flush_list, true);
+    }
+    wf_osal_tls_set(WF_OSAL_TLS_STRICT, NULL);
+    wf_osal_tls_set(WF_OSAL_TLS_CONTEXT, NULL);
+}
+
+wf_status wf_context_init(wf_context *ctx, const wf_context_config *cfg)
+{
+    if (ctx == NULL || cfg == NULL || cfg->queue_storage == NULL || cfg->queue_capacity == 0u ||
+        cfg->priority > 99u || (cfg->affinity_count > 0u && cfg->affinity == NULL)) {
+        return WF_INVALID;
+    }
+    wf_context_impl *c = cimpl(ctx);
+    memset(c, 0, sizeof(*c));
+    c->cfg = *cfg;
+    if (c->cfg.name == NULL) {
+        c->cfg.name = "wf";
+    }
+    wf_status st = wf_osal_lock_init(&c->lock);
+    if (st != WF_OK) {
+        return st;
+    }
+    st = wf_osal_event_init(&c->wake);
+    if (st != WF_OK) {
+        wf_osal_lock_destroy(&c->lock);
+        return st;
+    }
+    atomic_init(&c->state, CTX_INIT);
+    atomic_init(&c->stop_deadline, 0u);
+    atomic_init(&c->dispatched, 0u);
+    atomic_init(&c->posted, 0u);
+    atomic_init(&c->post_full, 0u);
+    atomic_init(&c->timer_fired, 0u);
+    atomic_init(&c->timer_overruns, 0u);
+    atomic_init(&c->max_handler_us, 0u);
+    atomic_init(&c->queue_high_water, 0u);
+    c->magic = WF_CONTEXT_MAGIC;
+    return WF_OK;
+}
+
+wf_status wf_context_start(wf_context *ctx)
+{
+    if (ctx == NULL || cimpl(ctx)->magic != WF_CONTEXT_MAGIC) {
+        return WF_INVALID;
+    }
+    wf_context_impl *c = cimpl(ctx);
+    int state = atomic_load_explicit(&c->state, memory_order_acquire);
+    if (state != CTX_INIT && state != CTX_STOPPED) {
+        return WF_STATE;
+    }
+    /* Timers started before the context get their first deadline one period from now. */
+    wf_osal_lock_acquire(&c->lock);
+    uint64_t now = wf_osal_now_us();
+    for (wf_timer_impl *t = c->timers; t != NULL; t = t->next) {
+        t->deadline = now + t->cfg.period_us;
+    }
+    c->waiting = false;
+    wf_osal_lock_release(&c->lock);
+
+    atomic_store_explicit(&c->state, CTX_RUNNING, memory_order_release);
+    wf_osal_thread_config tc = {
+        .name = c->cfg.name,
+        .priority = c->cfg.priority,
+        .stack = c->cfg.stack,
+        .stack_bytes = c->cfg.stack_bytes,
+        .affinity = c->cfg.affinity,
+        .affinity_count = c->cfg.affinity_count,
+    };
+    wf_status st = wf_osal_thread_create(&c->thread, &tc, context_main, c);
+    if (st != WF_OK) {
+        atomic_store_explicit(&c->state, state, memory_order_release);
+    }
+    return st;
+}
+
+wf_status wf_context_post(wf_context *ctx, const wf_event *event)
+{
+    if (ctx == NULL || event == NULL || cimpl(ctx)->magic != WF_CONTEXT_MAGIC) {
+        return WF_INVALID;
+    }
+    wf_context_impl *c = cimpl(ctx);
+    wf_status st = WF_OK;
+    bool wake = false;
+    wf_osal_lock_acquire(&c->lock);
+    int state = atomic_load_explicit(&c->state, memory_order_relaxed);
+    if (state != CTX_INIT && state != CTX_RUNNING) {
+        st = WF_UNAVAILABLE;
+    } else if (c->count == c->cfg.queue_capacity) {
+        atomic_fetch_add_explicit(&c->post_full, 1u, memory_order_relaxed);
+        st = WF_FULL;
+    } else {
+        uint32_t slot = c->head + c->count;
+        if (slot >= c->cfg.queue_capacity) {
+            slot -= c->cfg.queue_capacity;
+        }
+        c->cfg.queue_storage[slot] = *event;
+        c->count++;
+        if (c->count > atomic_load_explicit(&c->queue_high_water, memory_order_relaxed)) {
+            atomic_store_explicit(&c->queue_high_water, c->count, memory_order_relaxed);
+        }
+        atomic_fetch_add_explicit(&c->posted, 1u, memory_order_relaxed);
+        wake = c->waiting;
+        c->waiting = false;
+    }
+    wf_osal_lock_release(&c->lock);
+    if (wake) {
+        wf_osal_event_signal(&c->wake);
+    }
+    return st;
+}
+
+wf_status wf_context_stop(wf_context *ctx, uint64_t timeout_us)
+{
+    if (ctx == NULL || cimpl(ctx)->magic != WF_CONTEXT_MAGIC) {
+        return WF_INVALID;
+    }
+    wf_context_impl *c = cimpl(ctx);
+    if (wf_context_is_current(ctx)) {
+        return WF_STATE; /* a context cannot join itself */
+    }
+    wf_osal_lock_acquire(&c->lock);
+    int state = atomic_load_explicit(&c->state, memory_order_relaxed);
+    if (state == CTX_RUNNING) {
+        uint64_t now = wf_osal_now_us();
+        uint64_t deadline = (timeout_us > UINT64_MAX - now) ? UINT64_MAX : now + timeout_us;
+        atomic_store_explicit(&c->stop_deadline, deadline, memory_order_relaxed);
+        atomic_store_explicit(&c->state, CTX_STOPPING, memory_order_release);
+    }
+    wf_osal_lock_release(&c->lock);
+    if (state == CTX_INIT || state == CTX_STOPPED) {
+        return WF_OK; /* nothing is running */
+    }
+    wf_osal_event_signal(&c->wake);
+    uint64_t wait = (timeout_us > UINT64_MAX - WF_JOIN_GRACE_US) ? UINT64_MAX : timeout_us + WF_JOIN_GRACE_US;
+    wf_status st = wf_osal_thread_join(&c->thread, wait);
+    if (st == WF_OK) {
+        atomic_store_explicit(&c->state, CTX_STOPPED, memory_order_release);
+    }
+    return st;
+}
+
+bool wf_context_is_current(const wf_context *ctx)
+{
+    return ctx != NULL && wf_osal_tls_get(WF_OSAL_TLS_CONTEXT) == (const void *)ctx;
+}
+
+struct wf_conn_impl **wf_context_current_flush_list_(void)
+{
+    wf_context_impl *c = (wf_context_impl *)wf_osal_tls_get(WF_OSAL_TLS_CONTEXT);
+    return (c != NULL) ? &c->flush_list : NULL;
+}
+
+void wf_context_get_stats(const wf_context *ctx, wf_context_stats *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (ctx == NULL) {
+        return;
+    }
+    wf_context_impl *c = (wf_context_impl *)(uintptr_t)ctx; /* atomics are loaded, not modified */
+    if (c->magic != WF_CONTEXT_MAGIC) {
+        return;
+    }
+    out->dispatched = atomic_load_explicit(&c->dispatched, memory_order_relaxed);
+    out->posted = atomic_load_explicit(&c->posted, memory_order_relaxed);
+    out->post_full = atomic_load_explicit(&c->post_full, memory_order_relaxed);
+    out->timer_fired = atomic_load_explicit(&c->timer_fired, memory_order_relaxed);
+    out->timer_overruns = atomic_load_explicit(&c->timer_overruns, memory_order_relaxed);
+    out->queue_high_water = atomic_load_explicit(&c->queue_high_water, memory_order_relaxed);
+    out->max_handler_us = atomic_load_explicit(&c->max_handler_us, memory_order_relaxed);
+}
+
+/* ---- timers ------------------------------------------------------------- */
+
+wf_status wf_timer_init(wf_timer *timer, wf_context *ctx, const wf_timer_config *cfg)
+{
+    if (timer == NULL || ctx == NULL || cfg == NULL || cfg->fn == NULL || cfg->period_us == 0u ||
+        cimpl(ctx)->magic != WF_CONTEXT_MAGIC ||
+        (cfg->overrun != WF_OVERRUN_SKIP && cfg->overrun != WF_OVERRUN_COALESCE)) {
+        return WF_INVALID;
+    }
+    wf_context_impl *c = cimpl(ctx);
+    wf_timer_impl *t = timpl(timer);
+    wf_osal_lock_acquire(&c->lock);
+    bool listed = false;
+    wf_timer_impl **link = &c->timers;
+    while (*link != NULL) {
+        if (*link == t) {
+            listed = true; /* re-initialised: keep its place in the list */
+        }
+        link = &(*link)->next;
+    }
+    if (!listed) {
+        memset(t, 0, sizeof(*t));
+        atomic_init(&t->missed, 0u);
+        t->ctx = c;
+        *link = t;
+    }
+    t->cfg = *cfg;
+    t->active = false;
+    t->magic = WF_TIMER_MAGIC;
+    wf_osal_lock_release(&c->lock);
+    return WF_OK;
+}
+
+wf_status wf_timer_start(wf_timer *timer)
+{
+    if (timer == NULL || timpl(timer)->magic != WF_TIMER_MAGIC) {
+        return WF_INVALID;
+    }
+    wf_timer_impl *t = timpl(timer);
+    wf_context_impl *c = t->ctx;
+    wf_osal_lock_acquire(&c->lock);
+    t->deadline = wf_osal_now_us() + t->cfg.period_us;
+    t->active = true;
+    wf_osal_lock_release(&c->lock);
+    wf_osal_event_signal(&c->wake); /* the context recomputes its sleep */
+    return WF_OK;
+}
+
+wf_status wf_timer_stop(wf_timer *timer)
+{
+    if (timer == NULL || timpl(timer)->magic != WF_TIMER_MAGIC) {
+        return WF_INVALID;
+    }
+    wf_timer_impl *t = timpl(timer);
+    wf_osal_lock_acquire(&t->ctx->lock);
+    t->active = false;
+    wf_osal_lock_release(&t->ctx->lock);
+    return WF_OK;
+}
+
+uint64_t wf_timer_missed(const wf_timer *timer)
+{
+    if (timer == NULL) {
+        return 0u;
+    }
+    wf_timer_impl *t = (wf_timer_impl *)(uintptr_t)timer;
+    if (t->magic != WF_TIMER_MAGIC) {
+        return 0u;
+    }
+    return atomic_load_explicit(&t->missed, memory_order_relaxed);
+}

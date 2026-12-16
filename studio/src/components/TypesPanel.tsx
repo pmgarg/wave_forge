@@ -1,0 +1,142 @@
+import { useStudio } from "../studio";
+import { renameInterface, renameMessage, uniqueId } from "../modelOps";
+import { Button, NumberField, RemoveButton, Select, TextField, idCheck } from "../widgets";
+import { FIELD_TYPES, SCALARS } from "../types";
+import type { Field, FieldType, Message, Scalar } from "../types";
+
+const semverCheck = (value: string) => (/^[0-9]+\.[0-9]+\.[0-9]+$/.test(value) ? null : "use MAJOR.MINOR.PATCH");
+
+function retype(field: Field, type: FieldType): void {
+  field.type = type;
+  delete field.max_bytes;
+  delete field.elem;
+  delete field.count;
+  if (type === "bytes") field.max_bytes = 64;
+  if (type === "array") {
+    field.elem = "u8";
+    field.count = 4;
+  }
+}
+
+function MessageCard({ message, index }: { message: Message; index: number }) {
+  const studio = useStudio();
+  const { model, edit } = studio;
+  const users = model.interfaces.filter((i) => i.message === message.id).length;
+  const withField = (fieldIndex: number, fn: (field: Field) => void) =>
+    edit((draft) => fn(draft.messages[index].fields[fieldIndex]));
+  return (
+    <div className="type-card" data-testid={`message-${message.id}`}>
+      <div className="type-card-head">
+        <TextField
+          value={message.id}
+          mono
+          ariaLabel="message id"
+          check={idCheck(model.messages.filter((m) => m !== message).map((m) => m.id), "message")}
+          onCommit={(next) => edit((draft) => renameMessage(draft, message.id, next))}
+        />
+        <TextField value={message.version} mono ariaLabel="message version" className="narrow" check={semverCheck}
+          onCommit={(next) => edit((draft) => { draft.messages[index].version = next; })} />
+        <RemoveButton
+          title={users ? `used by ${users} interface${users === 1 ? "" : "s"}` : "remove message"}
+          disabled={users > 0 || model.messages.length <= 1}
+          onClick={() => edit((draft) => { draft.messages.splice(index, 1); })}
+        />
+      </div>
+      <div className="field-grid">
+        {message.fields.map((field, fieldIndex) => (
+          <div className="field-line" key={fieldIndex}>
+            <TextField
+              value={field.id}
+              mono
+              ariaLabel="field id"
+              check={idCheck(message.fields.filter((f) => f !== field).map((f) => f.id), "field")}
+              onCommit={(next) => withField(fieldIndex, (f) => { f.id = next; })}
+            />
+            <Select
+              value={field.type}
+              ariaLabel="field type"
+              options={FIELD_TYPES.map((t) => ({ value: t }))}
+              onChange={(next) => withField(fieldIndex, (f) => retype(f, next as FieldType))}
+            />
+            {field.type === "bytes" ? (
+              <NumberField value={field.max_bytes} min={1} max={65535} ariaLabel="max bytes" placeholder="max"
+                onCommit={(next) => withField(fieldIndex, (f) => { f.max_bytes = next ?? 1; })} />
+            ) : field.type === "array" ? (
+              <span className="array-size">
+                <Select value={field.elem ?? "u8"} ariaLabel="element type" options={SCALARS.map((t) => ({ value: t }))}
+                  onChange={(next) => withField(fieldIndex, (f) => { f.elem = next as Scalar; })} />
+                <NumberField value={field.count} min={1} max={65535} ariaLabel="element count" placeholder="n"
+                  onCommit={(next) => withField(fieldIndex, (f) => { f.count = next ?? 1; })} />
+              </span>
+            ) : (
+              <span className="field-size muted">scalar</span>
+            )}
+            <RemoveButton title="remove field" disabled={message.fields.length <= 1}
+              onClick={() => edit((draft) => { draft.messages[index].fields.splice(fieldIndex, 1); })} />
+          </div>
+        ))}
+      </div>
+      <div className="type-card-foot">
+        <button type="button" className="link-btn" onClick={() => edit((draft) => {
+          const fields = draft.messages[index].fields;
+          fields.push({ id: uniqueId("field", fields.map((f) => f.id)), type: "u32" });
+        })}>Add field</button>
+        <span className="muted">bytes: max length · array: element × count</span>
+      </div>
+    </div>
+  );
+}
+
+export function TypesPanel() {
+  const studio = useStudio();
+  const { model, edit } = studio;
+  return (
+    <div className="types" data-testid="types-panel">
+      <div className="panel-section-head">
+        <span>Messages</span>
+        <Button small testId="add-message" onClick={() => edit((draft) => {
+          draft.messages.push({ id: uniqueId("Message", draft.messages.map((m) => m.id)), version: "1.0.0", fields: [{ id: "value", type: "u32" }] });
+        })}>Add message</Button>
+      </div>
+      <div className="types-list">
+        {model.messages.map((message, index) => <MessageCard key={index} message={message} index={index} />)}
+      </div>
+      <div className="panel-section-head">
+        <span>Interfaces</span>
+        <Button small testId="add-interface" onClick={() => edit((draft) => {
+          draft.interfaces.push({
+            id: uniqueId("Interface", draft.interfaces.map((i) => i.id)), version: "1.0.0", style: "push",
+            message: draft.messages[0]?.id ?? "",
+          });
+        })}>Add interface</Button>
+      </div>
+      <div className="types-list">
+        <div className="iface-line iface-head muted"><span>id</span><span>message</span><span>version</span><span /></div>
+        {model.interfaces.map((iface, index) => {
+          const users = model.components.reduce((n, c) => n + c.ports.filter((p) => p.interface === iface.id).length, 0);
+          return (
+            <div className="iface-line" key={index} data-testid={`interface-${iface.id}`}>
+              <TextField
+                value={iface.id}
+                mono
+                ariaLabel="interface id"
+                check={idCheck(model.interfaces.filter((i) => i !== iface).map((i) => i.id), "interface")}
+                onCommit={(next) => edit((draft) => renameInterface(draft, iface.id, next))}
+              />
+              <Select value={iface.message} ariaLabel="interface message" options={model.messages.map((m) => ({ value: m.id }))}
+                onChange={(next) => edit((draft) => { draft.interfaces[index].message = next; })} />
+              <TextField value={iface.version} mono ariaLabel="interface version" check={semverCheck}
+                onCommit={(next) => edit((draft) => { draft.interfaces[index].version = next; })} />
+              <RemoveButton
+                title={users ? `used by ${users} port${users === 1 ? "" : "s"}` : "remove interface"}
+                disabled={users > 0 || model.interfaces.length <= 1}
+                onClick={() => edit((draft) => { draft.interfaces.splice(index, 1); })}
+              />
+            </div>
+          );
+        })}
+        <div className="muted types-note">Interfaces are one-way pushes of one message type. A uses port sends; a provides port receives.</div>
+      </div>
+    </div>
+  );
+}

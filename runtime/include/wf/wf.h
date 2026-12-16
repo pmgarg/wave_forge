@@ -94,7 +94,7 @@ typedef struct {
     uint64_t arg;
 } wf_event;
 
-#define WF_CONTEXT_OPAQUE_BYTES 512u
+#define WF_CONTEXT_OPAQUE_BYTES 1024u
 typedef struct { WF_ALIGNAS(16) unsigned char opaque[WF_CONTEXT_OPAQUE_BYTES]; } wf_context;
 
 typedef struct {
@@ -197,7 +197,7 @@ extern const wf_transport_v1 wf_transport_unix_socket;  /* SOCK_SEQPACKET, Linux
 typedef enum { WF_OVF_RETURN_FULL = 0, WF_OVF_DROP_NEW, WF_OVF_DROP_OLDEST, WF_OVF_KEEP_LATEST } wf_overflow;
 typedef enum { WF_CONN_DIRECT = 0, WF_CONN_LOCAL_QUEUE, WF_CONN_REMOTE } wf_conn_kind;
 
-#define WF_CONN_OPAQUE_BYTES 512u
+#define WF_CONN_OPAQUE_BYTES 640u
 typedef struct { WF_ALIGNAS(16) unsigned char opaque[WF_CONN_OPAQUE_BYTES]; } wf_conn;
 
 typedef struct {
@@ -236,7 +236,7 @@ wf_status wf_conn_send(wf_conn *conn, const void *msg);  /* copy convenience: lo
 void wf_conn_get_stats(const wf_conn *conn, wf_conn_stats *out);
 
 /* ---- ingress (the receiving side of a REMOTE connection) -------------- */
-#define WF_INGRESS_OPAQUE_BYTES 512u
+#define WF_INGRESS_OPAQUE_BYTES 640u
 typedef struct { WF_ALIGNAS(16) unsigned char opaque[WF_INGRESS_OPAQUE_BYTES]; } wf_ingress;
 
 typedef struct {
@@ -336,6 +336,44 @@ wf_status wf_runtime_init(void);           /* once per process, before anything 
 void wf_runtime_shutdown(void);
 /* Bounded, allocation-free line output for results and diagnostics (stdout on hosted targets). */
 void wf_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+/* ---- additions by the runtime package (ABI 1; nothing above changed) --- */
+/* Semantics of everything in this header are documented in runtime/README.md. */
+
+/* wf_log() formats into one static line of this many bytes; longer output is
+ * truncated. A trailing newline is added when the text does not end in one. */
+#define WF_LOG_LINE_MAX 8192u
+
+const char *wf_lifecycle_state_str(wf_lifecycle_state state);   /* "new", "initialized", "running", ... */
+
+/* REMOTE connections keep messages the transport could not take yet (ring full, peer
+ * not ready) in their bounded FIFO. They are retried on every loan/commit/send, by the
+ * execution context that committed them, and by wf_conn_flush(), which returns WF_OK
+ * when nothing is left and WF_FULL otherwise. wf_conn_pending() is the number of
+ * committed messages not yet delivered (LOCAL_QUEUE) or not yet sent (REMOTE). */
+wf_status wf_conn_flush(wf_conn *conn);
+uint32_t wf_conn_pending(const wf_conn *conn);
+
+/* A wf_handler_fn that polls an ingress: use it as a timer function with
+ * instance = the wf_ingress, or post it as an event. Receives at most queue_depth frames. */
+void wf_ingress_poll_handler(void *instance, void *msg, uint64_t arg);
+
+/* Calls transport->start() until it stops returning WF_UNAVAILABLE, a termination signal
+ * arrives (WF_UNAVAILABLE) or timeout_us elapses (WF_TIMEOUT). Sleeps 1 ms between tries;
+ * for start-up code, not for handlers. */
+wf_status wf_transport_wait_ready(const wf_transport_v1 *transport, void *state, uint64_t timeout_us);
+
+/* plugin_config of wf_transport_unix_socket. NULL config or NULL directory selects the
+ * abstract namespace; a directory selects a filesystem socket inside it. */
+typedef struct {
+    const char *directory;
+} wf_unix_socket_config;
+
+/* Why the last wf_app_wait() returned (it returns WF_OK in all three cases). */
+typedef enum {
+    WF_WAIT_NONE = 0, WF_WAIT_STOP_REQUESTED, WF_WAIT_SIGNAL, WF_WAIT_DURATION
+} wf_wait_reason;
+wf_wait_reason wf_app_wait_reason(void);
 
 #ifdef __cplusplus
 }

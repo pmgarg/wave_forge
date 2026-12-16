@@ -1,0 +1,217 @@
+/* Fixed-block pool: lock-free LIFO free list (Treiber stack) with a version
+ * counter against ABA. O(1) acquire and release, safe from any thread, no
+ * blocking and therefore no priority inversion. */
+#include "wf_internal.h"
+
+#define WF_POOL_MAGIC 0x57465031u /* "WFP1" */
+
+typedef struct {
+    uint32_t magic;
+    uint32_t block_bytes;
+    uint32_t stride;
+    uint32_t count;
+    unsigned char *base;          /* first block header */
+    _Atomic uint64_t free_head;   /* version (high 32) | block index (low 32) */
+    _Atomic uint32_t in_use;
+    _Atomic uint32_t high_water;
+    _Atomic uint64_t acquired, released, exhausted, invalid_release;
+} wf_pool_impl;
+
+WF_STATIC_ASSERT_FITS(wf_pool_impl, wf_pool);
+
+static inline wf_pool_impl *impl(wf_pool *pool) { return (wf_pool_impl *)(void *)pool; }
+static inline const wf_pool_impl *cimpl(const wf_pool *pool) { return (const wf_pool_impl *)(const void *)pool; }
+
+static inline wf_block_hdr *hdr_at(const wf_pool_impl *p, uint32_t index)
+{
+    return (wf_block_hdr *)(void *)(p->base + (size_t)index * p->stride);
+}
+
+wf_status wf_pool_init(wf_pool *pool, void *storage, size_t storage_bytes, uint32_t block_bytes, uint32_t count)
+{
+    if (pool == NULL || storage == NULL || block_bytes == 0u || count == 0u || count == WF_NIL) {
+        return WF_INVALID;
+    }
+    if (((uintptr_t)storage % _Alignof(wf_block_hdr)) != 0u) {
+        return WF_INVALID;
+    }
+    if (block_bytes > UINT32_MAX - 2u * WF_POOL_BLOCK_OVERHEAD) {
+        return WF_INVALID;
+    }
+    size_t stride = WF_ALIGN_UP((size_t)block_bytes + WF_POOL_BLOCK_OVERHEAD, 16u);
+    if (storage_bytes / stride < count) {
+        return WF_TOO_SMALL;
+    }
+    wf_pool_impl *p = impl(pool);
+    memset(p, 0, sizeof(*p));
+    p->block_bytes = block_bytes;
+    p->stride = (uint32_t)stride;
+    p->count = count;
+    p->base = (unsigned char *)storage;
+    for (uint32_t i = 0; i < count; i++) {
+        wf_block_hdr *h = hdr_at(p, i);
+        atomic_init(&h->next, (i + 1u < count) ? i + 1u : WF_NIL);
+        atomic_init(&h->state, WF_BLOCK_FREE);
+        h->tag = 0u;
+    }
+    atomic_init(&p->free_head, 0u); /* version 0, index 0 */
+    atomic_init(&p->in_use, 0u);
+    atomic_init(&p->high_water, 0u);
+    atomic_init(&p->acquired, 0u);
+    atomic_init(&p->released, 0u);
+    atomic_init(&p->exhausted, 0u);
+    atomic_init(&p->invalid_release, 0u);
+    p->magic = WF_POOL_MAGIC;
+    return WF_OK;
+}
+
+bool wf_pool_contains_(const wf_pool *pool, const void *block)
+{
+    const wf_pool_impl *p = cimpl(pool);
+    if (p->magic != WF_POOL_MAGIC || block == NULL) {
+        return false;
+    }
+    uintptr_t first = (uintptr_t)p->base + WF_POOL_BLOCK_OVERHEAD;
+    uintptr_t addr = (uintptr_t)block;
+    if (addr < first) {
+        return false;
+    }
+    uintptr_t off = addr - first;
+    if ((off % p->stride) != 0u) {
+        return false;
+    }
+    return (off / p->stride) < p->count;
+}
+
+uint32_t wf_pool_index_(const wf_pool *pool, const void *block)
+{
+    const wf_pool_impl *p = cimpl(pool);
+    uintptr_t first = (uintptr_t)p->base + WF_POOL_BLOCK_OVERHEAD;
+    return (uint32_t)(((uintptr_t)block - first) / p->stride);
+}
+
+void *wf_pool_block_(const wf_pool *pool, uint32_t index)
+{
+    const wf_pool_impl *p = cimpl(pool);
+    return p->base + (size_t)index * p->stride + WF_POOL_BLOCK_OVERHEAD;
+}
+
+wf_status wf_pool_acquire(wf_pool *pool, void **block)
+{
+    if (pool == NULL || block == NULL) {
+        return WF_INVALID;
+    }
+    wf_pool_impl *p = impl(pool);
+    if (p->magic != WF_POOL_MAGIC) {
+        return WF_INVALID;
+    }
+    uint64_t old = atomic_load_explicit(&p->free_head, memory_order_acquire);
+    uint32_t index;
+    for (;;) {
+        index = (uint32_t)old;
+        if (index == WF_NIL) {
+            atomic_fetch_add_explicit(&p->exhausted, 1u, memory_order_relaxed);
+            *block = NULL;
+            return WF_EXHAUSTED;
+        }
+        /* A stale `next` is harmless: the version check makes the exchange fail. */
+        uint32_t next = atomic_load_explicit(&hdr_at(p, index)->next, memory_order_relaxed);
+        uint64_t desired = (((old >> 32) + 1u) << 32) | next;
+        if (atomic_compare_exchange_weak_explicit(&p->free_head, &old, desired, memory_order_acq_rel,
+                                                  memory_order_acquire)) {
+            break;
+        }
+    }
+    wf_block_hdr *h = hdr_at(p, index);
+    atomic_store_explicit(&h->state, WF_BLOCK_USED, memory_order_release);
+    uint32_t used = atomic_fetch_add_explicit(&p->in_use, 1u, memory_order_relaxed) + 1u;
+    uint32_t hw = atomic_load_explicit(&p->high_water, memory_order_relaxed);
+    while (used > hw &&
+           !atomic_compare_exchange_weak_explicit(&p->high_water, &hw, used, memory_order_relaxed,
+                                                  memory_order_relaxed)) {
+    }
+    atomic_fetch_add_explicit(&p->acquired, 1u, memory_order_relaxed);
+    *block = (unsigned char *)h + WF_POOL_BLOCK_OVERHEAD;
+    return WF_OK;
+}
+
+static void push_free(wf_pool_impl *p, uint32_t index)
+{
+    wf_block_hdr *h = hdr_at(p, index);
+    /* Count down first so in_use never overshoots the capacity. */
+    atomic_fetch_sub_explicit(&p->in_use, 1u, memory_order_relaxed);
+    uint64_t old = atomic_load_explicit(&p->free_head, memory_order_acquire);
+    for (;;) {
+        atomic_store_explicit(&h->next, (uint32_t)old, memory_order_relaxed);
+        uint64_t desired = (((old >> 32) + 1u) << 32) | index;
+        if (atomic_compare_exchange_weak_explicit(&p->free_head, &old, desired, memory_order_acq_rel,
+                                                  memory_order_acquire)) {
+            break;
+        }
+    }
+    atomic_fetch_add_explicit(&p->released, 1u, memory_order_relaxed);
+}
+
+wf_status wf_pool_release(wf_pool *pool, void *block)
+{
+    if (pool == NULL) {
+        return WF_INVALID;
+    }
+    wf_pool_impl *p = impl(pool);
+    if (p->magic != WF_POOL_MAGIC) {
+        return WF_INVALID;
+    }
+    if (!wf_pool_contains_(pool, block)) {
+        atomic_fetch_add_explicit(&p->invalid_release, 1u, memory_order_relaxed);
+        return WF_INVALID;
+    }
+    uint32_t index = wf_pool_index_(pool, block);
+    uint32_t expected = WF_BLOCK_USED;
+    if (!atomic_compare_exchange_strong_explicit(&hdr_at(p, index)->state, &expected, WF_BLOCK_FREE,
+                                                 memory_order_acq_rel, memory_order_relaxed)) {
+        atomic_fetch_add_explicit(&p->invalid_release, 1u, memory_order_relaxed);
+        return WF_INVALID;
+    }
+    push_free(p, index);
+    return WF_OK;
+}
+
+bool wf_pool_mark_committed_(wf_pool *pool, void *block)
+{
+    if (!wf_pool_contains_(pool, block)) {
+        return false;
+    }
+    uint32_t expected = WF_BLOCK_USED;
+    return atomic_compare_exchange_strong_explicit(&wf_block_hdr_of(block)->state, &expected, WF_BLOCK_COMMITTED,
+                                                   memory_order_acq_rel, memory_order_relaxed);
+}
+
+void wf_pool_release_any_(wf_pool *pool, void *block)
+{
+    wf_pool_impl *p = impl(pool);
+    uint32_t index = wf_pool_index_(pool, block);
+    atomic_store_explicit(&hdr_at(p, index)->state, WF_BLOCK_FREE, memory_order_release);
+    push_free(p, index);
+}
+
+void wf_pool_get_stats(const wf_pool *pool, wf_pool_stats *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (pool == NULL) {
+        return;
+    }
+    wf_pool_impl *p = (wf_pool_impl *)(uintptr_t)cimpl(pool); /* atomics are loaded, not modified */
+    if (p->magic != WF_POOL_MAGIC) {
+        return;
+    }
+    out->capacity = p->count;
+    out->in_use = atomic_load_explicit(&p->in_use, memory_order_relaxed);
+    out->high_water = atomic_load_explicit(&p->high_water, memory_order_relaxed);
+    out->acquired = atomic_load_explicit(&p->acquired, memory_order_relaxed);
+    out->released = atomic_load_explicit(&p->released, memory_order_relaxed);
+    out->exhausted = atomic_load_explicit(&p->exhausted, memory_order_relaxed);
+    out->invalid_release = atomic_load_explicit(&p->invalid_release, memory_order_relaxed);
+}

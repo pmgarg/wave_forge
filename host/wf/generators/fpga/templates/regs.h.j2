@@ -1,0 +1,165 @@
+{% import '_banner.j2' as b with context %}
+{% set U = c.upper %}
+/* {{ c.id }}_regs.h - register map of the {{ c.id }} FPGA shell for software.
+ *
+{{ b.banner(' *', 'Offsets, masks, reset values and accessors; matches rtl/' ~ c.id ~ '_regs.sv and ' ~ c.id ~ '_regs.json.') }}
+ *
+ * The accessors take a wf_reg_io (see wf_reg_io.h); `off` values are byte offsets inside
+ * this component's {{ 2 ** c.addr_bits }}-byte AXI4-Lite window. All registers are 32 bits wide.
+ */
+#ifndef {{ U }}_REGS_H
+#define {{ U }}_REGS_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "wf_reg_io.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define {{ U }}_REGS_ADDR_BITS      {{ c.addr_bits }}u
+#define {{ U }}_REGS_WINDOW_BYTES   0x{{ '%X' % (2 ** c.addr_bits) }}u
+#define {{ U }}_REGS_SPAN_BYTES     0x{{ '%X' % c.span }}u       /* mapped bytes; anything above answers SLVERR */
+#define {{ U }}_REGS_COUNT          {{ c.reg_count }}u
+#define {{ U }}_REGS_ID_VALUE       0x{{ '%08X' % c.id_value }}u
+#define {{ U }}_REGS_VERSION_VALUE  0x{{ '%08X' % c.version_value }}u
+
+/* ---- register offsets, implemented-bit masks and reset values ----
+ * A register the core drives (STATUS, read-only properties) has no reset value here. */
+{% for r in c.regs %}
+#define {{ U }}_REG_{{ r.name }}_OFFSET  0x{{ '%03X' % r.offset }}u   /* {{ r.access }} */
+#define {{ U }}_REG_{{ r.name }}_MASK    0x{{ '%08X' % r.mask }}u
+{% if r.reset is not none %}
+#define {{ U }}_REG_{{ r.name }}_RESET   0x{{ '%08X' % r.reset }}u
+{% endif %}
+{% endfor %}
+
+/* ---- fields of the standard registers ---- */
+{% for r in c.regs if r.property is none and r.fields | length > 1 %}
+{% for f in r.fields %}
+#define {{ U }}_{{ r.name }}_{{ f.name }}_SHIFT  {{ f.lsb }}u
+#define {{ U }}_{{ r.name }}_{{ f.name }}_MASK   0x{{ '%08X' % (((2 ** f.width) - 1) * (2 ** f.lsb)) }}u
+{% endfor %}
+{% endfor %}
+
+/* ---- raw access ---- */
+static inline uint32_t {{ c.id }}_regs_read(const wf_reg_io *io, uint32_t off)
+{
+    return io->read32(io->ctx, off);
+}
+
+static inline void {{ c.id }}_regs_write(const wf_reg_io *io, uint32_t off, uint32_t value)
+{
+    io->write32(io->ctx, off, value);
+}
+
+/* ---- standard registers ---- */
+static inline uint32_t {{ c.id }}_regs_read_id(const wf_reg_io *io)
+{
+    return {{ c.id }}_regs_read(io, {{ U }}_REG_ID_OFFSET);
+}
+
+/* True when the ID register holds this component's constant. */
+static inline bool {{ c.id }}_regs_id_ok(const wf_reg_io *io)
+{
+    return {{ c.id }}_regs_read_id(io) == {{ U }}_REGS_ID_VALUE;
+}
+
+static inline uint32_t {{ c.id }}_regs_read_version(const wf_reg_io *io)
+{
+    return {{ c.id }}_regs_read(io, {{ U }}_REG_VERSION_OFFSET);
+}
+
+static inline uint32_t {{ c.id }}_regs_read_control(const wf_reg_io *io)
+{
+    return {{ c.id }}_regs_read(io, {{ U }}_REG_CONTROL_OFFSET);
+}
+
+static inline void {{ c.id }}_regs_write_control(const wf_reg_io *io, uint32_t value)
+{
+    {{ c.id }}_regs_write(io, {{ U }}_REG_CONTROL_OFFSET, value);
+}
+
+static inline uint32_t {{ c.id }}_regs_read_status(const wf_reg_io *io)
+{
+    return {{ c.id }}_regs_read(io, {{ U }}_REG_STATUS_OFFSET);
+}
+
+/* CONTROL.ENABLE: read-modify-write, the other CONTROL bits are kept. */
+static inline void {{ c.id }}_regs_enable(const wf_reg_io *io, bool on)
+{
+    uint32_t v = {{ c.id }}_regs_read_control(io) & ~{{ U }}_CONTROL_ENABLE_MASK;
+    {{ c.id }}_regs_write_control(io, on ? (v | {{ U }}_CONTROL_ENABLE_MASK) : v);
+}
+
+/* CONTROL.SOFT_RESET is a level: assert it, then release it. */
+static inline void {{ c.id }}_regs_soft_reset(const wf_reg_io *io, bool on)
+{
+    uint32_t v = {{ c.id }}_regs_read_control(io) & ~{{ U }}_CONTROL_SOFT_RESET_MASK;
+    {{ c.id }}_regs_write_control(io, on ? (v | {{ U }}_CONTROL_SOFT_RESET_MASK) : v);
+}
+{% if c.props %}
+
+/* ---- properties ----
+ * get_<property> for every property, set_<property> for the read-write ones. */
+{% for p in c.props %}
+{% set ct = {'u8': 'uint8_t', 'u16': 'uint16_t', 'u32': 'uint32_t', 'u64': 'uint64_t', 'i8': 'int8_t', 'i16': 'int16_t', 'i32': 'int32_t', 'i64': 'int64_t', 'bool': 'bool', 'f32': 'float', 'f64': 'double'}[p.type] %}
+{% set LO = U ~ '_REG_' ~ p.reg_names[0] ~ '_OFFSET' %}
+
+/* property '{{ p.id }}' ({{ p.type }}, {{ p.access }}){{ ': ' ~ p.description if p.description }} */
+static inline {{ ct }} {{ c.id }}_regs_get_{{ p.id }}(const wf_reg_io *io)
+{
+{% if p.words == 2 %}
+    /* LO first: for a read-only property that read captures the matching HI word. */
+    uint64_t raw = (uint64_t){{ c.id }}_regs_read(io, {{ LO }});
+    raw |= (uint64_t){{ c.id }}_regs_read(io, {{ U }}_REG_{{ p.reg_names[1] }}_OFFSET) << 32;
+{% else %}
+    uint32_t raw = {{ c.id }}_regs_read(io, {{ LO }}) & {{ U }}_REG_{{ p.reg_names[0] }}_MASK;
+{% endif %}
+{% if p.type == 'bool' %}
+    return raw != 0u;
+{% elif p.type in ('f32', 'f64') %}
+    {{ ct }} value;
+    memcpy(&value, &raw, sizeof value);
+    return value;
+{% else %}
+    return ({{ ct }})raw;
+{% endif %}
+}
+{% if p.rw %}
+
+static inline void {{ c.id }}_regs_set_{{ p.id }}(const wf_reg_io *io, {{ ct }} value)
+{
+{% if p.words == 2 %}
+    uint64_t raw;
+{% if p.type == 'f64' %}
+    memcpy(&raw, &value, sizeof raw);
+{% else %}
+    raw = (uint64_t)value;
+{% endif %}
+    /* Two independent 32-bit writes: the core sees the intermediate value. */
+    {{ c.id }}_regs_write(io, {{ LO }}, (uint32_t)raw);
+    {{ c.id }}_regs_write(io, {{ U }}_REG_{{ p.reg_names[1] }}_OFFSET, (uint32_t)(raw >> 32));
+{% else %}
+    uint32_t raw;
+{% if p.type == 'f32' %}
+    memcpy(&raw, &value, sizeof raw);
+{% elif p.type == 'bool' %}
+    raw = value ? 1u : 0u;
+{% else %}
+    raw = (uint32_t)value & {{ U }}_REG_{{ p.reg_names[0] }}_MASK;
+{% endif %}
+    {{ c.id }}_regs_write(io, {{ LO }}, raw);
+{% endif %}
+}
+{% endif %}
+{% endfor %}
+{% endif %}
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* {{ U }}_REGS_H */

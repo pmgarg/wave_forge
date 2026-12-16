@@ -1,0 +1,432 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("Process support shared by every generated process (see wf_support.h).") }}
+#include "wf_support.h"
+
+#include <errno.h>
+#include <float.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- bounded JSON writer ---------------------------------------------- */
+
+void wfgen_json_begin(wfgen_json *j, char *buf, size_t cap)
+{
+    j->buf = buf;
+    j->cap = cap;
+    j->len = 0;
+    j->comma = false;
+    j->overflow = (buf == NULL || cap == 0u);
+    if (!j->overflow) {
+        buf[0] = '\0';
+    }
+}
+
+bool wfgen_json_ok(const wfgen_json *j)
+{
+    return !j->overflow;
+}
+
+static void put(wfgen_json *j, const char *text, size_t n)
+{
+    if (j->overflow) {
+        return;
+    }
+    if (n >= j->cap - j->len) {   /* keep one byte for the terminator */
+        j->overflow = true;
+        return;
+    }
+    memcpy(j->buf + j->len, text, n);
+    j->len += n;
+    j->buf[j->len] = '\0';
+}
+
+static void separate(wfgen_json *j)
+{
+    if (j->comma) {
+        put(j, ", ", 2);
+    }
+    j->comma = true;
+}
+
+void wfgen_json_raw(wfgen_json *j, const char *text)
+{
+    put(j, text, strlen(text));
+}
+
+void wfgen_json_open(wfgen_json *j)
+{
+    separate(j);
+    put(j, "{", 1);
+    j->comma = false;
+}
+
+void wfgen_json_close(wfgen_json *j)
+{
+    put(j, "}", 1);
+    j->comma = true;
+}
+
+static void quoted(wfgen_json *j, const char *text)
+{
+    put(j, "\"", 1);
+    for (const char *c = (text != NULL) ? text : ""; *c != '\0'; c++) {
+        if (*c == '"' || *c == '\\') {
+            put(j, "\\", 1);
+            put(j, c, 1);
+        } else if ((unsigned char)*c < 0x20u) {
+            put(j, "?", 1);   /* identifiers never contain control characters */
+        } else {
+            put(j, c, 1);
+        }
+    }
+    put(j, "\"", 1);
+}
+
+void wfgen_json_key(wfgen_json *j, const char *key)
+{
+    separate(j);
+    quoted(j, key);
+    put(j, ": ", 2);
+    j->comma = false;
+}
+
+void wfgen_json_string(wfgen_json *j, const char *value)
+{
+    separate(j);
+    quoted(j, value);
+}
+
+void wfgen_json_bool(wfgen_json *j, bool value)
+{
+    separate(j);
+    wfgen_json_raw(j, value ? "true" : "false");
+}
+
+void wfgen_json_u64(wfgen_json *j, uint64_t value)
+{
+    char digits[20];
+    size_t n = 0;
+
+    do {
+        digits[sizeof digits - ++n] = (char)('0' + (value % 10u));
+        value /= 10u;
+    } while (value != 0u);
+    separate(j);
+    put(j, digits + sizeof digits - n, n);
+}
+
+void wfgen_json_i64(wfgen_json *j, int64_t value)
+{
+    if (value < 0) {
+        separate(j);
+        put(j, "-", 1);
+        j->comma = false;
+        wfgen_json_u64(j, (uint64_t)(-(value + 1)) + 1u);
+    } else {
+        wfgen_json_u64(j, (uint64_t)value);
+    }
+}
+
+void wfgen_json_f64(wfgen_json *j, double value, int digits)
+{
+    char text[40];
+    int n;
+
+    separate(j);
+    if (value != value || value > DBL_MAX || value < -DBL_MAX) {
+        wfgen_json_raw(j, "null");   /* JSON has no NaN or infinity */
+        return;
+    }
+    n = snprintf(text, sizeof text, "%.*g", digits, value);
+    if (n <= 0 || (size_t)n >= sizeof text) {
+        wfgen_json_raw(j, "null");
+        return;
+    }
+    put(j, text, (size_t)n);
+}
+
+void wfgen_json_property(wfgen_json *j, wf_prop_type type, const void *value)
+{
+    wfgen_value v;
+
+    memset(&v, 0, sizeof v);
+    switch (type) {
+    case WF_T_U8:   memcpy(&v.u8, value, sizeof v.u8);   wfgen_json_u64(j, v.u8);  break;
+    case WF_T_U16:  memcpy(&v.u16, value, sizeof v.u16); wfgen_json_u64(j, v.u16); break;
+    case WF_T_U32:  memcpy(&v.u32, value, sizeof v.u32); wfgen_json_u64(j, v.u32); break;
+    case WF_T_U64:  memcpy(&v.u64, value, sizeof v.u64); wfgen_json_u64(j, v.u64); break;
+    case WF_T_I8:   memcpy(&v.i8, value, sizeof v.i8);   wfgen_json_i64(j, v.i8);  break;
+    case WF_T_I16:  memcpy(&v.i16, value, sizeof v.i16); wfgen_json_i64(j, v.i16); break;
+    case WF_T_I32:  memcpy(&v.i32, value, sizeof v.i32); wfgen_json_i64(j, v.i32); break;
+    case WF_T_I64:  memcpy(&v.i64, value, sizeof v.i64); wfgen_json_i64(j, v.i64); break;
+    case WF_T_BOOL: memcpy(&v.u8, value, sizeof v.u8);   wfgen_json_bool(j, v.u8 != 0u); break;
+    case WF_T_F32:  memcpy(&v.f32, value, sizeof v.f32); wfgen_json_f64(j, (double)v.f32, 9); break;
+    case WF_T_F64:  memcpy(&v.f64, value, sizeof v.f64); wfgen_json_f64(j, v.f64, 17); break;
+    default:        separate(j); wfgen_json_raw(j, "null"); break;
+    }
+}
+
+/* ---- report sections --------------------------------------------------- */
+
+const char *wfgen_state_str(wf_lifecycle_state state)
+{
+    switch (state) {
+    case WF_STATE_NEW:         return "NEW";
+    case WF_STATE_INITIALIZED: return "INITIALIZED";
+    case WF_STATE_RUNNING:     return "RUNNING";
+    case WF_STATE_STOPPED:     return "STOPPED";
+    case WF_STATE_RELEASED:    return "RELEASED";
+    case WF_STATE_FAILED:      return "FAILED";
+    default:                   return "UNKNOWN";
+    }
+}
+
+void wfgen_report_component(wfgen_json *j, const wf_component *component)
+{
+    wfgen_json_key(j, component->identifier);
+    wfgen_json_open(j);
+    wfgen_json_key(j, "component");
+    wfgen_json_string(j, component->component_type);
+    wfgen_json_key(j, "state");
+    wfgen_json_string(j, wfgen_state_str(component->state));
+    wfgen_json_key(j, "properties");
+    wfgen_json_open(j);
+    for (uint32_t i = 0; i < component->property_count; i++) {
+        wfgen_value value;
+        size_t bytes = 0;
+
+        memset(&value, 0, sizeof value);
+        wfgen_json_key(j, component->properties[i].id);
+        if (component->ops->query(component->self, i, &value, sizeof value, &bytes) == WF_OK) {
+            wfgen_json_property(j, component->properties[i].type, &value);
+        } else {
+            wfgen_json_raw(j, "null");
+            j->comma = true;
+        }
+    }
+    wfgen_json_close(j);
+    wfgen_json_close(j);
+}
+
+static void counter(wfgen_json *j, const char *key, uint64_t value)
+{
+    wfgen_json_key(j, key);
+    wfgen_json_u64(j, value);
+}
+
+void wfgen_report_conn(wfgen_json *j, const char *id, const char *role, const wf_conn *conn)
+{
+    wf_conn_stats s;
+
+    memset(&s, 0, sizeof s);
+    wf_conn_get_stats(conn, &s);
+    wfgen_json_key(j, id);
+    wfgen_json_open(j);
+    wfgen_json_key(j, "role");
+    wfgen_json_string(j, role);
+    counter(j, "sent", s.sent);
+    counter(j, "delivered", s.delivered);
+    counter(j, "full", s.full);
+    counter(j, "dropped", s.dropped);
+    counter(j, "deadline_miss", s.deadline_miss);
+    counter(j, "errors", s.errors);
+    counter(j, "high_water", s.high_water);
+    wfgen_json_close(j);
+}
+
+void wfgen_report_ingress(wfgen_json *j, const char *id, const wf_ingress *ingress)
+{
+    wf_ingress_stats s;
+
+    memset(&s, 0, sizeof s);
+    wf_ingress_get_stats(ingress, &s);
+    wfgen_json_key(j, id);
+    wfgen_json_open(j);
+    wfgen_json_key(j, "role");
+    wfgen_json_string(j, "rx");
+    counter(j, "received", s.received);
+    counter(j, "delivered", s.delivered);
+    counter(j, "dropped", s.dropped);
+    counter(j, "deadline_miss", s.deadline_miss);
+    counter(j, "malformed", s.malformed);
+    counter(j, "version_mismatch", s.version_mismatch);
+    counter(j, "seq_gaps", s.seq_gaps);
+    wfgen_json_close(j);
+}
+
+void wfgen_report_context(wfgen_json *j, const char *name, const wf_context *ctx)
+{
+    wf_context_stats s;
+
+    memset(&s, 0, sizeof s);
+    wf_context_get_stats(ctx, &s);
+    wfgen_json_key(j, name);
+    wfgen_json_open(j);
+    counter(j, "dispatched", s.dispatched);
+    counter(j, "queue_high_water", s.queue_high_water);
+    counter(j, "timer_overruns", s.timer_overruns);
+    counter(j, "timer_fired", s.timer_fired);
+    counter(j, "post_full", s.post_full);
+    counter(j, "max_handler_us", s.max_handler_us);
+    wfgen_json_close(j);
+}
+
+/* ---- property values --------------------------------------------------- */
+
+static bool parse_unsigned(const char *text, uint64_t max, uint64_t *out)
+{
+    char *end = NULL;
+    unsigned long long v;
+
+    if (text[0] == '-' || text[0] == '+' || text[0] == '\0' || text[0] == ' ') {
+        return false;
+    }
+    errno = 0;
+    v = strtoull(text, &end, 0);
+    if (errno != 0 || end == text || *end != '\0' || v > max) {
+        return false;
+    }
+    *out = (uint64_t)v;
+    return true;
+}
+
+static bool parse_signed(const char *text, int64_t min, int64_t max, int64_t *out)
+{
+    char *end = NULL;
+    long long v;
+
+    if (text[0] == '\0' || text[0] == ' ') {
+        return false;
+    }
+    errno = 0;
+    v = strtoll(text, &end, 0);
+    if (errno != 0 || end == text || *end != '\0' || v < min || v > max) {
+        return false;
+    }
+    *out = (int64_t)v;
+    return true;
+}
+
+static bool parse_real(const char *text, double limit, double *out)
+{
+    char *end = NULL;
+    double v;
+
+    if (text[0] == '\0' || text[0] == ' ') {
+        return false;
+    }
+    errno = 0;
+    v = strtod(text, &end);
+    if (errno != 0 || end == text || *end != '\0' || v != v || v > limit || v < -limit) {
+        return false;
+    }
+    *out = v;
+    return true;
+}
+
+wf_status wfgen_parse_value(wf_prop_type type, const char *text, wfgen_value *out, size_t *bytes)
+{
+    uint64_t u = 0;
+    int64_t i = 0;
+    double d = 0.0;
+    bool ok = false;
+
+    if (text == NULL || out == NULL || bytes == NULL) {
+        return WF_INVALID;
+    }
+    memset(out, 0, sizeof *out);
+    switch (type) {
+    case WF_T_U8:  ok = parse_unsigned(text, UINT8_MAX, &u);  out->u8 = (uint8_t)u;   *bytes = sizeof out->u8;  break;
+    case WF_T_U16: ok = parse_unsigned(text, UINT16_MAX, &u); out->u16 = (uint16_t)u; *bytes = sizeof out->u16; break;
+    case WF_T_U32: ok = parse_unsigned(text, UINT32_MAX, &u); out->u32 = (uint32_t)u; *bytes = sizeof out->u32; break;
+    case WF_T_U64: ok = parse_unsigned(text, UINT64_MAX, &u); out->u64 = u;           *bytes = sizeof out->u64; break;
+    case WF_T_I8:  ok = parse_signed(text, INT8_MIN, INT8_MAX, &i);   out->i8 = (int8_t)i;   *bytes = sizeof out->i8;  break;
+    case WF_T_I16: ok = parse_signed(text, INT16_MIN, INT16_MAX, &i); out->i16 = (int16_t)i; *bytes = sizeof out->i16; break;
+    case WF_T_I32: ok = parse_signed(text, INT32_MIN, INT32_MAX, &i); out->i32 = (int32_t)i; *bytes = sizeof out->i32; break;
+    case WF_T_I64: ok = parse_signed(text, INT64_MIN, INT64_MAX, &i); out->i64 = i;          *bytes = sizeof out->i64; break;
+    case WF_T_BOOL:
+        if (strcmp(text, "true") == 0 || strcmp(text, "1") == 0) {
+            out->u8 = 1u;
+            ok = true;
+        } else if (strcmp(text, "false") == 0 || strcmp(text, "0") == 0) {
+            out->u8 = 0u;
+            ok = true;
+        }
+        *bytes = sizeof(bool);
+        break;
+    case WF_T_F32: ok = parse_real(text, (double)FLT_MAX, &d); out->f32 = (float)d; *bytes = sizeof out->f32; break;
+    case WF_T_F64: ok = parse_real(text, DBL_MAX, &d);         out->f64 = d;        *bytes = sizeof out->f64; break;
+    default:       break;
+    }
+    return ok ? WF_OK : WF_INVALID;
+}
+
+wf_status wfgen_apply_override(wf_app *app, const char *spec, const char *const *elsewhere, size_t elsewhere_count)
+{
+    char instance[72];
+    char property[72];
+    const char *dot;
+    const char *eq;
+    wf_component *component;
+    wfgen_value value;
+    size_t bytes = 0;
+
+    if (app == NULL || spec == NULL) {
+        return WF_INVALID;
+    }
+    dot = strchr(spec, '.');
+    eq = (dot != NULL) ? strchr(dot, '=') : NULL;
+    if (dot == NULL || eq == NULL || dot == spec || eq == dot + 1
+        || (size_t)(dot - spec) >= sizeof instance || (size_t)(eq - dot - 1) >= sizeof property) {
+        wf_log("wf: --set %s: expected <instance>.<property>=<value>", spec);
+        return WF_INVALID;
+    }
+    memcpy(instance, spec, (size_t)(dot - spec));
+    instance[dot - spec] = '\0';
+    memcpy(property, dot + 1, (size_t)(eq - dot - 1));
+    property[eq - dot - 1] = '\0';
+
+    component = wf_app_find(app, instance);
+    if (component == NULL) {
+        for (size_t i = 0; i < elsewhere_count; i++) {
+            if (strcmp(elsewhere[i], instance) == 0) {
+                return WF_OK;   /* that instance is configured by its own process */
+            }
+        }
+        wf_log("wf: --set %s: the model has no instance '%s'", spec, instance);
+        return WF_INVALID;
+    }
+    for (uint32_t i = 0; i < component->property_count; i++) {
+        const wf_property_desc *desc = &component->properties[i];
+        wf_status st;
+
+        if (strcmp(desc->id, property) != 0) {
+            continue;
+        }
+        if (desc->readonly) {
+            wf_log("wf: --set %s: property '%s' is read-only", spec, property);
+            return WF_INVALID;
+        }
+        if (wfgen_parse_value(desc->type, eq + 1, &value, &bytes) != WF_OK) {
+            wf_log("wf: --set %s: '%s' is not a valid value for this property", spec, eq + 1);
+            return WF_INVALID;
+        }
+        st = wf_app_configure(app, instance, property, &value, bytes);
+        if (st != WF_OK) {
+            wf_log("wf: --set %s: rejected by the component: %s", spec, wf_status_str(st));
+        }
+        return st;
+    }
+    wf_log("wf: --set %s: instance '%s' has no property '%s'", spec, instance, property);
+    return WF_INVALID;
+}
+
+/* ---- run identity ------------------------------------------------------ */
+
+const char *wfgen_run_id(void)
+{
+    const char *id = getenv("WF_RUN_ID");
+
+    return (id != NULL && id[0] != '\0') ? id : "0";
+}

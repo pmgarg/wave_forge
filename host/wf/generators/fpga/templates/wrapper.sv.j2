@@ -1,0 +1,179 @@
+{% import '_banner.j2' as b with context %}
+{% import '_contract.j2' as k with context %}
+{{ b.banner('//', 'Interface shell of component ' ~ c.id ~ ': AXI4-Lite registers and AXI4-Stream ports around the user core.') }}
+//
+// The shell owns the bus interfaces; the user owns {{ c.id }}_core (user/{{ c.id }}/{{ c.id }}_core.sv).
+// One clock domain: every port of this module is synchronous to `clk`. `rst_n` is a
+// synchronous, active-low reset.
+//
+// Ports of the shell:
+//   s_axi_*            AXI4-Lite slave, register block {{ c.id }}_regs ({{ c.span }} bytes mapped)
+{% for p in c.provides %}
+//   {{ '%-18s' % (p.sig ~ '_*') }} AXI4-Stream slave, provides port '{{ p.id }}' (message {{ p.message }}, up to {{ p.max_bytes }} bytes per packet)
+{% endfor %}
+{% for p in c.uses %}
+//   {{ '%-18s' % (p.sig ~ '_*') }} AXI4-Stream master, uses port '{{ p.id }}' (message {{ p.message }}, up to {{ p.max_bytes }} bytes per packet)
+{% endfor %}
+//
+{{ k.stream_contract('//', d.data_bits, d.keep_bits) }}
+//
+// The core is reset by `rst_n` or by CONTROL.SOFT_RESET (the shell merges and registers
+// them). The register block and the stream register slices are reset by `rst_n` only, so a
+// soft reset never breaks the AXI4-Stream rules on the shell's ports; a packet that is in
+// flight inside the core when soft reset is asserted is lost or truncated. Quiesce first.
+`default_nettype none
+
+module {{ c.id }}_wrapper
+    import {{ c.id }}_regs_pkg::*;
+(
+    input  wire logic                      clk,
+    input  wire logic                      rst_n,
+
+    // AXI4-Lite slave (registers)
+    input  wire logic [ADDR_W-1:0]         s_axi_awaddr,
+    input  wire logic [2:0]                s_axi_awprot,
+    input  wire logic                      s_axi_awvalid,
+    output      logic                      s_axi_awready,
+    input  wire logic [31:0]               s_axi_wdata,
+    input  wire logic [3:0]                s_axi_wstrb,
+    input  wire logic                      s_axi_wvalid,
+    output      logic                      s_axi_wready,
+    output      logic [1:0]                s_axi_bresp,
+    output      logic                      s_axi_bvalid,
+    input  wire logic                      s_axi_bready,
+    input  wire logic [ADDR_W-1:0]         s_axi_araddr,
+    input  wire logic [2:0]                s_axi_arprot,
+    input  wire logic                      s_axi_arvalid,
+    output      logic                      s_axi_arready,
+    output      logic [31:0]               s_axi_rdata,
+    output      logic [1:0]                s_axi_rresp,
+    output      logic                      s_axi_rvalid,
+    input  wire logic                      s_axi_rready{{ ',' if c.ports }}
+{% for p in c.ports %}
+
+{% if p.role == 's' %}
+    // provides port '{{ p.id }}': AXI4-Stream slave, message {{ p.message }}
+    input  wire logic [STREAM_DATA_W-1:0]  {{ p.sig }}_tdata,
+    input  wire logic [STREAM_KEEP_W-1:0]  {{ p.sig }}_tkeep,
+    input  wire logic                      {{ p.sig }}_tlast,
+    input  wire logic                      {{ p.sig }}_tvalid,
+    output      logic                      {{ p.sig }}_tready{{ ',' if not loop.last }}
+{% else %}
+    // uses port '{{ p.id }}': AXI4-Stream master, message {{ p.message }}
+    output      logic [STREAM_DATA_W-1:0]  {{ p.sig }}_tdata,
+    output      logic [STREAM_KEEP_W-1:0]  {{ p.sig }}_tkeep,
+    output      logic                      {{ p.sig }}_tlast,
+    output      logic                      {{ p.sig }}_tvalid,
+    input  wire logic                      {{ p.sig }}_tready{{ ',' if not loop.last }}
+{% endif %}
+{% endfor %}
+);
+
+    // ------------------------------------------------------------------ registers
+    logic        ctrl_enable;
+    logic        ctrl_soft_reset;
+    logic [31:0] core_status;
+{% for p in c.props %}
+    logic {{ p.bits | rng(6) }} {{ p.sig }};
+{% endfor %}
+
+    {{ c.id }}_regs u_regs (
+        .clk               (clk),
+        .rst_n             (rst_n),
+        .s_axi_awaddr      (s_axi_awaddr),
+        .s_axi_awprot      (s_axi_awprot),
+        .s_axi_awvalid     (s_axi_awvalid),
+        .s_axi_awready     (s_axi_awready),
+        .s_axi_wdata       (s_axi_wdata),
+        .s_axi_wstrb       (s_axi_wstrb),
+        .s_axi_wvalid      (s_axi_wvalid),
+        .s_axi_wready      (s_axi_wready),
+        .s_axi_bresp       (s_axi_bresp),
+        .s_axi_bvalid      (s_axi_bvalid),
+        .s_axi_bready      (s_axi_bready),
+        .s_axi_araddr      (s_axi_araddr),
+        .s_axi_arprot      (s_axi_arprot),
+        .s_axi_arvalid     (s_axi_arvalid),
+        .s_axi_arready     (s_axi_arready),
+        .s_axi_rdata       (s_axi_rdata),
+        .s_axi_rresp       (s_axi_rresp),
+        .s_axi_rvalid      (s_axi_rvalid),
+        .s_axi_rready      (s_axi_rready),
+        .ctrl_enable_o     (ctrl_enable),
+        .ctrl_soft_reset_o (ctrl_soft_reset),
+        .status_i          (core_status){{ ',' if c.props }}
+{% for p in c.props %}
+        .{{ p.sig }}_{{ 'o' if p.rw else 'i' }} ({{ p.sig }}){{ ',' if not loop.last }}
+{% endfor %}
+    );
+
+    // ------------------------------------------------------------------ core reset
+    // Synchronous reset of the core: the shell reset or CONTROL.SOFT_RESET, registered.
+    logic core_rst_n_q;
+
+    always_ff @(posedge clk) begin
+        core_rst_n_q <= rst_n && !ctrl_soft_reset;
+    end
+{% for p in c.ports %}
+
+    // ------------------------------------------------------------------ {{ 'provides' if p.role == 's' else 'uses' }} port '{{ p.id }}'
+    logic [STREAM_DATA_W-1:0] core_{{ p.sig }}_tdata;
+    logic [STREAM_KEEP_W-1:0] core_{{ p.sig }}_tkeep;
+    logic                     core_{{ p.sig }}_tlast;
+    logic                     core_{{ p.sig }}_tvalid;
+    logic                     core_{{ p.sig }}_tready;
+
+    wf_axis_register_slice #(
+        .DATA_W (STREAM_DATA_W)
+    ) u_slice_{{ p.sig }} (
+        .clk      (clk),
+        .rst_n    (rst_n),
+{% if p.role == 's' %}
+        .s_tdata  ({{ p.sig }}_tdata),
+        .s_tkeep  ({{ p.sig }}_tkeep),
+        .s_tlast  ({{ p.sig }}_tlast),
+        .s_tvalid ({{ p.sig }}_tvalid),
+        .s_tready ({{ p.sig }}_tready),
+        .m_tdata  (core_{{ p.sig }}_tdata),
+        .m_tkeep  (core_{{ p.sig }}_tkeep),
+        .m_tlast  (core_{{ p.sig }}_tlast),
+        .m_tvalid (core_{{ p.sig }}_tvalid),
+        .m_tready (core_{{ p.sig }}_tready)
+{% else %}
+        .s_tdata  (core_{{ p.sig }}_tdata),
+        .s_tkeep  (core_{{ p.sig }}_tkeep),
+        .s_tlast  (core_{{ p.sig }}_tlast),
+        .s_tvalid (core_{{ p.sig }}_tvalid),
+        .s_tready (core_{{ p.sig }}_tready),
+        .m_tdata  ({{ p.sig }}_tdata),
+        .m_tkeep  ({{ p.sig }}_tkeep),
+        .m_tlast  ({{ p.sig }}_tlast),
+        .m_tvalid ({{ p.sig }}_tvalid),
+        .m_tready ({{ p.sig }}_tready)
+{% endif %}
+    );
+{% endfor %}
+
+    // ------------------------------------------------------------------ user core
+    {{ c.id }}_core #(
+        .DATA_W ({{ c.data_bits }})
+    ) u_core (
+        .clk     (clk),
+        .rst_n   (core_rst_n_q),
+        .enable  (ctrl_enable),
+        .status  (core_status){{ ',' if c.props or c.ports }}
+{% for p in c.props %}
+        .{{ p.sig }} ({{ p.sig }}){{ ',' if not loop.last or c.ports }}
+{% endfor %}
+{% for p in c.ports %}
+        .{{ p.sig }}_tdata  (core_{{ p.sig }}_tdata),
+        .{{ p.sig }}_tkeep  (core_{{ p.sig }}_tkeep),
+        .{{ p.sig }}_tlast  (core_{{ p.sig }}_tlast),
+        .{{ p.sig }}_tvalid (core_{{ p.sig }}_tvalid),
+        .{{ p.sig }}_tready (core_{{ p.sig }}_tready){{ ',' if not loop.last }}
+{% endfor %}
+    );
+
+endmodule
+
+`default_nettype wire

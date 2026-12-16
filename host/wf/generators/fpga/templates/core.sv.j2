@@ -1,0 +1,109 @@
+{% import '_contract.j2' as k with context %}
+// {{ c.id }}_core: user logic of component {{ c.id }}.
+//
+// USER-OWNED FILE. WaveForge created it once as a starting point and never overwrites it.
+// The generated shell {{ c.id }}_wrapper instantiates this module by name with exactly the
+// ports below; keep the module name, the parameter and the port list, write the body.
+//
+// What the shell gives you
+//   clk, rst_n   one clock domain; rst_n is a synchronous, active-low reset that is also
+//                asserted while software holds CONTROL.SOFT_RESET.
+//   enable       CONTROL.ENABLE (0 after reset). Do not start new work while it is 0.
+//   status       your 32-bit STATUS register (read-only for software); the layout is yours.
+{% for p in c.props %}
+{% if p.rw %}
+//   {{ '%-12s' % p.sig }} read-write property '{{ p.id }}' ({{ p.type }}, {{ p.bits }} bit{{ 's' if p.bits != 1 }}): written by software, stable between writes.
+{% else %}
+//   {{ '%-12s' % p.sig }} read-only property '{{ p.id }}' ({{ p.type }}, {{ p.bits }} bit{{ 's' if p.bits != 1 }}): you drive it, software reads it.
+{% endif %}
+{% endfor %}
+{% for p in c.provides %}
+//   {{ '%-12s' % (p.sig ~ '_*') }} provides port '{{ p.id }}': AXI4-Stream slave, one packet per {{ p.message }} message (up to {{ p.max_bytes }} bytes).
+{% endfor %}
+{% for p in c.uses %}
+//   {{ '%-12s' % (p.sig ~ '_*') }} uses port '{{ p.id }}': AXI4-Stream master, one packet per {{ p.message }} message (up to {{ p.max_bytes }} bytes).
+{% endfor %}
+//
+{{ k.stream_contract('//', 'DATA_W', 'KEEP_W') }}
+//
+// The shell places a register slice on every stream, so your TREADY/TVALID logic may be
+// combinational. Library modules you can instantiate: wf_sync_fifo, wf_axis_register_slice
+// (copied to gen/fpga/rtl/lib/). Timing closure and clock-domain crossings are yours.
+//
+// Testbench directive (read by gen/fpga/sim/Makefile, passed to the generated testbench):
+//   stream-model=none        registers only; the streams are not checked.
+//   stream-model=loopback    every packet on the i-th provides port must come back
+//                            unchanged on the i-th uses port; with
+//                            packet-counter=<read-only property> that property must equal
+//                            the number of looped packets.
+// wf:tb stream-model=none
+`default_nettype none
+
+module {{ c.id }}_core #(
+    parameter  int unsigned DATA_W = {{ c.data_bits }},
+    localparam int unsigned KEEP_W = DATA_W / 8
+) (
+    input  wire logic               clk,
+    input  wire logic               rst_n,
+    input  wire logic               enable,
+    output      logic [31:0]        status{{ ',' if c.props or c.ports }}
+{% if c.props %}
+
+    // properties
+{% for p in c.props %}
+{% if p.rw %}
+    input  wire logic {{ p.bits | rng(13) }} {{ p.sig }}{{ ',' if not loop.last or c.ports }}
+{% else %}
+    output      logic {{ p.bits | rng(13) }} {{ p.sig }}{{ ',' if not loop.last or c.ports }}
+{% endif %}
+{% endfor %}
+{% endif %}
+{% for p in c.ports %}
+
+{% if p.role == 's' %}
+    // provides port '{{ p.id }}' (message {{ p.message }}): AXI4-Stream slave
+    input  wire logic [DATA_W-1:0]  {{ p.sig }}_tdata,
+    input  wire logic [KEEP_W-1:0]  {{ p.sig }}_tkeep,
+    input  wire logic               {{ p.sig }}_tlast,
+    input  wire logic               {{ p.sig }}_tvalid,
+    output      logic               {{ p.sig }}_tready{{ ',' if not loop.last }}
+{% else %}
+    // uses port '{{ p.id }}' (message {{ p.message }}): AXI4-Stream master
+    output      logic [DATA_W-1:0]  {{ p.sig }}_tdata,
+    output      logic [KEEP_W-1:0]  {{ p.sig }}_tkeep,
+    output      logic               {{ p.sig }}_tlast,
+    output      logic               {{ p.sig }}_tvalid,
+    input  wire logic               {{ p.sig }}_tready{{ ',' if not loop.last }}
+{% endif %}
+{% endfor %}
+);
+
+    // ---------------------------------------------------------------------------------
+    // TODO: replace this safe default with your logic. As generated, the core accepts
+    // nothing, sends nothing and reports zero.
+    // ---------------------------------------------------------------------------------
+    assign status = 32'd0;
+{% for p in c.props if not p.rw %}
+    assign {{ p.sig }} = '0;
+{% endfor %}
+{% for p in c.provides %}
+    assign {{ p.sig }}_tready = 1'b0;
+{% endfor %}
+{% for p in c.uses %}
+    assign {{ p.sig }}_tdata  = '0;
+    assign {{ p.sig }}_tkeep  = '0;
+    assign {{ p.sig }}_tlast  = 1'b0;
+    assign {{ p.sig }}_tvalid = 1'b0;
+{% endfor %}
+
+    // Inputs the default body does not use yet (keeps lint quiet; delete as you use them).
+    logic unused_ok;
+    assign unused_ok = &{1'b0, clk, rst_n, enable{% for p in c.props if p.rw %}, {{ p.sig }}{% endfor %}
+{%- for p in c.provides %},
+                         {{ p.sig }}_tdata, {{ p.sig }}_tkeep, {{ p.sig }}_tlast, {{ p.sig }}_tvalid{% endfor %}
+{%- for p in c.uses %},
+                         {{ p.sig }}_tready{% endfor %}};
+
+endmodule
+
+`default_nettype wire

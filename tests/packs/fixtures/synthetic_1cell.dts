@@ -1,0 +1,28 @@
+// SYNTHETIC FIXTURE written by hand for the WaveForge pack SDK tests.
+// It is NOT the device tree of any real board; the addresses are made up for the test.
+// 32-bit layout: #address-cells = <1>, #size-cells = <1>.
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	model = "WaveForge synthetic fixture (1-cell)";
+
+	memory {
+		device_type = "memory";
+		reg = <0x0 0x40000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		ipc_a: ipc@30000000 { reg = <0x30000000 0x00400000>; no-map; };
+		ipc_b: ipc@30400000 { reg = <0x30400000 0x00100000>; };
+		overlapping: ipc@30200000 { reg = <0x30200000 0x00400000>; };
+		tiny: tiny@31000000 { reg = <0x31000000 0x100>; };
+		outside: far@50000000 { reg = <0x50000000 0x10000>; no-map; };
+		two_ranges: pair@32000000 { reg = <0x32000000 0x1000 0x32002000 0x1000>; };
+	};
+};

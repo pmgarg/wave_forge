@@ -1,0 +1,85 @@
+{
+  "library_version": "0.1.0",
+  "title": "MAC scheduler (slotted)",
+  "summary": "Queues PDUs from the application and releases a bounded number per slot tick as bursts; returns received bursts as PDUs.",
+  "tags": ["mac", "application"],
+  "messages": [
+    {
+      "id": "Pdu",
+      "version": "1.0.0",
+      "description": "Application protocol data unit",
+      "fields": [
+        {"id": "seq", "type": "u32"},
+        {"id": "dst", "type": "u16"},
+        {"id": "payload", "type": "bytes", "max_bytes": 256}
+      ]
+    },
+    {
+      "id": "Burst",
+      "version": "1.0.0",
+      "description": "PHY burst carrying one PDU in a slot",
+      "fields": [
+        {"id": "slot", "type": "u32"},
+        {"id": "seq", "type": "u32"},
+        {"id": "payload", "type": "bytes", "max_bytes": 256}
+      ]
+    }
+  ],
+  "interfaces": [
+    {"id": "PduPush", "version": "1.0.0", "style": "push", "message": "Pdu"},
+    {"id": "BurstPush", "version": "1.0.0", "style": "push", "message": "Burst"}
+  ],
+  "component": {
+    "id": "TdmaMac",
+    "kind": "application",
+    "description": "Slotted MAC skeleton: a slot timer releases at most slot_budget queued PDUs per slot as bursts and turns received bursts back into PDUs. The scheduling policy is user logic.",
+    "ports": [
+      {"id": "from_app", "direction": "provides", "interface": "PduPush"},
+      {"id": "to_phy", "direction": "uses", "interface": "BurstPush"},
+      {"id": "from_phy", "direction": "provides", "interface": "BurstPush"},
+      {"id": "to_app", "direction": "uses", "interface": "PduPush"}
+    ],
+    "properties": [
+      {"id": "slot_budget", "type": "u32", "default": 4, "access": "readwrite", "description": "Maximum bursts released per slot"},
+      {"id": "queue_limit", "type": "u16", "default": 64, "access": "readwrite", "description": "PDUs held while waiting for a slot"},
+      {"id": "slots", "type": "u32", "default": 0, "access": "readonly", "description": "Slot ticks since start"},
+      {"id": "tx_bursts", "type": "u32", "default": 0, "access": "readonly", "description": "Bursts sent to the PHY"},
+      {"id": "rx_bursts", "type": "u32", "default": 0, "access": "readonly", "description": "Bursts received from the PHY"},
+      {"id": "queue_drops", "type": "u32", "default": 0, "access": "readonly", "description": "PDUs refused because the queue was full"}
+    ],
+    "implementations": [
+      {
+        "id": "linux_c",
+        "target_kind": "linux",
+        "language": "c",
+        "memory_profile": "NO_HEAP",
+        "contexts": [
+          {"id": "sched", "priority": 50, "stack_bytes": 65536}
+        ],
+        "timers": [
+          {"id": "slot", "period_us": 500, "overrun": "coalesce", "context": "sched"}
+        ],
+        "handlers": [
+          {"port": "from_app", "context": "sched"},
+          {"port": "from_phy", "context": "sched"}
+        ]
+      },
+      {
+        "id": "rtos_c",
+        "target_kind": "rtos",
+        "language": "c",
+        "memory_profile": "NO_HEAP",
+        "contexts": [
+          {"id": "sched", "priority": 5, "stack_bytes": 8192}
+        ],
+        "timers": [
+          {"id": "slot", "period_us": 1000, "overrun": "coalesce", "context": "sched"}
+        ],
+        "handlers": [
+          {"port": "from_app", "context": "sched"},
+          {"port": "from_phy", "context": "sched"}
+        ]
+      }
+    ]
+  }
+}

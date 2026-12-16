@@ -1,0 +1,18 @@
+{% import '_banner.j2' as b with context %}
+{{ b.banner('//', 'Source list of the generated and library RTL, in compile order.') }}
+//
+// Paths are relative to this file: pass it with `-F` (Verilator: `-F gen/fpga/files.f`).
+// The user cores are not listed because they live outside the output tree; add
+{% for c in d.components %}
+//   <user dir>/{{ c.id }}/{{ c.id }}_core.sv
+{% endfor %}
+// Top module: {{ d.top }}
+{% for name in lib_names %}
+rtl/lib/{{ name }}
+{% endfor %}
+{% for c in d.components %}
+rtl/{{ c.id }}_regs_pkg.sv
+rtl/{{ c.id }}_regs.sv
+rtl/{{ c.id }}_wrapper.sv
+{% endfor %}
+rtl/{{ d.top }}.sv

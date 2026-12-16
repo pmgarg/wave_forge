@@ -1,0 +1,22 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("Transports that the board support package of " ~ m.board.id ~ " provides.") }}
+#ifndef WF_TARGET_TRANSPORTS_H
+#define WF_TARGET_TRANSPORTS_H
+
+#include "wf/wf.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The board pack names these link implementations; the runtime library does not
+ * contain them. The board support package defines each symbol. Until it does, the
+ * stub in gen/target_stubs/wf_target_transports.c lets the cross-build link. */
+{% for t in m.target_transports %}
+extern const wf_transport_v1 {{ t.symbol }};   /* used by: {{ t.connections | join(", ") }} */
+{% endfor %}
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* WF_TARGET_TRANSPORTS_H */

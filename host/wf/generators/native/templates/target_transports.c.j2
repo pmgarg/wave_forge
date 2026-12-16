@@ -1,0 +1,80 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("STUB transports for board " ~ m.board.id ~ ". Placeholder only: nothing here moves data.") }}
+/* The board pack of this deployment binds connections to link implementations that are
+ * not part of the WaveForge runtime:
+{% for t in m.target_transports %}
+ *   {{ t.symbol }}: {{ t.connections | join(", ") }}
+{% endfor %}
+ *
+ * This file exists so that the cross-build links. Every operation returns
+ * WF_UNAVAILABLE, so a process built with it stops at start-up with a clear
+ * "link ... was not ready" message. The board support package REPLACES this file
+ * with real implementations of the same symbols (configure the build with
+ * -DWF_TARGET_TRANSPORTS=<path to your source file>).
+ *
+ * Nothing generated for this board has run on hardware. */
+#include "wf_target_transports.h"
+
+static wf_status stub_init(void *state, const wf_transport_config *cfg)
+{
+    (void)state;
+    (void)cfg;
+    return WF_OK;   /* nothing to set up; start() reports that there is no link */
+}
+
+static wf_status stub_start(void *state)
+{
+    (void)state;
+    return WF_UNAVAILABLE;
+}
+
+static wf_status stub_try_send(void *state, const uint8_t *frame, size_t len)
+{
+    (void)state;
+    (void)frame;
+    (void)len;
+    return WF_UNAVAILABLE;
+}
+
+static wf_status stub_try_recv(void *state, uint8_t *frame, size_t cap, size_t *len)
+{
+    (void)state;
+    (void)frame;
+    (void)cap;
+    (void)len;
+    return WF_UNAVAILABLE;
+}
+
+static wf_status stub_stop(void *state)
+{
+    (void)state;
+    return WF_OK;
+}
+
+static wf_status stub_release(void *state)
+{
+    (void)state;
+    return WF_OK;
+}
+
+static wf_status stub_stats(const void *state, wf_transport_stats *out)
+{
+    (void)state;
+    (void)out;
+    return WF_UNAVAILABLE;
+}
+{% for t in m.target_transports %}
+
+const wf_transport_v1 {{ t.symbol }} = {
+    .abi_version = WF_RUNTIME_ABI,
+    .name = "{{ t.name }} (stub)",
+    .state_bytes = 0u,
+    .init = stub_init,
+    .start = stub_start,
+    .try_send = stub_try_send,
+    .try_recv = stub_try_recv,
+    .stop = stub_stop,
+    .release = stub_release,
+    .stats = stub_stats,
+};
+{% endfor %}

@@ -1,0 +1,185 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("Process " ~ p.id ~ ": entry point. Runs the lifecycle of the assembly and prints one WF_RESULT line.\n *\n *   wf_" ~ p.id ~ " [--duration-ms N] [--set <instance>.<property>=<value>]... [--quiet]\n *\n * WF_RUN_ID in the environment names the run; it is part of every link endpoint so\n * parallel runs do not collide. Exit code 0 when the status is ok and no strict\n * context touched the heap, else 1.") }}
+#include <stdlib.h>
+#include <string.h>
+
+#include "assembly.h"
+#include "wf_model.h"
+
+#define MAX_OVERRIDES 32
+
+typedef struct {
+    uint64_t duration_ms;                   /* 0 = until a component requests stop or SIGTERM */
+    bool quiet;
+    const char *overrides[MAX_OVERRIDES];   /* point into argv */
+    size_t override_count;
+} options;
+
+static char g_result[WF_RESULT_BYTES];      /* the WF_RESULT line is built here, not on the heap */
+static const char *g_failed_step;           /* first lifecycle step that failed, or NULL */
+static wf_status g_failed_status = WF_OK;
+
+/* Record the outcome of one lifecycle step; later failures do not hide the first one. */
+static bool step(const char *name, wf_status st)
+{
+    if (st != WF_OK && g_failed_step == NULL) {
+        g_failed_step = name;
+        g_failed_status = st;
+    }
+    return st == WF_OK;
+}
+
+static wf_status parse_arguments(int argc, char **argv, options *opt)
+{
+    memset(opt, 0, sizeof *opt);
+    for (int i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+
+        if (strcmp(arg, "--quiet") == 0) {
+            opt->quiet = true;
+        } else if (strcmp(arg, "--duration-ms") == 0 && i + 1 < argc) {
+            wfgen_value value;
+            size_t bytes = 0;
+
+            if (wfgen_parse_value(WF_T_U64, argv[++i], &value, &bytes) != WF_OK) {
+                wf_log("wf: %s: --duration-ms needs a number of milliseconds", WF_PROCESS_ID);
+                return WF_INVALID;
+            }
+            opt->duration_ms = value.u64;
+        } else if (strcmp(arg, "--set") == 0 && i + 1 < argc) {
+            if (opt->override_count == MAX_OVERRIDES) {
+                wf_log("wf: %s: more than %d --set options", WF_PROCESS_ID, MAX_OVERRIDES);
+                return WF_INVALID;
+            }
+            opt->overrides[opt->override_count++] = argv[++i];
+        } else {
+            wf_log("wf: %s: unknown or incomplete option '%s'", WF_PROCESS_ID, arg);
+            wf_log("usage: {{ p.exe }} [--duration-ms N] [--set <instance>.<property>=<value>]... [--quiet]");
+            return WF_INVALID;
+        }
+    }
+    return WF_OK;
+}
+
+static wf_status apply_overrides(const options *opt)
+{
+    for (size_t i = 0; i < opt->override_count; i++) {
+        const wf_status st = wf_assembly_override(opt->overrides[i]);
+
+        if (st != WF_OK) {
+            return st;
+        }
+    }
+    return WF_OK;
+}
+
+/* Build and print the single result line. Returns true when the run counts as passed. */
+static bool report(const char *run_id, bool runtime_up)
+{
+    const uint64_t violations = wf_heap_violations();
+    const bool ok = (g_failed_step == NULL);
+    wfgen_json json;
+
+    wfgen_json_begin(&json, g_result, sizeof g_result);
+    wfgen_json_raw(&json, "WF_RESULT ");
+    wfgen_json_open(&json);
+    wfgen_json_key(&json, "process");
+    wfgen_json_string(&json, WF_PROCESS_ID);
+    wfgen_json_key(&json, "status");
+    wfgen_json_string(&json, ok ? "ok" : "failed");
+    wfgen_json_key(&json, "heap_guard");
+    wfgen_json_bool(&json, wf_heap_guard_active());
+    wfgen_json_key(&json, "heap_violations");
+    wfgen_json_u64(&json, violations);
+    wfgen_json_key(&json, "heap_allocs");
+    wfgen_json_u64(&json, wf_heap_alloc_count());
+    wfgen_json_key(&json, "model");
+    wfgen_json_string(&json, WF_MODEL_ID);
+    wfgen_json_key(&json, "deployment");
+    wfgen_json_string(&json, WF_MODEL_DEPLOYMENT);
+    wfgen_json_key(&json, "run_id");
+    wfgen_json_string(&json, run_id);
+    if (!ok) {
+        wfgen_json_key(&json, "failed_step");
+        wfgen_json_string(&json, g_failed_step);
+        wfgen_json_key(&json, "error");
+        wfgen_json_string(&json, wf_status_str(g_failed_status));
+    }
+    if (runtime_up) {
+        wf_assembly_report(&json);
+    }
+    wfgen_json_close(&json);
+
+    if (wfgen_json_ok(&json)) {
+        wf_log("%s", g_result);
+    } else {
+        /* Cannot happen for a buffer sized from the model; never print a truncated object. */
+        wf_log("WF_RESULT {\"process\": \"%s\", \"status\": \"failed\", \"heap_guard\": %s, "
+               "\"heap_violations\": %lu, \"failed_step\": \"report\", \"error\": \"result buffer too small\"}",
+               WF_PROCESS_ID, wf_heap_guard_active() ? "true" : "false", (unsigned long)violations);
+        return false;
+    }
+    return ok && violations == 0u;
+}
+
+int wf_main(int argc, char **argv)
+{
+    const char *run_id = wfgen_run_id();
+    options opt;
+    bool ok;
+    bool runtime_up;
+    bool initialized = false;
+    bool started = false;
+    bool passed;
+
+    memset(&opt, 0, sizeof opt);
+    ok = step("runtime_init", wf_runtime_init());
+    runtime_up = ok;
+    ok = ok && step("arguments", parse_arguments(argc, argv, &opt));
+    if (ok && !opt.quiet) {
+        wf_log("wf: %s: model %s, deployment %s, run %s", WF_PROCESS_ID, WF_MODEL_ID, WF_MODEL_DEPLOYMENT, run_id);
+    }
+
+    /* Static wiring, then the links to the other processes of the deployment. */
+    ok = ok && step("wire", wf_assembly_wire());
+    ok = ok && step("link_up", wf_assembly_link_up(WF_PEER_WAIT_MS));
+
+    /* initialize -> configure: the last point where a component may allocate. */
+    if (ok) {
+        ok = step("initialize", wf_app_initialize(&wf_assembly_app));
+        initialized = ok;
+    }
+    ok = ok && step("configure", wf_assembly_configure());
+    ok = ok && step("overrides", apply_overrides(&opt));
+
+    /* From here on an allocation in a strict context is a violation. */
+    if (ok) {
+        wf_heap_freeze();
+        ok = step("start", wf_app_start(&wf_assembly_app));
+        started = ok;
+    }
+    ok = ok && step("activate", wf_assembly_activate());
+    if (ok) {
+        const wf_status st = wf_app_wait(&wf_assembly_app, opt.duration_ms);
+
+        (void)step("wait", (st == WF_TIMEOUT) ? WF_OK : st);   /* the duration elapsing is a normal end */
+    }
+
+    /* Shut down in reverse. Contexts stop first, so no handler runs during on_stop. */
+    if (started) {
+        wf_assembly_deactivate();
+        (void)step("stop", wf_app_stop(&wf_assembly_app));
+    }
+    if (initialized) {
+        (void)step("release", wf_app_release(&wf_assembly_app));
+    }
+    if (runtime_up) {
+        wf_assembly_unlink();
+    }
+
+    passed = report(run_id, runtime_up);
+    if (runtime_up) {
+        wf_runtime_shutdown();
+    }
+    return passed ? EXIT_SUCCESS : EXIT_FAILURE;
+}

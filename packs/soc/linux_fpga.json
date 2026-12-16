@@ -1,0 +1,33 @@
+{
+  "soc_template_version": "0.1.0",
+  "family": "linux_fpga",
+  "name": "Generic SoC: one Linux cluster + programmable logic (no real-time cluster)",
+  "description": "A deliberately small second family: one Linux domain and one FPGA domain, no RTOS and no shared-memory region. It is not a description of a specific chip; it shows that the pack mechanism is not tied to the Zynq UltraScale+ structure. The default Linux toolchain is AArch64; override it per board with `wf pack new --toolchain apu=<cc>[,<cxx>]`.",
+  "provenance": "First-party template; no vendor file was read. No address and no part.",
+  "notes": [
+    "There is no rtos domain, so a deployment that places a component on 'rpu' is rejected by the compiler.",
+    "The domain ids follow the convention of the other packs (apu, pl) so that Linux and FPGA placements re-target by changing only the board id."
+  ],
+  "domains": [
+    {"id": "apu", "kind": "linux", "os": "linux", "cluster": "linux-cpu", "arch": "aarch64", "cores": 2, "execution": "target",
+     "toolchain": {"cc": "aarch64-linux-gnu-gcc", "cxx": "aarch64-linux-gnu-g++", "cflags": [], "runner": []}},
+    {"id": "pl", "kind": "fpga", "os": "none", "cluster": "pl", "cores": 0, "execution": "target",
+     "toolchain": {"cflags": [], "runner": []}}
+  ],
+  "links": [
+    {"a": "apu", "b": "apu", "transports": [
+      {"id": "direct", "classes": ["control", "data", "event"], "scope": "same_process"},
+      {"id": "local_queue", "classes": ["control", "data", "event"], "scope": "same_process"},
+      {"id": "shm_ring", "classes": ["control", "data", "event"], "max_payload_bytes": 65536, "scope": "any"},
+      {"id": "unix_socket", "classes": ["control", "event"], "max_payload_bytes": 65536, "scope": "any"}
+    ]},
+    {"a": "apu", "b": "pl", "transports": [
+      {"id": "axi_lite", "classes": ["control"], "max_payload_bytes": 4096, "implementation": "uio", "scope": "any"},
+      {"id": "axi_stream", "classes": ["data", "event"], "max_payload_bytes": 4096, "implementation": "axi_dma", "scope": "any"}
+    ]},
+    {"a": "pl", "b": "pl", "transports": [
+      {"id": "axi_stream", "classes": ["data", "event"], "max_payload_bytes": 4096, "scope": "any"}
+    ]}
+  ],
+  "fpga": {"clock_hz": 100000000, "axi_lite_addr_bits": 12, "axi_stream_data_bits": 32}
+}

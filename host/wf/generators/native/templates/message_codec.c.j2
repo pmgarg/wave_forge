@@ -1,0 +1,156 @@
+{% import "_banner.j2" as banner with context %}
+{% macro wr(elem, expr) -%}
+{% if elem == "u8" %}wf_wr_u8(p, {{ expr }})
+{%- elif elem == "i8" %}wf_wr_u8(p, (uint8_t){{ expr }})
+{%- elif elem == "u16" %}wf_wr_u16le(p, {{ expr }})
+{%- elif elem == "i16" %}wf_wr_u16le(p, (uint16_t){{ expr }})
+{%- elif elem == "u32" %}wf_wr_u32le(p, {{ expr }})
+{%- elif elem == "i32" %}wf_wr_u32le(p, (uint32_t){{ expr }})
+{%- elif elem == "u64" %}wf_wr_u64le(p, {{ expr }})
+{%- elif elem == "i64" %}wf_wr_u64le(p, (uint64_t){{ expr }})
+{%- elif elem == "bool" %}wf_wr_u8(p, {{ expr }} ? 1u : 0u)
+{%- elif elem == "f32" %}wf_wr_u32le(p, f32_to_bits({{ expr }}))
+{%- elif elem == "f64" %}wf_wr_u64le(p, f64_to_bits({{ expr }}))
+{%- endif %}
+{%- endmacro %}
+{% macro rd(elem) -%}
+{% if elem == "u8" %}wf_rd_u8(p)
+{%- elif elem == "i8" %}(int8_t)wf_rd_u8(p)
+{%- elif elem == "u16" %}wf_rd_u16le(p)
+{%- elif elem == "i16" %}(int16_t)wf_rd_u16le(p)
+{%- elif elem == "u32" %}wf_rd_u32le(p)
+{%- elif elem == "i32" %}(int32_t)wf_rd_u32le(p)
+{%- elif elem == "u64" %}wf_rd_u64le(p)
+{%- elif elem == "i64" %}(int64_t)wf_rd_u64le(p)
+{%- elif elem == "f32" %}f32_from_bits(wf_rd_u32le(p))
+{%- elif elem == "f64" %}f64_from_bits(wf_rd_u64le(p))
+{%- endif %}
+{%- endmacro %}
+{{ banner.c("Message " ~ msg.name ~ " " ~ msg.version ~ ": wire codec (little endian, no padding).") }}
+#include "{{ msg.name }}.h"
+
+#include <string.h>
+{% if msg.uses_f32 %}
+
+static uint32_t f32_to_bits(float v) { uint32_t bits; memcpy(&bits, &v, sizeof bits); return bits; }
+static float f32_from_bits(uint32_t bits) { float v; memcpy(&v, &bits, sizeof v); return v; }
+{% endif %}
+{% if msg.uses_f64 %}
+
+static uint64_t f64_to_bits(double v) { uint64_t bits; memcpy(&bits, &v, sizeof bits); return bits; }
+static double f64_from_bits(uint64_t bits) { double v; memcpy(&v, &bits, sizeof v); return v; }
+{% endif %}
+
+wf_status {{ msg.name }}_encode(const void *msg, uint8_t *buf, size_t cap, size_t *len)
+{
+    const {{ msg.name }} *m = (const {{ msg.name }} *)msg;
+    size_t need = {{ msg.fixed_wire_bytes }}u;   /* fixed part{% if msg.has_bytes %}, including the length prefixes{% endif %} */
+    uint8_t *p = buf;
+
+    if (m == NULL || buf == NULL || len == NULL) {
+        return WF_INVALID;
+    }
+{% for f in msg.fields if f.kind == "bytes" %}
+{% if f.check_len %}
+    if (m->{{ f.id }}_len > {{ f.max_bytes }}u) {
+        return WF_INVALID;
+    }
+{% endif %}
+    need += m->{{ f.id }}_len;
+{% endfor %}
+    if (cap < need) {
+        return WF_TOO_SMALL;
+    }
+
+{% for f in msg.fields %}
+{% if f.kind == "scalar" %}
+    {{ wr(f.elem, "m->" ~ f.id) }};
+    p += {{ f.width }};
+{% elif f.kind == "bytes" %}
+    wf_wr_u16le(p, m->{{ f.id }}_len);
+    p += 2;
+    memcpy(p, m->{{ f.id }}, m->{{ f.id }}_len);
+    p += m->{{ f.id }}_len;
+{% elif f.bulk %}
+    memcpy(p, m->{{ f.id }}, {{ f.count }}u);
+    p += {{ f.count }};
+{% else %}
+    for (size_t i = 0; i < {{ f.count }}u; i++) {
+        {{ wr(f.elem, "m->" ~ f.id ~ "[i]") }};
+        p += {{ f.width }};
+    }
+{% endif %}
+{% endfor %}
+
+    *len = (size_t)(p - buf);
+    return WF_OK;
+}
+
+wf_status {{ msg.name }}_decode(const uint8_t *buf, size_t len, void *msg)
+{
+    {{ msg.name }} *m = ({{ msg.name }} *)msg;
+    const uint8_t *p = buf;
+    size_t left = len;
+
+    if (m == NULL || buf == NULL) {
+        return WF_INVALID;
+    }
+
+{% for f in msg.fields %}
+{% if f.kind == "scalar" %}
+    if (left < {{ f.width }}u) {
+        return WF_INVALID;
+    }
+{% if f.elem == "bool" %}
+    if (wf_rd_u8(p) > 1u) {
+        return WF_INVALID;
+    }
+    m->{{ f.id }} = wf_rd_u8(p) != 0u;
+{% else %}
+    m->{{ f.id }} = {{ rd(f.elem) }};
+{% endif %}
+    p += {{ f.width }};
+    left -= {{ f.width }}u;
+{% elif f.kind == "bytes" %}
+    if (left < 2u) {
+        return WF_INVALID;
+    }
+    m->{{ f.id }}_len = wf_rd_u16le(p);
+    p += 2;
+    left -= 2u;
+    if ({% if f.check_len %}m->{{ f.id }}_len > {{ f.max_bytes }}u || {% endif %}left < m->{{ f.id }}_len) {
+        return WF_INVALID;
+    }
+    memcpy(m->{{ f.id }}, p, m->{{ f.id }}_len);
+    p += m->{{ f.id }}_len;
+    left -= m->{{ f.id }}_len;
+{% else %}
+    if (left < {{ f.count * f.width }}u) {
+        return WF_INVALID;
+    }
+{% if f.bulk %}
+    memcpy(m->{{ f.id }}, p, {{ f.count }}u);
+    p += {{ f.count }};
+{% else %}
+    for (size_t i = 0; i < {{ f.count }}u; i++) {
+{% if f.elem == "bool" %}
+        if (wf_rd_u8(p) > 1u) {
+            return WF_INVALID;
+        }
+        m->{{ f.id }}[i] = wf_rd_u8(p) != 0u;
+{% else %}
+        m->{{ f.id }}[i] = {{ rd(f.elem) }};
+{% endif %}
+        p += {{ f.width }};
+    }
+{% endif %}
+    left -= {{ f.count * f.width }}u;
+{% endif %}
+{% endfor %}
+
+    (void)p;
+    if (left != 0u) {
+        return WF_INVALID;   /* trailing bytes */
+    }
+    return WF_OK;
+}

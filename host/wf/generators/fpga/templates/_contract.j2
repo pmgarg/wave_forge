@@ -1,0 +1,14 @@
+{% macro stream_contract(c, data_txt, keep_txt) -%}
+{{ c }} STREAM FRAMING CONTRACT (AXI4-Stream, TDATA {{ data_txt }} bits, TKEEP {{ keep_txt }} bits)
+{{ c }}   - One message = one packet. TLAST is set on the final beat of the packet.
+{{ c }}   - The packet bytes are exactly the WaveForge wire encoding of the message
+{{ c }}     (fields in order, little endian, no padding; `bytes` = u16 length + data).
+{{ c }}     The 24-byte inter-process frame header is NOT part of the packet.
+{{ c }}   - Bytes are packed little-endian into TDATA: byte i of the packet travels in
+{{ c }}     beat i / {{ keep_txt }}, bits [8*(i % {{ keep_txt }}) +: 8].
+{{ c }}   - TKEEP marks the valid bytes: all ones on every beat but the last, contiguous from
+{{ c }}     bit 0 on the last beat. There are no null beats and no empty packets. Bytes whose
+{{ c }}     TKEEP bit is 0 are undefined.
+{{ c }}   - TVALID/TREADY handshake per AXI4-Stream: TVALID never waits for TREADY and, once
+{{ c }}     high, stays high with stable TDATA/TKEEP/TLAST until TREADY.
+{%- endmacro %}

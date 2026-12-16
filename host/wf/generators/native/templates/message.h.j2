@@ -1,0 +1,47 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("Message " ~ msg.name ~ " " ~ msg.version ~ ": C type and wire codec.") }}
+#ifndef WF_MSG_{{ msg.upper }}_H
+#define WF_MSG_{{ msg.upper }}_H
+
+#include "wf/wf.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+{% if msg.description %}
+/* {{ msg.description }} */
+{% endif %}
+typedef struct {
+{% for f in msg.fields %}
+{% if f.kind == "scalar" %}
+    {{ f.c_type }} {{ f.id }};
+{% elif f.kind == "bytes" %}
+    uint16_t {{ f.id }}_len;   /* bytes used in {{ f.id }}, at most {{ f.max_bytes }} */
+    uint8_t {{ f.id }}[{{ f.max_bytes }}];
+{% else %}
+    {{ f.c_type }} {{ f.id }}[{{ f.count }}];
+{% endif %}
+{% endfor %}
+} {{ msg.name }};
+
+/* Largest encoded size: fields in order, little endian, no padding. */
+#define {{ msg.upper }}_MAX_WIRE_BYTES {{ msg.max_wire_bytes }}u
+/* First 32 bits of the type hash (id, version and fields); carried in every frame header. */
+#define {{ msg.upper }}_TYPE_HASH32 {{ msg.type_hash32 }}
+#define {{ msg.upper }}_TYPE_HASH "{{ msg.type_hash }}"
+#define {{ msg.upper }}_VERSION "{{ msg.version }}"
+
+/* Encode *msg into buf. WF_TOO_SMALL when cap is too small, WF_INVALID when a length
+ * field of the message is out of range. On success *len is the encoded size. */
+wf_status {{ msg.name }}_encode(const void *msg, uint8_t *buf, size_t cap, size_t *len);
+
+/* Decode exactly len bytes into *msg. WF_INVALID for truncated input, trailing bytes,
+ * a length above the field maximum or a bool that is not 0 or 1. On failure the
+ * content of *msg is unspecified. */
+wf_status {{ msg.name }}_decode(const uint8_t *buf, size_t len, void *msg);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* WF_MSG_{{ msg.upper }}_H */

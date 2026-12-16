@@ -1,0 +1,62 @@
+{% import '_banner.j2' as b with context %}
+{{ b.banner('#', 'Verilator testbenches and lint for the generated FPGA shells.') }}
+#
+#   make -C gen/fpga/sim            build and run every testbench (same as `make test`)
+#   make -C gen/fpga/sim lint       verilator --lint-only -Wall on the whole PL top
+#   make -C gen/fpga/sim test-<Component>
+#
+# Variables
+#   USER_DIR   directory of the user-owned cores (<USER_DIR>/<Component>/<Component>_core.sv).
+#              Default: the "user_dir" recorded in wf-manifest.json, else <out>/user.
+#   OBJ_DIR    build directory (default: obj_dir next to this file; the output tree is disposable)
+#   SEED, PACKETS, TB_ARGS   passed to the testbenches (TB_ARGS wins over the core's directive)
+#
+# The stream check of a testbench is selected by a directive line in the user core,
+# for example `// wf:tb stream-model=loopback packet-counter=loop_count`.
+# Functional simulation only: it says nothing about timing or about hardware.
+SIM       := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+FPGA      := $(abspath $(SIM)/..)
+OUT       := $(abspath $(SIM)/../../..)
+VERILATOR ?= verilator
+OBJ_DIR   ?= $(SIM)/obj_dir
+SEED      ?= 1
+PACKETS   ?= 200
+TB_ARGS   ?=
+USER_DIR  ?= $(shell python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['user_dir'])" "$(OUT)/wf-manifest.json" 2>/dev/null)
+ifeq ($(strip $(USER_DIR)),)
+USER_DIR  := $(OUT)/user
+endif
+
+COMPONENTS := {{ d.components | map(attribute='id') | join(' ') }}
+LIB_RTL    := {% for name in lib_names %}$(FPGA)/rtl/lib/{{ name }}{{ ' ' if not loop.last }}{% endfor %}
+
+USER_CORES := {% for c in d.components %}$(USER_DIR)/{{ c.id }}/{{ c.id }}_core.sv{{ ' ' if not loop.last }}{% endfor %}
+
+USER_INC   := {% for c in d.components %}-y $(USER_DIR)/{{ c.id }}{{ ' ' if not loop.last }}{% endfor %}
+
+VBUILD     := --cc --exe --build -j 0 --assert -Wno-fatal -CFLAGS "-O1 -std=c++17 -I$(SIM)"
+
+.PHONY: all test lint clean $(addprefix test-,$(COMPONENTS))
+all: test
+test: $(addprefix test-,$(COMPONENTS))
+
+lint:
+	$(VERILATOR) --lint-only -Wall -F $(FPGA)/files.f $(USER_INC) $(USER_CORES) --top-module {{ d.top }}
+{% for c in d.components %}
+
+# ---- {{ c.id }}
+RTL_{{ c.id }} := $(FPGA)/rtl/{{ c.id }}_regs_pkg.sv $(FPGA)/rtl/{{ c.id }}_regs.sv $(FPGA)/rtl/{{ c.id }}_wrapper.sv
+DIRECTIVE_{{ c.id }} = $(shell sed -n 's|^// *wf:tb  *||p' $(USER_DIR)/{{ c.id }}/{{ c.id }}_core.sv | tr '\n' ' ')
+
+$(OBJ_DIR)/{{ c.id }}/V{{ c.id }}_wrapper: $(RTL_{{ c.id }}) $(LIB_RTL) $(USER_DIR)/{{ c.id }}/{{ c.id }}_core.sv $(SIM)/tb_{{ c.id }}.cpp $(SIM)/wf_fpga_sim.hpp
+	@mkdir -p $(OBJ_DIR)/{{ c.id }}
+	$(VERILATOR) $(VBUILD) --Mdir $(OBJ_DIR)/{{ c.id }} --top-module {{ c.id }}_wrapper \
+	    -y $(FPGA)/rtl/lib -y $(USER_DIR)/{{ c.id }} \
+	    $(RTL_{{ c.id }}) $(USER_DIR)/{{ c.id }}/{{ c.id }}_core.sv $(SIM)/tb_{{ c.id }}.cpp
+
+test-{{ c.id }}: $(OBJ_DIR)/{{ c.id }}/V{{ c.id }}_wrapper
+	$(OBJ_DIR)/{{ c.id }}/V{{ c.id }}_wrapper seed=$(SEED) packets=$(PACKETS) $(DIRECTIVE_{{ c.id }}) $(TB_ARGS)
+{% endfor %}
+
+clean:
+	rm -rf $(OBJ_DIR)

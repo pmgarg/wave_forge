@@ -303,7 +303,6 @@ def functions(tokens: list[Token]) -> list[Function]:
 def prototypes(tokens: list[Token]) -> list[str]:
     """Names declared as ``name ( ... ) ;`` outside any function body (used on generated headers)."""
     names: list[str] = []
-    depth = 0
     k = 0
     while k < len(tokens) - 1:
         tok = tokens[k]
@@ -322,7 +321,6 @@ def prototypes(tokens: list[Token]) -> list[str]:
                 k = rparen + 2
                 continue
         k += 1
-    del depth
     return names
 
 

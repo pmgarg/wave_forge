@@ -1,0 +1,35 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("Process " ~ p.id ~ " (domain " ~ p.domain ~ ", " ~ p.os ~ "): the static assembly as seen by wf_main.") }}
+#ifndef WF_ASSEMBLY_{{ p.id | upper }}_H
+#define WF_ASSEMBLY_{{ p.id | upper }}_H
+
+#include "wf/wf.h"
+#include "wf_support.h"
+
+#define WF_PROCESS_ID "{{ p.id }}"
+/* Upper bound of the WF_RESULT line of this process, computed from the model. */
+#define WF_RESULT_BYTES {{ p.result_bytes }}u
+/* How long this process waits for the peers of its links before it gives up. */
+#define WF_PEER_WAIT_MS {{ m.peer_wait_ms }}u
+
+/* The application manager of this process: its components in start order. */
+extern wf_app wf_assembly_app;
+
+/* Initialise every static object and wire the connections. Nothing runs yet. */
+wf_status wf_assembly_wire(void);
+/* Start the links to other processes and domains; retries until the peers are ready. */
+wf_status wf_assembly_link_up(uint64_t timeout_ms);
+/* Apply the property values of the model through configure. */
+wf_status wf_assembly_configure(void);
+/* --set overrides: instances of the model that live in other processes are ignored here. */
+wf_status wf_assembly_override(const char *spec);
+/* Start the execution contexts and the timers: from here on handlers run. */
+wf_status wf_assembly_activate(void);
+/* Stop the timers and the contexts (bounded drain). After this no handler runs. */
+void wf_assembly_deactivate(void);
+/* Stop and release the links. */
+void wf_assembly_unlink(void);
+/* Write the "instances", "connections" and "contexts" members of the WF_RESULT object. */
+void wf_assembly_report(wfgen_json *json);
+
+#endif /* WF_ASSEMBLY_{{ p.id | upper }}_H */

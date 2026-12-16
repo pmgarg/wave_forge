@@ -1,0 +1,143 @@
+{% import '_banner.j2' as b with context %}
+{% import '_contract.j2' as k with context %}
+{{ b.banner('//', 'Top level of the FPGA domain of ' ~ d.model_id ~ ' (process ' ~ d.process.id ~ ').') }}
+//
+// Instances
+{% for i in d.instances %}
+//   u_{{ '%-16s' % i.id }} {{ i.component.id }}_wrapper   registers on {{ i.axil }}_*   clock domain: {{ i.clock }}
+{% endfor %}
+//
+// Clocking: one clock domain per FPGA instance. In this top level every instance is tied to
+// the single input `clk` (reset `rst_n`, synchronous, active low), so all ports are
+// synchronous to `clk` and FPGA-to-FPGA streams are connected directly. If you give an
+// instance its own clock you must add the clock-domain crossings yourself. No clock
+// constraints are generated; timing closure and CDC sign-off belong to the user.
+//
+// AXI4-Lite: one separate slave port per instance, no decoder is generated. Connect each
+// port to your interconnect (for example AXI SmartConnect) and assign it a
+// {{ d.window_bytes }}-byte window. Suggested offsets from a base address of your choice:
+{% for i in d.instances %}
+//   {{ '%-20s' % (i.axil ~ '_*') }} +0x{{ '%08X' % i.suggested_offset }}   instance {{ i.id }} ({{ i.component.id }}, {{ i.component.span }} bytes mapped)
+{% endfor %}
+//
+// AXI4-Stream ports that cross to a CPU domain:
+{% for c in d.ext_in %}
+//   {{ '%-20s' % (c.sig ~ '_*') }} slave   connection {{ c.id }}: {{ c.from }} -> {{ c.to }}, message {{ c.message }} (<= {{ c.max_bytes }} bytes){{ '  [bound to axi_lite: no bridge generated]' if c.no_stream_bridge }}
+{% endfor %}
+{% for c in d.ext_out %}
+//   {{ '%-20s' % (c.sig ~ '_*') }} master  connection {{ c.id }}: {{ c.from }} -> {{ c.to }}, message {{ c.message }} (<= {{ c.max_bytes }} bytes){{ '  [bound to axi_lite: no bridge generated]' if c.no_stream_bridge }}
+{% endfor %}
+{% if not d.ext_in and not d.ext_out %}
+//   (none)
+{% endif %}
+{% if d.internal %}
+// FPGA-to-FPGA connections (wired directly):
+{% for c in d.internal %}
+//   {{ c.id }}: {{ c.from }} -> {{ c.to }}, message {{ c.message }}
+{% endfor %}
+{% endif %}
+//
+{{ k.stream_contract('//', d.data_bits, d.keep_bits) }}
+`default_nettype none
+
+module {{ d.top }} (
+    input  wire logic         clk,
+    input  wire logic         rst_n{{ ',' if port_groups }}
+{% for g in port_groups %}
+
+    // {{ g.comment }}
+{% for line in g.lines %}
+    {{ line }}{{ ',' if not (loop.last and g.last) }}
+{% endfor %}
+{% endfor %}
+);
+{% if d.internal %}
+
+    // FPGA-to-FPGA streams
+{% for c in d.internal %}
+    logic [{{ d.data_bits - 1 }}:0] {{ c.sig }}_tdata;
+    logic [{{ d.keep_bits - 1 }}:0] {{ c.sig }}_tkeep;
+    logic        {{ c.sig }}_tlast;
+    logic        {{ c.sig }}_tvalid;
+    logic        {{ c.sig }}_tready;
+{% endfor %}
+{% endif %}
+{% if open_ports %}
+
+    // Ports without a connection in this deployment: slaves see no data, masters are
+    // always ready (their packets are discarded).
+{% for o in open_ports %}
+{% if o.role == 's' %}
+    logic        {{ o.net }}_tready;
+{% else %}
+    logic [{{ d.data_bits - 1 }}:0] {{ o.net }}_tdata;
+    logic [{{ d.keep_bits - 1 }}:0] {{ o.net }}_tkeep;
+    logic        {{ o.net }}_tlast;
+    logic        {{ o.net }}_tvalid;
+{% endif %}
+{% endfor %}
+    logic unused_ok;
+    assign unused_ok = &{1'b0{% for o in open_ports %},
+{% if o.role == 's' %}
+                         {{ o.net }}_tready
+{%- else %}
+                         {{ o.net }}_tdata, {{ o.net }}_tkeep, {{ o.net }}_tlast, {{ o.net }}_tvalid
+{%- endif %}
+{% endfor %}};
+{% endif %}
+{% for i in d.instances %}
+
+    // instance '{{ i.id }}' of {{ i.component.id }}
+    {{ i.component.id }}_wrapper u_{{ i.id }} (
+        .clk           (clk),
+        .rst_n         (rst_n),
+        .s_axi_awaddr  ({{ i.axil }}_awaddr),
+        .s_axi_awprot  ({{ i.axil }}_awprot),
+        .s_axi_awvalid ({{ i.axil }}_awvalid),
+        .s_axi_awready ({{ i.axil }}_awready),
+        .s_axi_wdata   ({{ i.axil }}_wdata),
+        .s_axi_wstrb   ({{ i.axil }}_wstrb),
+        .s_axi_wvalid  ({{ i.axil }}_wvalid),
+        .s_axi_wready  ({{ i.axil }}_wready),
+        .s_axi_bresp   ({{ i.axil }}_bresp),
+        .s_axi_bvalid  ({{ i.axil }}_bvalid),
+        .s_axi_bready  ({{ i.axil }}_bready),
+        .s_axi_araddr  ({{ i.axil }}_araddr),
+        .s_axi_arprot  ({{ i.axil }}_arprot),
+        .s_axi_arvalid ({{ i.axil }}_arvalid),
+        .s_axi_arready ({{ i.axil }}_arready),
+        .s_axi_rdata   ({{ i.axil }}_rdata),
+        .s_axi_rresp   ({{ i.axil }}_rresp),
+        .s_axi_rvalid  ({{ i.axil }}_rvalid),
+        .s_axi_rready  ({{ i.axil }}_rready){{ ',' if i.bindings }}
+{% for bnd in i.bindings %}
+{% set p = bnd.port %}
+{% if bnd.conn %}
+        // port '{{ p.id }}' <-> connection {{ bnd.conn.id }}
+        .{{ p.sig }}_tdata  ({{ bnd.net }}_tdata),
+        .{{ p.sig }}_tkeep  ({{ bnd.net }}_tkeep),
+        .{{ p.sig }}_tlast  ({{ bnd.net }}_tlast),
+        .{{ p.sig }}_tvalid ({{ bnd.net }}_tvalid),
+        .{{ p.sig }}_tready ({{ bnd.net }}_tready){{ ',' if not loop.last }}
+{% elif p.role == 's' %}
+        // port '{{ p.id }}' is not connected
+        .{{ p.sig }}_tdata  ('0),
+        .{{ p.sig }}_tkeep  ('0),
+        .{{ p.sig }}_tlast  (1'b0),
+        .{{ p.sig }}_tvalid (1'b0),
+        .{{ p.sig }}_tready ({{ bnd.open_net }}_tready){{ ',' if not loop.last }}
+{% else %}
+        // port '{{ p.id }}' is not connected
+        .{{ p.sig }}_tdata  ({{ bnd.open_net }}_tdata),
+        .{{ p.sig }}_tkeep  ({{ bnd.open_net }}_tkeep),
+        .{{ p.sig }}_tlast  ({{ bnd.open_net }}_tlast),
+        .{{ p.sig }}_tvalid ({{ bnd.open_net }}_tvalid),
+        .{{ p.sig }}_tready (1'b1){{ ',' if not loop.last }}
+{% endif %}
+{% endfor %}
+    );
+{% endfor %}
+
+endmodule
+
+`default_nettype wire

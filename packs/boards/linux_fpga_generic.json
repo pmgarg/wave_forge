@@ -1,0 +1,31 @@
+{
+  "pack_version": "0.1.0",
+  "id": "linux_fpga_generic",
+  "name": "Generic Linux + FPGA board (no RTOS) - illustrative",
+  "description": "Illustrative pack scaffolded from the 'linux_fpga' SoC family template: domain structure and link classes only. Memory bases are null because no hardware export has been imported; nothing here has run on a board.",
+  "soc_family": "linux_fpga",
+  "qualification": "illustrative",
+  "provenance": "Scaffolded by `wf pack new` from SoC family template 'linux_fpga' (sha256 65e27e1a250ebecd). No XSA, hardware handoff or device tree imported; memory bases are null. FPGA part is a placeholder.",
+  "domains": [
+    {"id": "apu", "kind": "linux", "os": "linux", "cluster": "linux-cpu", "arch": "aarch64", "cores": 2, "execution": "target",
+     "toolchain": {"cc": "aarch64-linux-gnu-gcc", "cxx": "aarch64-linux-gnu-g++", "cflags": [], "runner": []}},
+    {"id": "pl", "kind": "fpga", "os": "none", "cluster": "pl", "arch": "unspecified", "cores": 0, "execution": "target",
+     "toolchain": {"cflags": [], "runner": []}}
+  ],
+  "links": [
+    {"a": "apu", "b": "apu", "transports": [
+      {"id": "direct", "classes": ["control", "data", "event"], "qualification": "illustrative", "scope": "same_process"},
+      {"id": "local_queue", "classes": ["control", "data", "event"], "qualification": "illustrative", "scope": "same_process"},
+      {"id": "shm_ring", "classes": ["control", "data", "event"], "qualification": "illustrative", "max_payload_bytes": 65536, "scope": "any"},
+      {"id": "unix_socket", "classes": ["control", "event"], "qualification": "illustrative", "max_payload_bytes": 65536, "scope": "any"}
+    ]},
+    {"a": "apu", "b": "pl", "transports": [
+      {"id": "axi_lite", "classes": ["control"], "qualification": "illustrative", "max_payload_bytes": 4096, "implementation": "uio", "scope": "any"},
+      {"id": "axi_stream", "classes": ["data", "event"], "qualification": "illustrative", "max_payload_bytes": 4096, "implementation": "axi_dma", "scope": "any"}
+    ]},
+    {"a": "pl", "b": "pl", "transports": [
+      {"id": "axi_stream", "classes": ["data", "event"], "qualification": "illustrative", "max_payload_bytes": 4096, "scope": "any"}
+    ]}
+  ],
+  "fpga": {"part": "UNSPECIFIED", "clock_hz": 100000000, "axi_lite_addr_bits": 12, "axi_stream_data_bits": 32}
+}

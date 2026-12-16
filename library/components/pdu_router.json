@@ -1,0 +1,65 @@
+{
+  "library_version": "0.1.0",
+  "title": "PDU router (two outputs)",
+  "summary": "Forwards each PDU to one of two outputs by destination address. Output B is optional.",
+  "tags": ["routing", "application"],
+  "messages": [
+    {
+      "id": "Pdu",
+      "version": "1.0.0",
+      "description": "Application protocol data unit",
+      "fields": [
+        {"id": "seq", "type": "u32"},
+        {"id": "dst", "type": "u16"},
+        {"id": "payload", "type": "bytes", "max_bytes": 256}
+      ]
+    }
+  ],
+  "interfaces": [
+    {"id": "PduPush", "version": "1.0.0", "style": "push", "message": "Pdu"}
+  ],
+  "component": {
+    "id": "PduRouter",
+    "kind": "application",
+    "description": "Routes PDUs by destination: dst below split_dst goes to out_a, everything else to out_b (or to out_a when out_b is not connected). The routing rule is user logic.",
+    "ports": [
+      {"id": "input", "direction": "provides", "interface": "PduPush"},
+      {"id": "out_a", "direction": "uses", "interface": "PduPush"},
+      {"id": "out_b", "direction": "uses", "interface": "PduPush", "optional": true}
+    ],
+    "properties": [
+      {"id": "split_dst", "type": "u16", "default": 32768, "access": "readwrite", "description": "First destination address routed to out_b"},
+      {"id": "routed_a", "type": "u32", "default": 0, "access": "readonly", "description": "PDUs forwarded to out_a"},
+      {"id": "routed_b", "type": "u32", "default": 0, "access": "readonly", "description": "PDUs forwarded to out_b"},
+      {"id": "dropped", "type": "u32", "default": 0, "access": "readonly", "description": "PDUs dropped because the chosen output was full"}
+    ],
+    "implementations": [
+      {
+        "id": "linux_c",
+        "target_kind": "linux",
+        "language": "c",
+        "memory_profile": "NO_HEAP",
+        "contexts": [
+          {"id": "route", "priority": 40, "stack_bytes": 65536}
+        ],
+        "timers": [],
+        "handlers": [
+          {"port": "input", "context": "route"}
+        ]
+      },
+      {
+        "id": "rtos_c",
+        "target_kind": "rtos",
+        "language": "c",
+        "memory_profile": "NO_HEAP",
+        "contexts": [
+          {"id": "route", "priority": 4, "stack_bytes": 4096}
+        ],
+        "timers": [],
+        "handlers": [
+          {"port": "input", "context": "route"}
+        ]
+      }
+    ]
+  }
+}

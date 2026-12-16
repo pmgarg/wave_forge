@@ -1,0 +1,640 @@
+{% import '_banner.j2' as b with context %}
+{{ b.banner('//', 'Verilated FPGA process wf_' ~ d.process.id ~ ': ' ~ d.top ~ ' plus the bridge to the CPU domains.') }}
+//
+// Software and RTL meet here. For every connection between a CPU domain and the FPGA the CPU
+// side uses the runtime's shared-memory ring "<model>.<connection>.<run id>"; this process
+// attaches the other end:
+//   CPU -> FPGA  receive a frame (24-byte header + encoded message), check type hash and
+//                length, strip the header, drive the payload into the AXI4-Stream slave port
+//                as one packet (TLAST on the final beat).
+//   FPGA -> CPU  collect a packet up to TLAST, prepend a header (type hash of the message,
+//                incrementing seq, payload length, flags 0, send time) and send it. This
+//                process owns these rings (the sending side creates them). While a ring is
+//                full TREADY stays low, so the RTL sees backpressure and nothing is dropped.
+// At start-up it checks every instance's ID register, writes the read-write property values
+// of the model (and --set overrides) into the registers and sets CONTROL.ENABLE; at exit it
+// reads the properties back for the result line.
+//
+// Process contract: WF_RUN_ID, --duration-ms N, --set <instance>.<property>=<value>,
+// --quiet, SIGTERM/SIGINT, exactly one "WF_RESULT {json}" line on stdout, exit code 0/1.
+// The clock is stepped continuously; when all rings are empty and the RTL has been idle for
+// a while the loop sleeps briefly between short bursts of cycles instead of spinning.
+// Simulated time is unrelated to wall-clock time: this proves function, not timing.
+//
+// Entry point: this file defines wf_main(); main() comes from the platform library
+// (wf_platform_posix), or from this file when WF_PL_SIM_OWN_MAIN is defined.
+#include <cerrno>
+#include <cinttypes>
+#include <csignal>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "wf/wf.h"
+
+#include "V{{ d.top }}.h"
+#include "verilated.h"
+#include "wf_fpga_sim.hpp"
+#include "wf_reg_io.h"
+{% for c in d.components %}
+#include "{{ c.id }}_regs.h"
+{% endfor %}
+
+namespace {
+
+using Top = V{{ d.top }};
+
+const char kProcess[] = {{ d.process.id | c_str }};
+const char kModel[] = {{ d.model_id | c_str }};
+const char kDeployment[] = {{ d.deployment | c_str }};
+const unsigned kBytesPerBeat = {{ d.keep_bits }}u;
+const unsigned kRunIdMax = 32;
+const uint64_t kIdleCyclesBeforeSleep = 4096;    // cycles without any traffic before the loop starts to sleep
+const unsigned kIdleBurstCycles = 16;            // cycles stepped between two sleeps while idle
+const uint64_t kIdleSleepUs = 200;
+const uint64_t kDrainMaxCycles = 2000000;
+const uint64_t kDrainMaxUs = 2000000;
+
+volatile std::sig_atomic_t g_stop = 0;
+void on_signal(int) { g_stop = 1; }
+
+bool g_quiet = false;
+void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void note(const char *fmt, ...) {
+    if (g_quiet) return;
+    va_list ap;
+    va_start(ap, fmt);
+    std::fprintf(stderr, "wf: %s: ", kProcess);
+    std::vfprintf(stderr, fmt, ap);
+    std::fputc('\n', stderr);
+    va_end(ap);
+}
+
+// ------------------------------------------------------------------ model tables
+enum class Type { U8, U16, U32, U64, I8, I16, I32, I64, Bool, F32, F64 };
+
+struct PropDesc {
+    const char *id;
+    Type type;
+    unsigned bits;
+    uint32_t offset;
+    bool writable;
+    uint64_t raw;          // value from the model (register bit pattern); 0 for read-only properties
+};
+struct InstanceDesc {
+    const char *id;
+    const char *component;
+    uint32_t id_value;
+    std::vector<PropDesc> props;
+};
+{% set tmap = {'u8': 'U8', 'u16': 'U16', 'u32': 'U32', 'u64': 'U64', 'i8': 'I8', 'i16': 'I16', 'i32': 'I32', 'i64': 'I64', 'bool': 'Bool', 'f32': 'F32', 'f64': 'F64'} %}
+const std::vector<InstanceDesc> kInstances = {
+{% for i in d.instances %}
+    {{ '{' }}{{ i.id | c_str }}, {{ i.component.id | c_str }}, 0x{{ '%08X' % i.component.id_value }}u, {
+{% for v in i['values'] %}
+        {{ '{' }}{{ v.id | c_str }}, Type::{{ tmap[v.type] }}, {{ v.bits }}u, 0x{{ '%03X' % v.offset }}u, {{ 'true' if v.rw else 'false' }}, 0x{{ '%X' % (v.raw if v.rw else 0) }}ull},
+{% endfor %}
+    }},
+{% endfor %}
+};
+
+// ------------------------------------------------------------------ registers through the Verilated AXI4-Lite port
+struct RegPort {
+    wfsim::Harness<Top> *harness = nullptr;
+    wfsim::AxilMaster<wfsim::sig_t<decltype(Top::{{ d.instances[0].axil }}_awaddr)>> *master = nullptr;
+    unsigned long errors = 0;      // SLVERR answers or timeouts
+};
+
+uint32_t reg_read32(void *ctx, uint32_t off) {
+    RegPort *p = static_cast<RegPort *>(ctx);
+    uint32_t data = 0;
+    uint8_t resp = 0;
+    if (!wfsim::axil_read(*p->harness, *p->master, off, &data, &resp) || resp != 0) p->errors++;
+    return data;
+}
+
+void reg_write32(void *ctx, uint32_t off, uint32_t v) {
+    RegPort *p = static_cast<RegPort *>(ctx);
+    uint8_t resp = 0;
+    if (!wfsim::axil_write(*p->harness, *p->master, off, v, 0xF, &resp) || resp != 0) p->errors++;
+}
+
+// ------------------------------------------------------------------ links
+struct LinkDesc {
+    const char *id;
+    const char *message;
+    uint32_t type_hash32;
+    uint32_t max_wire_bytes;
+    uint32_t queue_depth;
+    uint64_t deadline_us;
+};
+
+struct Link {
+    LinkDesc desc{};
+    std::string endpoint;
+    wf_transport_state state{};
+    wf_transport_config cfg{};
+    bool initialised = false, started = false;
+    std::vector<uint8_t> frame;
+    // CPU -> FPGA
+    wfsim::AxisSourceBase *source = nullptr;
+    uint64_t received = 0, malformed = 0, version_mismatch = 0, seq_gaps = 0, deadline_miss = 0, recv_errors = 0;
+    uint32_t next_seq = 0;
+    bool have_seq = false;
+    // FPGA -> CPU
+    wfsim::AxisSinkBase *sink = nullptr;
+    bool pending = false, counted_full = false;
+    std::size_t pending_len = 0;
+    uint32_t seq = 0;
+    uint64_t sent = 0, full = 0, dropped = 0, send_errors = 0;
+};
+
+bool link_init(Link &l, const char *run_id, bool sender) {
+    l.endpoint = std::string(kModel) + "." + l.desc.id + "." + run_id;
+    l.frame.resize(WF_FRAME_HEADER_BYTES + l.desc.max_wire_bytes);
+    l.cfg.endpoint = l.endpoint.c_str();
+    l.cfg.max_frame_bytes = WF_FRAME_HEADER_BYTES + l.desc.max_wire_bytes;
+    l.cfg.queue_depth = l.desc.queue_depth;
+    l.cfg.sender = sender;
+    l.cfg.owner = sender;              // the sending side creates and destroys the ring
+    l.cfg.plugin_config = nullptr;
+    if (wf_transport_shm_ring.abi_version != WF_RUNTIME_ABI || wf_transport_shm_ring.state_bytes > sizeof(wf_transport_state)) {
+        note("link %s: runtime ABI mismatch", l.desc.id);
+        return false;
+    }
+    const wf_status st = wf_transport_shm_ring.init(&l.state, &l.cfg);
+    if (st != WF_OK) {
+        note("link %s: init of %s failed: %s", l.desc.id, l.endpoint.c_str(), wf_status_str(st));
+        return false;
+    }
+    l.initialised = true;
+    return true;
+}
+
+// start() answers WF_UNAVAILABLE until the peer has created or attached the ring.
+void link_try_start(Link &l) {
+    if (!l.initialised || l.started) return;
+    const wf_status st = wf_transport_shm_ring.start(&l.state);
+    if (st == WF_OK) {
+        l.started = true;
+        note("link %s: up (%s)", l.desc.id, l.endpoint.c_str());
+    }
+}
+
+// CPU -> FPGA: move at most one frame from the ring into the stream source.
+bool pump_rx(Link &l) {
+    if (!l.started || l.source->queue.size() >= 2) return false;
+    std::size_t len = 0;
+    const wf_status st = wf_transport_shm_ring.try_recv(&l.state, l.frame.data(), l.frame.size(), &len);
+    if (st == WF_EMPTY || st == WF_UNAVAILABLE) return false;
+    if (st != WF_OK) {
+        l.recv_errors++;
+        if (st == WF_TOO_SMALL || st == WF_INVALID) l.malformed++;
+        return false;
+    }
+    l.received++;
+    if (len < WF_FRAME_HEADER_BYTES) {
+        l.malformed++;
+        return true;
+    }
+    const uint8_t *h = l.frame.data();
+    const uint32_t type_hash = wf_rd_u32le(h), seq = wf_rd_u32le(h + 4), payload_len = wf_rd_u32le(h + 8);
+    const uint64_t send_time = wf_rd_u64le(h + 16);
+    if (type_hash != l.desc.type_hash32) {
+        l.version_mismatch++;
+        return true;
+    }
+    if (payload_len != len - WF_FRAME_HEADER_BYTES || payload_len == 0 || payload_len > l.desc.max_wire_bytes) {
+        l.malformed++;
+        return true;
+    }
+    if (l.have_seq && seq != l.next_seq) l.seq_gaps++;
+    l.have_seq = true;
+    l.next_seq = seq + 1u;
+    if (l.desc.deadline_us != 0) {
+        const uint64_t now = wf_now_us();
+        if (now > send_time && now - send_time > l.desc.deadline_us) l.deadline_miss++;
+    }
+    l.source->push(std::vector<uint8_t>(h + WF_FRAME_HEADER_BYTES, h + len));
+    return true;
+}
+
+// FPGA -> CPU: a packet completed on the stream sink; frame it. Called from the sink.
+void frame_tx(Link &l, const std::vector<uint8_t> &packet, bool truncated) {
+    if (truncated || packet.empty() || packet.size() > l.desc.max_wire_bytes) {
+        l.dropped++;       // the core sent more than the largest encoded message: not a valid message
+        return;
+    }
+    uint8_t *h = l.frame.data();
+    wf_wr_u32le(h, l.desc.type_hash32);
+    wf_wr_u32le(h + 4, l.seq++);
+    wf_wr_u32le(h + 8, static_cast<uint32_t>(packet.size()));
+    wf_wr_u32le(h + 12, 0u);
+    wf_wr_u64le(h + 16, wf_now_us());
+    std::memcpy(h + WF_FRAME_HEADER_BYTES, packet.data(), packet.size());
+    l.pending_len = WF_FRAME_HEADER_BYTES + packet.size();
+    l.pending = true;
+    l.counted_full = false;
+}
+
+// FPGA -> CPU: try to hand the pending frame to the ring. While it stays pending the sink
+// keeps TREADY low.
+bool pump_tx(Link &l) {
+    if (!l.pending || !l.initialised) return false;
+    if (!l.started) {
+        link_try_start(l);
+        if (!l.started) return false;
+    }
+    const wf_status st = wf_transport_shm_ring.try_send(&l.state, l.frame.data(), l.pending_len);
+    if (st == WF_OK) {
+        l.pending = false;
+        l.sent++;
+        return true;
+    }
+    if (st == WF_FULL || st == WF_UNAVAILABLE) {
+        if (!l.counted_full) l.full++;
+        l.counted_full = true;
+        return false;
+    }
+    l.send_errors++;
+    l.pending = false;
+    l.dropped++;
+    return false;
+}
+
+// ------------------------------------------------------------------ property values
+int64_t sign_extend(uint64_t raw, unsigned bits) {
+    if (bits >= 64) return static_cast<int64_t>(raw);
+    const uint64_t sign = 1ull << (bits - 1);
+    return static_cast<int64_t>((raw ^ sign) - sign);
+}
+
+std::string json_value(Type type, unsigned bits, uint64_t raw) {
+    char buf[64];
+    switch (type) {
+    case Type::Bool:
+        return raw ? "true" : "false";
+    case Type::I8: case Type::I16: case Type::I32: case Type::I64:
+        std::snprintf(buf, sizeof buf, "%" PRId64, sign_extend(raw, bits));
+        return buf;
+    case Type::F32: {
+        const uint32_t r = static_cast<uint32_t>(raw);
+        float f;
+        std::memcpy(&f, &r, sizeof f);
+        if (f != f || f - f != 0.0f) return "null";      // NaN and infinities are not JSON numbers
+        std::snprintf(buf, sizeof buf, "%.9g", static_cast<double>(f));
+        return buf;
+    }
+    case Type::F64: {
+        double f;
+        std::memcpy(&f, &raw, sizeof f);
+        if (f != f || f - f != 0.0) return "null";
+        std::snprintf(buf, sizeof buf, "%.17g", f);
+        return buf;
+    }
+    default:
+        std::snprintf(buf, sizeof buf, "%" PRIu64, raw);
+        return buf;
+    }
+}
+
+// Parse the text of a --set value into the register bit pattern of the property type.
+bool parse_value(Type type, unsigned bits, const char *text, uint64_t *raw) {
+    char *end = nullptr;
+    errno = 0;
+    switch (type) {
+    case Type::Bool:
+        if (!std::strcmp(text, "true") || !std::strcmp(text, "1")) { *raw = 1; return true; }
+        if (!std::strcmp(text, "false") || !std::strcmp(text, "0")) { *raw = 0; return true; }
+        return false;
+    case Type::F32: {
+        const float f = std::strtof(text, &end);
+        uint32_t r;
+        if (end == text || *end != '\0') return false;
+        std::memcpy(&r, &f, sizeof r);
+        *raw = r;
+        return true;
+    }
+    case Type::F64: {
+        const double f = std::strtod(text, &end);
+        if (end == text || *end != '\0') return false;
+        std::memcpy(raw, &f, sizeof f);
+        return true;
+    }
+    case Type::I8: case Type::I16: case Type::I32: case Type::I64: {
+        const long long v = std::strtoll(text, &end, 0);
+        if (end == text || *end != '\0' || errno == ERANGE) return false;
+        if (bits < 64 && (v < -(1ll << (bits - 1)) || v > (1ll << (bits - 1)) - 1)) return false;
+        *raw = static_cast<uint64_t>(v) & (bits >= 64 ? ~0ull : ((1ull << bits) - 1ull));
+        return true;
+    }
+    default: {
+        if (text[0] == '-') return false;
+        const unsigned long long v = std::strtoull(text, &end, 0);
+        if (end == text || *end != '\0' || errno == ERANGE) return false;
+        if (bits < 64 && v > ((1ull << bits) - 1ull)) return false;
+        *raw = v;
+        return true;
+    }
+    }
+}
+
+void write_prop(const wf_reg_io &io, const PropDesc &p, uint64_t raw) {
+    io.write32(io.ctx, p.offset, static_cast<uint32_t>(raw));
+    if (p.bits == 64) io.write32(io.ctx, p.offset + 4u, static_cast<uint32_t>(raw >> 32));
+}
+
+uint64_t read_prop(const wf_reg_io &io, const PropDesc &p) {
+    uint64_t raw = io.read32(io.ctx, p.offset);            // LO first: captures HI of a 64-bit status property
+    if (p.bits == 64) raw |= static_cast<uint64_t>(io.read32(io.ctx, p.offset + 4u)) << 32;
+    return raw;
+}
+
+const char *run_id_from_env() {
+    const char *id = std::getenv("WF_RUN_ID");
+    if (id == nullptr || id[0] == '\0' || std::strlen(id) > kRunIdMax) return "0";
+    for (const char *c = id; *c; c++) {
+        const bool safe = (*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || *c == '_' || *c == '-';
+        if (!safe) return "0";
+    }
+    return id;
+}
+
+std::string json_string(const std::string &s) {
+    std::string out = "\"";
+    for (const char c : s) {
+        if (c == '"' || c == '\\') { out += '\\'; out += c; }
+        else if (static_cast<unsigned char>(c) < 0x20) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", c); out += b; }
+        else out += c;
+    }
+    return out + "\"";
+}
+
+std::string counter(const char *key, uint64_t v, bool comma = true) {
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "\"%s\": %" PRIu64 "%s", key, v, comma ? ", " : "");
+    return buf;
+}
+
+}   // namespace
+
+extern "C" int wf_main(int argc, char **argv) {
+    uint64_t duration_ms = 0;
+    std::vector<std::string> overrides;
+    for (int i = 1; i < argc; i++) {
+        const std::string arg = argv[i];
+        if (arg == "--duration-ms" && i + 1 < argc) duration_ms = std::strtoull(argv[++i], nullptr, 0);
+        else if (arg == "--set" && i + 1 < argc) overrides.push_back(argv[++i]);
+        else if (arg == "--quiet") g_quiet = true;
+        else {
+            std::fprintf(stderr, "usage: wf_%s [--duration-ms N] [--set <instance>.<property>=<value>]... [--quiet]\n", kProcess);
+            std::printf("WF_RESULT {\"process\": %s, \"status\": \"failed\", \"heap_guard\": false, \"heap_violations\": 0, "
+                        "\"failed_step\": \"arguments\", \"error\": \"unknown argument\"}\n", json_string(kProcess).c_str());
+            return 1;
+        }
+    }
+    const char *run_id = run_id_from_env();
+    std::string failed_step, error;
+    auto fail = [&](const char *step, const std::string &what) {
+        if (failed_step.empty()) {
+            failed_step = step;
+            error = what;
+        }
+        note("%s: %s", step, what.c_str());
+    };
+
+    const wf_status rt = wf_runtime_init();
+    if (rt != WF_OK) fail("runtime_init", wf_status_str(rt));
+    std::signal(SIGTERM, on_signal);
+    std::signal(SIGINT, on_signal);
+    note("model %s, deployment %s, run %s: Verilated %s", kModel, kDeployment, run_id, {{ d.top | c_str }});
+
+    // ---- the Verilated model and its bus functional models
+    const std::unique_ptr<VerilatedContext> ctx{new VerilatedContext};
+    const std::unique_ptr<Top> top_ptr{new Top{ctx.get()}};
+    Top &top = *top_ptr;
+    wfsim::Harness<Top> h{&top};
+
+{% for i in d.instances %}
+    wfsim::AxilMaster<wfsim::sig_t<decltype(Top::{{ i.axil }}_awaddr)>> axil_{{ i.id }}{
+        top.{{ i.axil }}_awaddr, top.{{ i.axil }}_awprot, top.{{ i.axil }}_awvalid, top.{{ i.axil }}_awready,
+        top.{{ i.axil }}_wdata, top.{{ i.axil }}_wstrb, top.{{ i.axil }}_wvalid, top.{{ i.axil }}_wready,
+        top.{{ i.axil }}_bresp, top.{{ i.axil }}_bvalid, top.{{ i.axil }}_bready,
+        top.{{ i.axil }}_araddr, top.{{ i.axil }}_arprot, top.{{ i.axil }}_arvalid, top.{{ i.axil }}_arready,
+        top.{{ i.axil }}_rdata, top.{{ i.axil }}_rresp, top.{{ i.axil }}_rvalid, top.{{ i.axil }}_rready};
+    h.add(&axil_{{ i.id }});
+{% endfor %}
+    RegPort reg_ports[{{ d.instances | length }}];
+    wf_reg_io reg_io[{{ d.instances | length }}];
+{% for i in d.instances %}
+    reg_ports[{{ loop.index0 }}].harness = &h;
+    reg_ports[{{ loop.index0 }}].master = &axil_{{ i.id }};
+    reg_io[{{ loop.index0 }}] = wf_reg_io{reg_read32, reg_write32, &reg_ports[{{ loop.index0 }}]};
+{% endfor %}
+
+    std::vector<Link> rx_links({{ d.ext_in | length }}), tx_links({{ d.ext_out | length }});
+{% for c in d.ext_in %}
+    // {{ c.id }}: {{ c.from }} -> {{ c.to }} (CPU -> FPGA, message {{ c.message }})
+    wfsim::AxisSource<wfsim::sig_t<decltype(Top::{{ c.sig }}_tdata)>, wfsim::sig_t<decltype(Top::{{ c.sig }}_tkeep)>> src_{{ c.id }}{
+        top.{{ c.sig }}_tdata, top.{{ c.sig }}_tkeep, top.{{ c.sig }}_tlast, top.{{ c.sig }}_tvalid, top.{{ c.sig }}_tready, kBytesPerBeat};
+    h.add(&src_{{ c.id }});
+    rx_links[{{ loop.index0 }}].desc = LinkDesc{{ '{' }}{{ c.id | c_str }}, {{ c.message | c_str }}, 0x{{ '%08X' % c.type_hash32 }}u, {{ c.max_bytes }}u, {{ c.queue_depth }}u, {{ c.deadline_us }}ull};
+    rx_links[{{ loop.index0 }}].source = &src_{{ c.id }};
+{% endfor %}
+{% for c in d.ext_out %}
+    // {{ c.id }}: {{ c.from }} -> {{ c.to }} (FPGA -> CPU, message {{ c.message }})
+    wfsim::AxisSink<wfsim::sig_t<decltype(Top::{{ c.sig }}_tdata)>, wfsim::sig_t<decltype(Top::{{ c.sig }}_tkeep)>> snk_{{ c.id }}{
+        top.{{ c.sig }}_tdata, top.{{ c.sig }}_tkeep, top.{{ c.sig }}_tlast, top.{{ c.sig }}_tvalid, top.{{ c.sig }}_tready, kBytesPerBeat};
+    h.add(&snk_{{ c.id }});
+    tx_links[{{ loop.index0 }}].desc = LinkDesc{{ '{' }}{{ c.id | c_str }}, {{ c.message | c_str }}, 0x{{ '%08X' % c.type_hash32 }}u, {{ c.max_bytes }}u, {{ c.queue_depth }}u, {{ c.deadline_us }}ull};
+    tx_links[{{ loop.index0 }}].sink = &snk_{{ c.id }};
+{% endfor %}
+    for (Link &l : tx_links) {
+        Link *lp = &l;
+        l.sink->max_bytes = l.desc.max_wire_bytes;
+        l.sink->may_accept = [lp]() { return !lp->pending; };
+        l.sink->on_packet = [lp](std::vector<uint8_t> &packet) { frame_tx(*lp, packet, lp->sink->packet_truncated); };
+    }
+
+    // ---- reset, identify, configure, enable
+    h.reset(16);
+    h.run(4);
+    for (std::size_t n = 0; n < kInstances.size() && failed_step.empty(); n++) {
+        const InstanceDesc &inst = kInstances[n];
+        const uint32_t id = reg_io[n].read32(reg_io[n].ctx, 0x000u);
+        if (id != inst.id_value) {
+            char msg[160];
+            std::snprintf(msg, sizeof msg, "instance %s: ID register is 0x%08X, expected 0x%08X (%s)", inst.id, id,
+                          inst.id_value, inst.component);
+            fail("identify", msg);
+            break;
+        }
+        for (const PropDesc &p : inst.props)
+            if (p.writable) write_prop(reg_io[n], p, p.raw);
+    }
+    for (const std::string &spec : overrides) {
+        const std::size_t dot = spec.find('.'), eq = spec.find('=');
+        if (dot == std::string::npos || eq == std::string::npos || dot > eq) {
+            fail("configure", "--set " + spec + ": expected <instance>.<property>=<value>");
+            continue;
+        }
+        const std::string inst_id = spec.substr(0, dot), prop_id = spec.substr(dot + 1, eq - dot - 1), value = spec.substr(eq + 1);
+        for (std::size_t n = 0; n < kInstances.size(); n++) {
+            if (inst_id != kInstances[n].id) continue;       // instances of other processes are not ours to judge
+            const PropDesc *found = nullptr;
+            for (const PropDesc &p : kInstances[n].props)
+                if (prop_id == p.id) found = &p;
+            uint64_t raw = 0;
+            if (found == nullptr) fail("configure", "--set " + spec + ": instance has no such property");
+            else if (!found->writable) fail("configure", "--set " + spec + ": the property is read-only");
+            else if (!parse_value(found->type, found->bits, value.c_str(), &raw)) fail("configure", "--set " + spec + ": bad value");
+            else write_prop(reg_io[n], *found, raw);
+        }
+    }
+    for (Link &l : tx_links)
+        if (!link_init(l, run_id, true)) fail("link", std::string(l.desc.id) + ": cannot create the ring");
+    for (Link &l : rx_links)
+        if (!link_init(l, run_id, false)) fail("link", std::string(l.desc.id) + ": cannot set up the ring");
+    for (Link &l : tx_links) link_try_start(l);
+    if (failed_step.empty()) {
+{% for i in d.instances %}
+        {{ i.component.id }}_regs_enable(&reg_io[{{ loop.index0 }}], true);
+{% endfor %}
+    }
+    for (std::size_t n = 0; n < kInstances.size(); n++)
+        if (reg_ports[n].errors != 0) fail("configure", std::string("instance ") + kInstances[n].id + ": register access failed");
+
+    // ---- run: step the clock, move frames
+    auto beats_now = [&]() {
+        uint64_t n = 0;
+        for (const Link &l : rx_links) n += l.source->beats;
+        for (const Link &l : tx_links) n += l.sink->beats;
+        return n;
+    };
+    const uint64_t t_start = wf_now_us();
+    uint64_t idle_cycles = 0, sleeps = 0, last_beats = beats_now();
+    bool running = failed_step.empty();
+    while (running && !g_stop) {
+        bool moved = false;
+        for (Link &l : rx_links) {
+            if (!l.started && (h.cycles & 0x3FFu) == 0) link_try_start(l);
+            moved |= pump_rx(l);
+        }
+        for (Link &l : tx_links) moved |= pump_tx(l);
+        h.tick();
+        const uint64_t beats = beats_now();
+        if (moved || beats != last_beats) {
+            idle_cycles = 0;
+        } else {
+            idle_cycles++;
+        }
+        last_beats = beats;
+        if (idle_cycles >= kIdleCyclesBeforeSleep && (idle_cycles % kIdleBurstCycles) == 0) {
+            wf_sleep_us(kIdleSleepUs);
+            sleeps++;
+        }
+        if (duration_ms != 0 && (h.cycles & 0xFFu) == 0 && wf_now_us() - t_start >= duration_ms * 1000ull) running = false;
+    }
+
+    // ---- drain: no new frames from the CPU side; let what is inside the FPGA come out
+    const uint64_t drain_from = h.cycles, drain_t0 = wf_now_us();
+    uint64_t quiet = 0;
+    last_beats = beats_now();
+    while (failed_step.empty() && quiet < 256 && h.cycles - drain_from < kDrainMaxCycles) {
+        bool busy = false;
+        for (Link &l : rx_links) busy |= !l.source->idle();
+        for (Link &l : tx_links) {
+            pump_tx(l);
+            busy |= l.pending || l.sink->in_packet();
+        }
+        h.tick();
+        const uint64_t beats = beats_now();
+        quiet = (busy || beats != last_beats) ? 0 : quiet + 1;
+        last_beats = beats;
+        if ((h.cycles & 0xFFu) == 0 && wf_now_us() - drain_t0 > kDrainMaxUs) break;
+    }
+
+    // ---- read the properties back, disable, release
+    std::string instances_json;
+    for (std::size_t n = 0; n < kInstances.size(); n++) {
+        const InstanceDesc &inst = kInstances[n];
+        std::string props;
+        for (const PropDesc &p : inst.props) {
+            const uint64_t raw = read_prop(reg_io[n], p);
+            props += (props.empty() ? "" : ", ") + json_string(p.id) + ": " + json_value(p.type, p.bits, raw);
+        }
+        const uint32_t status = reg_io[n].read32(reg_io[n].ctx, 0x00Cu);
+        reg_io[n].write32(reg_io[n].ctx, 0x008u, 0u);
+        if (reg_ports[n].errors != 0) fail("registers", std::string("instance ") + inst.id + ": register access failed");
+        char status_text[32];
+        std::snprintf(status_text, sizeof status_text, "%u", status);
+        instances_json += (instances_json.empty() ? "" : ", ") + json_string(inst.id) + ": {\"component\": " +
+                          json_string(inst.component) + ", \"state\": " + (failed_step.empty() ? "\"RELEASED\"" : "\"FAILED\"") +
+                          ", \"status_register\": " + status_text + ", \"properties\": {" + props + "}}";
+    }
+    h.run(4);
+    top.final();
+
+    std::string connections_json;
+    uint64_t protocol_errors = 0;
+    for (Link &l : rx_links) {
+        if (l.malformed || l.version_mismatch || l.recv_errors)
+            fail("link", std::string(l.desc.id) + ": malformed or mismatching frames were received");
+        connections_json += (connections_json.empty() ? "" : ", ") + json_string(l.desc.id) + ": {\"role\": \"rx\", " +
+                            counter("received", l.received) + counter("delivered", l.source->packets) +
+                            counter("dropped", l.malformed + l.version_mismatch) + counter("deadline_miss", l.deadline_miss) +
+                            counter("malformed", l.malformed) + counter("version_mismatch", l.version_mismatch) +
+                            counter("seq_gaps", l.seq_gaps) + counter("undelivered", l.source->queue.size()) +
+                            counter("beats", l.source->beats, false) + "}";
+    }
+    for (Link &l : tx_links) {
+        wf_transport_stats ts;
+        std::memset(&ts, 0, sizeof ts);
+        if (l.initialised && wf_transport_shm_ring.stats) (void)wf_transport_shm_ring.stats(&l.state, &ts);
+        protocol_errors += l.sink->protocol_errors;
+        if (l.sink->protocol_errors)
+            fail("stream", std::string(l.desc.id) + ": the RTL broke the AXI4-Stream contract: " + l.sink->first_error);
+        if (l.dropped || l.send_errors) fail("link", std::string(l.desc.id) + ": packets from the FPGA were dropped");
+        connections_json += (connections_json.empty() ? "" : ", ") + json_string(l.desc.id) + ": {\"role\": \"tx\", " +
+                            counter("sent", l.sent) + counter("delivered", l.sent) + counter("full", l.full) +
+                            counter("dropped", l.dropped) + counter("deadline_miss", 0) + counter("errors", l.send_errors) +
+                            counter("high_water", ts.high_water) + counter("unsent", l.pending ? 1 : 0) +
+                            counter("beats", l.sink->beats, false) + "}";
+    }
+{% for i in d.instances %}
+    protocol_errors += axil_{{ i.id }}.protocol_errors;
+    if (axil_{{ i.id }}.protocol_errors) fail("registers", "instance {{ i.id }}: the RTL broke the AXI4-Lite handshake: " + axil_{{ i.id }}.first_error);
+{% endfor %}
+    for (Link &l : rx_links)
+        if (l.initialised) {
+            (void)wf_transport_shm_ring.stop(&l.state);
+            (void)wf_transport_shm_ring.release(&l.state);
+        }
+    for (Link &l : tx_links)
+        if (l.initialised) {
+            (void)wf_transport_shm_ring.stop(&l.state);
+            (void)wf_transport_shm_ring.release(&l.state);
+        }
+
+    const bool ok = failed_step.empty();
+    std::string result = std::string("{\"process\": ") + json_string(kProcess) + ", \"status\": " + (ok ? "\"ok\"" : "\"failed\"") +
+                         ", \"heap_guard\": false, \"heap_violations\": 0, \"model\": " + json_string(kModel) +
+                         ", \"deployment\": " + json_string(kDeployment) + ", \"run_id\": " + json_string(run_id);
+    if (!ok) result += ", \"failed_step\": " + json_string(failed_step) + ", \"error\": " + json_string(error);
+    result += ", \"instances\": {" + instances_json + "}, \"connections\": {" + connections_json + "}, \"contexts\": {}, \"sim\": {" +
+              counter("cycles", h.cycles) + counter("idle_sleeps", sleeps) + counter("protocol_errors", protocol_errors) +
+              counter("wall_ms", (wf_now_us() - t_start) / 1000ull, false) + "}}";
+    std::printf("WF_RESULT %s\n", result.c_str());
+    std::fflush(stdout);
+    wf_runtime_shutdown();
+    return ok ? 0 : 1;
+}
+
+#ifdef WF_PL_SIM_OWN_MAIN
+int main(int argc, char **argv) { return wf_main(argc, argv); }
+#endif

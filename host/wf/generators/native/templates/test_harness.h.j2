@@ -1,0 +1,82 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("Test harness of component " ~ c.id ~ " (implementation " ~ c.impl ~ ").\n *\n * One instance of the component on the real runtime, without threads: its uses ports\n * are wired to capture stubs, and the test drives its provides ports and timers\n * directly. Everything runs in the calling thread, so tests are deterministic.") }}
+#ifndef WF_HARNESS_{{ c.upper }}_H
+#define WF_HARNESS_{{ c.upper }}_H
+
+#include "{{ c.id }}.h"
+#include "wf_test.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define {{ c.upper }}_HARNESS_QUEUE_DEPTH {{ m.test_queue_depth }}u    /* loanable blocks per uses port */
+
+/* ---- running tests ----------------------------------------------------------
+ * Your tests live in {{ c.user_test }} (user-owned). Write
+ *     static void test_something(void) { ... WF_TEST_CHECK(...); }
+ * and list them in {{ c.id }}_user_tests():
+ *     {{ c.id }}_harness_run("something", test_something);
+ * Each test starts from a fresh instance (state zeroed, properties at their model
+ * defaults, captures empty) and is shut down afterwards if it left the instance up. */
+void {{ c.id }}_user_tests(void);
+void {{ c.id }}_harness_run(const char *name, void (*test)(void));
+
+/* ---- the instance under test ------------------------------------------------- */
+{{ c.id }} *{{ c.id }}_harness_self(void);
+wf_component *{{ c.id }}_harness_component(void);   /* lifecycle state, operations table */
+void {{ c.id }}_harness_reset(void);                 /* fresh instance; done by harness_run before every test */
+
+/* ---- lifecycle ------------------------------------------------------------------ */
+wf_status {{ c.id }}_harness_initialize(void);
+wf_status {{ c.id }}_harness_start(void);
+wf_status {{ c.id }}_harness_stop(void);
+wf_status {{ c.id }}_harness_release(void);
+/* initialize + configure every read-write property with its default + start. */
+wf_status {{ c.id }}_harness_bring_up(void);
+/* stop + release, whatever state the instance is in. Returns the first error. */
+wf_status {{ c.id }}_harness_shut_down(void);
+/* True after the component called {{ c.id }}_request_stop(). */
+bool {{ c.id }}_harness_stop_requested(void);
+{% if c.provides %}
+
+/* ---- provides ports: deliver one message to the component ------------------------ */
+{% for p in c.provides %}
+void {{ c.id }}_harness_inject_{{ p.id }}(const {{ p.message }} *msg);
+{% endfor %}
+{% endif %}
+{% if c.timers %}
+
+/* ---- timers: one tick with the given monotonic time ------------------------------ */
+{% for t in c.timers %}
+void {{ c.id }}_harness_fire_{{ t.id }}(uint64_t now_us);
+{% endfor %}
+{% endif %}
+{% if c.uses %}
+
+/* ---- uses ports: what the component sent ------------------------------------------
+ * count: messages sent since the last reset or clear. at(i): the i-th of them, or NULL
+ * (only the first *_CAPTURE_MAX are kept). set_full(true) makes the port report WF_FULL
+ * to the component, as a full queue would, until set_full(false). */
+{% for p in c.uses %}
+#define {{ c.upper }}_HARNESS_{{ p.id | upper }}_CAPTURE_MAX {{ p.capture_max }}u
+uint32_t {{ c.id }}_harness_{{ p.id }}_count(void);
+const {{ p.message }} *{{ c.id }}_harness_{{ p.id }}_at(uint32_t index);
+void {{ c.id }}_harness_{{ p.id }}_clear(void);
+void {{ c.id }}_harness_{{ p.id }}_set_full(bool full);
+{% endfor %}
+{% endif %}
+{% if c.has_rw %}
+
+/* ---- properties ----------------------------------------------------------------------
+ * Set a read-write property the way the application manager does (through configure,
+ * so on_configure runs). Read any property with {{ c.id }}_get_<property>({{ c.id }}_harness_self()). */
+{% for p in c.properties if not p.readonly %}
+wf_status {{ c.id }}_harness_configure_{{ p.id }}({{ p.c_type }} value);
+{% endfor %}
+{% endif %}
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* WF_HARNESS_{{ c.upper }}_H */

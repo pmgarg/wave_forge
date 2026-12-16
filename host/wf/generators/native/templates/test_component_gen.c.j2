@@ -1,0 +1,264 @@
+{% import "_banner.j2" as banner with context %}
+{% macro value(elem, k) -%}
+{% if elem == "bool" %}(((seed + {{ k }}u) & 1u) != 0u)
+{%- elif elem == "f32" %}((float)(seed + {{ k }}u) * 0.5f)
+{%- elif elem == "f64" %}((double)(seed + {{ k }}u) * 0.25)
+{%- else %}({{ ctypes[elem] }})(seed * 0x01010101u + {{ k }}u)
+{%- endif %}
+{%- endmacro %}
+{{ banner.c("Generated checks for component " ~ c.id ~ " (implementation " ~ c.impl ~ "). They need no knowledge of\n * your logic: lifecycle, properties, port handlers, message codecs and heap use.\n * Your own tests go in " ~ c.user_test ~ " and run in the same executable.") }}
+#include <string.h>
+
+#include "{{ c.id }}_harness.h"
+
+#define SUITE "{{ c.id }}"
+{% for msg in msgs %}
+
+/* ---- message {{ msg.name }} -------------------------------------------------------- */
+
+/* Deterministic content; variable-length fields are filled to their maximum. */
+static void fill_{{ msg.name }}({{ msg.name }} *m, uint32_t seed)
+{
+    memset(m, 0, sizeof *m);
+{% for f in msg.fields %}
+{% if f.kind == "scalar" %}
+    m->{{ f.id }} = {{ value(f.elem, loop.index) }};
+{% elif f.kind == "bytes" %}
+    m->{{ f.id }}_len = {{ f.max_bytes }}u;
+    for (size_t i = 0; i < {{ f.max_bytes }}u; i++) {
+        m->{{ f.id }}[i] = (uint8_t)(seed + i + {{ loop.index }}u);
+    }
+{% else %}
+    for (size_t i = 0; i < {{ f.count }}u; i++) {
+        m->{{ f.id }}[i] = {{ value(f.elem, "(uint32_t)i + " ~ loop.index) }};
+    }
+{% endif %}
+{% endfor %}
+}
+
+/* encode -> decode -> encode gives the same bytes; malformed input is rejected. */
+static void test_codec_{{ msg.name }}(void)
+{
+    static {{ msg.name }} sent;        /* static: messages can be large */
+    static {{ msg.name }} received;
+    static uint8_t wire[{{ msg.upper }}_MAX_WIRE_BYTES + 1u];
+    static uint8_t again[{{ msg.upper }}_MAX_WIRE_BYTES + 1u];
+
+    for (uint32_t seed = 0; seed < 4u; seed++) {
+        size_t len = 0;
+        size_t len_again = 0;
+
+        if (seed == 0u) {
+            memset(&sent, 0, sizeof sent);   /* the all-zero message */
+        } else {
+            fill_{{ msg.name }}(&sent, seed);
+        }
+        if (!WF_TEST_STATUS({{ msg.name }}_encode(&sent, wire, sizeof wire, &len), WF_OK)) {
+            return;
+        }
+        WF_TEST_CHECK(len >= 1u && len <= {{ msg.upper }}_MAX_WIRE_BYTES);
+        memset(&received, 0xA5, sizeof received);
+        WF_TEST_STATUS({{ msg.name }}_decode(wire, len, &received), WF_OK);
+        WF_TEST_STATUS({{ msg.name }}_encode(&received, again, sizeof again, &len_again), WF_OK);
+        WF_TEST_CHECK(len_again == len && memcmp(wire, again, len) == 0);
+
+        WF_TEST_STATUS({{ msg.name }}_decode(wire, len - 1u, &received), WF_INVALID);       /* truncated */
+        wire[len] = 0u;
+        WF_TEST_STATUS({{ msg.name }}_decode(wire, len + 1u, &received), WF_INVALID);       /* trailing byte */
+        WF_TEST_STATUS({{ msg.name }}_encode(&sent, again, len - 1u, &len_again), WF_TOO_SMALL);
+    }
+{% for f in msg.fields if f.kind == "bytes" and f.check_len %}
+
+    fill_{{ msg.name }}(&sent, 1u);
+    sent.{{ f.id }}_len = {{ f.max_bytes }}u + 1u;   /* longer than the field allows */
+    {
+        size_t len = 0;
+
+        WF_TEST_STATUS({{ msg.name }}_encode(&sent, wire, sizeof wire, &len), WF_INVALID);
+    }
+{% endfor %}
+    WF_TEST_STATUS({{ msg.name }}_decode(NULL, 0u, &received), WF_INVALID);
+}
+{% endfor %}
+
+/* ---- lifecycle ------------------------------------------------------------------ */
+
+/* initialize -> start -> stop -> releaseObject in order, and nothing out of order. */
+static void test_lifecycle(void)
+{
+    wf_component *component = {{ c.id }}_harness_component();
+
+    WF_TEST_CHECK(component->state == WF_STATE_NEW);
+    WF_TEST_CHECK({{ c.id }}_harness_start() != WF_OK);          /* not initialized yet */
+    WF_TEST_CHECK(component->state != WF_STATE_RUNNING);
+
+    {{ c.id }}_harness_reset();
+    WF_TEST_STATUS({{ c.id }}_harness_initialize(), WF_OK);
+    WF_TEST_CHECK(component->state == WF_STATE_INITIALIZED);
+    WF_TEST_CHECK({{ c.id }}_harness_initialize() != WF_OK);     /* already initialized */
+    WF_TEST_CHECK({{ c.id }}_harness_stop() != WF_OK);           /* not running */
+    WF_TEST_CHECK(component->state == WF_STATE_INITIALIZED);
+
+    WF_TEST_STATUS({{ c.id }}_harness_start(), WF_OK);
+    WF_TEST_CHECK(component->state == WF_STATE_RUNNING);
+    WF_TEST_CHECK({{ c.id }}_harness_start() != WF_OK);          /* already running */
+    WF_TEST_CHECK({{ c.id }}_harness_release() != WF_OK);        /* must stop first */
+    WF_TEST_CHECK(component->state == WF_STATE_RUNNING);
+
+    WF_TEST_STATUS({{ c.id }}_harness_stop(), WF_OK);
+    WF_TEST_CHECK(component->state == WF_STATE_STOPPED);
+    WF_TEST_STATUS({{ c.id }}_harness_release(), WF_OK);
+    WF_TEST_CHECK(component->state == WF_STATE_RELEASED);
+    WF_TEST_CHECK({{ c.id }}_harness_start() != WF_OK);          /* released objects do not come back */
+    WF_TEST_CHECK(component->state == WF_STATE_RELEASED);
+
+    WF_TEST_STATUS(component->ops->run_test({{ c.id }}_harness_self(), 0u), WF_OK);
+    WF_TEST_STATUS(component->ops->run_test({{ c.id }}_harness_self(), 1u), WF_INVALID);
+    WF_TEST_CHECK(strcmp({{ c.id }}_instance_id({{ c.id }}_harness_self()), "uut") == 0);
+    WF_TEST_CHECK({{ c.id }}_state_of({{ c.id }}_harness_self()) != NULL);
+}
+
+/* ---- properties ----------------------------------------------------------------- */
+
+/* configure/query round trip, access mode and size checks, through the operations table. */
+static void test_properties(void)
+{
+    const wf_component_ops *ops = {{ c.id }}_harness_component()->ops;
+    {{ c.id }} *self = {{ c.id }}_harness_self();
+    uint8_t scratch[16] = {0};
+    size_t bytes = 0;
+
+    if (!WF_TEST_STATUS({{ c.id }}_harness_initialize(), WF_OK)) {
+        return;
+    }
+    WF_TEST_CHECK({{ c.id }}_harness_component()->property_count == {{ c.upper }}_PROP_COUNT);
+    WF_TEST_STATUS(ops->configure(self, {{ c.upper }}_PROP_COUNT, scratch, 4u), WF_INVALID);   /* no such property */
+    WF_TEST_STATUS(ops->query(self, {{ c.upper }}_PROP_COUNT, scratch, sizeof scratch, &bytes), WF_INVALID);
+{% for p in c.properties %}
+
+    {   /* {{ p.id }}: {{ p.type }}, {{ "read-only" if p.readonly else "read-write" }} */
+        const {{ p.c_type }} initial = {{ p.default }};
+        const {{ p.c_type }} other = {{ p.alternate }};
+        {{ p.c_type }} got = other;
+
+        WF_TEST_CHECK(strcmp({{ c.id }}_harness_component()->properties[{{ p.macro }}].id, "{{ p.id }}") == 0);
+        WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got, &bytes), WF_OK);
+        WF_TEST_CHECK(bytes == sizeof got && got == initial);                     /* the model default */
+        WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got - 1u, &bytes), WF_TOO_SMALL);
+{% if p.readonly %}
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &other, sizeof other), WF_INVALID);   /* read-only */
+        WF_TEST_CHECK({{ c.id }}_get_{{ p.id }}(self) == initial);
+        {{ c.id }}_set_{{ p.id }}(self, other);                                   /* the component's own setter */
+        WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got, &bytes), WF_OK);
+        WF_TEST_CHECK(got == other && {{ c.id }}_get_{{ p.id }}(self) == other);
+        {{ c.id }}_set_{{ p.id }}(self, initial);
+{% else %}
+        wf_status st;
+
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &initial, sizeof initial), WF_OK);
+        WF_TEST_CHECK({{ c.id }}_get_{{ p.id }}(self) == initial);
+        st = ops->configure(self, {{ p.macro }}, &other, sizeof other);
+        WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got, &bytes), WF_OK);
+        /* Either accepted and visible, or rejected by on_configure and the old value restored. */
+        WF_TEST_CHECK(got == ((st == WF_OK) ? other : initial));
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, scratch, sizeof initial + 1u), WF_INVALID);   /* wrong size */
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, scratch, 0u), WF_INVALID);
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, NULL, sizeof initial), WF_INVALID);
+{% if p.type == "bool" %}
+        scratch[0] = 2u;
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, scratch, 1u), WF_INVALID);   /* a bool is 0 or 1 */
+        scratch[0] = 0u;
+{% endif %}
+        WF_TEST_STATUS({{ c.id }}_harness_configure_{{ p.id }}(initial), WF_OK);   /* by name, as the application manager does */
+        WF_TEST_CHECK({{ c.id }}_get_{{ p.id }}(self) == initial);
+{% endif %}
+    }
+{% endfor %}
+}
+
+/* ---- handlers and timers ---------------------------------------------------------- */
+
+/* Every provides port takes an all-zero and a maximum-size message, every timer takes
+ * a tick. The check is that the component survives it{{ " without touching the heap" if c.strict else "" }}. */
+static void test_handlers(void)
+{
+{% for name in c.provides | map(attribute="message") | unique %}
+    static {{ name }} msg_{{ name }};
+{% endfor %}
+
+    if (!WF_TEST_STATUS({{ c.id }}_harness_bring_up(), WF_OK)) {
+        return;
+    }
+    WF_TEST_CHECK({{ c.id }}_harness_component()->state == WF_STATE_RUNNING);
+{% for p in c.provides %}
+
+    memset(&msg_{{ p.message }}, 0, sizeof msg_{{ p.message }});
+    {{ c.id }}_harness_inject_{{ p.id }}(&msg_{{ p.message }});
+    fill_{{ p.message }}(&msg_{{ p.message }}, 0xFFu);
+    {{ c.id }}_harness_inject_{{ p.id }}(&msg_{{ p.message }});
+{% endfor %}
+{% for t in c.timers %}
+
+    {{ c.id }}_harness_fire_{{ t.id }}({{ t.period_us }}u);
+    {{ c.id }}_harness_fire_{{ t.id }}({{ 2 * t.period_us }}u);
+{% endfor %}
+{% for p in c.uses %}
+
+    /* A full queue on `{{ p.id }}` must be survivable too. */
+    {{ c.id }}_harness_{{ p.id }}_set_full(true);
+{% for q in c.provides %}
+    {{ c.id }}_harness_inject_{{ q.id }}(&msg_{{ q.message }});
+{% endfor %}
+{% for t in c.timers %}
+    {{ c.id }}_harness_fire_{{ t.id }}({{ 3 * t.period_us }}u);
+{% endfor %}
+    {{ c.id }}_harness_{{ p.id }}_set_full(false);
+{% endfor %}
+
+    WF_TEST_CHECK({{ c.id }}_harness_component()->state == WF_STATE_RUNNING);
+    (void){{ c.id }}_harness_shut_down();   /* the result depends on your logic; only the state is checked */
+    WF_TEST_CHECK({{ c.id }}_harness_component()->state != WF_STATE_RUNNING);
+}
+
+/* ---- heap -------------------------------------------------------------------------- */
+
+static void test_heap(void)
+{
+    if (!wf_heap_guard_active()) {
+        wf_log("         heap guard not linked; build with `wf build --strict` to arm this check");
+        return;
+    }
+    /* Counts every allocator call made after start-up by the tests above{{ "" if c.strict else " (profile MANAGED: not checked)" }}. */
+    WF_TEST_CHECK(wf_heap_violations() == 0u);
+}
+
+int wf_main(int argc, char **argv)
+{
+    int code;
+
+    (void)argc;
+    (void)argv;
+    if (wf_runtime_init() != WF_OK) {
+        wf_log("%s: wf_runtime_init failed", SUITE);
+        return 1;
+    }
+{% if c.strict %}
+    /* Memory profile {{ c.memory_profile }}: this thread plays the component's contexts, so it is strict. */
+    wf_heap_thread_strict(true);
+{% endif %}
+{% for msg in msgs %}
+    wf_test_begin(SUITE, "codec_{{ msg.name }}");
+    test_codec_{{ msg.name }}();
+    (void)wf_test_end();
+{% endfor %}
+    {{ c.id }}_harness_run("lifecycle", test_lifecycle);
+    {{ c.id }}_harness_run("properties", test_properties);
+    {{ c.id }}_harness_run("handlers", test_handlers);
+#ifdef WF_HAVE_USER_TESTS
+    {{ c.id }}_user_tests();
+#endif
+    {{ c.id }}_harness_run("heap", test_heap);
+    code = wf_test_finish(SUITE);
+    wf_runtime_shutdown();
+    return code;
+}

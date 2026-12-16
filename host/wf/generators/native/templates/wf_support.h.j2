@@ -1,0 +1,72 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("Process support shared by every generated process: the WF_RESULT report builder,\n * property value parsing for --set, and link endpoint names. Nothing here allocates.") }}
+#ifndef WF_SUPPORT_H
+#define WF_SUPPORT_H
+
+#include "wf/wf.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- bounded JSON writer ---------------------------------------------- */
+/* Writes into a caller-provided buffer. When the buffer is too small the writer
+ * stops and wfgen_json_ok() returns false; it never writes past the end. */
+typedef struct {
+    char *buf;
+    size_t cap;
+    size_t len;
+    bool comma;      /* the next key or value needs a separating comma */
+    bool overflow;
+} wfgen_json;
+
+void wfgen_json_begin(wfgen_json *j, char *buf, size_t cap);
+bool wfgen_json_ok(const wfgen_json *j);
+void wfgen_json_raw(wfgen_json *j, const char *text);
+void wfgen_json_open(wfgen_json *j);                    /* { */
+void wfgen_json_close(wfgen_json *j);                   /* } */
+void wfgen_json_key(wfgen_json *j, const char *key);    /* "key": */
+void wfgen_json_string(wfgen_json *j, const char *value);
+void wfgen_json_bool(wfgen_json *j, bool value);
+void wfgen_json_u64(wfgen_json *j, uint64_t value);
+void wfgen_json_i64(wfgen_json *j, int64_t value);
+void wfgen_json_f64(wfgen_json *j, double value, int digits);   /* null when not finite */
+/* One property value of the given type, read from `value`. */
+void wfgen_json_property(wfgen_json *j, wf_prop_type type, const void *value);
+
+/* ---- report sections --------------------------------------------------- */
+const char *wfgen_state_str(wf_lifecycle_state state);
+/* "<identifier>": {"state": "...", "properties": {...}} read through the query operation. */
+void wfgen_report_component(wfgen_json *j, const wf_component *component);
+/* "<id>": {"role": "local"|"tx", "sent": n, "delivered": n, "full": n, "dropped": n, "deadline_miss": n, ...} */
+void wfgen_report_conn(wfgen_json *j, const char *id, const char *role, const wf_conn *conn);
+/* "<id>": {"role": "rx", "received": n, "delivered": n, ...} for the receiving end of a link. */
+void wfgen_report_ingress(wfgen_json *j, const char *id, const wf_ingress *ingress);
+/* "<name>": {"dispatched": n, "queue_high_water": n, "timer_overruns": n, ...} */
+void wfgen_report_context(wfgen_json *j, const char *name, const wf_context *ctx);
+
+/* ---- property values --------------------------------------------------- */
+typedef union {
+    uint8_t u8; uint16_t u16; uint32_t u32; uint64_t u64;
+    int8_t i8; int16_t i16; int32_t i32; int64_t i64;
+    bool b; float f32; double f64;
+} wfgen_value;
+
+/* Parse the text of a value of the given type. WF_INVALID for a syntax error or a
+ * value outside the range of the type. On success *bytes is the size of the type. */
+wf_status wfgen_parse_value(wf_prop_type type, const char *text, wfgen_value *out, size_t *bytes);
+
+/* Apply one "--set <instance>.<property>=<value>" override through wf_app_configure.
+ * Instances listed in `elsewhere` live in another process of the deployment and are
+ * skipped, so one command line can be given to every process. */
+wf_status wfgen_apply_override(wf_app *app, const char *spec, const char *const *elsewhere, size_t elsewhere_count);
+
+/* ---- run identity ------------------------------------------------------ */
+/* WF_RUN_ID from the environment, "0" when unset. The runtime appends it to every link
+ * endpoint; the generated code only reports it. */
+const char *wfgen_run_id(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* WF_SUPPORT_H */

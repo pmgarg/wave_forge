@@ -1,0 +1,29 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("Minimal test support for the generated component tests. Allocation-free, so tests\n * can run with the heap guard armed.") }}
+#ifndef WF_TEST_H
+#define WF_TEST_H
+
+#include "wf/wf.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Record one check. Returns `ok`, so a test can stop early:
+ *     if (!WF_TEST_CHECK(msg != NULL)) { return; }                                  */
+#define WF_TEST_CHECK(expr) wf_test_check((expr), #expr, __FILE__, __LINE__)
+/* Check that a call returns the expected wf_status; prints both names on failure. */
+#define WF_TEST_STATUS(call, expected) wf_test_status((call), (expected), #call, __FILE__, __LINE__)
+
+bool wf_test_check(bool ok, const char *expr, const char *file, int line);
+bool wf_test_status(wf_status got, wf_status expected, const char *call, const char *file, int line);
+
+void wf_test_begin(const char *suite, const char *name);   /* prints "[ RUN  ] suite.name" */
+bool wf_test_end(void);                                      /* prints "[  OK  ]" or "[ FAIL ]" */
+/* Print the totals and one machine-readable WF_TEST_RESULT line; returns the exit code. */
+int wf_test_finish(const char *suite);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* WF_TEST_H */
