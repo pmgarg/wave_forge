@@ -2431,6 +2431,195 @@
      ]
     }
    ]
+  },
+  {
+   "id": "SCA-20",
+   "group": "SCA",
+   "title": "WP-A: ComponentFactory, ApplicationComponentFactoryComponent, SAD componentfactoryref, DEPLOYMENT_CHANNEL, COMPONENTS_ID",
+   "source": "user request (SCA 4.1 / WInnForum gap closure)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/WP-A.md",
+      "host/wf/generators/sca/framework/templates/ComponentFactory.hpp.tmpl"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/generators/sca/framework/templates/ComponentFactory.hpp.tmpl",
+       "pattern": "ComponentFactory"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SCA-21",
+   "group": "SCA",
+   "title": "WP-B: StandardEvent, static event channels, EventChannelRegistry, log service, PRODUCER_LOG_LEVEL, SIGQUIT",
+   "source": "user request (SCA 4.1 / WInnForum gap closure)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/WP-B.md",
+      "runtime/src/wf_logsvc.c",
+      "runtime/src/wf_event.c"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "runtime/src/wf_logsvc.c",
+       "pattern": "(?i)log"
+      },
+      {
+       "file": "runtime/src/wf_event.c",
+       "pattern": "(?i)event"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SCA-22",
+   "group": "SCA",
+   "title": "WP-C: AggregateDevice, FPGA <C>_Device over the register map (S-03), releaseObject LOCKED, ExecutableDevice common properties, official AEP profile data",
+   "source": "user request (SCA 4.1 / WInnForum gap closure)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/WP-C.md"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/review/wp/WP-C.md",
+       "pattern": "(?i)aggregate"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SCA-23",
+   "group": "SCA",
+   "title": "WP-D: SPD stacksize/priority/dependency, SAD coreaffinity, allocation matching in create(), SCD componenttype vocabulary, DCD per CPU domain, deployment plan verifier",
+   "source": "user request (SCA 4.1 / WInnForum gap closure)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/WP-D.md",
+      "host/wf/generators/sca/descriptors.py",
+      "host/wf/generators/sca/descriptors.py"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/generators/sca/descriptors.py",
+       "pattern": "APPLICATION_COMPONENT"
+      },
+      {
+       "file": "host/wf/generators/sca/descriptors.py",
+       "pattern": "stacksize"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SCA-24",
+   "group": "SCA",
+   "title": "WP-E: File, FileSystem, FileManager (POSIX root, static read-only on RTOS)",
+   "source": "user request (SCA 4.1 / WInnForum gap closure)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/WP-E.md",
+      "host/wf/generators/sca/framework/templates/FileServices.hpp.tmpl"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/generators/sca/framework/templates/FileServices.hpp.tmpl",
+       "pattern": "FileSystem"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SCA-25",
+   "group": "SCA",
+   "title": "WInnForum Time Service (TS-3004-aligned): wf_time API, absolute and one-shot timers, FPGA time counter",
+   "source": "user request (SCA 4.1 / WInnForum gap closure)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/WINNF-TIME.md",
+      "runtime/src/wf_time.c",
+      "runtime/include/wf/wf.h"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "runtime/src/wf_time.c",
+       "pattern": "wf_time_now"
+      },
+      {
+       "file": "runtime/include/wf/wf.h",
+       "pattern": "wf_time_now"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SCA-26",
+   "group": "SCA",
+   "title": "WInnForum Transceiver (TS-0008-aligned): transceiver library component, Linux model with timed bursts, loopback example",
+   "source": "user request (SCA 4.1 / WInnForum gap closure)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/WINNF-XCVR.md",
+      "library/components/transceiver.json"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "library/components/transceiver.json",
+       "pattern": "(?i)burst"
+      }
+     ]
+    }
+   ]
   }
  ]
 }
