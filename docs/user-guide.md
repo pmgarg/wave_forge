@@ -182,10 +182,12 @@ wf test out/showcase --strict
 ### sca_demo: the SCA sequence in the running program
 
 For a deployment with one Linux process, `wf build` also builds `sca_demo` from
-`gen/sca/framework`. It links the SCA adapters into the same process as the waveform and drives it
-through the CF-style C++ interfaces: the device manager registers the devices, the domain manager
-installs the application, `ApplicationFactory::create`, configure, start, traffic with counters read
-through `query`, disconnect and reconnect of a connection, stop, `releaseObject`, uninstall.
+`gen/sca/framework`. It links the static core-framework facade (domain manager, device manager,
+application factory) into the same process as the waveform and runs the SCA sequence through it:
+the device manager registers the devices, the domain manager installs the application,
+`ApplicationFactory::create`, configure, start, traffic with counters read through `query`,
+disconnect and reconnect of a connection, stop, `releaseObject`, uninstall. The per-component CF
+interfaces (`<Component>_Resource`, `<Component>_Device`) are exercised by the CORBA server below.
 
 ```
 out/showcase/build/sca/framework/sca_demo                 # every step, then SCA_DEMO_RESULT
