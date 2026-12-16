@@ -457,10 +457,9 @@ export function Canvas() {
     // the page has settled so every link of a freshly opened model is drawn.
     const ids = nodes.filter(isInstance).map((n) => n.id);
     const again = () => updateNodeInternals(ids);
-    const frame = window.requestAnimationFrame(again);
-    const later = window.setTimeout(again, 400);
+    window.requestAnimationFrame(again);
+    window.setTimeout(again, 400);
     void document.fonts?.ready.then(again);
-    return () => { window.cancelAnimationFrame(frame); window.clearTimeout(later); };
   }, [nodes, flow, updateNodeInternals]);
 
   const autoArrange = useCallback(() => {
