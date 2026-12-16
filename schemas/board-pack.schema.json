@@ -23,12 +23,12 @@
         "required": ["id", "kind", "os"],
         "properties": {
           "id": {"$ref": "#/$defs/id"},
-          "kind": {"enum": ["linux", "rtos", "fpga"]},
+          "kind": {"enum": ["linux", "rtos", "fpga", "baremetal"]},
           "os": {"enum": ["linux", "freertos", "zephyr", "none"]},
           "cluster": {"type": "string", "pattern": "^[A-Za-z0-9_.+-]{0,64}$"},
           "arch": {"type": "string", "pattern": "^[A-Za-z0-9_.+-]{0,64}$"},
           "cores": {"type": "integer", "minimum": 0, "maximum": 256},
-          "execution": {"enum": ["native_process", "freertos_posix_sim", "verilated_process", "target"]},
+          "execution": {"enum": ["native_process", "freertos_posix_sim", "verilated_process", "target", "baremetal_host_sim"]},
           "toolchain": {
             "type": "object",
             "additionalProperties": false,

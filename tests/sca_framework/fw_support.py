@@ -53,7 +53,9 @@ LIBRARY = ("framework/CMakeLists.txt", "framework/include/wf_sca/Framework.hpp",
            "framework/tests/verify_deployment_plan.py",
            # B1: the life cycle through the per-component adapters
            "framework/include/wf_sca/AdapterControl.hpp", "framework/include/wf_sca/ProcessAdapters.hpp",
-           "framework/src/framework_adapters.cpp")
+           "framework/src/framework_adapters.cpp",
+           # WP-F: the life cycle of components in other processes (stubs when there are none)
+           "framework/include/wf_sca/RemoteControl.hpp", "framework/src/remote_control.cpp")
 DEMO = ("framework/demo/sca_demo.cpp", "framework/demo/sca_demo_factories.inc",
         "framework/demo/sca_demo_files.inc",   # WP-E
         "framework/demo/sca_demo_events.inc",  # WP-B

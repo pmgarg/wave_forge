@@ -621,6 +621,20 @@ static wf_status op_run_test(void *instance, uint32_t test_id)
     if (test_id == 0u) {
         return WF_OK;
     }
+{% if c.tests %}
+    /* FIX-SCA S-09: a test the model declares runs the user's {{ c.id }}_test. */
+    switch (test_id) {
+{% for t in c.tests %}
+    case {{ t.id }}u:   /* {{ t.label }} */
+{% endfor %}
+        {
+            const wf_status st = {{ c.id }}_test(self, test_id);
+            return (st == WF_OK || st == WF_INVALID) ? st : WF_STATE;
+        }
+    default:
+        break;
+    }
+{% endif %}
     if (test_id != 1u) {
         return WF_INVALID;
     }

@@ -186,6 +186,34 @@ def _tests(view: View, root: Element, comp: dict) -> None:
         result = test.add("resultvalue").add("simple", [("id", f"wf.test{testid}.status"), ("type", "string"),
                                                         ("name", "status"), ("mode", "readonly")])
         result.add("description", text="OK when the test passes; TEST_FAILED otherwise.")
+    _model_tests(root, comp)   # FIX-SCA S-09
+
+
+def _model_tests(root: Element, comp: dict) -> None:
+    """FIX-SCA S-09: the tests the model declares (SCA19-SCA25; PRF `test`, D-1 properties DTD). runTest(id)
+    calls the user's <Component>_test; inputs and results are properties of the component, named here by id."""
+    tests = comp.get("tests", [])
+    if not tests:
+        return
+    props = {p["id"]: p for p in comp["properties"]}
+    root.comment("Tests declared in the model: runTest(id) configures the inputs given in testValues, calls "
+                 f"{comp['id']}_test (user code) and returns the results in testValues.")
+    for t in tests:
+        test = root.add("test", [("id", str(t["id"])), ("label", t["label"])])
+        test.add("description", text=t.get("description") or f"Test {t['label']} of component {comp['id']}.")
+        if t.get("inputs"):
+            inputs = test.add("inputvalue")
+            for name in t["inputs"]:
+                inputs.add("simple", [("id", name), ("type", PRF_SIMPLE_TYPES[props[name]["type"]]),
+                                      ("name", name), ("mode", "readwrite")])
+        results = test.add("resultvalue")
+        for name in t.get("results", []):
+            results.add("simple", [("id", name), ("type", PRF_SIMPLE_TYPES[props[name]["type"]]),
+                                   ("name", name), ("mode", "readonly")])
+        if not t.get("results"):
+            status = results.add("simple", [("id", f"wf.test{t['id']}.status"), ("type", "string"),
+                                            ("name", "status"), ("mode", "readonly")])
+            status.add("description", text="OK when the test passes; TEST_FAILED otherwise.")
 
 
 def prf(view: View, comp: dict) -> Artifact | None:

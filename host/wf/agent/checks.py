@@ -188,6 +188,10 @@ COMPILER_RULES: dict[str, tuple[str, str]] = {
     "E-EXEC-04": ("An FPGA implementation declares contexts, timers or handlers.", "Remove them; they are software concepts."),
     "E-EXEC-05": ("Language sv and target_kind fpga must be used together.", "Fix the implementation's language or target kind."),
     "E-EXEC-06": ("A software implementation has no execution context.", "Declare at least one context."),
+    # FIX-SCA S-09: model-declared tests of a component
+    "E-TEST-01": ("A component declares the same test id or label twice.", "Give each test its own id and label."),
+    "E-TEST-02": ("A test input or result is not a property of the component, or an input is read-only.",
+                  "Name properties of the component; inputs must be writable."),
     "E-DEP-01": ("Unknown deployment, or the pack does not match the deployment's board.", "Use a deployment id from the model."),
     "E-DEP-02": ("A placement names an unknown instance, places one twice, or an instance has no placement.",
                  "Place every instance exactly once."),

@@ -397,9 +397,10 @@ def _check_components(model: dict, interfaces: dict, diags: Diagnostics) -> dict
         for pi, port in enumerate(comp["ports"]):
             if port["interface"] not in interfaces:
                 diags.error("E-REF-03", f"{cpath}/ports/{pi}", f"unknown interface '{port['interface']}'")
-        _unique(comp["properties"], f"{cpath}/properties", "property", diags)
+        props = _unique(comp["properties"], f"{cpath}/properties", "property", diags)
         for pi, prop in enumerate(comp["properties"]):
             _check_property(prop, f"{cpath}/properties/{pi}", diags)
+        _check_tests(comp, props, cpath, diags)   # FIX-SCA S-09
         _unique(comp["implementations"], f"{cpath}/implementations", "implementation", diags)
         for ii, impl in enumerate(comp["implementations"]):
             ipath = f"{cpath}/implementations/{ii}"
@@ -440,6 +441,32 @@ def _check_components(model: dict, interfaces: dict, diags: Diagnostics) -> dict
                     diags.error("E-EXEC-03", ipath, f"provides port '{port['id']}' has no handler context",
                                 "add an entry to 'handlers'")
     return components
+
+
+def _check_tests(comp: dict, props: dict, cpath: str, diags: Diagnostics) -> None:
+    """FIX-SCA S-09: model-declared tests. Ids and labels are unique; inputs and results name properties of
+    the component (an input must be configurable, a result readable through query)."""
+    seen_ids: set[int] = set()
+    seen_labels: set[str] = set()
+    for ti, test in enumerate(comp.get("tests", [])):
+        tpath = f"{cpath}/tests/{ti}"
+        if test["id"] in seen_ids:
+            diags.error("E-TEST-01", tpath, f"test id {test['id']} is declared twice")
+        if test["label"] in seen_labels:
+            diags.error("E-TEST-01", tpath, f"test label '{test['label']}' is declared twice")
+        seen_ids.add(test["id"])
+        seen_labels.add(test["label"])
+        for role in ("inputs", "results"):
+            for name in test.get(role, []):
+                prop = props.get(name)
+                if prop is None:
+                    diags.error("E-TEST-02", f"{tpath}/{role}", f"unknown property '{name}'",
+                                "inputs and results of a test are properties of the component")
+                elif prop["type"] not in SCALAR_BYTES and prop["type"] != "string":
+                    diags.error("E-TEST-02", f"{tpath}/{role}", f"'{name}' is a {prop['type']}: a test input or "
+                                "result is a scalar or string property (a PRF `simple`)")
+                elif role == "inputs" and prop.get("readonly"):
+                    diags.error("E-TEST-02", f"{tpath}/{role}", f"input '{name}' is a read-only property")
 
 
 def _link_transports(pack: dict, dom_a: str, dom_b: str) -> list[dict]:
@@ -504,6 +531,10 @@ def _resolve_common(model: dict, diags: Diagnostics) -> dict | None:
             continue
         if f_port["direction"] != "uses" or t_port["direction"] != "provides":
             diags.error("E-PORT-01", cpath, "a connection goes from a uses port to a provides port")
+            continue
+        if conn.get("event_channel") and conn["class"] != "event":   # SCA-REST: SAD event connections
+            diags.error("E-PORT-05", f"{cpath}/event_channel", "'event_channel' needs a connection of class 'event'",
+                        "set class 'event' or remove 'event_channel'")
             continue
         if f_port["interface"] != t_port["interface"]:
             diags.error("E-PORT-02", cpath,
@@ -701,6 +732,7 @@ def _resolve_lowered(model: dict, deployment_id: str, pack: dict, diags: Diagnos
             "queue_depth": conn["queue_depth"],
             "overflow": conn["overflow"],
             "deadline_us": conn.get("deadline_us"),
+            **({"event_channel": conn["event_channel"]} if conn.get("event_channel") else {}),   # SCA-REST
             "interface": f_port["interface"],
             "message": message["id"],
             "scope": scope,
@@ -807,7 +839,9 @@ def _resolve_lowered(model: dict, deployment_id: str, pack: dict, diags: Diagnos
                         "properties": [{**p, "index": i, **({} if p["type"] in SCALAR_BYTES else
                                                               {"default": property_value(p)}),
                                         **property_ir(c, p)}
-                                       for i, p in enumerate(components[c]["properties"])]}
+                                       for i, p in enumerate(components[c]["properties"])],
+                        # FIX-SCA S-09: model-declared tests (absent when none: the IR of other models is unchanged)
+                        **({"tests": [dict(t) for t in components[c]["tests"]]} if components[c].get("tests") else {})}
                        for c in used_components],
         "domains": ir_domains,
         "processes": list(processes.values()),

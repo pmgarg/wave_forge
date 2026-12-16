@@ -33,7 +33,7 @@ ControlLink g_links[WF_SCA_REMOTE_PROCESSES];
 alignas(RemoteResource) unsigned char g_proxy_storage[k_max_proxies * sizeof(RemoteResource)];
 RemoteResource *g_proxies[k_max_proxies];
 std::size_t g_proxy_count = 0;
-std::uint64_t g_last_poll_us = 0;
+bool g_attached = false;   // the links are open; after detach the proxies stay for the call counts
 bool g_stop_seen = false;
 
 RemoteResource *proxyOf(const char *identifier) {
@@ -82,6 +82,7 @@ wf_status attachRemoteProcesses(std::uint64_t timeout_ms) noexcept {
             }
         }
     }
+    g_attached = g_proxy_count != 0;
     return WF_OK;
 }
 
@@ -92,10 +93,10 @@ void detachRemoteProcesses() noexcept {
             g_links[i].close();
         }
     }
-    g_proxy_count = 0;   // the proxies stay in their storage; nothing refers to them any more
+    g_attached = false;   // the proxies stay, for their call counts; their calls now fail with the link closed
 }
 
-bool remoteControlActive() noexcept { return g_proxy_count != 0; }
+bool remoteControlActive() noexcept { return g_attached; }
 std::size_t remoteProcessCount() noexcept { return WF_SCA_REMOTE_PROCESSES; }
 const char *remoteProcess(std::size_t i) noexcept { return i < WF_SCA_REMOTE_PROCESSES ? k_remote[i].process : nullptr; }
 const char *remoteDomain(std::size_t i) noexcept { return i < WF_SCA_REMOTE_PROCESSES ? k_remote[i].domain : nullptr; }

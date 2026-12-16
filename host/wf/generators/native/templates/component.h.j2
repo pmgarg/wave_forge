@@ -34,6 +34,21 @@ wf_status {{ c.id }}_on_release({{ c.id }} *self);
  * Return an error to refuse: nothing changes and nobody ever saw the candidate.
  * This `self` is valid during the call only: do not store the pointer. */
 wf_status {{ c.id }}_on_configure({{ c.id }} *self, uint32_t prop_index);
+{% if c.tests %}
+/* FIX-SCA S-09: the tests the model declares, run by TestableInterface::runTest(test_id) (PRF `test`
+ * elements). Read the inputs with the property getters and write the results with the setters
+ * before returning. Return WF_OK when the test passes, WF_STATE when it fails (TEST_FAILED); the
+ * life-cycle state does not change. Declared tests:
+{% for t in c.tests %}
+ *   {{ t.id }}  {{ t.label }}{% if t.inputs %}; inputs: {{ t.inputs | join(", ") }}{% endif %}{% if t.results %}; results: {{ t.results | join(", ") }}{% endif %}
+
+{% endfor %}
+ */
+wf_status {{ c.id }}_test({{ c.id }} *self, uint32_t test_id);
+{% for t in c.tests %}
+#define {{ c.upper }}_TEST_{{ t.label | upper }} {{ t.id }}u
+{% endfor %}
+{% endif %}
 {% for p in c.provides %}
 /* Provides port `{{ p.id }}` ({{ p.message }}), context `{{ p.context }}`. msg is valid during the call only.{% if p.origin %}
 

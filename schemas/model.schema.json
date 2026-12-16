@@ -190,7 +190,8 @@
         "id": {"$ref": "#/$defs/id"},
         "priority": {"type": "integer", "minimum": 0, "maximum": 99},
         "stack_bytes": {"type": "integer", "minimum": 1024, "maximum": 16777216},
-        "affinity": {"type": "array", "maxItems": 64, "items": {"type": "integer", "minimum": 0, "maximum": 255}}
+        "affinity": {"type": "array", "maxItems": 64, "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+        "blocking": {"type": "boolean", "description": "BAREMETAL. true: handlers of this context may wait (wf_sleep_us, a busy wait for another context). Informational on linux and rtos; on a baremetal domain at most one context per process may be blocking (rule E-BM-01)."}
       }
     },
     "timer": {
@@ -218,7 +219,7 @@
       "required": ["id", "target_kind", "language", "memory_profile"],
       "properties": {
         "id": {"$ref": "#/$defs/id"},
-        "target_kind": {"enum": ["linux", "rtos", "fpga"]},
+        "target_kind": {"enum": ["linux", "rtos", "fpga", "baremetal"]},
         "language": {"enum": ["c", "cpp", "sv"]},
         "memory_profile": {"enum": ["STATIC_ONLY", "NO_HEAP", "INIT_ONLY", "MANAGED"]},
         "contexts": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/context"}},
@@ -285,6 +286,7 @@
         "queue_depth": {"type": "integer", "minimum": 1, "maximum": 65535},
         "overflow": {"enum": ["return_full", "drop_new", "drop_oldest", "keep_latest"]},
         "deadline_us": {"type": "integer", "minimum": 1, "maximum": 1000000000},
+        "event_channel": {"$comment": "SCA-REST: only with class event. The SCA output routes this connection through the named event channel (SAD/DCD connectinterface with domainfinder type eventchannel, SCA88/SCA89); the native transport is unchanged.", "$ref": "#/$defs/id"},
         "lowered_from": {"$ref": "#/$defs/lowered_from"}
       }
     },

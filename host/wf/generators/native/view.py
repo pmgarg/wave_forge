@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import struct
 
-SOFTWARE_KINDS = ("linux", "rtos")
+SOFTWARE_KINDS = ("linux", "rtos", "baremetal")   # BAREMETAL: baremetal added
 STRICT_PROFILES = ("STATIC_ONLY", "NO_HEAP", "INIT_ONLY")
-HOSTED_EXECUTIONS = ("native_process", "freertos_posix_sim")
+HOSTED_EXECUTIONS = ("native_process", "freertos_posix_sim", "baremetal_host_sim")   # BAREMETAL
 
 #: Extra event-queue slots on top of the inbound queue depths and the timers of a context.
 QUEUE_MARGIN = 8
@@ -487,7 +487,12 @@ def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
             "hook_symbols": [f"{comp_id}_on_{h}" for h in ("initialize", "start", "stop", "release")]
                             + ([f"{comp_id}_on_configure"] if any(not p["readonly"] for p in props) else [])
                             + [f"{comp_id}_on_{p['id']}" for p in provides]
-                            + [f"{comp_id}_on_timer_{t['id']}" for t in timers],
+                            + [f"{comp_id}_on_timer_{t['id']}" for t in timers]
+                            + ([f"{comp_id}_test"] if definition.get("tests") else []),   # FIX-SCA S-09
+            # FIX-SCA S-09: model-declared tests; runTest(id) calls the user hook <C>_test(self, id).
+            "tests": [{"id": t["id"], "label": t["label"], "inputs": list(t.get("inputs", [])),
+                       "results": list(t.get("results", []))} for t in definition.get("tests", [])],
+            "undeclared_test": next(n for n in range(2, 70000) if n not in {t["id"] for t in definition.get("tests", [])}),
             "has_nonscalar": any(p["shape"] != "scalar" for p in props),
             "needs_text_ok": any(not p["readonly"] and (p["shape"] == "string" or any(f["string"] for f in p["fields"]))
                                  for p in props),
@@ -550,6 +555,8 @@ def target_transports(ir: dict) -> list[dict]:
 def _platform(proc: dict) -> str | None:
     if proc["execution"] == "freertos_posix_sim":
         return "wf_platform_freertos_sim"
+    if proc["execution"] == "baremetal_host_sim":       # BAREMETAL: superloop executive, host build
+        return "wf_platform_baremetal_sim"
     if proc["execution"] == "native_process" or (proc["execution"] == "target" and proc["kind"] == "linux"):
         return "wf_platform_posix"
     return None

@@ -97,6 +97,23 @@ wf_status {{ c.id }}_on_configure({{ c.id }} *self, uint32_t prop_index)
     return WF_OK;
 {% endif %}
 }
+{% if c.tests %}
+
+/* TestableInterface::runTest of a test the model declares (FIX-SCA S-09). Read the inputs with
+ * the getters, write the results with the setters; WF_OK: passed, WF_STATE: failed. */
+wf_status {{ c.id }}_test({{ c.id }} *self, uint32_t test_id)
+{
+    (void)self;
+    switch (test_id) {
+{% for t in c.tests %}
+    case {{ c.upper }}_TEST_{{ t.label | upper }}:
+        return WF_OK;   /* TODO: test `{{ t.label }}` */
+{% endfor %}
+    default:
+        return WF_INVALID;
+    }
+}
+{% endif %}
 {% for p in c.provides %}
 
 /* One {{ p.message }} arrived on provides port `{{ p.id }}`. Runs in context `{{ p.context }}`. */

@@ -55,7 +55,7 @@ EXIT_CODES = {
     EXIT_BUILD: "the build failed in user or generated code",
 }
 
-HOST_EXECUTIONS = ("native_process", "freertos_posix_sim", "verilated_process")
+HOST_EXECUTIONS = ("native_process", "freertos_posix_sim", "verilated_process", "baremetal_host_sim")   # BAREMETAL
 GEN_FLAGS = ["-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
 USER_FLAGS = ["-std=c11", "-Wall", "-Wextra"]
 RESULT_PREFIX = "WF_RESULT "

@@ -126,17 +126,8 @@ def append_audit(root: Path, record: dict) -> None:
     state = Path(root) / STATE_DIR_NAME
     if state.is_symlink():
         raise PathRejected(f"{STATE_DIR_NAME} is a symbolic link")
-    state.mkdir(exist_ok=True)
-    path = state / "audit.jsonl"
-    if path.is_symlink():
-        raise PathRejected("audit log is a symbolic link")
-    line = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
-    with _AUDIT_LOCK:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o644)
-        try:
-            os.write(fd, line)
-        finally:
-            os.close(fd)
+    from wf.agent import audit       # hash-chained, scrubbed (WF-SEC-05)
+    audit.append(state, record)
 
 
 def diag_key(d: dict) -> tuple:

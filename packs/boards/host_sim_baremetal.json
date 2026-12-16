@@ -1,0 +1,36 @@
+{
+  "pack_version": "0.1.0",
+  "id": "host_sim_baremetal",
+  "name": "Host simulation board with a bare-metal domain (Linux + bare-metal superloop simulator)",
+  "description": "Runs every domain as a process on the development host. Linux components run natively; bare-metal components run on the host build of the bare-metal executive (runtime/platform/baremetal): one thread, a cooperative run-to-completion superloop, the POSIX monotonic clock as tick source. Functional evidence only: no timing claim transfers to hardware.",
+  "soc_family": "host",
+  "qualification": "experimental",
+  "provenance": "First-party pack; no hardware facts.",
+  "domains": [
+    {"id": "apu", "kind": "linux", "os": "linux", "cluster": "host", "arch": "host", "cores": 4, "execution": "native_process",
+     "toolchain": {"cc": "gcc", "cxx": "g++", "cflags": [], "runner": []}},
+    {"id": "rpu_bm", "kind": "baremetal", "os": "none", "cluster": "host", "arch": "host", "cores": 1, "execution": "baremetal_host_sim",
+     "toolchain": {"cc": "gcc", "cxx": "g++", "cflags": [], "runner": []}}
+  ],
+  "memory_regions": [
+    {"id": "ipc_shm", "size_bytes": 4194304, "base": null, "cache_policy": "host", "shared_by": ["apu", "rpu_bm"]}
+  ],
+  "links": [
+    {"a": "apu", "b": "apu", "transports": [
+      {"id": "direct", "classes": ["control", "data", "event"], "qualification": "experimental", "scope": "same_process"},
+      {"id": "local_queue", "classes": ["control", "data", "event"], "qualification": "experimental", "scope": "same_process"},
+      {"id": "shm_ring", "classes": ["control", "data", "event"], "qualification": "experimental", "max_payload_bytes": 65536, "scope": "any"},
+      {"id": "unix_socket", "classes": ["control", "event"], "qualification": "experimental", "max_payload_bytes": 65536, "scope": "any"}
+    ]},
+    {"a": "rpu_bm", "b": "rpu_bm", "transports": [
+      {"id": "direct", "classes": ["control", "data", "event"], "qualification": "experimental", "scope": "same_process"},
+      {"id": "local_queue", "classes": ["control", "data", "event"], "qualification": "experimental", "scope": "same_process"}
+    ]},
+    {"a": "apu", "b": "rpu_bm", "transports": [
+      {"id": "shm_ring", "classes": ["control", "data", "event"], "qualification": "experimental", "max_payload_bytes": 4096, "implementation": "posix_shm", "scope": "any"}
+    ]}
+  ],
+  "timebases": [
+    {"id": "terminal", "kind": "terminal", "source": "host_monotonic", "resolution_ns": 1, "rate_uncertainty_ppb": null, "readable_from": ["apu", "rpu_bm"], "counter_hz": null, "mmio_base": null, "sync": "none"}
+  ]
+}

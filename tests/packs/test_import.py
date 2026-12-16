@@ -147,7 +147,8 @@ def test_import_hwh_write_updates_pack_and_sidecar(packs_tmp, cli):
     from wf.model import list_packs
     assert "linux_fpga_generic.hw" not in list_packs([packs_tmp])
     assert sorted(p.name for p in packs_tmp.glob("*.json")) == sorted(
-        ["host_sim.json", "linux_fpga_generic.json", "zcu102.json", "zcu111.json"])
+        ["host_sim.json", "linux_fpga_generic.json", "zcu102.json", "zcu111.json",
+         "host_sim_baremetal.json", "zcu102_baremetal.json"])   # BAREMETAL: two packs added
 
     # Importing the same file again changes nothing.
     stamp = (packs_tmp / "linux_fpga_generic.json").read_bytes()

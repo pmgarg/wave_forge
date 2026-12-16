@@ -29,6 +29,7 @@ extern "C" {
 }
 #include "wf_sca/Framework.hpp"
 #include "wf_sca/ProcessAdapters.hpp"
+#include "wf_sca/RemoteControl.hpp"   // WP-F hook: components of other processes, over the control link
 
 namespace fw = wf_sca::framework;
 
@@ -148,6 +149,31 @@ void report_adapters(wfgen_json &json) {
         wfgen_json_u64(&json, calls.release);
         wfgen_json_close(&json);
     }
+    // WP-F hook: the components of other processes this process controls, through their RemoteResource proxies.
+    const fw::Deployment &d = fw::deployment();
+    for (std::size_t i = 0; i < d.componentCount; i++) {
+        const char *id = d.components[i].identifier;
+        if (d.components[i].local || !fw::remoteHosts(id)) {
+            continue;
+        }
+        wf_sca::Resource::LifecycleCalls calls = {};
+        const bool known = fw::adapterCalls(wf_assembly_app, id, calls);
+        wfgen_json_key(&json, id);
+        wfgen_json_open(&json);
+        wfgen_json_key(&json, "adapter");
+        wfgen_json_bool(&json, known);
+        wfgen_json_key(&json, "remote");
+        wfgen_json_bool(&json, true);
+        wfgen_json_key(&json, "initialize");
+        wfgen_json_u64(&json, calls.initialize);
+        wfgen_json_key(&json, "start");
+        wfgen_json_u64(&json, calls.start);
+        wfgen_json_key(&json, "stop");
+        wfgen_json_u64(&json, calls.stop);
+        wfgen_json_key(&json, "release");
+        wfgen_json_u64(&json, calls.release);
+        wfgen_json_close(&json);
+    }
     wfgen_json_close(&json);
 }
 
@@ -247,6 +273,11 @@ int run(const Options &opt, const char *run_id) {
     (void)fw::processAssembly(wf_assembly_app);   // the adapters, in static storage before the freeze point
 
     bool ok = true;
+    if (fw::remoteProcessCount() > 0) {   // WP-F hook: the control links to the RTOS-simulator processes
+        const wf_status attached = fw::attachRemoteProcesses(WF_PEER_WAIT_MS);
+        ok = step("attachRemoteProcesses", attached == WF_OK, attached,
+                  "no control link to a process hosting components (is it running with --control?)");
+    }
     for (std::size_t m = 0; ok && m < d.deviceManagerCount && m < WF_SCA_FW_MAX_MANAGERS; m++) {
         fw::DeviceManager *manager = new (g_manager_storage + m * sizeof(fw::DeviceManager))
             fw::DeviceManager(g_node, d.deviceManagers[m]);
@@ -287,10 +318,12 @@ int run(const Options &opt, const char *run_id) {
         ok = step("ApplicationManager.start", application->lastError(), started == CF::Status::OK);
     }
     if (ok) {
-        const wf_status st = wf_app_wait(&wf_assembly_app, opt.duration_ms);
+        // WP-F hook: also returns when a component of a remote process requests stop.
+        const wf_status st = fw::waitAcrossProcesses(wf_assembly_app, opt.duration_ms);
         (void)step("wait", st == WF_OK || st == WF_TIMEOUT, st, "wf_app_wait");
-        // Orderly stop under `wf run` (--linger-ms N), as wf_@PROCESS@ does it.
-        if (opt.linger_ms != 0 && wf_app_wait_reason() != WF_WAIT_SIGNAL) {
+        // Orderly stop under `wf run` (--linger-ms N), as wf_@PROCESS@ does it. Not with remote components:
+        // their process stays up until this one stops and releases them in order (WP-F hook).
+        if (opt.linger_ms != 0 && wf_app_wait_reason() != WF_WAIT_SIGNAL && !fw::remoteControlActive()) {
             wf_write_line("WF_STOP_REQUESTED", 17u);
             for (std::uint64_t waited = 0; waited < opt.linger_ms && !wf_osal_termination_requested(); waited++) {
                 wf_osal_sleep_us(1000u);
@@ -298,6 +331,7 @@ int run(const Options &opt, const char *run_id) {
         }
     }
     tear_down(application, installed);
+    fw::detachRemoteProcesses();   // WP-F hook: SHUTDOWN to the remote processes (none: no-op)
     return report(run_id, application_name) ? 0 : 1;
 }
 

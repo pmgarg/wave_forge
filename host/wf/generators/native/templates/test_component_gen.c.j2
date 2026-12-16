@@ -161,6 +161,9 @@ static struct {
     uint32_t timer_{{ t.id }};
     uint64_t now_{{ t.id }};
 {% endfor %}
+{% if c.tests %}
+    uint32_t test;   /* FIX-SCA S-09: calls of the user's test hook */
+{% endif %}
 } spy;
 {% for name in c.provides | map(attribute="message") | unique %}
 static {{ name }} spy_{{ name }};          /* the message the last provides-port hook was given */
@@ -198,6 +201,16 @@ void __wrap_{{ c.id }}_on_{{ p.id }}({{ c.id }} *self, const {{ p.message }} *ms
     __real_{{ c.id }}_on_{{ p.id }}(self, msg);
 }
 {% endfor %}
+{% if c.tests %}
+
+wf_status __real_{{ c.id }}_test({{ c.id }} *self, uint32_t test_id);
+wf_status __wrap_{{ c.id }}_test({{ c.id }} *self, uint32_t test_id);
+wf_status __wrap_{{ c.id }}_test({{ c.id }} *self, uint32_t test_id)
+{
+    spy.test++;
+    return __real_{{ c.id }}_test(self, test_id);
+}
+{% endif %}
 {% for t in c.timers %}
 
 void __real_{{ c.id }}_on_timer_{{ t.id }}({{ c.id }} *self, uint64_t now_us);
@@ -269,7 +282,12 @@ static void test_lifecycle(void)
 
     WF_TEST_STATUS(component->ops->run_test({{ c.id }}_harness_self(), 0u), WF_OK);
     WF_TEST_STATUS(component->ops->run_test({{ c.id }}_harness_self(), 1u), WF_OK);        /* self check (S-09) */
-    WF_TEST_STATUS(component->ops->run_test({{ c.id }}_harness_self(), 2u), WF_INVALID);   /* not declared */
+    WF_TEST_STATUS(component->ops->run_test({{ c.id }}_harness_self(), {{ c.undeclared_test }}u), WF_INVALID);   /* not declared */
+{% for t in c.tests %}
+    /* FIX-SCA S-09: test `{{ t.label }}` of the model runs the user's {{ c.id }}_test. */
+    WF_TEST_CHECK(component->ops->run_test({{ c.id }}_harness_self(), {{ t.id }}u) != WF_INVALID);
+    SPY_CHECK(spy.test == {{ loop.index }}u);
+{% endfor %}
     WF_TEST_CHECK(strcmp({{ c.id }}_instance_id({{ c.id }}_harness_self()), "uut") == 0);
     WF_TEST_CHECK({{ c.id }}_state_of({{ c.id }}_harness_self()) != NULL);
 }

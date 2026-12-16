@@ -40,8 +40,9 @@ from wf.paths import packs_dir
 QUALIFICATION_RANK = {"none": 0, "illustrative": 1, "experimental": 2, "qualified": 3}
 IN_PROCESS_TRANSPORTS = ("direct", "local_queue")
 AXI_TRANSPORTS = ("axi_lite", "axi_stream")
-SOFTWARE_KINDS = ("linux", "rtos")
-OS_FOR_KIND = {"linux": ("linux",), "rtos": ("freertos", "zephyr"), "fpga": ("none",)}
+SOFTWARE_KINDS = ("linux", "rtos", "baremetal")   # BAREMETAL: baremetal added
+OS_FOR_KIND = {"linux": ("linux",), "rtos": ("freertos", "zephyr"), "fpga": ("none",),
+               "baremetal": ("none",)}         # BAREMETAL: no operating system
 HOST_FAMILY = "host"
 PART_PLACEHOLDER = "UNSPECIFIED"
 # Default RPMsg buffers are 512 bytes with a 16-byte header: 496 bytes of payload.
@@ -392,6 +393,7 @@ def validate_pack(pack: dict, file_stem: str | None = None, soc_dirs: list[Path]
             diags.warning("P-030", "/soc_family", f"SoC family template '{pack['soc_family']}' is unusable: {exc}")
     if template is not None:
         allowed = {(d["kind"], d.get("cluster")) for d in template["domains"]}
+        allowed |= {("baremetal", c) for k, c in allowed if k == "rtos"}   # BAREMETAL: an RTOS core may run bare metal
         for i, dom in enumerate(pack["domains"]):
             if (dom["kind"], dom.get("cluster")) not in allowed:
                 diags.warning("P-031", f"/domains/{i}",

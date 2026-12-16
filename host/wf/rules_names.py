@@ -85,7 +85,7 @@ FIXED_BUILD_TARGETS = {
     "sca_adapters": "the library of generated SCA adapters",
 }
 
-_SOFTWARE_KINDS = ("linux", "rtos")
+_SOFTWARE_KINDS = ("linux", "rtos", "baremetal")   # BAREMETAL: baremetal added
 _FLOATS = ("f32", "f64")
 
 

@@ -30,7 +30,7 @@ from __future__ import annotations
 from wf import rules_names
 from wf.diagnostics import Diagnostics
 
-SOFTWARE_KINDS = ("linux", "rtos")
+SOFTWARE_KINDS = ("linux", "rtos", "baremetal")   # BAREMETAL: baremetal added
 
 # Register map of an FPGA component (mirrors wf.generators.fpga.model): four standard registers,
 # then one 32-bit word per property, two for the 64-bit types.

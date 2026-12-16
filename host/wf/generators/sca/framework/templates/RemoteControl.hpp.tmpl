@@ -43,7 +43,7 @@ bool remoteControlActive() noexcept;                 // at least one proxy is at
 std::size_t remoteProcessCount() noexcept;           // RTOS-simulator processes of the deployment
 const char *remoteProcess(std::size_t i) noexcept;
 const char *remoteDomain(std::size_t i) noexcept;
-bool remoteHosts(const char *identifier) noexcept;   // an attached proxy drives this component
+bool remoteHosts(const char *identifier) noexcept;   // a proxy drives this component (kept after detach)
 // One life-cycle operation through the component's proxy. WF_INVALID: no proxy for it. RELEASE
 // stops a running component first and does nothing for one that is NEW or already RELEASED.
 wf_status remoteLifecycle(const char *identifier, LifecycleOp op) noexcept;

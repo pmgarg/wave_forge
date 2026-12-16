@@ -57,6 +57,16 @@ and `framework/src/{FileServices,framework_files}.cpp`), `Plan.has_framework` is
     dispatcher thread of the CORBA layer builds the `any` and calls `push` (it allocates, like the
     ORB threads). `heap_violations` of the server stays 0. The server log ends with
     `event channels: <n> event(s) pushed to remote consumers, <n> failed, <n> dropped`.
+  - `WFLog::LogConsumer` (object `logConsumer`, new `idl/WFLog.idl`, WaveForge-specific): the query
+    side of the runtime's log ring: `get_max_size`, `get_current_size`, `get_n_records`,
+    `get_record_id_from_time`, `retrieve_records`, `retrieve_records_by_level`,
+    `retrieve_records_by_producer_id` (inout currentId / howMany). Names follow the OMG Lightweight Log
+    Service LogStatus / LogConsumer, but it is a subset in its own module (not `CosLwLog`), labelled so
+    in the IDL and the README. The server writes one ADMINISTRATIVE_EVENT record after `initialize`
+    and one after a successful release.
+  - A registered consumer gets a 2 s client call timeout (`omniORB::setClientCallTimeout`): a consumer
+    that stops answering cannot hold the dispatcher or the end of the server (checked by hand: client
+    killed while registered -> 1 failed push, the server ends on SIGTERM at once, heap_violations 0).
   - ODM_Channel in the server: `initialize` of the application object publishes a
     ComponentChangeEventType ADDED of the application (APPLICATION_MANAGER_COMPONENT, producer = the
     application identifier), a successful release publishes REMOVED (as `create`/`releaseObject` do
@@ -66,9 +76,10 @@ and `framework/src/{FileServices,framework_files}.cpp`), `Plan.has_framework` is
   `resolve framework objects`, `FileManager.getMounts` (/domain), `FileManager.list /domain/*.sad.xml`,
   `FileManager.list /domain/*`, `FileManager.open+read the SAD` (size, read in 4 KiB pieces, close),
   `FileManager.query SIZE`, refused `open /domain/../x` (InvalidFileName) and `remove` (FileException,
-  read-only), `registerWithEventChannel` on ODM_Channel and IDM_Channel, refused register again /
+  read-only), `resolve framework objects` also narrows `logConsumer`, `registerWithEventChannel` on ODM_Channel and IDM_Channel, refused register again /
   NO_Channel / nil, after `initialize` the `ODM_Channel event` (ComponentChangeEventType ADDED of
-  the application), after the device steps the `IDM_Channel event` (adminState LOCKED/UNLOCKED of
+  the application), `LogConsumer.retrieve_records_by_producer_id` (the server's ADMINISTRATIVE_EVENT
+  record of `initialize`), after the device steps the `IDM_Channel event` (adminState LOCKED/UNLOCKED of
   the first device: StateChangeEventType ADMINISTRATIVE_STATE_EVENT -> LOCKED), and before
   `releaseObject` the unregistration (again -> NotConnected). It still ends `RESULT ok`.
 - **IDL check**: `tests/sca_corba/test_sca_corba_framework.py` compares, with the existing
@@ -89,12 +100,13 @@ and `framework/src/{FileServices,framework_files}.cpp`), `Plan.has_framework` is
 | 40 EventChannelRegistry | SCA136-SCA142 | FULL in-process (WP-B) and now also served over CORBA |
 | 48, 49, 47 FileSystem / FileManager / File | SCA320-SCA384 (as WP-E) | served over CORBA for the read-only domain profile; host directories are not exported |
 | 85 CORBA PSM, control plane | SCA452 | PARTIAL: components + application (before) and now FileManager and EventChannelRegistry; DomainManager, ApplicationFactory, DeviceManager are still not served |
-| 57 Log service query over CORBA | SCA453 | not done (time) |
+| 57 Log service | SCA453 | PARTIAL (as WP-B) + query over CORBA through a WaveForge interface (`WFLog::LogConsumer`), not CosLwLog |
 
 ## Files changed
 
 New:
-- `host/wf/generators/sca_corba/templates/framework.hpp.tmpl`, `framework.cpp.tmpl`, `client_framework.inc.tmpl`
+- `host/wf/generators/sca_corba/templates/framework.hpp.tmpl`, `framework.cpp.tmpl`, `client_framework.inc.tmpl`,
+  `WFLog.idl.tmpl`
 - `tests/sca_corba/test_sca_corba_framework.py`, `tests/sca_framework/test_fw_install_events.py`
 - this file
 
@@ -108,20 +120,50 @@ Edited (small, marked `WP-G`):
 - `host/wf/generators/sca_corba/templates/CMakeLists.txt.tmpl` (include dir, `@FRAMEWORK@`),
   `server.hpp.tmpl`, `server.cpp.tmpl` (activation, ODM events, stop, naming name of non-component entries),
   `client.cpp.tmpl` (includes and four hooks)
+- `tests/sca_corba/jacorb_client/pom.xml` (properties `wf.framework.idl`, `wf.extra.idl`; defaults keep the old behaviour),
+  `tests/sca_corba/jacorb_client/src/main/java/wfinterop/JacorbInteropClient.java` (step `FileManager.list /domain/*.sad.xml`,
+  through reflection so it compiles without the framework stubs), `tests/sca_corba/test_jacorb_interop.py`
 - `tests/sca_corba/test_sca_corba_generate.py` (optional files, README needles),
   `tests/sca_corba/test_sca_corba_orb.py` (framework steps in the full scenario, IOR file names)
 
+## 3. JacORB
+
+The JacORB client (Java, second ORB) now also calls `CF::FileManager::list("/domain/*.sad.xml")` on
+the omniORB server of examples/sca_showcase: step `FileManager.list /domain/*.sad.xml ok
+ScaShowcase.sad.xml (<n> octets)`. The test passes `-Dwf.framework.idl` / `-Dwf.extra.idl` so
+JacORB compiles `CF_framework.idl` instead of the placeholder.
+
 ## Tests
 
-(see the final section, updated at the end)
+- `pytest tests/sca_corba -q` (20:36 UTC): **40 passed** (generation, omniidl of every IDL file,
+  the reference-IDL checks, the strict build of `refwaveform_corba_server` + `sca_corba_client`
+  with the full scenario incl. every framework step and `RESULT ok`, heap_violations 0, SIGTERM,
+  naming service, showcase, and the JacORB interop run with the FileManager step).
+- `pytest tests/sca_corba/test_sca_corba_framework.py -q`: 4 passed (generated files, the callback
+  body has no allocation or CORBA call, no framework without the facade, framework IDL == official
+  Appendix C IDL for File, FileSystem, FileManager, EventChannelRegistry, FileException, StandardEvent).
+- `pytest tests/sca_framework/test_fw_install_events.py tests/sca_framework/test_fw_events.py -q`: 9 passed
+  (strict build of the showcase `sca_demo`, install/uninstall steps, `--fail-initialize modem` run).
+- `pytest tests/sca_framework/test_fw_install_events.py test_fw_events.py test_fw_demo.py test_fw_factories.py -q`:
+  78 passed, 1 failed: `test_fw_factories.py::test_demo_shows_the_factory_steps_in_order`, whose regex
+  `createComponent\(\w+\) again` no longer matches `createComponent(ctl:ScaShowcase_1) again`: the
+  component identifier changed to `<instance>:<application>` by another package's change (S-12), not by WP-G.
+- `pytest tests/sca_framework/test_fw_generation.py -k compiles_without_warnings -q`: 12 passed
+  (Events.cpp with the new functions, g++ and clang++ `-Werror`).
+- `pytest tests/sca/test_sca_identifier_threads.py -q`: 7 passed (it reads the CORBA templates).
+- By hand: `refwaveform_corba_server` + `sca_corba_client` (ref_waveform host_linux, strict): 42 steps,
+  `RESULT ok`, server `event channels: 3 event(s) pushed to remote consumers, 0 failed, 0 dropped`,
+  `heap_violations: 0`.
 
 ## What remains
 
-- The log service query over CORBA (task 2c): not done.
-- JacORB client call (task 3): see below.
 - DomainManager / ApplicationFactory / DeviceManager over CORBA (row 85).
 - Exporting a DeviceManager's POSIX file system over CORBA; mounting remote file systems.
-- CosEventChannelAdmin (event channel objects, pull model).
+- CosEventChannelAdmin (event channel objects, pull model); `CosEventComm.idl` repository ids have no
+  `omg.org` prefix (WP-B file), so a third-party OMG event service would not interoperate.
+- The log over CORBA is a WaveForge interface; a CosLwLog-compatible LogConsumer/LogProducer/
+  LogAdministrator needs the OMG IDL (not in the repository).
+- The JacORB client covers FileManager.list only (no event consumer in Java).
 
 ## User-guide text (for docs/user-guide.md)
 
@@ -133,7 +175,8 @@ whose `/domain` mount holds the descriptors of the deployment (read-only; `list`
 runtime channels `IDM_Channel` and `ODM_Channel`. Register a `CosEventComm::PushConsumer` with
 `registerWithEventChannel(consumer, "<id>", "IDM_Channel")` to receive StateChangeEventType
 (for example a device's adminState change) and ComponentChangeEventType (the application after
-`initialize`) as an `any`. The waveform threads stay heap-free: the runtime's callback only copies
+`initialize`) as an `any`. A third object, `logConsumer` (`WFLog::LogConsumer`, WaveForge-specific),
+retrieves the records of the runtime's log by id, level or producer id. The waveform threads stay heap-free: the runtime's callback only copies
 the event into a fixed ring and a dispatcher thread of the CORBA layer pushes it. `sca_corba_client`
 shows each of these as a step. In the static facade, `installApplication` and
 `uninstallApplication` now write an ADMINISTRATIVE_EVENT log record and send a

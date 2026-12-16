@@ -32,6 +32,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 from wf import compiler
+from wf.agent import audit as audit_log
 from wf.agent import checks
 from wf.agent.catalogue import Catalogue
 from wf.agent.project import (MAX_USER_FILE_BYTES, STATE_DIR_NAME, USER_FILE_SUFFIXES, PathRejected, Project,
@@ -476,19 +477,9 @@ class ToolKernel:
             record["proposal"] = result["id"]
             if "approved_by" in result:
                 record["approved_by"] = result["approved_by"]
-        line = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
         try:
-            state = self.project.state_dir
-            state.mkdir(exist_ok=True)
-            path = self.project.audit_path
-            if path.is_symlink():
-                raise PathRejected("audit log is a symbolic link")
             with self._audit_lock:
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o644)
-                try:
-                    os.write(fd, line)
-                finally:
-                    os.close(fd)
+                audit_log.append(self.project.state_dir, record)      # hash-chained and scrubbed (WF-SEC-05)
         except (OSError, PathRejected) as exc:
             if error is None:
                 raise ToolError("audit_failed", f"the call was not recorded, so its result is withheld: {exc}") from exc
