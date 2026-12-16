@@ -107,6 +107,10 @@ and translated into transceiver time.
 | Transceiver (TS-0008), 15 items | 1 | 9 | 5 |
 | Time Service (TS-3004), 13 items | 0 | 5 | 8 |
 
+After implementation (section 8), the Transceiver stands at 3 Covered, 8 Covered on the host,
+1 Partial and 3 Needs hardware, and the Time Service at 4 Covered, 7 Covered on the host and
+2 Needs hardware, with no row Missing in either.
+
 **Top gaps:**
 
 1. **No common time base across Linux, RTOS and FPGA.** `wf_now_us` is per domain.
@@ -602,3 +606,124 @@ Done-checks (host only):
   depend on them, but a detailed interface design in phase P4 should.
 - No WaveForge code was changed. The sketch model and its generated and built output are in the
   scratch directory only and were not committed.
+
+---
+
+## 8. Status after implementation (16 December 2026)
+
+The rows below were changed by five work packages: WINNF-TIME and WINNF-TIME2 (Time Service),
+WINNF-XCVR and WINNF-XCVR2 (Transceiver) and FPGA-XCVR (command mailbox, PL time in the generated
+cores, FPGA Transceiver). Their status files are in `docs/review/wp/`. The tables in sections 2.2
+and 3.2 are left as they were: they are the record of the analysis. "Before" repeats their status.
+Paths are relative to the repository root. WaveForge is TS-0008-aligned and TS-3004-aligned in the
+areas below; no third party has assessed it against either specification.
+
+**Status values used in "Now".**
+
+- **Covered**: done, and the result does not depend on where it runs (compiler rules, schema,
+  runtime API semantics).
+- **Covered on the host**: done and tested in host simulation (Linux processes, the FreeRTOS
+  simulator, Verilator). Behaviour on a board is not shown.
+- **Partial**: part of the row is still missing, even on the host.
+- **Missing**: nothing done yet.
+- **Needs hardware**: everything that can be done on the host is done; the main remaining part can
+  only be done or shown on a board.
+
+Every evidence path below was checked with `ls`, and every named function, rule id and register
+name was found with `grep` in the working tree on 16 December 2026 at about 23:00 UTC.
+
+### 8.1 Transceiver (TS-0008), rows T1–T15
+
+| Row | Before | Now | What was done | Evidence |
+|---|---|---|---|---|
+| T1 Transceiver as a platform component | Partial | Needs hardware | Library device `Transceiver` with `linux_c`, `rtos_c` and `fpga_sv` implementations and a digital loopback. No RF front end is driven. | `library/components/transceiver.json`; `library/user/Transceiver/` (`Transceiver_logic.h`, `Transceiver_core.sv`); `tests/tooling/test_transceiver_loopback.py`; `tests/fpga/test_transceiver_fpga.py` |
+| T2 Tx/Rx channels, duplex | Partial | Covered on the host | `tx_channels`/`rx_channels` configurable 1..4, with per-channel bursts, tuning, gain and state. Overlap and half-duplex checks per channel. | `library/user/Transceiver/Transceiver_logic.h`; `library/user/Transceiver/test_Transceiver.c`; `tests/core/test_xcvr_rules.py` (`test_two_by_two_fits_the_host_model`) |
+| T3 Baseband sample streaming | Partial | Partial | `XcvrSampleBlock` carries first-sample index, `time_ns` and burst flags. New interface style `stream` (sample type, block size, rate), rule `E-STREAM-01`. Not done: run-time packet length (RxPacketsLengthControl): the block capacity is fixed at freeze, only `count` varies. | `host/wf/streams.py`; `schemas/model.schema.json`; `tests/core/test_stream_rules.py`; `tests/native/test_streams.py`; `tests/native/fixtures/stream/stream_only.json` |
+| T4 Burst creation and termination | Missing | Covered on the host | Now, relative, absolute and strobed creation, stop, late and overlap detection, in the C models and in the RTL core (held against the PL `time_ns`). A differential testbench compares RTL and C. | `library/user/Transceiver/Transceiver_logic.h`, `Transceiver_core.sv`; `tests/fpga/xcvr/tb_xcvr_diff.cpp`; `tests/fpga/test_transceiver_fpga.py` (`test_rtl_core_matches_the_c_reference_logic`); `hdl/wf_axis_time_gate.sv` with `hdl/tb/tb_wf_axis_time_gate.cpp` |
+| T5 Tuning | Partial | Needs hardware | Presets, tune now / at a time / store, 1 kHz and 500 mdB quantisation, late tuning refused and reported, in the host and RTL models. No front-end driver; tuning durations are not measured. | `library/user/Transceiver/Transceiver_logic.h`; `library/user/Transceiver/test_Transceiver.c`; `tests/tooling/test_transceiver_loopback.py` |
+| T6 Gain control | Missing | Covered on the host | Gain lock and `XcvrGainReport` stamped in transceiver time. Simulated AGC per receive channel (`agc_enabled`, attack and decay steps). | `library/components/transceiver.json`; `library/user/Transceiver/Transceiver_logic.h`; `tests/fpga/test_transceiver_fpga.py` |
+| T7 Reset, radio silence | Partial | Covered on the host | `mgmt.reset` aborts bursts through a RESETTING state; `mgmt.silence` refuses and counts transmit. | `library/user/Transceiver/Transceiver_logic.h`; `library/user/Transceiver/test_Transceiver.c`; `tests/tooling/test_transceiver_loopback.py` (`test_strobe_states_and_policy_in_the_run`) |
+| T8 Events, errors | Partial | Covered on the host | Event and error codes stamped in transceiver time, and a per-error reaction (`error_policy`: report, stop burst, reset channels). The FPGA mailbox has an `irq` output, not routed to an interrupt controller. | `library/components/transceiver.json` (`XcvrEvent`, `XcvrError`); `library/user/Transceiver/Transceiver_logic.h`; `tests/tooling/test_transceiver_loopback.py` (`test_bursts_stamps_and_errors_in_the_run`) |
+| T9 Transceiver time, time coupling | Missing | Covered on the host | Time query (now, last start, last strobe) on terminal time, `WF_TB_XCVR0`, property `time_coupling`. On the PL the query is answered from the PL counter coupled to terminal time. | `library/user/Transceiver/Transceiver_logic.h` (`wf_time_now`, `WF_TB_XCVR0`); `host/wf/generators/fpga/templates/pl_sim_main.cpp.j2`; `tests/fpga/test_fpga_mailbox.py` (`test_pl_time_couples_to_the_terminal_time_or_falls_back`) |
+| T10 Strobing | Missing | Covered on the host | Strobed bursts, `mgmt.strobe` (`XcvrStrobe`), a simulated periodic strobe line, strobe timeout (error 10). An electrical strobe input needs a board. | `library/user/Transceiver/Transceiver_logic.h` (`XCVR_EV_STROBE`, `strobe_period_ns`, `strobe_timeout_ns`); `tests/tooling/test_transceiver_loopback.py` (`test_strobe_states_and_policy_in_the_run`) |
+| T11 Properties and expectations-versus-capabilities check | Partial | Covered | Standard read-only capability set on `Transceiver`. Compiler rule `E-XCVR-01` (note `I-XCVR-01`) checks an instance against the pack's `rf_frontends[]`. | `host/wf/rules_xcvr.py`; `host/wf/rules_deploy.py`; `host/wf/agent/checks.py`; `tests/core/test_xcvr_rules.py` |
+| T12 Exceptions and range checks | Partial | Covered | Message fields may declare `range` (rule `E-MSG-01`). Generated `<Msg>_range_violation()` and an `on_<port>_out_of_range` hook; the Transceiver answers BAD_PARAM. | `host/wf/rules_fields.py`; `tests/core/test_field_range_rules.py`; `tests/native/test_field_ranges.py`; `tests/native/fixtures/field_ranges/` |
+| T13 Channel state machine | Partial | Covered on the host | IDLE, TUNING, PROCESSING and RESETTING per channel and direction, event kind 9 (`XCVR_EV_STATE`), property `channel_states`. | `library/user/Transceiver/Transceiver_logic.h`; `library/components/transceiver.json`; `tests/tooling/test_transceiver_loopback.py` |
+| T14 Deployment on GPP/RTOS/FPGA, façades, connections | Covered | Covered | AXI4-Lite command mailbox for `axi_lite` operations up to 256 bytes (closes F-3); larger messages keep the stream fallback with `W-LINK-02`. No DSP target kind; App03 signal naming not generated. | `hdl/wf_cmd_mailbox.sv`; `hdl/tb/tb_wf_cmd_mailbox.cpp`; `host/wf/generators/fpga/model.py`; `tests/fpga/test_fpga_mailbox.py`; deployment `host_fpga` in `examples/transceiver_loopback/model.json` |
+| T15 Board-pack RF front-end data | Missing | Needs hardware | Optional `rf_frontends[]` in the pack schema with rules `P-042`/`P-043`. Entries: `host_sim` (host model), `zcu102` AD9361 and `zcu111` RFDC (illustrative, nominal, unknowns null). Real values need imports from a board. | `schemas/board-pack.schema.json`; `host/wf/packsdk.py`; `packs/boards/host_sim.json`, `zcu102.json`, `zcu111.json`; `tests/packs/test_rf_frontends.py` |
+
+### 8.2 Time Service (TS-3004), rows S1–S13
+
+| Row | Before | Now | What was done | Evidence |
+|---|---|---|---|---|
+| S1 Terminal time | Partial | Covered on the host | `wf_time_now(WF_TB_TERMINAL)` in ns, never stepped; with `"time": {"shared": true}` one time table for all processes of a host deployment. A terminal time shared by A53, R5 and PL needs a board. | `runtime/src/wf_time.c`; `runtime/include/wf/wf_time_ext.h`; `runtime/transports/wf_time_shm.c`; `runtime/tests/test_time.c`, `test_time_shared.c`; `tests/native/test_time_shared.py` |
+| S2 Rate uncertainty (ppb) | Missing | Covered on the host | `wf_time_rate_uncertainty_ppb` and `wf_time_set_rate_uncertainty_ppb`; pack `timebases[].rate_uncertainty_ppb`, passed to the generated `wf_main`. Every pack says null: a value must be measured. | `runtime/include/wf/wf.h`; `schemas/board-pack.schema.json`; `tests/native/test_time_timers.py` (`test_pack_rate_uncertainty_reaches_wf_main`) |
+| S3 System time TAI/UTC | Missing | Covered on the host | Joint TAI/UTC estimate from epoch 2000-01-01, leap-second offset (`wf_time_tai_utc_offset`), last reference. SCA-side queries in `wf_sca/TimeService.hpp` (generated). | `runtime/src/wf_time.c`; `host/wf/generators/sca/framework/templates/TimeService.hpp.tmpl`; `tests/sca_framework/test_fw_time.py`; `tests/sca_framework/time_service_check.cpp` |
+| S4 Standard time provision and sources | Missing | Needs hardware | `wf_time_provide` with source ids; `TimeService` and the host-only `SimGnssSource`. Real GNSS, PPS and PTP sources need a board. | `runtime/src/wf_time.c`; `library/components/time_service.json`, `sim_gnss_source.json`; `library/user/TimeService/`, `library/user/SimGnssSource/`; `tests/native/test_time_timers.py` (`test_time_service_library_components_end_to_end`) |
+| S5 Notification of references | Missing | Covered | `wf_time_subscribe` / `wf_time_unsubscribe`; `TimeService` port `notify` (interface `TimeReferences`). | `runtime/include/wf/wf.h`; `runtime/tests/test_time.c`; `library/components/time_service.json`; `library/user/TimeService/TimeService_linux_c.c` |
+| S6 Specific times | Missing | Covered | Timebases `WF_TB_SPECIFIC0 + n`, set through `wf_time_provide` and read through `wf_time_now`. | `runtime/include/wf/wf.h`; `runtime/tests/test_time.c`; `tests/sca_framework/test_fw_time.py` |
+| S7 Time stamps and references | Partial | Covered on the host | `wf_time` and `wf_time_ref`; ns send stamps in the frame (`WF_FRAME_F_STAMP_NS`, compatible with µs readers), `wf_time_msg_stamp`, `time` field and property type (`E-PROP-07`). PL packets carry ns stamps on TUSER. | `runtime/include/wf/wf_time_ext.h`; `runtime/tests/test_time_stamps.c`; `host/wf/time_types.py`; `hdl/wf_axis_stamp.sv`; `tests/native/test_time_type.py`; `tests/fpga/test_fpga_mailbox.py` (`test_pl_time_and_stamps`) |
+| S8 Accuracy reporting | Missing | Covered on the host | Uncertainty = reference + stamping (clock resolution) + rate uncertainty × elapsed, with the reserved codes (`WF_TIME_UNCERTAINTY_BEYOND`, `_UNKNOWN`, `_UNDEFINED`). Board values must be measured. | `runtime/src/wf_time.c`; `runtime/include/wf/wf.h`; `runtime/tests/test_time.c`; `tests/sca_framework/test_fw_time.py` (`test_sca_demo_reads_tai_and_utc_with_their_uncertainty`) |
+| S9 Timers on terminal time | Partial | Covered | One-shot timers and `wf_timer_start_at`; model `timer.mode` and `timer.timebase`; generated `<Comp>_<timer>_start_at`. Periodic timers unchanged. | `runtime/src/wf_context.c`; `schemas/model.schema.json`; `tests/native/test_time_timers.py` (`test_oneshot_fires_at_absolute_times_end_to_end`); `tests/native/fixtures/time_alarm/` |
+| S10 Monotonic versus time of day | Partial | Covered | Separate timebase ids; conversion only through `wf_time_convert`; a timer converts once, when armed. | `runtime/include/wf/wf.h`; `runtime/src/wf_time.c`; `runtime/tests/test_time.c` |
+| S11 Several time domains | Partial | Covered on the host | Pack `timebases[].readable_from` (rules `P-040`/`P-041`); warning `W-TIME-01` for a deadline across domains with no shared timebase; host shared time table across Linux and FreeRTOS-simulator processes, refused for targets by `E-TIME-02`. | `host/wf/resolve.py`; `host/wf/packsdk.py`; `tests/core/test_time_rules.py`; `tests/native/test_time_shared.py` (`test_linux_reference_is_read_in_the_rtos_process`, `test_a_target_deployment_is_refused`) |
+| S12 Distribution and synchronisation; PS–PL sync | Missing | Needs hardware | Offset, rate and uncertainty estimation from paired reads (`wf_time_sync_estimate`, `wf_time_sync_apply`) and a per-domain drift simulation (`wf_time_sim_*`). Real PS–PL and APU–RPU reads, and PPS capture on a board, are not done. | `runtime/src/wf_time_sync.c`; `runtime/include/wf/wf_time_ext.h`; `runtime/tests/test_time_shared.c` |
+| S13 FPGA delivery of terminal time | Missing | Covered on the host | `hdl/wf_time_counter.sv` behind AXI4-Lite in the generated top, `time_ns[63:0]` to cores that declare `fpga_time`, atomic LO/HI reads of time and captures, software header `wf_pl_time_regs.h`. Verilator only: no synthesis. | `hdl/wf_time_counter.sv`, `hdl/wf_axil_time_counter.sv`; `host/wf/generators/fpga/templates/pl_top.sv.j2`, `wf_pl_time_regs.h.tmpl`; `hdl/tb/tb_wf_time_counter.cpp`, `tb_wf_axil_time_counter.cpp`; `tests/fpga/test_fpga_time_counter.py` |
+
+**Notes on the evidence.**
+
+- `wf_sca/TimeService.hpp` is generated into `gen/sca/framework/include/` and is not in the tree.
+  The evidence is its template and planner
+  (`host/wf/generators/sca/framework/time_service.py`) and the tests that generate and compile it.
+- The RTL Transceiver core holds sample blocks against `time_ns` with its own logic. It does not
+  instantiate `hdl/wf_axis_time_gate.sv`, which is tested on its own.
+- The event channel `XcvrEventChannel` named in WINNF-XCVR2 exists only in a test variant of the
+  example (`tests/sca_framework/test_fw_event_connections.py`), not in
+  `examples/transceiver_loopback/model.json`.
+- WINNF-XCVR2 lists T3 as covered in software. This section keeps it Partial because the
+  run-time packet length control is documented there as not implemented.
+
+### 8.3 Test run
+
+Command, run once on the working tree:
+
+```
+python3 -m pytest tests/native/test_time_shared.py tests/native/test_time_type.py \
+  tests/sca_framework/test_fw_time.py tests/tooling/test_transceiver_loopback.py \
+  tests/core/test_xcvr_rules.py tests/fpga/test_fpga_mailbox.py \
+  tests/fpga/test_transceiver_fpga.py tests/fpga/test_fpga_time_counter.py -q -p no:cacheprovider
+```
+
+Result: **190 passed, 0 failed** in 147.8 s. Started 2026-12-16 23:00:57 UTC, ended 23:03:25 UTC.
+The Verilator testbenches and `wf test --strict` runs inside these files ran as part of it. The
+runtime C suite (`runtime/tests`) and `make -C hdl/tb` were not run separately for this section;
+their results are in the status files.
+
+### 8.4 What needs hardware
+
+Nothing below is simulated as if it were real.
+
+- **RF front end** (T1, T5, T6, T10, T15): an AD9361 driver through Linux IIO or the RFDC driver;
+  measured tuning durations, lead times and gains; a real AGC loop; an electrical strobe input;
+  `rf_frontends` values imported from a board instead of nominal ones.
+- **Time sources and sync** (S4, S12): PPS capture, GNSS, PTP and NTP sources; PS–PL and APU–RPU
+  time synchronisation from real counter reads.
+- **Terminal time on a board** (S1, S11): the PL counter as the one terminal time read by A53, R5
+  and PL over MMIO; the read latency of the PL counter, which bounds the stamping uncertainty; a
+  time table shared between processors (today host shared memory only, `E-TIME-02`); a measured
+  rate uncertainty.
+- **FPGA implementation** (T4, T9, T14, S13): synthesis, timing closure and resource use of the
+  Transceiver core, the mailbox and the time counter; clock domain crossing for the counter; a DMA
+  engine for the stream ports and routing of the mailbox `irq` to an interrupt controller.
+
+### 8.5 Totals
+
+| Facility | When | Covered | Covered on the host | Partial | Missing | Needs hardware |
+|---|---|---|---|---|---|---|
+| Transceiver (TS-0008), 15 rows | before (section 2.2) | 1 | – | 9 | 5 | – |
+| Transceiver (TS-0008), 15 rows | now | 3 | 8 | 1 | 0 | 3 |
+| Time Service (TS-3004), 13 rows | before (section 3.2) | 0 | – | 5 | 8 | – |
+| Time Service (TS-3004), 13 rows | now | 4 | 7 | 0 | 0 | 2 |
+
+Section 2.2 and 3.2 did not use "Covered on the host" or "Needs hardware"; their "Covered" meant
+"covered in substance" and is counted as Covered.
