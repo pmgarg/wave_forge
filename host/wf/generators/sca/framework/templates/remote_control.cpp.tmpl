@@ -148,6 +148,9 @@ bool remoteStopRequested() noexcept {
     return g_stop_seen;
 }
 
+ControlLink *remoteLink(std::size_t i) noexcept { return i < WF_SCA_REMOTE_PROCESSES ? &g_links[i] : nullptr; }
+RemoteResource *remoteProxy(const char *identifier) noexcept { return proxyOf(identifier); }
+
 bool remoteCalls(const char *identifier, std::uint32_t &initialize, std::uint32_t &start, std::uint32_t &stop,
                  std::uint32_t &release) noexcept {
     const RemoteResource *proxy = proxyOf(identifier);
@@ -173,6 +176,8 @@ bool remoteHosts(const char *) noexcept { return false; }
 wf_status remoteLifecycle(const char *, LifecycleOp) noexcept { return WF_INVALID; }
 bool remoteRunning(const char *) noexcept { return false; }
 bool remoteStopRequested() noexcept { return false; }
+ControlLink *remoteLink(std::size_t) noexcept { return nullptr; }
+RemoteResource *remoteProxy(const char *) noexcept { return nullptr; }
 bool remoteCalls(const char *, std::uint32_t &initialize, std::uint32_t &start, std::uint32_t &stop,
                  std::uint32_t &release) noexcept {
     initialize = start = stop = release = 0;

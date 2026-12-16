@@ -13,6 +13,11 @@ DESCRIPTIONS = {
     "CF_StandardEvent.idl": "Module StandardEvent: state-change and component-change event types (written for WaveForge)",
     "CosEventComm.idl": "The push model interfaces PushConsumer and PushSupplier (written for WaveForge)",
     "sca_demo_events.inc": "The steps of sca_demo for event channels, standard events, log records and PRODUCER_LOG_LEVEL",
+    # SCA-REST: event-channel connections of the SAD and DCDs (SCA88, SCA89)
+    "EventConnections.hpp": "Event-channel connections of the SAD and DCDs (`domainfinder type=\"eventchannel\"`): "
+                            "made by `create()`, broken by `releaseObject()`",
+    "EventConnections.cpp": "Their table, read back from the generated SAD and DCDs, and the connect / disconnect code",
+    "sca_demo_screst.inc": "The steps of `sca_demo` for the event-channel connections and the child-device exec params",
     "CFFramework.hpp": "SCA 4.1 framework control interfaces as C++ abstract classes (namespace `CF`)",
     "Framework.hpp": "The facade classes: `Node`, `DeviceManager`, `DomainManager`, `ApplicationFactory`, `Application`",
     "Framework.cpp": "Their implementation over the runtime's `wf_app_*` functions",

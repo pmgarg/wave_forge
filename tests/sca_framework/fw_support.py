@@ -55,12 +55,15 @@ LIBRARY = ("framework/CMakeLists.txt", "framework/include/wf_sca/Framework.hpp",
            "framework/include/wf_sca/AdapterControl.hpp", "framework/include/wf_sca/ProcessAdapters.hpp",
            "framework/src/framework_adapters.cpp",
            # WP-F: the life cycle of components in other processes (stubs when there are none)
-           "framework/include/wf_sca/RemoteControl.hpp", "framework/src/remote_control.cpp")
+           "framework/include/wf_sca/RemoteControl.hpp", "framework/src/remote_control.cpp",
+           # SCA-REST: event-channel connections of the SAD and DCDs (SCA88, SCA89)
+           "framework/include/wf_sca/EventConnections.hpp", "framework/src/EventConnections.cpp")
 DEMO = ("framework/demo/sca_demo.cpp", "framework/demo/sca_demo_factories.inc",
         "framework/demo/sca_demo_files.inc",   # WP-E
         "framework/demo/sca_demo_events.inc",  # WP-B
         "framework/demo/sca_demo_plan.inc",    # WP-D
-        "framework/demo/sca_demo_lifecycle.inc")   # B1
+        "framework/demo/sca_demo_lifecycle.inc",   # B1
+        "framework/demo/sca_demo_screst.inc")   # SCA-REST: event-channel connections
 # WP-F: a Linux process on the build machine plus an RTOS-simulator process with components:
 # the control-link proxies and sca_split_demo.
 SPLIT = ("framework/include/wf_sca/RemoteResource.hpp", "framework/src/RemoteResource.cpp",

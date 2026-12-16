@@ -531,7 +531,9 @@ def uof_rows(view: View) -> list[list[str]]:
         ["BaseComponent: Configurable", "SCA 4.1-aligned", res,
          "`configure`, `query`; values are typed scalars or fixed-size storage, not a CORBA `any`"],
         ["BaseComponent: Connectable", "partly SCA 4.1-aligned", res, "only the connections of the model"],
-        ["BaseComponent: Testable", "partly SCA 4.1-aligned", res, "built-in tests 0 and 1; no test values"],
+        ["BaseComponent: Testable", "partly SCA 4.1-aligned", res,
+         "built-in tests 0 and 1, and the model's `tests` (user hook `<Component>_test`); `testValues` are "
+         "configured before and queried after the test"],
     ]
     if has_device:
         rows.append(["Device: Allocatable, Manageable", "SCA 4.1-aligned", "`wf_sca::Device` (`<Component>_Device`)",
@@ -597,8 +599,11 @@ def coverage_rows(view: View) -> list[list[str]]:
          "simple, string, struct and sequence properties; values are typed scalars or the runtime's fixed-size "
          "storage, not a CORBA `any`"],
         ["Base application", "`CF::TestableInterface` (`runTest`)", "Partial", res,
-         "runs the component's `run_test`: test 0 (presence) and test 1 (generated self check), declared as PRF "
-         "`test` elements; other ids are `UnknownTest`; test input and output properties are not carried"],
+         "runs the component's `run_test`: test 0 (presence), test 1 (generated self check) and the tests the model "
+         "declares (component `tests`, user hook `<Component>_test`), all declared as PRF `test` elements; other ids "
+         "are `UnknownTest`. `testValues` entries name properties (or `test<id>.<property>`): writable ones are "
+         "configured before the test, every one is queried after it; an unknown one is `UnknownProperties`. Inputs "
+         "and results are scalar or string properties only"],
         ["Base application", "`CF::PortAccessor` (`connectUsesPorts`, `disconnectPorts`)", "Partial", res,
          "connects and disconnects the model's connections through `wf_app_connect` / `_disconnect`; a "
          "connection to an object reference outside the model cannot be made; a connection whose sending end "

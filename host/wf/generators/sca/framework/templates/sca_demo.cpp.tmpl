@@ -783,6 +783,8 @@ void adapter_phase(const fw::Deployment &d) {
 #include "sca_demo_platform.inc"
 // B1 hook: steps that show the application life cycle going through the per-component adapters.
 #include "sca_demo_lifecycle.inc"
+// SCA-REST hook: steps of the SAD/DCD event-channel connections (SCA88, SCA89).
+#include "sca_demo_screst.inc"
 
 // ---- the sequence ------------------------------------------------------------------------
 // Steps that tear the domain down again; also run after a failed create().
@@ -1002,6 +1004,7 @@ int run(const Options &opt) {
         }
         wpa_after_create(*application, application_entry);   // WP-A hook
         wpb_after_create(factory, application_entry);   // WP-B hook: SCA99, SCA101
+        screst_after_create();   // SCA-REST hook: event-channel connections made by create() (SCA88, SCA89)
         const CF::ComponentSequence deployed = application->deployedComponents();
         for (std::size_t i = 0; i < deployed.length; i++) {
             wf_log("       deployed %s %s (%s): %s", CF::to_string(deployed.items[i].type), deployed.items[i].identifier,
@@ -1171,6 +1174,7 @@ int run(const Options &opt) {
         b1_after_release(d);   // B1 hook: one Resource::releaseObject per application component
         wpa_after_release();   // WP-A hook
         wpb_after_release(application_name);   // WP-B hook: REMOVED event, unregister, log summary
+        screst_after_release();   // SCA-REST hook: event-channel connections broken by releaseObject()
     }
 
     // -- uninstall, unregister ---------------------------------------------------------------------

@@ -11,6 +11,7 @@
 #include "wf_sca/DeploymentPlan.hpp"     // WP-D hook: create() checks against the deployment plan
 #include "wf_sca/AdapterControl.hpp"     // B1 hook: the life cycle goes through the per-component adapters
 #include "wf_sca/RemoteControl.hpp"      // WP-F hook: components of other processes, through their proxies
+#include "wf_sca/EventConnections.hpp"   // SCA-REST hook: event-channel connections (SCA88, SCA89)
 
 #include <cstring>
 
@@ -438,6 +439,12 @@ bool Application::teardown() noexcept {
         node_->trace("deactivate", d.process, WF_OK, "timers and execution contexts stopped");
         node_->contexts_started_ = false;
         node_->activated_ = false;
+    }
+    {   // SCA-REST hook: break the event-channel connections (PushSupplier, PushConsumer) of create()
+        const std::size_t broken = eventconn::disconnectAll();
+        if (broken != 0) {
+            node_->trace("disconnect", "event channels", WF_OK, "event-channel connections of the SAD and DCDs");
+        }
     }
     while (connected_ > 0) {
         const ConnectionEntry &c = d.connections[--connected_];
@@ -1037,6 +1044,20 @@ CF::FrameworkStatus ApplicationFactory::create(
             (void)a.teardown();
             return refuse(CF::FrameworkStatus::CREATE_APPLICATION_ERROR, "connect", c.id, st,
                           "PortAccessor::connectUsesPorts failed");
+        }
+    }
+
+    {   // SCA-REST hook: event-channel connections of the SAD and DCDs (SCA88); a channel that does
+        // not exist yet is created (SCA89)
+        const char *failed = nullptr;
+        const wf_status st = eventconn::connectAll(failed);
+        if (eventconn::tables().count != 0) {
+            node_->trace("connect", failed != nullptr ? failed : "event channels", st, "domainfinder eventchannel");
+        }
+        if (st != WF_OK) {
+            (void)a.teardown();
+            return refuse(CF::FrameworkStatus::CREATE_APPLICATION_ERROR, "connect", failed, st,
+                          "an event-channel connection could not be made");
         }
     }
 

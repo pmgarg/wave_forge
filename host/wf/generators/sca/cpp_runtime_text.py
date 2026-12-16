@@ -141,7 +141,8 @@ public:
 
     // CF::TestableInterface -> the component's run_test operation (built-in tests 0 and 1, and
     // the tests the model declares, which call the user's <Component>_test). FIX-SCA S-09
-    // (SCA19-SCA25): every entry of testValues must name a property of the component, else
+    // (SCA19-SCA25): every entry of testValues must name a property of the component (by its
+    // id, or by the PRF test id "test<n>.<property>"; a PRF id is an XML ID), else
     // UNKNOWN_PROPERTIES and no test runs (the unknown entries are marked `invalid`). Entries
     // that name a writable property are inputs: they are configured before the test (a value
     // the component refuses is UNKNOWN_PROPERTIES, no test runs). After the test every entry
@@ -768,20 +769,33 @@ CF::Status Resource::runTest(std::uint32_t testid, CF::Properties &testValues) n
         last_status_ = WF_INVALID;
         return CF::Status::UNKNOWN_PROPERTIES;
     }
+    // The property an entry names: its id, or the part after "test<n>." (the PRF test id).
+    auto property_of = [](const char *id) noexcept -> const char * {
+        if (id != nullptr && std::strncmp(id, "test", 4) == 0) {
+            const char *p = id + 4;
+            while (*p >= '0' && *p <= '9') {
+                ++p;
+            }
+            if (p != id + 4 && *p == '.') {
+                return p + 1;
+            }
+        }
+        return id;
+    };
     bool unknown = false;
     for (std::size_t n = 0; n < testValues.length; ++n) {
         CF::DataType &entry = testValues.items[n];
-        entry.invalid = detail::findProperty(*component_, entry.id) == nullptr;
+        entry.invalid = detail::findProperty(*component_, property_of(entry.id)) == nullptr;
         unknown = unknown || entry.invalid;
     }
     for (std::size_t n = 0; n < testValues.length && !unknown; ++n) {
         CF::DataType &entry = testValues.items[n];
-        const wf_property_desc *desc = detail::findProperty(*component_, entry.id);
+        const wf_property_desc *desc = detail::findProperty(*component_, property_of(entry.id));
         const std::uint32_t kinds = desc->kinds != 0 ? desc->kinds : (desc->readonly ? WF_PK_QUERY : (WF_PK_CONFIGURE | WF_PK_QUERY));
         if (desc->readonly || (kinds & WF_PK_CONFIGURE) == 0) {
             continue;   // a result
         }
-        entry.invalid = detail::configureProperty(*app_, *component_, entry.id, entry) != WF_OK;
+        entry.invalid = detail::configureProperty(*app_, *component_, property_of(entry.id), entry) != WF_OK;
         unknown = entry.invalid;
     }
     if (unknown) {
@@ -792,7 +806,7 @@ CF::Status Resource::runTest(std::uint32_t testid, CF::Properties &testValues) n
     if (last_status_ == WF_OK) {
         for (std::size_t n = 0; n < testValues.length; ++n) {
             CF::DataType &entry = testValues.items[n];
-            entry.invalid = detail::queryProperty(*app_, *component_, entry.id, entry) != WF_OK;
+            entry.invalid = detail::queryProperty(*app_, *component_, property_of(entry.id), entry) != WF_OK;
         }
         return CF::Status::OK;
     }

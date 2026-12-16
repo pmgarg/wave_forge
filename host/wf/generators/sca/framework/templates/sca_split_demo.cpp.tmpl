@@ -13,14 +13,14 @@
 //
 // Steps: the node boots (the data links to the other processes come up), the control link to
 // each remote process opens (an RPMsg-style request/reply link, simulated with two shm_ring
-// transports), the remote agent registers its process, domain
-// and components, one DeviceManager per CPU domain registers with the DomainManager (SCA216),
-// the application of this process is installed and created through the facade (the heap is
-// frozen after that), then a
-// RemoteResource proxy drives the remote component @REMOTE_COMPONENT@: initialize, query, configure,
-// query, start (then ApplicationManager.start: the waveform runs across the domains), runTest,
-// stop, plus refusals; finally the remote run is ended and the
-// DeviceManager of the remote domain unregisters.
+// transports) and the remote agent registers its process, domain and components
+// (attachRemoteProcesses: one RemoteResource proxy per remote component), one DeviceManager per
+// CPU domain registers with the DomainManager (SCA216), the application is installed and created
+// through the facade (create() initializes the remote components through their proxies; the heap
+// is frozen after that), the proxy of @REMOTE_COMPONENT@ is queried and configured, then ONE
+// ApplicationManager.start starts the components of both processes in start order, the waveform
+// runs across the domains, ApplicationManager.stop and releaseObject stop and release them all;
+// finally the remote run is ended and the DeviceManager of the remote domain unregisters.
 // Every step prints one line; the last line is SCA_SPLIT_DEMO_RESULT {...}. Exit code 0 when
 // every step passed and the heap guard saw no allocation after the freeze point.
 #include <cstdarg>
@@ -36,20 +36,12 @@ extern "C" {
 
 #include "wf_sca/Framework.hpp"
 #include "wf_sca/AdapterControl.hpp"
+#include "wf_sca/RemoteControl.hpp"
 #include "wf_sca/RemoteResource.hpp"
 
 namespace fw = wf_sca::framework;
 
 namespace {
-
-struct RemoteProcess {
-    const char *process;
-    const char *domain;
-};
-const RemoteProcess k_remotes[] = {
-@REMOTES@
-};
-constexpr std::size_t k_remote_count = sizeof k_remotes / sizeof k_remotes[0];
 
 const fw::ProcessHooks k_hooks = {
     &wf_assembly_app, wf_assembly_wire, wf_assembly_link_up, wf_assembly_start_contexts,
@@ -60,7 +52,6 @@ fw::DomainManager g_domain(g_node);
 alignas(fw::DeviceManager) unsigned char g_manager_storage[WF_SCA_FW_MAX_MANAGERS * sizeof(fw::DeviceManager)];
 fw::DeviceManager *g_managers[WF_SCA_FW_MAX_MANAGERS];
 std::size_t g_manager_count = 0;
-fw::ControlLink g_links[k_remote_count];
 
 unsigned g_registered_managers = 0;   // DeviceManagers registered while every node was up
 unsigned g_steps = 0;
@@ -82,12 +73,26 @@ bool step(bool ok, const char *fmt, ...) {
 }
 
 fw::ControlLink *linkOfDomain(const char *domain) {
-    for (std::size_t i = 0; i < k_remote_count; i++) {
-        if (g_links[i].isOpen() && std::strcmp(g_links[i].remoteDomain(), domain) == 0) {
-            return &g_links[i];
+    for (std::size_t i = 0; i < fw::remoteProcessCount(); i++) {
+        fw::ControlLink *link = fw::remoteLink(i);
+        if (link != nullptr && link->isOpen() && std::strcmp(link->remoteDomain(), domain) == 0) {
+            return link;
         }
     }
     return nullptr;
+}
+
+// The local components of this process, all RUNNING (true) or none RUNNING (false)
+bool localStates(bool running) {
+    const fw::Deployment &d = fw::deployment();
+    for (std::size_t i = 0; i < d.componentCount; i++) {
+        const wf_component *c = d.components[i].local ? wf_app_find(&wf_assembly_app, d.components[i].identifier)
+                                                       : nullptr;
+        if (c != nullptr && (wf_component_state(c) == WF_STATE_RUNNING) != running) {
+            return false;
+        }
+    }
+    return true;
 }
 
 const char *stateName(const fw::RemoteResource &r) {
@@ -142,14 +147,14 @@ void watchTraffic(fw::RemoteResource &remote) {
 }
 #endif
 
-void driveRemote(fw::ControlLink &link, fw::Application *application) {
-    fw::RemoteResource remote(link, "@REMOTE_COMPONENT@");
-    CF::Status status = remote.initialize();
-    step(status == CF::Status::OK && remote.state() == WF_STATE_INITIALIZED,
-         "RemoteResource(%s).initialize -> %s, remote state %s", remote.identifier(), CF::to_string(status),
-         stateName(remote));
+// Between create() and start(): the proxy of the remote component, created and initialized by the
+// facade, is queried and configured over the link.
+void configureRemote(fw::RemoteResource &remote) {
+    step(remote.state() == WF_STATE_INITIALIZED && remote.lifecycleCalls().initialize == 1,
+         "ApplicationFactory.create initialized %s through its RemoteResource proxy: remote state %s",
+         remote.identifier(), stateName(remote));
 
-    status = remote.query(entry("@PROP@"));
+    CF::Status status = remote.query(entry("@PROP@"));
     const auto before = g_entry.value.@PROP_FIELD@;
     step(status == CF::Status::OK, "RemoteResource(%s).query(@PROP@) -> %s, value @PROP_FMT@", remote.identifier(),
          CF::to_string(status), @PROP_PRINT@(before));
@@ -167,38 +172,35 @@ void driveRemote(fw::ControlLink &link, fw::Application *application) {
     status = remote.configure(entry("no_such_property"));
     step(status == CF::Status::INVALID_CONFIGURATION && g_entry.invalid,
          "RemoteResource(%s).configure(no_such_property) refused -> %s", remote.identifier(), CF::to_string(status));
+}
 
-    status = remote.start();
-    step(status == CF::Status::OK && remote.started(), "RemoteResource(%s).start -> %s, remote state %s",
-         remote.identifier(), CF::to_string(status), stateName(remote));
-
-    // The components of this process start through the facade (ApplicationManager.start, through
-    // their adapters); the waveform now runs across the two domains.
-    if (application != nullptr) {
-        status = application->start();
-        step(status == CF::Status::OK, "ApplicationManager.start (the components of process %s) -> %s",
-             fw::deployment().process, CF::to_string(status));
+// One ApplicationManager.start for the components of both processes, the waveform across the
+// domains, one ApplicationManager.stop.
+void runAcrossDomains(fw::ControlLink &link, fw::RemoteResource &remote, fw::Application &application) {
+    CF::Status status = application.start();
+    step(status == CF::Status::OK && remote.started() && remote.lifecycleCalls().start == 1 && localStates(true),
+         "ApplicationManager.start -> %s: components of %s RUNNING, %s RUNNING in %s (one call, start order)",
+         CF::to_string(status), fw::deployment().process, remote.identifier(), link.remoteProcess());
 #if WF_SPLIT_HAS_COUNTER
+    if (status == CF::Status::OK) {
         watchTraffic(remote);
-#endif
     }
+#endif
 
     CF::Properties none = {nullptr, 0, 0};
     status = remote.runTest(0, none);
     step(status == CF::Status::OK, "RemoteResource(%s).runTest(0) -> %s", remote.identifier(), CF::to_string(status));
 
-    wf_osal_sleep_us(50000u);   // the component runs in the other process meanwhile
     const wf_status refreshed = remote.refreshState();
     step(refreshed == WF_OK && remote.state() == WF_STATE_RUNNING, "RemoteResource(%s) state over the link -> %s",
          remote.identifier(), stateName(remote));
 
-    status = remote.stop();
-    step(status == CF::Status::OK && !remote.started(), "RemoteResource(%s).stop -> %s, remote state %s",
-         remote.identifier(), CF::to_string(status), stateName(remote));
-    if (application != nullptr && application->started()) {
-        status = application->stop();
-        step(status == CF::Status::OK, "ApplicationManager.stop (the components of process %s) -> %s",
-             fw::deployment().process, CF::to_string(status));
+    if (application.started()) {
+        status = application.stop();
+        (void)remote.refreshState();
+        step(status == CF::Status::OK && !remote.started() && remote.lifecycleCalls().stop == 1 && localStates(false),
+             "ApplicationManager.stop -> %s: every component stopped, %s %s over the link (reverse start order)",
+             CF::to_string(status), remote.identifier(), stateName(remote));
     }
 
     // A component that the remote process does not host is refused there, not here.
@@ -209,9 +211,8 @@ void driveRemote(fw::ControlLink &link, fw::Application *application) {
          CF::to_string(status), wf_status_str(stranger.lastRemoteStatus()));
 
     step(link.link().malformed == 0 && link.link().timeouts == 0,
-         "control link %s: %u request(s), sent %llu, received %llu, malformed %llu, timeouts %llu", link.remoteProcess(),
-         remote.requests() + stranger.requests(), static_cast<unsigned long long>(link.link().sent),
-         static_cast<unsigned long long>(link.link().received),
+         "control link %s: sent %llu, received %llu, malformed %llu, timeouts %llu", link.remoteProcess(),
+         static_cast<unsigned long long>(link.link().sent), static_cast<unsigned long long>(link.link().received),
          static_cast<unsigned long long>(link.link().malformed),
          static_cast<unsigned long long>(link.link().timeouts));
 }
@@ -226,27 +227,29 @@ int wf_main(int argc, char **argv) {
         wf_log("sca_split_demo: runtime init failed");
         return 1;
     }
+    const std::size_t remotes = fw::remoteProcessCount();
     wf_log("SCA 4.1-aligned core framework facade, multi-node: model %s, deployment %s, process %s, "
-           "%u remote process(es)", d.model, d.deployment, d.process, static_cast<unsigned>(k_remote_count));
+           "%u remote process(es)", d.model, d.deployment, d.process, static_cast<unsigned>(remotes));
 
     bool up = step(g_node.boot(WF_PEER_WAIT_MS) == CF::FrameworkStatus::OK,
                    "Node.boot: process %s wired, data links to the other processes up", d.process);
-    for (std::size_t i = 0; up && i < k_remote_count; i++) {
-        const wf_status st = g_links[i].open(d.model, k_remotes[i].process, WF_PEER_WAIT_MS);
-        up = step(st == WF_OK, "control link %s.ctl.%s open (shm_ring pair, RPMsg-style host simulation) -> %s",
-                  d.model, k_remotes[i].process, wf_status_str(st));
+    if (up) {
+        const wf_status st = fw::attachRemoteProcesses(WF_PEER_WAIT_MS);
+        up = step(st == WF_OK && fw::remoteControlActive(),
+                  "attachRemoteProcesses: control link(s) %s.ctl.<process> open (shm_ring pair, RPMsg-style host "
+                  "simulation) -> %s", d.model, wf_status_str(st));
     }
-    for (std::size_t i = 0; up && i < k_remote_count; i++) {
-        const wf_status st = g_links[i].hello();
+    for (std::size_t i = 0; up && i < remotes; i++) {
+        fw::ControlLink &link = *fw::remoteLink(i);
         char listed[128] = "";
-        for (std::size_t c = 0; c < g_links[i].remoteComponentCount(); c++) {
+        for (std::size_t c = 0; c < link.remoteComponentCount(); c++) {
             (void)std::snprintf(listed + std::strlen(listed), sizeof listed - std::strlen(listed), "%s%s",
-                                c != 0 ? ", " : "", g_links[i].remoteComponent(c));
+                                c != 0 ? ", " : "", link.remoteComponent(c));
         }
-        up = step(st == WF_OK && std::strcmp(g_links[i].remoteProcess(), k_remotes[i].process) == 0
-                      && std::strcmp(g_links[i].remoteDomain(), k_remotes[i].domain) == 0,
-                  "registration over the control link: process %s, domain %s, component(s) %s -> %s",
-                  g_links[i].remoteProcess(), g_links[i].remoteDomain(), listed, wf_status_str(st));
+        up = step(std::strcmp(link.remoteProcess(), fw::remoteProcess(i)) == 0
+                      && std::strcmp(link.remoteDomain(), fw::remoteDomain(i)) == 0,
+                  "registration over the control link: process %s, domain %s, component(s) %s (one proxy each)",
+                  link.remoteProcess(), link.remoteDomain(), listed);
     }
 
     // One DeviceManager per CPU domain registers with the one DomainManager (SCA216). The
@@ -288,9 +291,9 @@ int wf_main(int argc, char **argv) {
              "DomainManager has %u DeviceManagers: %s", static_cast<unsigned>(managers.length), names);
     }
 
-    // The application of this process: installed and created through the facade (create()
-    // initializes, configures and connects the components of this process; the remote ones are
-    // driven through their proxies below).
+    // The application: installed and created through the facade (create() initializes, configures
+    // and connects the components of this process and initializes the remote ones through their
+    // proxies).
     (void)fw::processManager(wf_assembly_app);   // the adapters, in static storage before the freeze point
     fw::Application *application = nullptr;
     bool installed = false;
@@ -311,16 +314,21 @@ int wf_main(int argc, char **argv) {
     // Links open, application created: from here on an allocation is a heap violation.
     g_node.freeze();
 
-    // The remote component through its proxy, with the waveform running.
+    // The remote component through its proxy, then the waveform across the domains.
     fw::ControlLink *rpu = linkOfDomain("@REMOTE_DOMAIN@");
-    if (up && rpu != nullptr && rpu->hosts("@REMOTE_COMPONENT@")) {
-        driveRemote(*rpu, application);
+    fw::RemoteResource *remote = fw::remoteProxy("@REMOTE_COMPONENT@");
+    if (up && rpu != nullptr && remote != nullptr && application != nullptr) {
+        configureRemote(*remote);
+        runAcrossDomains(*rpu, *remote, *application);
     } else {
-        step(false, "remote component @REMOTE_COMPONENT@: not registered over a control link");
+        step(false, "remote component @REMOTE_COMPONENT@: no proxy over a control link, or no application");
     }
     if (application != nullptr) {
         const CF::Status released = application->releaseObject();
-        step(released == CF::Status::OK, "ApplicationManager.releaseObject -> %s", CF::to_string(released));
+        step(released == CF::Status::OK && (remote == nullptr || (remote->state() == WF_STATE_RELEASED
+                                                                 && remote->lifecycleCalls().release == 1)),
+             "ApplicationManager.releaseObject -> %s: %s %s through its proxy", CF::to_string(released),
+             "@REMOTE_COMPONENT@", remote != nullptr ? stateName(*remote) : "-");
     }
     if (installed) {
         const CF::FrameworkStatus status = g_domain.uninstallApplication(d.applicationIdentifier);
@@ -328,13 +336,13 @@ int wf_main(int argc, char **argv) {
     }
 
     // End of the run: the remote process ends its run, the links close, the node halts.
-    for (std::size_t i = 0; i < k_remote_count; i++) {
-        if (g_links[i].isOpen()) {
-            const wf_status st = g_links[i].shutdown();
-            step(st == WF_OK, "control link %s: shutdown of the remote run -> %s", k_remotes[i].process,
-                 wf_status_str(st));
-            g_links[i].close();
+    if (fw::remoteControlActive()) {
+        fw::detachRemoteProcesses();
+        bool closed = true;
+        for (std::size_t i = 0; i < remotes; i++) {
+            closed = closed && !fw::remoteLink(i)->isOpen();
         }
+        step(closed && !fw::remoteControlActive(), "detachRemoteProcesses: shutdown of the remote run(s), links closed");
     }
     // The remote node has left: its DeviceManager unregisters from the DomainManager.
     for (std::size_t m = 0; m < g_manager_count; m++) {
@@ -359,7 +367,7 @@ int wf_main(int argc, char **argv) {
     wf_log("SCA_SPLIT_DEMO_RESULT {\"status\": \"%s\", \"steps\": %u, \"failed\": %u, \"device_managers\": %u, "
            "\"remote_processes\": %u, \"heap_guard\": %s, \"heap_violations\": %llu}",
            (g_failed == 0 && violations == 0) ? "ok" : "failed", g_steps, g_failed,
-           g_registered_managers, static_cast<unsigned>(k_remote_count),
+           g_registered_managers, static_cast<unsigned>(remotes),
            wf_heap_guard_active() ? "true" : "false", violations);
     wf_runtime_shutdown();
     return (g_failed == 0 && violations == 0) ? 0 : 1;

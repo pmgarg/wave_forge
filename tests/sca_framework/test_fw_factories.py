@@ -170,7 +170,8 @@ WPA_STEPS = [
     r"specializedInfo COMPONENTS lists [1-9]\d* component\(s\)",
     r"ApplicationComponentFactory\(\w+_component_factory\): createComponent handed out (\d+) of \1 component\(s\) "
     r"during create",
-    r"ComponentFactory\(\w+\)\.createComponent\(\w+\) again -> CREATE_COMPONENT_FAILURE: the component exists",
+    # FIX-SCA S-13: the repeated request names the created component by its SCA77 identifier "<id>:<application>".
+    r"ComponentFactory\(\w+\)\.createComponent\(\w+:\w+\) again -> CREATE_COMPONENT_FAILURE: the component exists",
     r"ComponentFactory\(\w+\)\.createComponent\(\w+\) -> CREATE_COMPONENT_FAILURE: not an application component it "
     r"deploys",
     r"ApplicationManager\.releaseObject -> OK",

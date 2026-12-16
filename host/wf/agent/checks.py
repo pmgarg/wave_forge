@@ -13,7 +13,6 @@ from __future__ import annotations
 import math
 import os
 import shutil
-import subprocess
 import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1334,20 +1333,26 @@ def run_cppcheck(files: list[Path], user_dir: Path, include_dirs: list[Path], ti
         return [], "absent"
     if not files:
         return [], "no-files"
-    cmd = [exe, "--xml", "--xml-version=2", "--quiet", "--enable=warning,portability", "--inline-suppr",
+    cmd = ["--xml", "--xml-version=2", "--quiet", "--enable=warning,portability", "--inline-suppr",
            "--suppress=missingInclude", "--suppress=missingIncludeSystem", "--suppress=unmatchedSuppression",
            "--suppress=checkersReport", "--suppress=normalCheckLevelMaxBranches", "--max-configs=2"]
     for inc in include_dirs:
         if inc.is_dir():
             cmd.append(f"-I{inc}")
     cmd.extend(str(f) for f in files[:200])
+    # WF-SEC-02: through the isolated runner (allow-listed, minimal environment, rlimits, no network,
+    # cwd and path arguments confined to the user directory and the include directories).
+    from wf.agent import runner
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=timeout_s, check=False, shell=False,
-                              stdin=subprocess.DEVNULL, cwd=str(user_dir))
-    except subprocess.TimeoutExpired:
-        return [], "timeout"
-    except OSError:
+        proc = runner.run("cppcheck", cmd, cwd=user_dir, confine=user_dir,
+                          read_roots=[*include_dirs, *{Path(f).resolve().parent for f in files[:200]}],
+                          timeout_s=timeout_s)
+    except (runner.RunnerError, OSError):
         return [], "failed"
+    if proc.timed_out:
+        return [], "timeout"
+    if proc.isolation_failed:
+        return [], "isolation-unavailable"
     xml_text = proc.stderr[: 2 * 1024 * 1024]
     try:
         root = ElementTree.fromstring(xml_text)

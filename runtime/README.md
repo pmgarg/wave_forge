@@ -131,10 +131,21 @@ transports, connections, ingresses → `wf_app_initialize` → configure → sta
 - `wf_pool_release` returns `WF_INVALID` and counts `invalid_release` for a pointer that is
   not a block of this pool, for a block that is already free, and for a block that has been
   committed to a connection. Nothing is changed in those cases.
-- The state that is checked belongs to the block, not to one loan of it. A pointer kept after
-  its block went back to the pool and was handed out again is the new holder's block: a late
-  `wf_pool_release` or `wf_conn_cancel` with it returns `WF_OK` and takes the block away from
-  the new holder. Do not keep a pointer after commit, cancel or release.
+- Loan ownership (review 02, R14). Every block carries a 24-bit loan tag that goes up each
+  time the block is handed out (`wf_pool_acquire`, `wf_conn_loan`, and the reuse of an evicted
+  block by `drop_oldest` / `keep_latest`). The tagged calls `wf_pool_acquire_loan` /
+  `wf_pool_release_loan` and `wf_conn_loan_tagged` / `wf_conn_commit_loan` /
+  `wf_conn_cancel_loan` take a `wf_loan` handle (`msg` plus `tag`): a release, commit or cancel
+  through the handle of an earlier loan of a block that has been handed out again since returns
+  `WF_INVALID`, changes nothing and counts `stale_loan_refused` (`wf_pool_stats`,
+  `wf_conn_stats`, WF_RESULT connection entry). A handle of a block that is back in the pool and
+  not yet handed out again counts as an invalid (double) release. Generated components have
+  `<component>_<port>_loan_tagged`, `_commit_loan` and `_cancel_loan` next to the pointer calls.
+- The pointer calls (`wf_pool_release`, `wf_conn_commit`, `wf_conn_cancel`) are unchanged for
+  source compatibility and cannot tell one loan of a block from the next: a pointer kept after
+  its block went back and was handed out again is the new holder's block, and a late call with
+  it acts on that holder. Use the tagged calls where a handle can outlive its loan.
+- The tag is 24 bits: a handle exactly 2^24 loans of the same block old is not recognised.
 - The free-list head is one 64-bit word: the block index in as many bits as the pool needs,
   the version in the rest (48 bits or more for pools of up to 65535 blocks), so the version
   cannot realistically wrap between a thread's read and its compare-and-swap.
@@ -532,10 +543,27 @@ Not seen:
   when a context has no usable static stack (see "POSIX / Linux" below);
 - calls by threads that are not marked strict are counted but are never violations.
 
-A result line should therefore name them as what the guard saw (for example
-`heap_calls_seen_by_guard`), not as the allocations of the process. To measure the whole
-process, use an outside recorder (an `LD_PRELOAD` interposer, or `ltrace`/`strace`); the
-runtime does not ship one. Start contexts before `wf_heap_freeze()`.
+WF_RESULT therefore names them as what the guard saw: `heap_calls_seen_by_guard`
+(`wf_heap_guard_calls()`) and `heap_violations` (`wf_heap_guard_violations()`). The older key
+`heap_allocs` stays, with the same value as `heap_calls_seen_by_guard`, for readers written
+against v0.2. Start contexts before `wf_heap_freeze()`.
+
+To measure the whole process, shared libraries included, preload the optional recorder
+`tools/wf_alloc_recorder.c` (review 02, R11; Linux/glibc, host test runs only):
+
+```sh
+gcc -shared -fPIC -O2 -o libwf_alloc_recorder.so runtime/tools/wf_alloc_recorder.c
+WF_ALLOC_RECORDER_OUT=alloc.txt LD_PRELOAD=$PWD/libwf_alloc_recorder.so OUT/build/wf_apu_main --duration-ms 500
+```
+
+It counts `malloc`, `calloc`, `realloc` and `free` per thread, before and after a marker.
+`wf_heap_freeze()` calls the marker `wf_alloc_recorder_mark()` through a weak reference that
+only resolves when the recorder is preloaded. At exit it appends
+`WF_ALLOC_RECORDER ... marker=wf_heap_freeze marked=1 before=N after=N threads_after=N` and one
+`WF_ALLOC_THREAD tid=... malloc=... calloc=... realloc=... free=...` line per thread that
+allocated after the marker. It still does not see `mmap` or `brk` made by libc itself (use
+`strace` for those). On `ref_waveform` `host_linux` it shows 4 calls before the freeze (thread
+start-up in libc) and 0 after.
 
 ## Transports
 
@@ -671,12 +699,26 @@ malformed frame); they are not a security boundary against a hostile local proce
   of service, not a takeover. Abstract-namespace unix
   sockets have no access control at all, and the peer's credentials (`SO_PEERCRED`) are not
   checked; use the filesystem form in a directory with suitable permissions to restrict it.
-- **Liveness.** The locks tell a starting process whether an owner or a peer is alive. They
-  are not used on the data path: the owner of a ring does not notice that its peer was
-  killed. The peer still counts as attached, a sending owner fills the ring and then reports
-  `WF_FULL`, a receiving owner reads `WF_EMPTY`. A peer that comes back attaches again
-  (`resets` on the owner). Liveness of a process is the supervisor's job (`wf run` ends the
-  run when a process exits).
+- **Liveness (review 02, R20).** The locks tell a starting process whether an owner or a
+  peer is alive; they are not used on the data path, so a killed peer still counts as
+  attached there (a sending owner fills the ring and then reports `WF_FULL`, a receiving owner
+  reads `WF_EMPTY`; a peer that comes back attaches again, `resets` on the owner). Peer
+  liveness is detected next to the data path: the ring header holds a heartbeat counter per
+  end (`owner_beat`, `peer_beat`, layout ABI 3), advanced by `wf_transport_v1.heartbeat`.
+  A `wf_link_watch` per link (generated for every link of a process, ticked by `wf_app_wait`
+  about every 10 ms) notes on its own clock when the peer's counter last moved. A peer that
+  is still attached but whose counter has not moved for the timeout is `peer_lost` (counted
+  once per loss, logged once; `peer_back` when it beats again); a peer that stopped the link
+  in an orderly way is `closed`, not lost. The timeout is `WF_PEER_TIMEOUT_MS` (environment,
+  POSIX; or the build definition), default 2000 ms. WF_RESULT reports `links` with
+  `peer_state`, `peer_lost`, `peer_back`, `beats_seen`, `last_seen_ms` and `timeout_ms`, and
+  `wf run` totals `peer_lost` and puts the gap of a link whose peer was lost down to that
+  loss (`reconciliation.status = "peer_lost"`) instead of "unaccounted". This is detection
+  of a dead or hung process, **not security**: any local process that can open the ring can
+  keep a beat going. `unix_socket` has no heartbeat (`peer_state` "unsupported"): the kernel
+  closes the connection of a dead process and the data path sees the hang-up. A process
+  stopped in a debugger also stops beating and is reported lost. Supervising processes is
+  still the job of `wf run`, which ends the run when a process exits.
 - **Run id.** Everything is keyed by `WF_RUN_ID`. Two runs with the same id on one machine
   are the "second owner" case above: the second fails to start. In containers with separate
   pid namespaces that share `/dev/shm` the locks still work; the pid shown in the log line

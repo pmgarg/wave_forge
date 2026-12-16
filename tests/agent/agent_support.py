@@ -158,3 +158,11 @@ def new_shapes(ref: dict) -> dict:
     m["deployments"][0]["bindings"] += [{"connection": "c_mgmt", "transport": "local_queue"},
                                         {"connection": "c_radio", "transport": "local_queue"}]
     return m
+
+
+def approve(kernel, proposal_id: str, by: str = "Reviewer", source: str | None = None) -> dict:
+    """What `wf agent apply --approve` and the Studio's Apply button do first (WF-SEC-06): record a human
+    approval bound to the proposal's current content."""
+    from wf.agent import approvals
+    return approvals.grant(kernel.project, kernel.proposals.load(proposal_id), by,
+                           source or getattr(kernel, "approval_source", None) or "cli")

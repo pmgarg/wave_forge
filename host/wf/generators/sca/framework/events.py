@@ -85,6 +85,10 @@ COS_EVENT_COMM_IDL = """// CosEventComm.idl - the push model interfaces of the O
 #ifndef WF_SCA_COS_EVENT_COMM_IDL
 #define WF_SCA_COS_EVENT_COMM_IDL
 
+// WP-G: the OMG repository id prefix, so the ids are IDL:omg.org/CosEventComm/PushConsumer:1.0 and
+// so on, as an OMG event service expects. It applies to this file only.
+#pragma prefix "omg.org"
+
 module CosEventComm {{
     exception Disconnected {{
     }};

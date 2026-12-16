@@ -229,6 +229,8 @@ def cmd_show(args) -> int:
     if proposal.get("shared_state"):
         print("  applying needs --accept-shared-state as well as --approve, or a change of the user code first")
     new_errors = proposal.get("new_errors", [])
+    from wf.agent.approvals import content_sha256
+    print(f"content sha256: {content_sha256(proposal)}  (approve exactly this: --approve --content-sha256 HASH)")
     print(f"new errors: {len(new_errors)}")
     for d in new_errors:
         print(f"  ERROR {d['rule_id']} {d.get('path', '')}: {d['message']}")
@@ -250,6 +252,15 @@ def cmd_apply(args) -> int:
             approved_by = "unknown-user"
     # The only place on the command line where a kernel that can apply is built: after --approve.
     kernel = _kernel(args, allow_apply=True, approval_source="cli")
+    # WF-SEC-06: the person's approval is recorded first, bound to the proposal content (and, with
+    # --content-sha256, to exactly the content shown by `wf agent show`); apply refuses without it.
+    from wf.agent import approvals
+    try:
+        approvals.grant(kernel.project, kernel.proposals.load(args.id), approved_by, "cli",
+                        getattr(args, "content_sha256", None))
+    except approvals.ApprovalError as exc:
+        print(f"error: {exc.code}: {exc.message}", file=sys.stderr)
+        return 2
     call_args = {"id": args.id, "approved_by": approved_by}
     if args.accept_new_errors:
         call_args["accept_new_errors"] = True
@@ -267,6 +278,26 @@ def cmd_apply(args) -> int:
             how = "layout kept" if result.get("layout_kept") else "file rewritten as indented JSON in the original key order"
             print(f"{result['target']}: {lines['removed']} line(s) removed, {lines['added']} added ({how})")
     return 0
+
+
+@_guarded
+def cmd_audit(args) -> int:
+    """`wf agent audit verify MODEL`: check the hash chain of .wf/audit.jsonl (WF-SEC-05)."""
+    from wf.agent import audit
+    from wf.agent.project import Project
+    project = Project(args.model)
+    result = audit.verify(project.state_dir, getattr(args, "expect_head", None))
+    if args.json:
+        _print_json(result)
+    else:
+        legacy = f", {result['legacy_records']} older unchained record(s)" if result["legacy_records"] else ""
+        if result["ok"]:
+            print(f"audit log intact: {result['records']} chained record(s){legacy}; head {result['head']}")
+        else:
+            print(f"audit log FAILED verification ({result['records']} chained record(s){legacy}):")
+            for problem in result["problems"][:50]:
+                print(f"  {problem}")
+    return 0 if result["ok"] else 2
 
 
 # ----------------------------------------------------------------------------------
@@ -428,7 +459,17 @@ def register(subparsers) -> None:
     p.add_argument("--accept-shared-state", action="store_true",
                    help="apply a context change although callbacks that share user state will then run "
                         "concurrently (rule A-CODE-11); you take responsibility for protecting that state")
+    p.add_argument("--content-sha256", metavar="HASH",
+                   help="approve only if the proposal still has this content hash (printed by `wf agent show`)")
     p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("audit", help="check the tamper-evident audit log of the agent layer")
+    p.add_argument("action", choices=["verify"], help="verify: recompute the hash chain of <project>/.wf/audit.jsonl")
+    p.add_argument("model", help="model file; its directory holds .wf/audit.jsonl")
+    p.add_argument("--expect-head", metavar="HASH", help="also require the last record to have this hash "
+                                                          "(a head hash kept outside the project)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_audit)
 
     p = model_command("ask", "ask about the project (deterministic unless WF_AGENT_PROVIDER is set)", cmd_ask)
     p.add_argument("question")

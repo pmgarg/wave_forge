@@ -54,7 +54,13 @@ add_subdirectory("${WF_RUNTIME_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/wf_runtime")
 # Generated code must compile clean; user code gets the warnings but not -Werror.
 set(WF_GEN_FLAGS -std=c11 -Wall -Wextra -Wpedantic -Werror)
 set(WF_USER_C_FLAGS -std=c11 -Wall -Wextra)
+{% if m.uses_cpp %}
+# PMR hook (REQ-07): C++ components are built like the SCA adapters, without exceptions and RTTI
+# (an exhausted pmr arena then calls the handler of wf/wf_pmr.hpp and aborts).
+set(WF_USER_CXX_FLAGS -std=c++17 -Wall -Wextra -fno-exceptions -fno-rtti)
+{% else %}
 set(WF_USER_CXX_FLAGS -std=c++17 -Wall -Wextra)
+{% endif %}
 
 function(wf_generated)   # generated sources: warnings are errors
   set_source_files_properties(${ARGN} PROPERTIES COMPILE_OPTIONS "${WF_GEN_FLAGS}")
@@ -73,6 +79,12 @@ function(wf_shared_user_sources out component own)
       continue()
     endif()
     file(STRINGS "${candidate}" hook LIMIT_COUNT 1 REGEX "^[A-Za-z_].*[^A-Za-z0-9_]${component}_on_initialize[ \t]*\\(")
+{% if m.uses_cpp %}
+    if("${hook}" STREQUAL "")   # PMR hook (REQ-07): a C++ class implementation ends with <COMPONENT>_COMPONENT(Class)
+      string(TOUPPER "${component}" upper)
+      file(STRINGS "${candidate}" hook LIMIT_COUNT 1 REGEX "^[ \t]*${upper}_COMPONENT[ \t]*\\(")
+    endif()
+{% endif %}
     if("${hook}" STREQUAL "")
       list(APPEND found "${candidate}")
     endif()
@@ -83,6 +95,10 @@ endfunction()
 function(wf_link_strict target)
   if(WF_STRICT)
     target_link_libraries(${target} PRIVATE wf_heap_guard)
+{% if m.uses_cpp %}
+    # PMR hook (REQ-07): with C++ components, global operator new/delete count into the guard too.
+    target_link_libraries(${target} PRIVATE wf_heap_guard_cxx)
+{% endif %}
   endif()
 endfunction()
 

@@ -65,6 +65,25 @@ def test_framework_objects_are_generated(files):
     assert "POA_CosEventComm::PushConsumer" in files["client/sca_corba_client_framework.inc"]
 
 
+def test_cos_event_comm_has_the_omg_repository_ids(tmp_path):
+    """CosEventComm.idl carries #pragma prefix "omg.org": the repository ids omniidl puts into the
+    stubs are the OMG ones (IDL:omg.org/CosEventComm/PushConsumer:1.0)."""
+    from wf.generators import sca
+
+    text = next(a.content for a in sca.plan(load_ir("host_linux")) if a.path.endswith("/CosEventComm.idl"))
+    assert '#pragma prefix "omg.org"' in text
+    cmd = omniidl_command()
+    if cmd is None:
+        pytest.skip("omniidl is not installed or does not run (package omniidl)")
+    (tmp_path / "CosEventComm.idl").write_text(text)
+    run = subprocess.run(cmd + ["-bcxx", f"-C{tmp_path}", str(tmp_path / "CosEventComm.idl")],
+                         capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stdout + run.stderr
+    stubs = (tmp_path / "CosEventCommSK.cc").read_text()
+    assert '"IDL:omg.org/CosEventComm/PushConsumer:1.0"' in stubs
+    assert '"IDL:omg.org/CosEventComm/PushSupplier:1.0"' in stubs
+
+
 def test_the_runtime_callback_does_not_allocate(files):
     """The channel's consumer callback can run in a strict execution context: it only copies the
     event into the fixed ring (no new, no std::string, no CORBA call)."""

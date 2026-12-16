@@ -394,6 +394,45 @@ def _pool_breakdown(ir: dict) -> list[list] | None:
     return rows
 
 
+def _depth_and_stats(ir: dict) -> list[str]:
+    """F-27: what queue_depth bounds on each kind of link, and what the run statistics count."""
+    remote = [c for c in ir["connections"] if c.get("scope") not in (None, "intra_process", "process", "local")]
+    lines = [
+        "",
+        "## Queue depth and run statistics",
+        "",
+        "A connection inside one process holds at most `queue_depth` messages: on loan, waiting, or in "
+        "the handler. Its pool above has exactly that many blocks.",
+    ]
+    if remote:
+        lines += [
+            "",
+            "A connection between processes has three stages, each bounded by its own `queue_depth`: the "
+            "sending connection (frames the transport could not take yet), the transport (`shm_ring`: "
+            "`queue_depth` frames in the ring; `unix_socket`: the kernel socket buffer instead) and the "
+            "receiving ingress (messages waiting for the destination context). With `return_full` a sender "
+            "therefore sees `WF_FULL` only when up to three times `queue_depth` messages are under way, and "
+            "which stage drops first under a dropping policy depends on which one fills first. The pool "
+            "estimate above covers the receiving stage; the sending process holds a pool of the same size. "
+            "Connections between processes in this deployment: "
+            + ", ".join(f"`{c['id']}` (depth {c.get('queue_depth', '?')})" for c in remote) + ".",
+        ]
+    lines += [
+        "",
+        "The same definitions hold for every kind of connection in the WF_RESULT line and the `wf run` report:",
+        "",
+        "- `sent`: messages the connection accepted (commit or send returned `WF_OK`).",
+        "- `delivered`: accepted messages that left the connection: the handler returned (in one process) "
+        "or the transport took the frame (between processes; the receiving process counts its own "
+        "`received` and `delivered`).",
+        "- `dropped`: messages the overflow policy discarded: a new one not accepted (`drop_new`, not in "
+        "`sent`) or an accepted one evicted before it left (`drop_oldest`, `keep_latest`).",
+        "- `full`: calls that returned `WF_FULL` (`return_full` back-pressure); nothing was lost.",
+        "- At any time `sent` = `delivered` + evicted + still waiting; with `return_full` nothing is evicted.",
+    ]
+    return lines
+
+
 def memory(ir: dict) -> Artifact:
     instances = {i["id"]: i for i in ir["instances"]}
     ledger = {e["instance"]: e for e in ir["memory_ledger"]}
@@ -451,6 +490,7 @@ def memory(ir: dict) -> Artifact:
     if any(i["target_kind"] == "fpga" for i in ir["instances"]):
         lines += ["", "For an instance in the FPGA domain the figures are the software-side estimate only. "
                       "FPGA resources (block RAM, registers, logic) are not estimated here."]
+    lines += _depth_and_stats(ir)   # F-27 of review 01: depth rule and run statistics
     lines += ["", "## Memory profiles", ""]
     used = {}
     for inst in ir["instances"]:

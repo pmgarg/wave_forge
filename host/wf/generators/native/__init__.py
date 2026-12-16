@@ -84,6 +84,8 @@ def plan(ir: dict) -> list[Artifact]:
         gen(f"{c['dir']}/{c['id']}.h", "component.h.j2", origin, c=c)
         gen(f"{c['dir']}/{c['id']}_internal.h", "component_internal.h.j2", origin, c=c)
         gen(f"{c['dir']}/{c['id']}_gen.c", "component_gen.c.j2", origin, c=c)
+        if c["cpp_class"]:   # PMR hook (REQ-07): C++ class API over the C glue
+            gen(f"{c['dir']}/{c['id']}.hpp", "component.hpp.j2", origin, c=c)
         if c["id"] not in state_done:
             state_done.add(c["id"])
             user(f"user/{c['id']}/{c['id']}_state.h", "user_state.h.j2", origin, c=c)
@@ -91,7 +93,7 @@ def plan(ir: dict) -> list[Artifact]:
             # Shared by every C implementation of the component (review 01, F-12); created once.
             logic_done.add(c["id"])
             user(f"user/{c['id']}/{c['id']}_logic.h", "user_logic.h.j2", origin, c=c)
-        user(f"user/{c['user_source']}", "user_impl.c.j2", origin, c=c)
+        user(f"user/{c['user_source']}", "user_impl_class.cpp.j2" if c["cpp_class"] else "user_impl.c.j2", origin, c=c)
         if c["testable"]:
             msgs = [m["messages_by_name"][name] for name in c["messages"]]
             gen(f"{c['test_dir']}/{c['id']}_harness.h", "test_harness.h.j2", origin, c=c)

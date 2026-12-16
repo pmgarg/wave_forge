@@ -111,6 +111,20 @@ static bool ctl_any_running(void)
     return false;
 }
 
+/* WP-F: the framework may have released some components already; release the others, in reverse. */
+static wf_status ctl_release_rest(void)
+{
+    wf_status first = WF_OK;
+    for (uint32_t i = wf_assembly_app.count; i-- > 0u;) {
+        const wf_component *c = wf_assembly_app.components[i];
+        if (wf_component_state(c) != WF_STATE_RELEASED) {
+            const wf_status st = wf_app_component_release(&wf_assembly_app, c->identifier);
+            first = first == WF_OK ? st : first;
+        }
+    }
+    return first;
+}
+
 {% endif %}static void usage(void)
 {
     wf_log("usage: {{ p.exe }} [--duration-ms N] [--linger-ms N] [--set <instance>.<property>=<value>]... "
@@ -560,8 +574,11 @@ int wf_main(int argc, char **argv)
 {% else %}    if (started) {
 {% endif %}        (void)step("stop", wf_app_stop(&wf_assembly_app));
     }
-    if (initialized) {
-        (void)step("release", wf_app_release(&wf_assembly_app));
+{% if p.kind == 'rtos' and p.execution == 'freertos_posix_sim' %}    if (initialized && g_ctl_on) {   /* WP-F hook: what the framework did not release */
+        (void)step("release", ctl_release_rest());
+    } else if (initialized) {
+{% else %}    if (initialized) {
+{% endif %}        (void)step("release", wf_app_release(&wf_assembly_app));
     }
     if (runtime_up) {
         wf_assembly_unlink();

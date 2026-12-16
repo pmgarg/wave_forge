@@ -12,13 +12,15 @@ all: test
 
 test: $(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo $(OBJ_DIR)/wf_axis_register_slice/Vwf_axis_register_slice \
       $(OBJ_DIR)/wf_time_counter/Vwf_time_counter $(OBJ_DIR)/wf_axis_time_gate/Vwf_axis_time_gate \
-      $(OBJ_DIR)/wf_sync_fifo_reg/Vwf_sync_fifo $(OBJ_DIR)/wf_sync_fifo_auto/Vwf_sync_fifo
+      $(OBJ_DIR)/wf_sync_fifo_reg/Vwf_sync_fifo $(OBJ_DIR)/wf_sync_fifo_auto/Vwf_sync_fifo \
+      $(OBJ_DIR)/wf_cmd_mailbox/Vwf_cmd_mailbox
 	$(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo
 	$(OBJ_DIR)/wf_sync_fifo_reg/Vwf_sync_fifo
 	$(OBJ_DIR)/wf_sync_fifo_auto/Vwf_sync_fifo
 	$(OBJ_DIR)/wf_axis_register_slice/Vwf_axis_register_slice
 	$(OBJ_DIR)/wf_time_counter/Vwf_time_counter
 	$(OBJ_DIR)/wf_axis_time_gate/Vwf_axis_time_gate
+	$(OBJ_DIR)/wf_cmd_mailbox/Vwf_cmd_mailbox
 
 $(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo: $(HDL)/wf_sync_fifo.sv $(TB)/tb_wf_sync_fifo.cpp
 	@mkdir -p $(OBJ_DIR)/wf_sync_fifo
@@ -54,6 +56,13 @@ $(OBJ_DIR)/wf_axis_time_gate/Vwf_axis_time_gate: $(HDL)/wf_axis_time_gate.sv $(T
 	@mkdir -p $(OBJ_DIR)/wf_axis_time_gate
 	$(VERILATOR) $(VFLAGS) -GDATA_W=32 --Mdir $(OBJ_DIR)/wf_axis_time_gate \
 	    --top-module wf_axis_time_gate $(HDL)/wf_axis_time_gate.sv $(TB)/tb_wf_axis_time_gate.cpp
+
+# FPGA-XCVR: AXI4-Lite command mailbox (lint is fatal: -Wall without -Wno-fatal)
+$(OBJ_DIR)/wf_cmd_mailbox/Vwf_cmd_mailbox: $(HDL)/wf_cmd_mailbox.sv $(TB)/tb_wf_cmd_mailbox.cpp
+	@mkdir -p $(OBJ_DIR)/wf_cmd_mailbox
+	$(VERILATOR) --lint-only -Wall -GIDX_W=10 -GBASE=16 -GWORDS=4 --top-module wf_cmd_mailbox $(HDL)/wf_cmd_mailbox.sv
+	$(VERILATOR) $(VFLAGS) -GIDX_W=10 -GBASE=16 -GWORDS=4 --Mdir $(OBJ_DIR)/wf_cmd_mailbox \
+	    --top-module wf_cmd_mailbox $(HDL)/wf_cmd_mailbox.sv $(TB)/tb_wf_cmd_mailbox.cpp
 
 clean:
 	rm -rf $(OBJ_DIR)

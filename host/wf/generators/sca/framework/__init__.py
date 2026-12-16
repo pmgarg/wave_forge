@@ -96,6 +96,8 @@ def plan(view: View, backend_artifacts: list[Artifact]) -> list[Artifact]:
     out += events.plan(fw, has_code, lambda path, text, origin: _art(path, text, origin))   # WP-B: events, log
     out += lifecycle.plan(fw, has_code, lambda path, text, origin: _art(path, text, origin))   # B1 hook
     out += split.plan(fw, has_code, lambda path, text, origin: _art(path, text, origin))   # WP-F hook
+    from wf.generators.sca.framework import event_conns   # SCA-REST hook: SAD/DCD event-channel connections
+    out += event_conns.plan(fw, has_code, by_path, lambda path, text, origin: _art(path, text, origin))
     out.append(_art("framework/README.md", readme.readme(fw, [a.path for a in out], skipped, REFERENCE), model))
     return out
 

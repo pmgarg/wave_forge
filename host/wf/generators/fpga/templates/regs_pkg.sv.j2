@@ -26,9 +26,28 @@ package {{ c.id }}_regs_pkg;
     // verilator lint_on UNUSEDPARAM
 
     // Register word indices (offset / 4).
-{% for r in c.regs %}
+{% for r in c.regs if not r.mbox %}
     localparam logic [IDX_W-1:0] REG_{{ r.name }}_IDX = {{ c.idx_bits }}'d{{ r.index }};
 {% endfor %}
+{% if c.mbox %}
+
+    // FPGA-XCVR: AXI4-Lite command mailbox (hdl/wf_cmd_mailbox.sv). The block decodes it by base
+    // index, so these constants are for user cores and testbenches: UNUSEDPARAM is waived.
+    // Command op ids (cmd_op) and reply ids (rep_op) are the MBOX_OP_* / MBOX_REP_* values.
+    // verilator lint_off UNUSEDPARAM
+{% for r in c.regs if r.mbox %}
+    localparam logic [IDX_W-1:0] REG_{{ r.name }}_IDX = {{ c.idx_bits }}'d{{ r.index }};
+{% endfor %}
+    localparam int unsigned MBOX_BASE_IDX = {{ c.mbox.base_idx }};
+    localparam int unsigned MBOX_WORDS    = {{ c.mbox.words }};      // argument and reply words
+{% for p in c.mbox.cmds %}
+    localparam logic [7:0]  MBOX_OP_{{ p.upper }} = 8'd{{ p.op }};      // provides port '{{ p.id }}', message {{ p.message }} (<= {{ p.max_bytes }} bytes)
+{% endfor %}
+{% for p in c.mbox.reps %}
+    localparam logic [7:0]  MBOX_REP_{{ p.upper }} = 8'd{{ p.op }};      // uses port '{{ p.id }}', message {{ p.message }} (<= {{ p.max_bytes }} bytes)
+{% endfor %}
+    // verilator lint_on UNUSEDPARAM
+{% endif %}
 
     // CONTROL bits.
     localparam int unsigned CONTROL_ENABLE_BIT     = 0;

@@ -190,7 +190,7 @@ def _build_and_run(tmp: Path, gen_sca: Path, sanitize: str) -> subprocess.Comple
 def _assert_ran(run: subprocess.CompletedProcess) -> None:
     lines = run.stdout.strip().splitlines()
     assert run.returncode == 0 and lines and lines[-1] == "RESULT ok", run.stdout + run.stderr[-6000:]
-    assert "identifier" in lines and any(re.fullmatch(r"threads \d+", line) for line in lines), run.stdout
+    assert "identifier" in lines and "testValues" in lines and any(re.fullmatch(r"threads \d+", line) for line in lines), run.stdout
     assert "WARNING: ThreadSanitizer" not in run.stderr, run.stderr[-6000:]
 
 

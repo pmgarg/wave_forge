@@ -224,7 +224,16 @@
         "memory_profile": {"enum": ["STATIC_ONLY", "NO_HEAP", "INIT_ONLY", "MANAGED"]},
         "contexts": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/context"}},
         "timers": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/timer"}},
-        "handlers": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/handler"}}
+        "handlers": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/handler"}},
+        "cpp_api": {"enum": ["hooks", "class"], "description": "PMR (REQ-07). language cpp only. hooks (default): extern \"C\" hook functions. class: a generated C++ base class per component; your class derives from it and gets a std::pmr memory resource over a static arena (memory.pmr_bytes)."},
+        "memory": {
+          "type": "object", "additionalProperties": false,
+          "description": "PMR (REQ-07). Static memory of a C++ (cpp_api class) implementation.",
+          "properties": {
+            "pmr_bytes": {"type": "integer", "minimum": 256, "maximum": 268435456, "description": "Bytes of the static arena behind mr(), per instance (default 16384)."},
+            "pmr_resource": {"enum": ["pool", "monotonic"], "description": "pool (default): unsynchronized_pool_resource over the arena, freed blocks are reused. monotonic: monotonic_buffer_resource, memory is reused only after release."}
+          }
+        }
       }
     },
     "component": {

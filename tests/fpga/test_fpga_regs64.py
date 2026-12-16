@@ -193,3 +193,15 @@ def test_read_only_write_response_rejects_other_values(tmp_path):
     pack["fpga"]["axi_lite_ro_write_response"] = "decerr"
     ir, diags = compile_model(synthetic_model(), "sim", tmp_path / "model", pack)
     assert ir is None, "the board-pack schema must refuse an unknown response"
+
+
+@needs_verilator
+def test_generated_testbench_detects_a_non_atomic_64bit_register(synth, tmp_path):
+    """The per-component testbench (tb_<Component>.cpp) checks F-10 through the bus as well."""
+    fpga = tmp_path / "fpga"
+    shutil.copytree(synth["fpga"], fpga, ignore=shutil.ignore_patterns("obj_dir"))
+    regs = fpga / "rtl" / "Framer_regs.sv"
+    regs.write_text(_non_atomic_write(regs.read_text()))
+    proc = run(["make", "-C", fpga / "sim", "test-Framer", f"OBJ_DIR={tmp_path / 'obj'}", "VWARN=-Wno-fatal",
+                f"USER_DIR={synth['base'] / 'user'}"])
+    assert proc.returncode != 0 and "PROP_EPOCH_LO: a LO write alone changed the value" in proc.stdout, proc.stdout[-3000:]

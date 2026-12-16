@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -19,7 +20,7 @@ from pathlib import Path
 
 from ..diagnostics import Diagnostics
 from ..model import load_pack
-from . import checks
+from . import approvals, checks
 from .catalogue import Catalogue, default_library_dirs
 from .project import PathRejected, append_audit, pretty_json, validate_model_obj
 from .proposals import Editor, OpError

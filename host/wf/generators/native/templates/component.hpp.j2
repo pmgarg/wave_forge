@@ -1,0 +1,179 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.c("Component " ~ c.id ~ " (" ~ c.kind ~ ", implementation " ~ c.impl ~ "): C++ class API over the generated C glue (PMR, REQ-07).") }}
+/* Your class derives from wf_gen::{{ c.id }}_base and ends the file with
+ * {{ c.upper }}_COMPONENT(YourClass), which defines the C hooks of {{ c.id }}.h and forwards them to
+ * the members of YourClass. One object per instance is built (placement new, no heap) at
+ * initialize and destroyed at release, with its own std::pmr arena of {{ c.pmr_bytes }} bytes
+ * (memory.pmr_bytes; resource: {{ c.pmr_resource }}). Hand mr() to std::pmr containers;
+ * a plain std::vector / std::string / new would use the global heap, which the heap guard
+ * counts as a violation after start-up. Compiled with -fno-exceptions -fno-rtti: an exhausted
+ * arena calls the handler of wf_pmr.hpp and aborts. */
+#ifndef WF_COMPONENT_{{ c.upper }}_HPP
+#define WF_COMPONENT_{{ c.upper }}_HPP
+
+#include <cstddef>
+#include <cstdint>
+#include <memory_resource>
+#include <new>
+#include <utility>
+
+#include "wf/wf_pmr.hpp"
+#include "{{ c.id }}.h"
+
+namespace wf_gen {
+
+class {{ c.id }}_base {
+public:
+    {{ c.id }}_base(::{{ c.id }} *self, wf::pmr::arena_resource *arena) noexcept : self_(self), arena_(arena) {}
+    {{ c.id }}_base(const {{ c.id }}_base &) = delete;
+    {{ c.id }}_base &operator=(const {{ c.id }}_base &) = delete;
+
+    /* ---- memory: the static arena of this instance --------------------------------- */
+    std::pmr::memory_resource *mr() const noexcept { return arena_; }
+    wf::pmr::arena_resource &arena() const noexcept { return *arena_; }
+
+    /* ---- the C instance and its API ({{ c.id }}.h) ------------------------------------ */
+    ::{{ c.id }} *raw() const noexcept { return self_; }
+    {{ c.id }}_state &state() const noexcept { return *{{ c.id }}_state_of(self_); }
+    const char *instance_id() const noexcept { return {{ c.id }}_instance_id(self_); }
+    bool is_running() const noexcept { return {{ c.id }}_is_running(self_); }
+    void request_stop() noexcept { {{ c.id }}_request_stop(self_); }
+    void report_result(bool ok, const char *reason = nullptr) noexcept { {{ c.id }}_report_result(self_, ok, reason); }
+{% for p in c.uses %}
+
+    /* uses port `{{ p.id }}` ({{ p.message }}) */
+    wf_status {{ p.id }}_loan({{ p.message }} **msg) noexcept { return {{ c.id }}_{{ p.id }}_loan(self_, msg); }
+    wf_status {{ p.id }}_commit({{ p.message }} *msg) noexcept { return {{ c.id }}_{{ p.id }}_commit(self_, msg); }
+    wf_status {{ p.id }}_cancel({{ p.message }} *msg) noexcept { return {{ c.id }}_{{ p.id }}_cancel(self_, msg); }
+    wf_status {{ p.id }}_send(const {{ p.message }} &msg) noexcept { return {{ c.id }}_{{ p.id }}_send(self_, &msg); }
+{% endfor %}
+{% for t in c.timers if t.time_api %}
+
+    /* timer `{{ t.id }}` at an absolute time */
+    wf_status {{ t.id }}_start_at(const wf_time &at) noexcept { return {{ c.id }}_{{ t.id }}_start_at(self_, &at); }
+    wf_status {{ t.id }}_cancel() noexcept { return {{ c.id }}_{{ t.id }}_cancel(self_); }
+{% endfor %}
+{% for p in c.properties %}
+
+    /* property `{{ p.id }}` ({{ p.shape }}{{ ", readonly" if p.readonly }}): same arguments as {{ c.id }}_get_{{ p.id }}{{ " / _set_" ~ p.id if p.readonly }} without self */
+    template <class... A>
+    auto get_{{ p.id }}(A &&...a) const noexcept { return {{ c.id }}_get_{{ p.id }}(self_, std::forward<A>(a)...); }
+{% if p.readonly %}
+    template <class... A>
+    void set_{{ p.id }}(A &&...a) noexcept { {{ c.id }}_set_{{ p.id }}(self_, std::forward<A>(a)...); }
+{% endif %}
+{% endfor %}
+
+    /* ---- default life-cycle hooks: define the ones you need in your class ------------ */
+    wf_status on_initialize() noexcept { return WF_OK; }
+    wf_status on_start() noexcept { return WF_OK; }
+    wf_status on_stop() noexcept { return WF_OK; }
+    wf_status on_release() noexcept { return WF_OK; }
+    wf_status on_configure(uint32_t) noexcept { return WF_OK; }
+{% if c.tests %}
+    wf_status on_test(uint32_t) noexcept { return WF_STATE; }
+{% endif %}
+
+private:
+    ::{{ c.id }} *self_;
+    wf::pmr::arena_resource *arena_;
+};
+
+/* One object and one arena per instance, in static storage. */
+template <class Impl>
+struct {{ c.id }}_glue {
+    static constexpr std::size_t kSlots = {{ [c.instances | length, 1] | max }}u;
+    static constexpr std::size_t kArenaBytes = {{ c.pmr_bytes }}u;
+    struct slot {
+        ::{{ c.id }} *self;
+        Impl *obj;
+        wf::pmr::arena_resource *arena;
+        alignas(Impl) unsigned char obj_storage[sizeof(Impl)];
+        alignas(wf::pmr::arena_resource) unsigned char arena_storage[sizeof(wf::pmr::arena_resource)];
+        alignas(std::max_align_t) unsigned char buffer[kArenaBytes];
+    };
+    static inline slot slots[kSlots];
+
+    static Impl *of(::{{ c.id }} *self) noexcept
+    {
+        for (slot &s : slots) {
+            if (s.self == self) {
+                return s.obj;
+            }
+        }
+        return nullptr;
+    }
+    static void destroy(slot &s) noexcept
+    {
+        if (s.obj != nullptr) {
+            s.obj->~Impl();
+        }
+        if (s.arena != nullptr) {
+            s.arena->~arena_resource();
+        }
+        s.obj = nullptr;
+        s.arena = nullptr;
+        s.self = nullptr;
+    }
+    static wf_status initialize(::{{ c.id }} *self) noexcept
+    {
+        slot *use = nullptr;
+        for (slot &s : slots) {
+            if (s.self == self) {
+                destroy(s);   /* initialized again without release: start afresh */
+                use = &s;
+                break;
+            }
+            if (use == nullptr && s.self == nullptr) {
+                use = &s;
+            }
+        }
+        if (use == nullptr) {
+            return WF_EXHAUSTED;
+        }
+        use->self = self;
+        use->arena = new (use->arena_storage) wf::pmr::arena_resource(
+            use->buffer, kArenaBytes, wf::pmr::arena_kind::{{ c.pmr_resource }}, {{ c.id }}_instance_id(self));
+        use->obj = new (use->obj_storage) Impl(self, use->arena);
+        return use->obj->on_initialize();
+    }
+    static wf_status release(::{{ c.id }} *self) noexcept
+    {
+        for (slot &s : slots) {
+            if (s.self == self) {
+                const wf_status st = s.obj->on_release();
+                destroy(s);
+                return st;
+            }
+        }
+        return WF_STATE;
+    }
+};
+
+}  // namespace wf_gen
+
+/* Defines the C hooks of {{ c.id }} for class Impl. Use once, at the end of your .cpp file. */
+#define {{ c.upper }}_COMPONENT(Impl) \
+    extern "C" wf_status {{ c.id }}_on_initialize({{ c.id }} *self) { return ::wf_gen::{{ c.id }}_glue<Impl>::initialize(self); } \
+    extern "C" wf_status {{ c.id }}_on_release({{ c.id }} *self) { return ::wf_gen::{{ c.id }}_glue<Impl>::release(self); } \
+    extern "C" wf_status {{ c.id }}_on_start({{ c.id }} *self) \
+    { Impl *o = ::wf_gen::{{ c.id }}_glue<Impl>::of(self); return o != nullptr ? o->on_start() : WF_STATE; } \
+    extern "C" wf_status {{ c.id }}_on_stop({{ c.id }} *self) \
+    { Impl *o = ::wf_gen::{{ c.id }}_glue<Impl>::of(self); return o != nullptr ? o->on_stop() : WF_STATE; } \
+    extern "C" wf_status {{ c.id }}_on_configure({{ c.id }} *self, uint32_t prop_index) \
+    { Impl *o = ::wf_gen::{{ c.id }}_glue<Impl>::of(self); return o != nullptr ? o->on_configure(prop_index) : WF_OK; } \
+{% if c.tests %}
+    extern "C" wf_status {{ c.id }}_test({{ c.id }} *self, uint32_t test_id) \
+    { Impl *o = ::wf_gen::{{ c.id }}_glue<Impl>::of(self); return o != nullptr ? o->on_test(test_id) : WF_STATE; } \
+{% endif %}
+{% for p in c.provides %}
+    extern "C" void {{ c.id }}_on_{{ p.id }}({{ c.id }} *self, const {{ p.message }} *msg) \
+    { Impl *o = ::wf_gen::{{ c.id }}_glue<Impl>::of(self); if (o != nullptr) { o->on_{{ p.id }}(*msg); } } \
+{% endfor %}
+{% for t in c.timers %}
+    extern "C" void {{ c.id }}_on_timer_{{ t.id }}({{ c.id }} *self, uint64_t now_us) \
+    { Impl *o = ::wf_gen::{{ c.id }}_glue<Impl>::of(self); if (o != nullptr) { o->on_timer_{{ t.id }}(now_us); } } \
+{% endfor %}
+    static_assert(sizeof(Impl) > 0u, "{{ c.upper }}_COMPONENT")
+
+#endif /* WF_COMPONENT_{{ c.upper }}_HPP */

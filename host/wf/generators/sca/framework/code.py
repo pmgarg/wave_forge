@@ -220,6 +220,7 @@ def cmakelists(fw: FwView) -> str:
         "  src/deployment_plan_tables.cpp",  # WP-D: their tables
         "  src/framework_adapters.cpp",      # B1: the process's adapters, used for the life cycle
         *__import__("wf.generators.sca.framework.split", fromlist=["x"]).library_sources(fw),   # WP-F hook
+        *__import__("wf.generators.sca.framework.event_conns", fromlist=["x"]).library_sources(fw),   # SCA-REST hook
         ")",
         "target_include_directories(wf_sca_framework PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)",
         "target_link_libraries(wf_sca_framework PUBLIC wf_sca_adapters wf_runtime)",

@@ -203,12 +203,12 @@ def _model_tests(root: Element, comp: dict) -> None:
         test.add("description", text=t.get("description") or f"Test {t['label']} of component {comp['id']}.")
         if t.get("inputs"):
             inputs = test.add("inputvalue")
-            for name in t["inputs"]:
-                inputs.add("simple", [("id", name), ("type", PRF_SIMPLE_TYPES[props[name]["type"]]),
+            for name in t["inputs"]:   # a PRF id is an XML ID: test<id>.<property>; runTest takes both forms
+                inputs.add("simple", [("id", f"test{t['id']}.{name}"), ("type", PRF_SIMPLE_TYPES[props[name]["type"]]),
                                       ("name", name), ("mode", "readwrite")])
         results = test.add("resultvalue")
         for name in t.get("results", []):
-            results.add("simple", [("id", name), ("type", PRF_SIMPLE_TYPES[props[name]["type"]]),
+            results.add("simple", [("id", f"test{t['id']}.{name}"), ("type", PRF_SIMPLE_TYPES[props[name]["type"]]),
                                    ("name", name), ("mode", "readonly")])
         if not t.get("results"):
             status = results.add("simple", [("id", f"wf.test{t['id']}.status"), ("type", "string"),
@@ -618,11 +618,13 @@ def _port_end(view: View, parent: Element, tag: str, end: dict, other: dict, doc
 
 
 def _connections(view: View, parent: Element, doc: str) -> None:
-    conns = [c for c in view.sca_connections() if c["doc"] == doc]
-    if not conns:
+    from wf.generators.sca import event_connections   # SCA-REST hook: event-channel connections (SCA88)
+    conns = [c for c in view.sca_connections() if c["doc"] == doc and not event_connections.channel_of(c)]
+    if not conns and not event_connections.halves(view, doc):
         return
     ids = view.xml_ids(doc)
     node = parent.add("connections")
+    event_connections.write(view, node, doc)   # SCA-REST hook
     for conn in conns:
         tr = conn["runtime"][0]["transport"]
         text = (f"{conn['id']}: message {', '.join(conn['messages'])}, class {conn['class']}, WaveForge "

@@ -54,6 +54,13 @@ bool remoteStopRequested() noexcept;
 bool remoteCalls(const char *identifier, std::uint32_t &initialize, std::uint32_t &start, std::uint32_t &stop,
                  std::uint32_t &release) noexcept;
 
+class ControlLink;      // wf_sca/RemoteResource.hpp (only generated with a remote process)
+class RemoteResource;
+// The control link to remote process i, and the proxy of a component (nullptr when there is none;
+// the link also before attach, closed).
+ControlLink *remoteLink(std::size_t i) noexcept;
+RemoteResource *remoteProxy(const char *identifier) noexcept;
+
 // Start every component of the deployment in start order: local ones (this process's wf_app)
 // through componentLifecycle, remote ones through their proxies; on a failure the ones this call
 // started are stopped again in reverse. Stop: every running one in reverse start order.

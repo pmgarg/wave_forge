@@ -43,6 +43,7 @@ OVERFLOW = {"return_full": "WF_OVF_RETURN_FULL", "drop_new": "WF_OVF_DROP_NEW",
             "drop_oldest": "WF_OVF_DROP_OLDEST", "keep_latest": "WF_OVF_KEEP_LATEST"}
 KINDS = {"application": "WF_KIND_APPLICATION", "device": "WF_KIND_DEVICE", "service": "WF_KIND_SERVICE"}
 USER_EXT = {"c": "c", "cpp": "cpp"}
+PMR_DEFAULT_BYTES = 16384   # PMR hook (REQ-07): arena per C++ (class API) instance when memory.pmr_bytes is unset
 
 C_RESERVED = frozenset("""
 auto break case char const continue default do double else enum extern float for goto if inline int
@@ -481,6 +482,10 @@ def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
             "language": first["language"], "target_kind": first["target_kind"],
             "memory_profile": first["memory_profile"],
             "strict": first["memory_profile"] in STRICT_PROFILES,
+            # PMR hook (REQ-07): C++ class API over the C glue, one static pmr arena per instance.
+            "cpp_class": first["language"] == "cpp" and first.get("cpp_api") == "class",
+            "pmr_bytes": int(first.get("memory", {}).get("pmr_bytes", PMR_DEFAULT_BYTES)),
+            "pmr_resource": first.get("memory", {}).get("pmr_resource", "pool"),
             "provides": provides, "uses": uses, "timers": timers, "properties": props,
             "has_rw": any(not p["readonly"] for p in props),
             # Every hook the generated half calls: the component tests count the calls (linker --wrap).

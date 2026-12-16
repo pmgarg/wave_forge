@@ -19,6 +19,23 @@ TYPE_BITS = {"u8": 8, "u16": 16, "u32": 32, "u64": 64, "i8": 8, "i16": 16, "i32"
              "bool": 1, "f32": 32, "f64": 64}
 AXI_LITE_TRANSPORT = "axi_lite"
 
+# FPGA-XCVR task 1 (review 07 F-3, W-LINK-02): a CPU <-> FPGA connection bound to axi_lite is carried
+# by the AXI4-Lite command mailbox (hdl/wf_cmd_mailbox.sv) when its message fits; a larger one stays
+# an AXI4-Stream packet (and the compiler warns W-LINK-02). Same value as wf.resolve.
+MBOX_MAX_BYTES = 256
+MBOX_FIXED_REGS = (
+    ("MBOX_STATUS", "w1c", "Mailbox status: bit0 CMD_BUSY (r), bit1 CMD_OVERFLOW (write 1 to clear), "
+                           "bit2 REP_VALID (write 1 to free the reply registers), bit3 IRQ (r)."),
+    ("MBOX_DOORBELL", "wo", "Write bit0 = 1 to post the staged command; refused (CMD_OVERFLOW) while CMD_BUSY. "
+                            "Reads as 0."),
+    ("MBOX_IRQ_EN", "rw", "Interrupt enables: bit0 reply held, bit1 command overflow."),
+    ("MBOX_CMD_OP", "rw", "Operation id of the staged command (bits 7:0, MBOX_OP_* constants)."),
+    ("MBOX_CMD_LEN", "rw", "Length of the staged command arguments in bytes (bits 15:0)."),
+    ("MBOX_REP_OP", "ro", "Operation id of the held reply (bits 7:0, MBOX_REP_* constants)."),
+    ("MBOX_REP_LEN", "ro", "Length of the held reply in bytes (bits 15:0)."),
+    ("MBOX_COUNT", "ro", "Bits 15:0 commands taken by the core, bits 31:16 replies taken from it (wrap)."),
+)
+
 
 class FpgaBackendError(ValueError):
     """The IR asks for something the FPGA backend cannot generate."""
@@ -105,7 +122,7 @@ def ro_write_response_of(board_id: str, fpga: dict) -> str:
     return value
 
 
-def build_component(comp: dict, ir: dict, instances: list[str]) -> dict:
+def build_component(comp: dict, ir: dict, instances: list[str], mbox_ports: frozenset = frozenset()) -> dict:
     fpga = ir["board"].get("fpga") or {}
     for key in ("axi_lite_addr_bits", "axi_stream_data_bits"):
         if key not in fpga:
@@ -205,6 +222,10 @@ def build_component(comp: dict, ir: dict, instances: list[str]) -> dict:
             view["reg_names"].append(name)
         props.append(view)
         offset += REG_BYTES * words
+    all_ports = [_port_view(p, interfaces, messages) for p in comp["ports"]]
+    mbox = _mailbox_view(all_ports, mbox_ports, offset, regs) if mbox_ports else None
+    if mbox:
+        offset = mbox["end"]
     span = offset
     if span > (1 << addr_bits):
         raise FpgaBackendError(
@@ -213,7 +234,9 @@ def build_component(comp: dict, ir: dict, instances: list[str]) -> dict:
     for reg in regs:
         reg["index"] = reg["offset"] // REG_BYTES
         reg["mask"] = (1 << reg["bits"]) - 1
-    ports = [_port_view(p, interfaces, messages) for p in comp["ports"]]
+    for p in all_ports:
+        p["mbox"] = p["id"] in mbox_ports
+    ports = [p for p in all_ports if not p["mbox"]]          # AXI4-Stream ports of the shell and core
     return {
         "id": cid, "upper": cid.upper(), "kind": comp["kind"], "description": comp.get("description", ""),
         "instances": instances,
@@ -223,10 +246,47 @@ def build_component(comp: dict, ir: dict, instances: list[str]) -> dict:
         "has_unmapped": span < (1 << addr_bits),
         # Review 05, F-11: BRESP of a write to a read-only register (OKAY unless the pack asks for SLVERR).
         "ro_write_response": ro_write_response, "ro_write_slverr": ro_write_response == "slverr",
-        "ports": ports,
+        "ports": ports, "all_ports": all_ports, "mbox": mbox,
         "provides": [p for p in ports if p["direction"] == "provides"],
         "uses": [p for p in ports if p["direction"] == "uses"],
     }
+
+
+def _mailbox_view(all_ports: list[dict], mbox_ports: frozenset, base: int, regs: list[dict]) -> dict:
+    """Command mailbox of a component: op ids, argument words and its registers (appended to regs)."""
+    cmds = [p for p in all_ports if p["id"] in mbox_ports and p["direction"] == "provides"]
+    reps = [p for p in all_ports if p["id"] in mbox_ports and p["direction"] == "uses"]
+    words = max(1, max((p["max_bytes"] + 3) // 4 for p in cmds + reps))
+    offset = base
+    names = []
+
+    def add(name: str, access: str, text: str) -> None:
+        nonlocal offset
+        regs.append({"name": name, "offset": offset, "access": access, "source": "mailbox", "bits": 32,
+                     "reset": 0, "property": None, "part": None,
+                     "mbox": True, "description": text,
+                     "fields": [{"name": name, "lsb": 0, "width": 32, "access": access, "reset": 0,
+                                 "description": text}]})
+        names.append(name)
+        offset += REG_BYTES
+
+    for name, access, text in MBOX_FIXED_REGS:
+        add(name, access, text)
+    for i in range(words):
+        add(f"MBOX_CMD_ARG{i}", "rw", f"Staged command argument word {i} (message bytes {4 * i}..{4 * i + 3}, little-endian).")
+    for i in range(words):
+        add(f"MBOX_REP_DATA{i}", "ro", f"Held reply word {i} (message bytes {4 * i}..{4 * i + 3}, little-endian).")
+    return {
+        "base": base, "base_idx": base // REG_BYTES, "end": offset, "words": words, "reg_names": names,
+        "cmds": [dict(p, op=n) for n, p in enumerate(cmds)],
+        "reps": [dict(p, op=n) for n, p in enumerate(reps)],
+    }
+
+
+def mailbox_bound(conn: dict, messages: dict) -> bool:
+    """True when a connection with an FPGA end is carried by the AXI4-Lite command mailbox."""
+    return (conn["transport"]["id"] == AXI_LITE_TRANSPORT
+            and messages[conn["message"]]["max_wire_bytes"] <= MBOX_MAX_BYTES)
 
 
 def build(ir: dict) -> dict | None:
@@ -242,13 +302,30 @@ def build(ir: dict) -> dict | None:
     process = next(p for p in ir["processes"] if p["id"] == processes[0])
     comp_defs = {c["id"]: c for c in ir["components"]}
     used = sorted({i["component"] for i in fpga_instances})
-    components = {cid: build_component(comp_defs[cid], ir, [i["id"] for i in fpga_instances if i["component"] == cid])
-                  for cid in used}
     fpga_ids = {i["id"] for i in fpga_instances}
     messages = {m["id"]: m for m in ir["messages"]}
+    # Ports carried by the command mailbox, per component; every instance must agree.
+    inst_comp = {i["id"]: i["component"] for i in fpga_instances}
+    port_mode: dict[tuple[str, str], set] = {}
+    for conn in ir["connections"]:
+        for end in ("from", "to"):
+            iid = conn[end]["instance"]
+            if iid in fpga_ids:
+                key = (inst_comp[iid], conn[end]["port"])
+                port_mode.setdefault(key, set()).add(mailbox_bound(conn, messages))
+    for (cid, pid), modes in sorted(port_mode.items()):
+        if len(modes) > 1:
+            raise FpgaBackendError(
+                f"component '{cid}': port '{pid}' is bound to the AXI4-Lite command mailbox in one instance and "
+                "to an AXI4-Stream in another; the shell is generated once per component, so bind it the same way")
+    mbox_of = {cid: frozenset(pid for (c, pid), modes in port_mode.items() if c == cid and True in modes)
+               for cid in used}
+    components = {cid: build_component(comp_defs[cid], ir, [i["id"] for i in fpga_instances if i["component"] == cid],
+                                       mbox_of[cid])
+                  for cid in used}
     conns = {c["id"]: c for c in ir["connections"]}
 
-    ext_in, ext_out, internal = [], [], []
+    ext_in, ext_out, internal, mbox_in, mbox_out = [], [], [], [], []
     for conn in ir["connections"]:
         src_fpga = conn["from"]["instance"] in fpga_ids
         dst_fpga = conn["to"]["instance"] in fpga_ids
@@ -268,6 +345,17 @@ def build(ir: dict) -> dict | None:
             "from_process": conn["from"]["process"], "to_process": conn["to"]["process"],
             "no_stream_bridge": conn["transport"]["id"] == AXI_LITE_TRANSPORT,
         }
+        if mailbox_bound(conn, messages) and not (src_fpga and dst_fpga):
+            # FPGA-XCVR task 1: carried by the AXI4-Lite command mailbox of the FPGA instance.
+            inst_id = conn["to"]["instance"] if dst_fpga else conn["from"]["instance"]
+            port_id = conn["to"]["port"] if dst_fpga else conn["from"]["port"]
+            mb = components[inst_comp[inst_id]]["mbox"]
+            entry = next(p for p in (mb["cmds"] if dst_fpga else mb["reps"]) if p["id"] == port_id)
+            view.update(kind="mbox_in" if dst_fpga else "mbox_out", sig=None, no_stream_bridge=False,
+                        instance=inst_id, port=port_id, op=entry["op"], words=mb["words"],
+                        mbox_base=mb["base"])
+            (mbox_in if dst_fpga else mbox_out).append(view)
+            continue
         if src_fpga and dst_fpga:
             view.update(kind="internal", sig="w_" + conn["id"])
             internal.append(view)
@@ -284,7 +372,8 @@ def build(ir: dict) -> dict | None:
     for n, inst in enumerate(fpga_instances):
         comp = components[inst["component"]]
         bindings = []
-        for port, pview in zip(inst["ports"], comp["ports"]):
+        stream_ids = {p["id"] for p in comp["ports"]}
+        for port, pview in zip([p for p in inst["ports"] if p["id"] in stream_ids], comp["ports"]):
             mine = [c for c in port["connections"] if c in by_id]
             if port["direction"] == "provides" and len(mine) > 1:
                 raise FpgaBackendError(
@@ -303,6 +392,7 @@ def build(ir: dict) -> dict | None:
             "id": inst["id"], "component": comp, "description": inst.get("description", ""),
             "axil": f"{inst['id']}_s_axi", "bindings": bindings, "values": values,
             "suggested_offset": n * window, "clock": "clk", "reset": "rst_n",
+            "irq": f"{inst['id']}_irq" if comp["mbox"] else None,
         })
     return {
         "model_id": ir["model_id"], "deployment": ir["deployment"], "tool_version": ir["tool_version"],
@@ -313,6 +403,7 @@ def build(ir: dict) -> dict | None:
         "components": [components[c] for c in used],
         "instances": instances,
         "ext_in": ext_in, "ext_out": ext_out, "internal": internal,
+        "mbox_in": mbox_in, "mbox_out": mbox_out,
         "addr_bits": next(iter(components.values()))["addr_bits"],
         "data_bits": next(iter(components.values()))["data_bits"],
         "keep_bits": next(iter(components.values()))["keep_bits"],

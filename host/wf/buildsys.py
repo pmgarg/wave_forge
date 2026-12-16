@@ -326,7 +326,7 @@ def plan_units(o: Output) -> list[Unit]:
             units.append(Unit(name=d["id"], kind="cmake", domains=[d["id"]], cc=tc.get("cc"), cxx=tc.get("cxx"),
                               cflags=list(tc.get("cflags", [])), build_dir=bdir, cmake_domain=d["id"],
                               system={"name": "Linux", "processor": d.get("arch", "")}, processes=procs))
-        elif d["kind"] == "rtos":
+        elif d["kind"] in ("rtos", "baremetal"):   # BAREMETAL: compile check of the bare-metal image too
             units.append(Unit(name=d["id"], kind="compile_check", domains=[d["id"]], cc=tc.get("cc"),
                               cflags=list(tc.get("cflags", [])), build_dir=bdir, processes=procs))
         else:
@@ -496,6 +496,10 @@ def _compile_check_unit(o: Output, unit: Unit, say) -> StepResult:
     core = sorted(s for s in (rt / "src").glob("*.c") if s.name != "wf_heap_guard.c")
     for src in core:
         jobs.append((src, USER_FLAGS + [f"-I{rt / 'src'}"], "runtime"))
+    if any(p["kind"] == "baremetal" for p in procs):    # BAREMETAL hook: the executive and its weak target port
+        bm = rt / "platform" / "baremetal"
+        for name in ("wf_osal_baremetal.c", "wf_bm_port_target.c", "wf_main_baremetal.c"):
+            jobs.append((bm / name, USER_FLAGS + [f"-I{bm}"], "runtime"))
 
     obj_dir = unit.build_dir / "check"
     obj_dir.mkdir(parents=True, exist_ok=True)

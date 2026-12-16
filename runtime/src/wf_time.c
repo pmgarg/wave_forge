@@ -18,15 +18,10 @@
 #define RATE_PPB_LIMIT 1000000          /* +-1000 ppm */
 #define TAI_UTC_DEFAULT_S 37            /* TAI - UTC since 2017-01-01 */
 
-typedef struct {
-    _Atomic uint32_t seq;
-    _Atomic uint32_t known;
-    _Atomic int64_t ref_ns;             /* TAI for the system-time map */
-    _Atomic int64_t stamp_ns;           /* terminal time of the reference */
-    _Atomic uint32_t ref_unc;
-    _Atomic int32_t rate_ppb;
-    _Atomic uint32_t source;
-} tb_map;
+/* WINNF-TIME2: the map and the table live in wf_time_internal.h so that the table can also be
+ * placed in memory shared between processes (wf_time_shared_open). */
+#include "wf_time_internal.h"
+typedef wf_time_map_ tb_map;
 
 typedef struct {
     bool known;
@@ -36,9 +31,19 @@ typedef struct {
     uint16_t source;
 } tb_snap;
 
-static tb_map g_maps[WF_TB_COUNT];      /* static storage: zero = unknown */
+static wf_time_table_ g_local;          /* static storage: zero = unknown */
+static _Atomic(wf_time_table_ *) g_table; /* NULL: g_local; else a shared table */
 static _Atomic uint32_t g_rate_unc_plus1;  /* 0: not stated */
-static _Atomic int32_t g_tai_utc_delta;    /* offset - TAI_UTC_DEFAULT_S */
+#define g_tai_utc_delta (table()->tai_utc_delta)   /* offset - TAI_UTC_DEFAULT_S */
+/* A seqlock entry that stays odd (being written) for this long belongs to a writer that died
+ * (only possible for a shared table): readers report it unknown, a writer takes it over. */
+#define SEQ_DEAD_NS 1000000000u
+
+static wf_time_table_ *table(void)
+{
+    wf_time_table_ *t = atomic_load_explicit(&g_table, memory_order_acquire);
+    return (t != NULL) ? t : &g_local;
+}
 
 typedef struct {
     _Atomic uint32_t state;             /* 0 free, 1 being claimed, 2 active */
@@ -56,7 +61,7 @@ static bool tb_valid(wf_timebase tb)
 
 static bool tb_direct(wf_timebase tb) { return tb == WF_TB_MONOTONIC || tb == WF_TB_TERMINAL; }
 
-static tb_map *map_of(wf_timebase tb) { return &g_maps[tb == WF_TB_UTC ? WF_TB_TAI : tb]; }
+static tb_map *map_of(wf_timebase tb) { return &table()->maps[tb == WF_TB_UTC ? WF_TB_TAI : tb]; }
 
 static int64_t utc_shift_ns(void)
 {
@@ -68,6 +73,7 @@ static void snap_read(const tb_map *m, tb_snap *s)
 {
     tb_map *mm = (tb_map *)(uintptr_t)m;
     uint32_t spins = 0u;
+    uint64_t odd_since = 0u;
     for (;;) {
         uint32_t s1 = atomic_load_explicit(&mm->seq, memory_order_acquire);
         if ((s1 & 1u) != 0u) {
@@ -75,6 +81,13 @@ static void snap_read(const tb_map *m, tb_snap *s)
              * be preempted by this reader: yield after a short spin so it can finish. */
             if (++spins >= 64u) {
                 spins = 0u;
+                uint64_t now = wf_osal_now_ns();
+                if (odd_since == 0u) {
+                    odd_since = now;
+                } else if (now - odd_since > SEQ_DEAD_NS) {
+                    memset(s, 0, sizeof *s);   /* WINNF-TIME2: a dead writer; unknown */
+                    return;
+                }
                 wf_osal_sleep_us(1u);
             }
             continue;
@@ -94,12 +107,28 @@ static void snap_read(const tb_map *m, tb_snap *s)
 
 static void write_begin(tb_map *m)
 {
+    uint64_t odd_since = 0u;
+    uint32_t odd_value = 0u;
     for (;;) {
         uint32_t s = atomic_load_explicit(&m->seq, memory_order_relaxed);
         if ((s & 1u) == 0u &&
             atomic_compare_exchange_weak_explicit(&m->seq, &s, s + 1u, memory_order_relaxed, memory_order_relaxed)) {
             atomic_thread_fence(memory_order_release);
             return;
+        }
+        if ((s & 1u) != 0u) {
+            /* WINNF-TIME2: the same odd value for SEQ_DEAD_NS: its writer died; take it over
+             * (s + 2 is odd again, so readers keep waiting until write_end) */
+            uint64_t now = wf_osal_now_ns();
+            if (odd_since == 0u || s != odd_value) {
+                odd_since = now;
+                odd_value = s;
+            } else if (now - odd_since > SEQ_DEAD_NS &&
+                       atomic_compare_exchange_strong_explicit(&m->seq, &s, s + 2u, memory_order_relaxed,
+                                                               memory_order_relaxed)) {
+                atomic_thread_fence(memory_order_release);
+                return;
+            }
         }
         wf_osal_sleep_us(1u);
     }
@@ -274,7 +303,55 @@ wf_status wf_time_convert(const wf_time *in, wf_timebase to, wf_time *out)
     return WF_OK;
 }
 
+static wf_status provide_impl(wf_timebase tb, const wf_time_ref *ref, uint16_t source_id, bool have_rate,
+                              int32_t given_rate);
+
 wf_status wf_time_provide(wf_timebase tb, const wf_time_ref *ref, uint16_t source_id)
+{
+    return provide_impl(tb, ref, source_id, false, 0);
+}
+
+/* WINNF-TIME2: a reference with a rate measured elsewhere (wf_time_sync_apply). */
+wf_status wf_time_provide_rate_(wf_timebase tb, const wf_time_ref *ref, uint16_t source_id, int32_t rate_ppb)
+{
+    if (rate_ppb > RATE_PPB_LIMIT) {
+        rate_ppb = RATE_PPB_LIMIT;
+    } else if (rate_ppb < -RATE_PPB_LIMIT) {
+        rate_ppb = -RATE_PPB_LIMIT;
+    }
+    return provide_impl(tb, ref, source_id, true, rate_ppb);
+}
+
+/* WINNF-TIME2: switch between the process-local and a shared table. */
+void wf_time_table_use_(wf_time_table_ *t, bool copy_local)
+{
+    wf_time_table_ *from = table();
+    wf_time_table_ *to = (t != NULL) ? t : &g_local;
+    if (from == to) {
+        return;
+    }
+    if (t == NULL || copy_local) {
+        for (uint32_t i = 0; i < WF_TB_COUNT; i++) {
+            tb_snap s;
+            snap_read(&from->maps[i], &s);
+            tb_map *m = &to->maps[i];
+            write_begin(m);
+            atomic_store_explicit(&m->ref_ns, s.ref_ns, memory_order_relaxed);
+            atomic_store_explicit(&m->stamp_ns, s.stamp_ns, memory_order_relaxed);
+            atomic_store_explicit(&m->ref_unc, s.ref_unc, memory_order_relaxed);
+            atomic_store_explicit(&m->rate_ppb, s.rate_ppb, memory_order_relaxed);
+            atomic_store_explicit(&m->source, s.source, memory_order_relaxed);
+            atomic_store_explicit(&m->known, s.known ? 1u : 0u, memory_order_relaxed);
+            write_end(m);
+        }
+        atomic_store_explicit(&to->tai_utc_delta, atomic_load_explicit(&from->tai_utc_delta, memory_order_relaxed),
+                              memory_order_relaxed);
+    }
+    atomic_store_explicit(&g_table, t, memory_order_release);
+}
+
+static wf_status provide_impl(wf_timebase tb, const wf_time_ref *ref, uint16_t source_id, bool have_rate,
+                              int32_t given_rate)
 {
     if (ref == NULL || !tb_valid(tb) || tb_direct(tb) || ref->value.uncertainty_ns == WF_TIME_UNCERTAINTY_UNKNOWN ||
         ref->value.uncertainty_ns == WF_TIME_UNCERTAINTY_UNDEFINED) {
@@ -283,8 +360,9 @@ wf_status wf_time_provide(wf_timebase tb, const wf_time_ref *ref, uint16_t sourc
     int64_t value = (tb == WF_TB_UTC) ? ref->value.ns + utc_shift_ns() : ref->value.ns;
     tb_map *m = map_of(tb);
     write_begin(m);
-    int32_t rate = atomic_load_explicit(&m->rate_ppb, memory_order_relaxed);
-    if ((ref->value.flags & WF_TIME_F_RATE_ESTIMATE) != 0u && atomic_load_explicit(&m->known, memory_order_relaxed) != 0u) {
+    int32_t rate = have_rate ? given_rate : atomic_load_explicit(&m->rate_ppb, memory_order_relaxed);
+    if (!have_rate && (ref->value.flags & WF_TIME_F_RATE_ESTIMATE) != 0u &&
+        atomic_load_explicit(&m->known, memory_order_relaxed) != 0u) {
         int64_t dt = ref->stamp_terminal_ns - atomic_load_explicit(&m->stamp_ns, memory_order_relaxed);
         int64_t dv = value - atomic_load_explicit(&m->ref_ns, memory_order_relaxed);
         if (dt > 0) {

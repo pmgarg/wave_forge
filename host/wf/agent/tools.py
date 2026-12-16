@@ -16,14 +16,12 @@ against the input schema, bounded in time and output size, and recorded in
 """
 from __future__ import annotations
 
+import contextvars
 import copy
 import datetime
 import hashlib
 import importlib.util
 import json
-import os
-import subprocess
-import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -33,7 +31,7 @@ from jsonschema import Draft202012Validator
 
 from wf import compiler
 from wf.agent import audit as audit_log
-from wf.agent import checks
+from wf.agent import checks, runner
 from wf.agent.catalogue import Catalogue
 from wf.agent.project import (MAX_USER_FILE_BYTES, STATE_DIR_NAME, USER_FILE_SUFFIXES, PathRejected, Project,
                               canonical_json, digest, sha256_bytes)
@@ -270,7 +268,8 @@ def fit_result(result: dict, cap: int, page_field: str | None = None, offset: in
 # Manifest (tool-definition tampering guard)
 # ---------------------------------------------------------------------------
 
-PINNED_MODULES = ("tools.py", "proposals.py", "project.py", "catalogue.py", "jsonfmt.py")
+PINNED_MODULES = ("tools.py", "proposals.py", "project.py", "catalogue.py", "jsonfmt.py", "approvals.py", "audit.py",
+                  "runner.py", "_sandbox_exec.py")
 
 
 def module_digests() -> dict[str, str]:
@@ -442,7 +441,8 @@ class ToolKernel:
             except Exception as err:  # noqa: BLE001 - a tool bug must not take the front end down
                 box["error"] = ToolError("internal", f"{type(err).__name__}: {str(err)[:300]}")
 
-        thread = threading.Thread(target=target, name=f"wf-tool-{tool_def.name}", daemon=True)
+        ctx = contextvars.copy_context()     # an agent context (no approvals, WF-SEC-06) follows the call
+        thread = threading.Thread(target=ctx.run, args=(target,), name=f"wf-tool-{tool_def.name}", daemon=True)
         thread.start()
         thread.join(tool_def.timeout_s)
         if thread.is_alive():
@@ -1132,16 +1132,22 @@ def _wf_cli(k: ToolKernel, command: str, deployment: str, extra: list[str], time
     if not (out_dir / "wf-manifest.json").is_file():
         return {"available": True, "ok": False, "reason": "nothing generated for this deployment yet; run generate first",
                 "out_dir": k.project.relative(out_dir)}
-    cmd = [sys.executable, "-m", "wf", command, str(out_dir), *extra]
-    env = dict(os.environ)
-    host_dir = str(Path(__file__).resolve().parents[2])      # the directory that holds the wf package
-    env["PYTHONPATH"] = host_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    # WF-SEC-02: through the isolated runner (allow-listed program, argv without a shell, minimal environment
+    # without secrets, cwd and path arguments confined to the project's out/ tree, rlimits, no network).
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=timeout_s, check=False, shell=False,
-                              stdin=subprocess.DEVNULL, cwd=str(k.project.root), env=env)
-    except subprocess.TimeoutExpired:
+        proc = runner.run("wf", [command, str(out_dir), *extra], cwd=out_dir, confine=k.project.root / "out",
+                          timeout_s=timeout_s)
+    except runner.RunnerError as exc:
+        return {"available": True, "ok": False, "reason": f"refused by the tool runner: {exc.code}: {exc.message}",
+                "exit_code": None, "out_dir": k.project.relative(out_dir)}
+    if proc.timed_out:
         return {"available": True, "ok": False, "reason": f"`wf {command}` did not finish in {timeout_s} s",
                 "exit_code": None, "out_dir": k.project.relative(out_dir)}
+    if proc.isolation_failed:
+        return {"available": True, "ok": False, "exit_code": proc.returncode, "out_dir": k.project.relative(out_dir),
+                "reason": "the tool runner could not isolate the job (no network namespace); set "
+                          "WF_AGENT_RUNNER_NETWORK=allow to run it with network access",
+                "stderr_tail": proc.stderr.decode("utf-8", errors="replace")[-4000:]}
     stdout = proc.stdout.decode("utf-8", errors="replace")
     result = {"available": True, "ok": proc.returncode == 0, "exit_code": proc.returncode,
               "stdout_tail": stdout[-4000:], "stderr_tail": proc.stderr.decode("utf-8", errors="replace")[-4000:],

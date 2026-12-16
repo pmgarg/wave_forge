@@ -13,7 +13,7 @@ import json
 import re
 from pathlib import Path
 
-from wf.agent import checks, sharedstate
+from wf.agent import approvals, checks, sharedstate
 from wf.agent.catalogue import Catalogue
 from wf.agent import jsonfmt
 from wf.agent.project import (MAX_USER_FILE_BYTES, Project, atomic_write, digest, sha256_bytes,
@@ -898,6 +898,10 @@ class ProposalStore:
         proposal = self.load(proposal_id)
         if proposal.get("status") != "pending":
             raise OpError("conflict", f"proposal '{proposal_id}' is {proposal.get('status')}, not pending")
+        try:        # WF-SEC-06: a human approval bound to this exact content, created by a person's front end
+            approval = approvals.require(self.project, proposal)
+        except approvals.ApprovalError as err:
+            raise OpError(err.code, err.message) from None
         if proposal["kind"] == "model_edit":
             current_bytes = self.project.read_model_bytes()
             current = self.project.load_raw()
@@ -962,7 +966,10 @@ class ProposalStore:
         proposal["status"] = "applied"
         proposal["approved_by"] = approved_by.strip()[:200]
         proposal["approval_source"] = approval_source
+        proposal["approval"] = {"content_sha256": approval["content_sha256"], "approved_by": approval["approved_by"],
+                                "source": approval["source"], "ts": approval.get("ts")}
         self.save(proposal)
+        approvals.consume(self.project, proposal_id)
         return {"id": proposal_id, "status": "applied", "approved_by": proposal["approved_by"],
                 "approval_source": approval_source,
                 "backup": self.project.relative(backup) if backup else None, **summary}

@@ -15,7 +15,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
 from wf import __version__
-from wf.agent import checks
+from wf.agent import approvals, checks
 from wf.agent.tools import EDIT_SCOPE, SAFE_EFFECTS, Tool, ToolKernel
 
 MAX_RESOURCE_BYTES = 1024 * 1024
@@ -66,8 +66,10 @@ def build_server(kernel: ToolKernel) -> Server:
 
     async def on_call_tool(ctx, params: types.CallToolRequestParams) -> types.CallToolResult:
         name, arguments = params.name, params.arguments or {}
-        outcome = await anyio.to_thread.run_sync(
-            lambda: kernel.call_safe(name, arguments, caller="mcp", effects=SAFE_EFFECTS))
+        def call() -> dict:
+            with approvals.agent_context():     # WF-SEC-06: no approval can be created or used from a call
+                return kernel.call_safe(name, arguments, caller="mcp", effects=SAFE_EFFECTS)
+        outcome = await anyio.to_thread.run_sync(call)
         if not outcome["ok"]:
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=json.dumps({"error": outcome["error"]}, sort_keys=True))],
@@ -115,6 +117,7 @@ async def serve_stdio(kernel: ToolKernel) -> None:
 
 
 def run_stdio(kernel: ToolKernel) -> None:
+    approvals.deny_in_process()     # WF-SEC-06: a process that serves MCP never creates or uses an approval
     anyio.run(serve_stdio, kernel)
 
 

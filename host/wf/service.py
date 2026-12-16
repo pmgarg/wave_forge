@@ -1003,6 +1003,11 @@ class StudioService:
             card["needs_acknowledgement"] = proposal.get("needs_acknowledgement", "shared_state")
             card["warning"] = next((n for o in card["operations"] for n in o.get("notes", [])
                                     if isinstance(n, str) and n.startswith("WARNING")), None)
+        try:        # AGENT-SEC hook (WF-SEC-06): what a person approves when clicking Apply
+            from wf.agent.approvals import content_sha256
+            card["content_sha256"] = content_sha256(proposal)
+        except Exception:  # noqa: BLE001
+            pass
         card["stale"] = bool(current_digest and proposal.get("status") == "pending" and proposal.get("kind") == "model_edit"
                              and proposal.get("base_model_digest") != current_digest)
         return card
@@ -1089,7 +1094,18 @@ class StudioService:
         accept = body.get("accept_shared_state", False)
         if not isinstance(accept, bool):
             raise ApiError(400, "bad_request", "'accept_shared_state' must be true or false")
+        expected = body.get("content_sha256")
+        if expected is not None and (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)):
+            raise ApiError(400, "bad_request", "'content_sha256' must be the sha256 shown on the proposal card")
         args = {"id": pid, "approved_by": "studio user"}
+        # AGENT-SEC hook (WF-SEC-06): the click is recorded as a human approval bound to the proposal content
+        # (to the content the card showed when the browser sends content_sha256); apply refuses without it.
+        kernel, _assistant = self._agent_kernels()
+        from wf.agent import approvals
+        try:
+            approvals.grant(kernel.project, self._load_proposal(pid), args["approved_by"], "studio", expected)
+        except approvals.ApprovalError as exc:
+            return {"applied": False, "message": exc.message, "code": f"agent_{exc.code}"}
         if accept:
             # The user ticked "I have made this state safe or accept the risk" for a proposal that needs it.
             args["accept_shared_state"] = True

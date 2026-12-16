@@ -77,7 +77,17 @@ wf_status query(void *self, std::uint32_t, void *value, std::size_t cap, std::si
     return fits ? WF_OK : WF_TOO_SMALL;
 }
 
-const wf_component_ops k_ops = {ok, configure, query, ok, ok, ok, nullptr};
+// S-09: test 5 doubles `gain` (its input and its result); any other id is unknown.
+wf_status run_test(void *self, std::uint32_t id) {
+    Fake *f = static_cast<Fake *>(self);
+    if (id != 5u) {
+        return WF_INVALID;
+    }
+    f->value *= 2u;
+    return WF_OK;
+}
+
+const wf_component_ops k_ops = {ok, configure, query, ok, ok, ok, run_test};
 const wf_property_desc k_props[1] = {{"gain", WF_T_U32, false, 4u, WF_PK_CONFIGURE | WF_PK_QUERY, 0u}};
 
 Fake g_state[2] = {};
@@ -174,9 +184,28 @@ int main() {
     CHECK(std::strcmp(items[0].identifier, "dev") == 0 && std::strcmp(items[1].identifier, "modem:Radio_1") == 0);
     std::printf("identifier\n");
 
+    // ---- S-09: runTest carries testValues (SCA19, SCA21, SCA24) -----------------------------
+    CHECK(modem.initialize() == CF::Status::OK);
+    {
+        CF::DataType values[2] = {};
+        values[0].id = "test5.gain";   // the PRF test id form; the bare property id works too
+        values[0].type = CF::PropertyType::ULONG;
+        values[0].value.ulong_value = 21u;
+        values[0].bytes = 4u;
+        CF::Properties in{values, 1, 2};
+        CHECK(modem.runTest(5u, in) == CF::Status::OK && !values[0].invalid && values[0].value.ulong_value == 42u);
+        values[1].id = "no_such_value";
+        CF::Properties bad{values, 2, 2};
+        values[0].value.ulong_value = 1u;
+        CHECK(modem.runTest(5u, bad) == CF::Status::UNKNOWN_PROPERTIES && values[1].invalid);
+        CHECK(g_state[1].value == 42u);   // nothing was configured or run
+        CF::Properties none{nullptr, 0, 0};
+        CHECK(modem.runTest(9u, none) == CF::Status::UNKNOWN_TEST);
+    }
+    std::printf("testValues\n");
+
     // ---- S-12 ----------------------------------------------------------------------------------
     CHECK(modem.serialised() && dev.serialised());
-    CHECK(modem.initialize() == CF::Status::OK);
     std::atomic<int> refused{0};
     std::thread a([&]() { hammer(modem, 1000u, refused); });
     std::thread b([&]() { hammer(modem, 900000u, refused); });

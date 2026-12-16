@@ -1,0 +1,77 @@
+{% import "_banner.j2" as banner with context %}
+{{ banner.user_c("Component " ~ c.id ~ ", implementation " ~ c.impl ~ " (" ~ c.target_kind ~ ", C++ class API, memory profile " ~ c.memory_profile ~ "): your logic.") }}
+/* The base class wf_gen::{{ c.id }}_base and the hook glue are generated in {{ c.id }}.hpp.
+ * One {{ c.id }}_{{ c.impl }} object exists per instance, built at initialize, destroyed at release.
+ *
+ * Memory: no heap. Containers take mr(), the static arena of this instance
+ * ({{ c.pmr_bytes }} bytes, memory.pmr_bytes in the model):
+ *     std::pmr::vector<int32_t> v{mr()};   std::pmr::string s{mr()};
+ * A plain std::vector, std::string or `new` would use the global heap: the heap guard of
+ * `wf test --strict` counts that as a violation. Exceptions and RTTI are off. */
+#include <cstdint>
+#include <cstring>
+#include <memory_resource>
+
+#include "{{ c.id }}.hpp"
+
+class {{ c.id }}_{{ c.impl }} final : public wf_gen::{{ c.id }}_base {
+public:
+    using {{ c.id }}_base::{{ c.id }}_base;
+
+    /* Called once, before any other hook. */
+    wf_status on_initialize() noexcept
+    {
+        std::memset(&state(), 0, sizeof state());
+        return WF_OK;
+    }
+{% if c.has_rw %}
+
+    /* Asked before a read-write property changes; WF_OK accepts, WF_INVALID refuses. */
+    wf_status on_configure(uint32_t prop_index) noexcept
+    {
+        switch (prop_index) {
+{% for p in c.properties if not p.readonly %}
+        case {{ p.macro }}:   /* get_{{ p.id }}() */
+            return WF_OK;
+{% endfor %}
+        default:
+            return WF_OK;
+        }
+    }
+{% endif %}
+{% for p in c.provides %}
+
+    /* One {{ p.message }} arrived on provides port `{{ p.id }}`. Runs in context `{{ p.context }}`. */
+    void on_{{ p.id }}(const {{ p.message }} &msg) noexcept
+    {
+        /* TODO: handle msg. */
+        (void)msg;
+    }
+{% endfor %}
+{% for t in c.timers %}
+
+    /* Timer `{{ t.id }}` fired (every {{ t.period_us }} us, context `{{ t.context }}`). */
+    void on_timer_{{ t.id }}(uint64_t now_us) noexcept
+    {
+        /* TODO: periodic work. */
+        (void)now_us;
+    }
+{% endfor %}
+{% if c.tests %}
+
+    /* Tests declared by the model (see {{ c.id }}.h). */
+    wf_status on_test(uint32_t test_id) noexcept
+    {
+        (void)test_id;
+        return WF_STATE;
+    }
+{% endif %}
+{% if c.uses %}
+
+    /* Sending, for example on `{{ c.uses[0].id }}`:
+     *     {{ c.uses[0].message }} *out;
+     *     if ({{ c.uses[0].id }}_loan(&out) == WF_OK) { ... fill *out ...; (void){{ c.uses[0].id }}_commit(out); } */
+{% endif %}
+};
+
+{{ c.upper }}_COMPONENT({{ c.id }}_{{ c.impl }});

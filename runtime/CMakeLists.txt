@@ -70,12 +70,14 @@ add_library(wf_runtime STATIC
     src/wf_app.c
     src/wf_heap.c
     src/wf_time.c
+    src/wf_time_sync.c   # WINNF-TIME2: offset/rate estimation, drift simulation, ns frame stamps
     src/wf_event.c
     src/wf_logsvc.c
     src/wf_ctl.c   # WP-F: control plane between CPU domains
     src/wf_liveness.c   # FIX-RT R20: peer liveness of remote links
     transports/wf_transport_util.c
     transports/wf_shm_ring.c
+    transports/wf_time_shm.c   # WINNF-TIME2: time table shared between the processes of a deployment
     transports/wf_unix_socket.c)
 wf_runtime_private_settings(wf_runtime)
 target_include_directories(wf_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -177,6 +179,15 @@ target_link_options(wf_heap_guard INTERFACE
     -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free
     -Wl,--wrap=aligned_alloc -Wl,--wrap=posix_memalign)
 target_link_libraries(wf_heap_guard INTERFACE wf_runtime)
+
+# ---- PMR hook (REQ-07): heap guard for C++ -----------------------------------------
+# wf_heap_guard_cxx: replacement global operator new/delete that allocate through the
+# wrapped malloc, so C++ heap use (including from inside libstdc++) is counted. Only for
+# projects that enable CXX; generated projects with C++ components link it in strict builds.
+add_library(wf_heap_guard_cxx INTERFACE)
+target_sources(wf_heap_guard_cxx INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src/wf_heap_guard_cxx.cpp)
+target_link_libraries(wf_heap_guard_cxx INTERFACE wf_heap_guard)
+# ---- end PMR hook ----
 
 # ---- tests -------------------------------------------------------------------
 if(WF_BUILD_TESTS)

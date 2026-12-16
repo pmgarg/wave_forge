@@ -409,6 +409,10 @@ def _check_components(model: dict, interfaces: dict, diags: Diagnostics) -> dict
             is_fpga = impl["target_kind"] == "fpga"
             if is_fpga != (impl["language"] == "sv"):
                 diags.error("E-EXEC-05", ipath, "language 'sv' and target_kind 'fpga' must be used together")
+            # PMR hook (REQ-07): the C++ class API and its arena exist for language cpp only.
+            if impl["language"] != "cpp" and ("cpp_api" in impl or "memory" in impl):
+                diags.error("E-EXEC-07", ipath, "cpp_api and memory apply to language 'cpp' implementations only",
+                            "set language to cpp or remove cpp_api / memory")
             if is_fpga:
                 if impl.get("contexts") or impl.get("timers") or impl.get("handlers"):
                     diags.error("E-EXEC-04", ipath, "an FPGA implementation has no contexts, timers or handlers")
@@ -465,7 +469,7 @@ def _check_tests(comp: dict, props: dict, cpath: str, diags: Diagnostics) -> Non
                 elif prop["type"] not in SCALAR_BYTES and prop["type"] != "string":
                     diags.error("E-TEST-02", f"{tpath}/{role}", f"'{name}' is a {prop['type']}: a test input or "
                                 "result is a scalar or string property (a PRF `simple`)")
-                elif role == "inputs" and prop.get("readonly"):
+                elif role == "inputs" and "configure" not in property_kinds(prop):
                     diags.error("E-TEST-02", f"{tpath}/{role}", f"input '{name}' is a read-only property")
 
 
@@ -782,6 +786,10 @@ def _resolve_lowered(model: dict, deployment_id: str, pack: dict, diags: Diagnos
             "properties": props, "ports": ports, "contexts": contexts,
             "timers": [dict(t) for t in impl.get("timers", [])],
             "handlers": {h["port"]: h["context"] for h in impl.get("handlers", [])},
+            # PMR hook (REQ-07): C++ class API and its static arena; only when the model sets them,
+            # so the IR of every other model is unchanged.
+            **({"cpp_api": impl["cpp_api"]} if "cpp_api" in impl else {}),
+            **({"memory": dict(impl["memory"])} if "memory" in impl else {}),
         })
         stack = sum(c["stack_bytes"] for c in contexts)
         pools = 0

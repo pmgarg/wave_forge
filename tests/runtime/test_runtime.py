@@ -35,6 +35,7 @@ def assert_posix_tests_only(passed: set[str]) -> None:
     """Every POSIX test ran and passed, and nothing else did except the review regression tests."""
     assert POSIX_TESTS <= passed, f"missing: {sorted(POSIX_TESTS - passed)}"
     extra = {name for name in passed - POSIX_TESTS if not name.startswith(REVIEW_PREFIX)}
+    extra = {name for name in extra if not name.endswith("_baremetal") and name != "test_baremetal"}   # BAREMETAL
     assert not extra, f"unexpected tests in this configuration: {sorted(extra)}"
 
 ALLOCATORS = ("malloc", "calloc", "realloc", "free", "aligned_alloc", "posix_memalign", "memalign", "valloc",

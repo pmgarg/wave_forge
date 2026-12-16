@@ -44,8 +44,9 @@ def test_showcase_split_demo_text():
     files = plan_files(SHOWCASE_MODEL, "host_split")
     demo = files["framework/demo/sca_split_demo.cpp"]
     assert "@" not in demo.replace("@brief", "")   # every placeholder filled in
-    assert '{"rpu_main", "rpu"},' in demo
-    assert 'RemoteResource remote(link, "modem")' in demo
+    # the demo uses the library's proxies (wf_sca/RemoteControl.hpp), created by attachRemoteProcesses
+    assert 'fw::remoteProxy("modem")' in demo and "fw::attachRemoteProcesses(" in demo
+    assert '{"rpu_main", "rpu"},' in files["framework/src/remote_control.cpp"]
     # a configurable scalar property of the remote component, written with a new value
     assert "total_frames" in demo and "ulong_value" in demo
     header = files["framework/include/wf_sca/RemoteResource.hpp"]
@@ -87,7 +88,7 @@ def _build(tmp, model):
     demo = [p for p in build.rglob("sca_split_demo") if p.is_file() and os.access(p, os.X_OK)]
     rpu = [p for p in build.rglob("wf_rpu_main") if p.is_file() and os.access(p, os.X_OK)]
     assert len(demo) == 1 and len(rpu) == 1, (demo, rpu)
-    return demo[0], rpu[0]
+    return demo[0], rpu[0], out
 
 
 def _run(demo, rpu, *rpu_args):
@@ -117,7 +118,7 @@ def built(request, tmp_path_factory):
 
 
 def test_split_demo_drives_the_remote_component(built):
-    demo, rpu = built
+    demo, rpu, _ = built
     code, lines, result, remote_code, remote = _run(demo, rpu)
     listed = steps(lines)
     failed = [s for s in listed if not s[2]]
@@ -132,8 +133,15 @@ def test_split_demo_drives_the_remote_component(built):
     assert any(t.startswith("DomainManager has 2 DeviceManagers") for t in titles)
     assert any("registerComponent(DeviceManager" in t and "over the control link" in t for t in titles)
     assert has("registration over the control link: process rpu_main, domain rpu")
-    for op in ("initialize", "configure(", "query(", "start", "stop", "runTest("):
+    for op in ("configure(", "query(", "runTest("):
         assert any(t.startswith("RemoteResource(") and f").{op}" in t for t in titles), op
+    # the facade's own calls reach the remote component through its proxy (one call each)
+    assert has("ApplicationFactory.create initialized ") and any("through its RemoteResource proxy" in t
+                                                                 for t in titles)
+    assert any(t.startswith("ApplicationManager.start -> OK") and "RUNNING in rpu_main (one call" in t for t in titles)
+    assert any(t.startswith("ApplicationManager.stop -> OK: every component stopped") for t in titles)
+    assert any(t.startswith("ApplicationManager.releaseObject -> OK") and "released through its proxy" in t
+               for t in titles)
     assert any("refused" in t and "configure(no_such_property)" in t for t in titles)
     assert any("on rpu_main refused" in t for t in titles)
     assert any("shutdown of the remote run" in t for t in titles)
@@ -158,10 +166,57 @@ def test_split_demo_drives_the_remote_component(built):
 
 def test_split_demo_fails_cleanly_without_the_remote_process(built):
     """No agent answers: the control link times out, the demo says so and exits 1 (no hang)."""
-    demo, _ = built
+    demo, _, _ = built
     env = dict(os.environ, WF_RUN_ID=f"wpf-none-{uuid.uuid4().hex[:8]}")
     proc = subprocess.run([str(demo)], capture_output=True, text=True, timeout=120, env=env, cwd=demo.parent)
     lines = (proc.stdout + proc.stderr).splitlines()
     assert proc.returncode == 1
     result = [ln for ln in lines if ln.startswith("SCA_SPLIT_DEMO_RESULT ")]
     assert len(result) == 1 and json.loads(result[0].split(" ", 1)[1])["status"] == "failed"
+
+
+# --------------------------------------------------------------------------- phase 2: the facade routes
+
+@pytest.mark.parametrize("deployment,count", [("host_split", 1), ("host_linux", 0)])
+def test_remote_control_is_generated_for_every_deployment(deployment, count):
+    """RemoteControl.hpp / remote_control.cpp are part of the library: stubs without a remote process."""
+    files = plan_files(REF_MODEL, deployment)
+    source = files["framework/src/remote_control.cpp"]
+    assert f"#define WF_SCA_REMOTE_PROCESSES {count}" in source
+    assert "src/remote_control.cpp" in files["framework/CMakeLists.txt"]
+    framework = files["framework/src/Framework.cpp"]
+    # create() initializes, start/stop and releaseObject go through the proxies when attached
+    for call in ("remoteLifecycle(entry.identifier, LifecycleOp::INITIALIZE)", "startAcrossProcesses(",
+                 "stopAcrossProcesses(", "releaseRemoteComponents("):
+        assert call in framework, call
+    main = [t for p, t in files.items() if p.startswith("framework/main/") and p.endswith("_sca_main.cpp")]
+    if main:
+        assert "fw::attachRemoteProcesses(" in main[0] and "fw::waitAcrossProcesses(" in main[0]
+
+
+def test_wf_run_sca_drives_the_remote_process_through_the_facade(built):
+    """`wf run --sca` on host_split: the Linux process runs as wf_<process>_sca, the RTOS-simulator process
+    with --control; one ApplicationManager.start starts both, and the remote components' proxy calls
+    are reported with the adapter calls."""
+    demo, rpu, out = built
+    proc = wf("run", out, "--sca", "--json", timeout=300)
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    report = json.loads(proc.stdout)
+    assert report["ok"]
+    procs = report["processes"]
+    remote = procs["rpu_main"]
+    assert remote["sca_control"] is True and remote["ok"] and remote["stopped_by"] == "self"
+    assert any("the framework drives the components" in ln for ln in remote["log"])
+    rres = remote["result"]
+    assert rres["status"] == "ok" and rres["heap_violations"] == 0
+    assert all(i["state"] == "RELEASED" for i in rres["instances"].values())
+    (facade_pid,) = [pid for pid, p in procs.items() if p["result"] and "sca" in p["result"]]
+    facade = procs[facade_pid]
+    assert facade["sca_control"] is False and facade["result"]["status"] == "ok"
+    assert facade["result"]["heap_violations"] == 0
+    calls = facade["result"]["sca"]["adapter_calls"]
+    for instance in rres["instances"]:
+        assert calls[instance] == {"adapter": True, "remote": True, "initialize": 1, "start": 1, "stop": 1,
+                                   "release": 1}, calls
+    local = [k for k, v in calls.items() if not v.get("remote")]
+    assert local and all(calls[k]["start"] == 1 and calls[k]["stop"] == 1 for k in local), calls
