@@ -56,23 +56,31 @@ scripts/demo.sh
 
 ```
 out/host_linux/                  generated; delete it any time, never edit it
-  wf-manifest.json               every generated file with its hash
+  wf-manifest.json               every generated file with its hash, the model and the user directory
   gen/
     README.md                    a description of this tree
+    wf-ir.json                   the resolved model (IR) that build, run and test read
     CMakeLists.txt               one executable per process, plus the tests
-    common/                      message structs and codecs: Pdu.h, Pdu_codec.c, ...
-    components/<Component>/      <Component>.h  the API between the tool and your code
-                                 <Component>_gen.c  the plumbing
-    processes/<process>/         assembly.c  every thread, queue, pool and connection, statically
-                                 wf_main.c   lifecycle and the result report
+    common/                      message structs and codecs: Pdu.h, Pdu_codec.c, wf_support.c, ...
+    components/<Component>/      <Component>.h           the API between the tool and your code
+                                 <Component>_gen.c       the plumbing
+                                 <Component>_internal.h  shared by the plumbing and the tests only
+    processes/<process>/         assembly.h, assembly.c  every thread, queue, pool and connection, statically
+                                 wf_main.c               lifecycle and the result report
     tests/<Component>/           generated component tests and the test harness
     sca/                         SCA descriptors, IDL, C++ SCA interfaces and adapters
+    sca/framework/               core-framework facade and the sca_demo program
+    sca_corba/                   CORBA server and client (needs omniORB to build)
     docs/                        architecture, interface control document, memory ledger
     fpga/                        RTL shell, register maps, simulation (only with FPGA parts)
+    target_stubs/                transports of a board deployment (only for boards)
+  build/                         written by `wf build`
+  run/<run id>/                  written by `wf run` and `wf test`: report.json and one log per process
 
 examples/ref_waveform/user/      yours; created once from templates, never overwritten
   <Component>/<Component>_state.h        your state
-  <Component>/<Component>_<impl>.c       your logic
+  <Component>/<Component>_logic.h        your logic, shared by every implementation
+  <Component>/<Component>_<impl>.c       your hooks, one file per implementation
   <Component>/test_<Component>.c         your tests
 ```
 
@@ -85,34 +93,71 @@ Open `user/MacScheduler/MacScheduler_linux_c.c`. The generated header
 `gen/components/MacScheduler/MacScheduler.h` lists the hooks you implement and the calls you may
 make.
 
+The state struct is yours (`MacScheduler_state.h`); in the reference it holds a transmit FIFO
+`tx` with `items`, `head` and `count`. A shortened version of the reference logic:
+
 ```c
+#include <string.h>
+
 #include "MacScheduler.h"
 
 wf_status MacScheduler_on_initialize(MacScheduler *self)
 {
-    MacScheduler_state *st = MacScheduler_state_of(self);   /* your struct from MacScheduler_state.h */
-    st->head = st->tail = st->count = 0;
+    memset(MacScheduler_state_of(self), 0, sizeof(MacScheduler_state));
     return WF_OK;
 }
 
-/* A PDU arrived from the application: queue it. */
+/* A PDU arrived from the application: copy it into the transmit FIFO.
+ * msg is valid only during this call. */
 void MacScheduler_on_from_app(MacScheduler *self, const Pdu *msg)
 {
-    /* copy what you need; msg is valid only during this call */
+    MacScheduler_state *st = MacScheduler_state_of(self);
+
+    if (st->tx.count == MAC_FIFO_CAPACITY) {
+        st->tx_overflow++;
+        return;
+    }
+    st->tx.items[(st->tx.head + st->tx.count) % MAC_FIFO_CAPACITY] = *msg;
+    st->tx.count++;
 }
 
-/* Slot tick: release up to slot_budget bursts. This is your scheduler. */
+/* Slot tick: release up to slot_budget PDUs as bursts. This is your scheduler. */
 void MacScheduler_on_timer_slot(MacScheduler *self, uint64_t now_us)
 {
-    uint32_t budget = MacScheduler_get_slot_budget(self);
-    Burst *b;
-    if (budget > 0 && MacScheduler_to_phy_loan(self, &b) == WF_OK) {
-        /* fill *b in place */
-        (void)MacScheduler_to_phy_commit(self, b);
-    }
+    MacScheduler_state *st = MacScheduler_state_of(self);
+    const uint32_t budget = MacScheduler_get_slot_budget(self);
+
     (void)now_us;
+    for (uint32_t n = 0; n < budget && st->tx.count > 0u; n++) {
+        const Pdu *pdu = &st->tx.items[st->tx.head];
+        Burst *b = NULL;
+
+        if (MacScheduler_to_phy_loan(self, &b) != WF_OK) {
+            return;                      /* the PHY queue is full: try again next slot */
+        }
+        b->seq = pdu->seq;               /* fill the loaned burst in place */
+        b->payload_len = (uint16_t)(pdu->payload_len < sizeof b->payload ? pdu->payload_len
+                                                                         : sizeof b->payload);
+        memcpy(b->payload, pdu->payload, b->payload_len);
+        (void)MacScheduler_to_phy_commit(self, b);
+        st->tx.head = (st->tx.head + 1u) % MAC_FIFO_CAPACITY;
+        st->tx.count--;
+    }
 }
 ```
+
+The other hooks of the component (`on_start`, `on_stop`, `on_release`, `on_configure`,
+`on_from_phy`) are in the same file; the generated header lists every one.
+
+### Logic shared by several implementations
+
+A component placed on Linux in one deployment and on the RTOS in another has one implementation
+file per target kind (`MacScheduler_linux_c.c`, `MacScheduler_rtos_c.c`). Put the logic they share
+in a header of your own in the same user directory, for example `MacScheduler_logic.h`, with
+`static inline` functions, and let each implementation file forward its hooks to it. The reference
+waveform does this: both files of `MacScheduler` are a few lines that call `mac_initialize`,
+`mac_from_app`, `mac_slot` and so on from `user/MacScheduler/MacScheduler_logic.h`. Every file of
+`user/<Component>/` is on the include path of that component's build.
 
 Rules for hooks:
 
@@ -122,9 +167,27 @@ Rules for hooks:
 - Check the result of `loan`, `commit` and `send`. `WF_FULL` means the receiver's queue is full.
 - Everything that runs in one execution context is serialised, so the state of a component whose
   ports and timers share a context needs no lock.
+- A component can be stopped on its own while the rest runs (SCA `Resource::stop`,
+  `wf_app_component_stop`). `on_stop` is then called after its running handlers and timer hooks
+  have returned, and none of them is called again until it is started; messages that arrive in
+  between are dropped and counted (`refused_while_stopped` in the run report). If `on_stop`
+  returns an error the component stays started and keeps working. `wf run OUT --cycle-component
+  <instance>` tries this on the running deployment.
 
-The same file is used by every deployment. Whether `to_phy` is a function call, a queue to another
-thread, a shared-memory ring to the RTOS or an AXI stream to the FPGA is decided by the deployment.
+Whether `to_phy` is a function call, a queue to another thread, a shared-memory ring to the RTOS
+or an AXI stream to the FPGA is decided by the deployment, not by your code.
+
+There is one hook file per implementation of a component (`MacScheduler_linux_c.c`,
+`MacScheduler_rtos_c.c`), so that what really differs between targets (a driver call, a section
+attribute) has a place. Write the logic once, in `user/<Component>/<Component>_logic.h`: the
+template creates it next to the first hook file, every hook file created from the template
+includes it, and `wf generate` never overwrites it. Put `static inline` functions there that take
+the instance and call them from the hooks of each implementation;
+`examples/ref_waveform/user/MacScheduler/MacScheduler_logic.h` and
+`examples/sca_showcase/user/Modem/Modem_logic.h` are complete examples. Larger shared code can go
+into further `.c` files in `user/<Component>/`: the build compiles every `.c` file there into the
+component, except `test_*.c` (tests) and the files of other implementations (those that define
+`<Component>_on_initialize`).
 
 ## 5. Test
 
@@ -262,7 +325,10 @@ Run `wf validate` first: renaming a component or port also renames the generated
 
 ## 8. Move parts to the RTOS and the FPGA
 
-Nothing in your code changes. Add or choose a deployment that places instances elsewhere.
+Your logic does not change. Add or choose a deployment that places instances elsewhere. A
+component placed on a target kind for the first time needs a hook file for that implementation:
+`wf generate` creates it from the template and names it ("new user template"); it includes
+`<Component>_logic.h`, so with the logic there (section 4) the new file only forwards the hooks.
 
 ```
 wf generate examples/ref_waveform/model.json --deployment host_split --out out/host_split
