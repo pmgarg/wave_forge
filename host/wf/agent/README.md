@@ -75,8 +75,8 @@ A finding is `{rule_id, severity, subject, message, evidence, suggestion}`. Rule
 source. `wf agent rules` prints the table with severity and rationale. Exit code 2 when the compiler
 reports errors or a finding has severity error (`--strict` adds warnings), otherwise 0.
 
-There are 17 architecture rules (`A-ARCH-01` to `A-ARCH-17`) and 10 code rules (`A-CODE-01` to
-`A-CODE-10`). Code rules read **user-owned code only** (default `<model dir>/user`), with one
+There are 17 architecture rules (`A-ARCH-01` to `A-ARCH-17`) and 11 code rules (`A-CODE-01` to
+`A-CODE-11`). Code rules read **user-owned code only** (default `<model dir>/user`), with one
 exception: `A-CODE-10` also reads the generated per-component sources when `--out` is given. The
 scanner is a small C tokenizer and function-body scanner, not a compiler front end: it finds call
 sites, definitions and simple patterns, and it says so in each finding's evidence. If `cppcheck` is
@@ -99,6 +99,18 @@ Some rules worth knowing:
 - `A-CODE-06`: the result of a generated `_send`, `_commit` or `_loan` is ignored. A call whose
   value is used through a conditional expression (`rc = a ? X_commit(..) : Y_commit(..);`) is not
   reported.
+- `A-CODE-11` (warning): state shared by callbacks that the model puts on different contexts of one
+  component (`sharedstate.py`). Handlers and timers on one context are serialised; on two contexts
+  they run concurrently. The rule follows calls inside the implementation file, the local headers it
+  includes and the other non-test sources of the component directory, and reports a file-scope
+  variable, a `static` local or a field of `<Comp>_state` that callbacks on two contexts use, with a
+  write on at least one side. Atomic accesses (`atomic_*`, `_Atomic` / `atomic_*` fields,
+  `std::atomic` members) and callbacks that take a lock on their call path count as protected; that
+  is a heuristic, not a proof. A context-split proposal (`add_context`, `set_handler_context`,
+  `set_timer_context`, `remove_context`) that creates such sharing carries the findings in
+  `shared_state` and `needs_acknowledgement: "shared_state"`, and `wf agent apply` refuses it
+  unless `--accept-shared-state` is given as well as `--approve` (judged again against the user
+  files at apply time, so changing the user code first also clears it).
 - `A-ARCH-14` (warning): a property of kind `allocation` on a component that is not a device.
   `A-ARCH-15` (warning): an operation with a reply whose client implementation has no handler for
   the reply port. `A-ARCH-16` (note): request and reply share no integer field to correlate on.
@@ -461,7 +473,7 @@ assistant at a provider that must not see your model file.
 
 | File | Content |
 |---|---|
-| `checks.py`, `cscan.py` | analysers, rule tables, C scanner |
+| `checks.py`, `cscan.py`, `sharedstate.py` | analysers, rule tables, C scanner; state shared across contexts (`A-CODE-11`) |
 | `aep.py`, `aep_profiles.json` | AEP limits check (`A-CODE-10`) and its data: POSIX option groups and the two profiles. Indicative, unverified against SCA 4.1 Appendix B |
 | `project.py` | project confinement, safe path joining, atomic writes, in-memory validation |
 | `catalogue.py` | components (model and library), boards, transports, searchable by id |

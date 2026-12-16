@@ -738,6 +738,7 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
     connections: dict[str, dict] = {}
     contexts: dict[str, dict] = {}
     connection_test = None
+    component_test = None
     violations = 0
     guard = []
     for pid, rep in reports.items():
@@ -745,6 +746,9 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
         test = res.get("connection_test")
         if isinstance(test, dict) and (connection_test is None or "passed" in test):
             connection_test = {**test, "process": pid}     # the process with the sending end ran the test
+        test = res.get("component_test")
+        if isinstance(test, dict) and (component_test is None or test.get("here")):
+            component_test = {**test, "process": pid}      # the process that holds the instance ran the test
         violations += int(res.get("heap_violations", 0) or 0)
         if res:
             guard.append(bool(res.get("heap_guard")))
@@ -795,6 +799,7 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
         "connections": connections,
         "contexts": contexts,
         **({"connection_test": connection_test} if connection_test is not None else {}),
+        **({"component_test": component_test} if component_test is not None else {}),
     }
 
 
@@ -1015,7 +1020,8 @@ def _supports_linger(exe: Path) -> bool:
 
 
 def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: list[str] | None = None,
-        quiet: bool = True, cycle_connection: str | None = None) -> tuple[int, dict]:
+        quiet: bool = True, cycle_connection: str | None = None,
+        cycle_component: str | None = None) -> tuple[int, dict]:
     """Launch every process of a host deployment and aggregate the WF_RESULT lines.
 
     Stop order. A process whose component requested stop (or whose duration elapsed) prints
@@ -1035,6 +1041,11 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
         raise BuildsysError(f"--cycle-connection {cycle_connection}: no such connection in deployment "
                             f"'{o.ir['deployment']}' (connections: "
                             f"{', '.join(c['id'] for c in o.ir['connections'])})", EXIT_USAGE)
+    native = [i["id"] for i in o.ir["instances"]
+              if next((p for p in o.ir["processes"] if i["id"] in p["instances"]), {}).get("kind") != "fpga"]
+    if cycle_component is not None and cycle_component not in native:
+        raise BuildsysError(f"--cycle-component {cycle_component}: no such software instance in deployment "
+                            f"'{o.ir['deployment']}' (instances: {', '.join(native)})", EXIT_USAGE)
     exes, missing = _find_executables(o)
     if missing:
         raise BuildsysError(f"no executable for process(es) {', '.join(missing)} in {o.build}; "
@@ -1057,6 +1068,9 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
     if cycle_connection is not None:
         # Every process gets it; the one with the sending end disconnects, checks and reconnects.
         args += ["--cycle-connection", cycle_connection]
+    if cycle_component is not None:
+        # Every process gets it; the one that holds the instance stops and starts it.
+        args += ["--cycle-component", cycle_component]
     if quiet:
         args.append("--quiet")
 
@@ -1261,7 +1275,9 @@ def print_run(report: dict, stream=None) -> None:
     s = report["summary"]
     for iid, inst in s["instances"].items():
         props = ", ".join(f"{k}={json.dumps(v)}" for k, v in (inst.get("properties") or {}).items())
-        print(f"  instance {iid:11} {inst.get('state', '?'):11} {props}", file=stream)
+        print(f"  instance {iid:11} {inst.get('state', '?'):11} {props}"
+              + (f"; while stopped: {inst['refused_while_stopped']} message(s) refused"
+                 if inst.get("refused_while_stopped") else ""), file=stream)
     for cid, conn in s["connections"].items():
         print(f"  connection {cid:12} sent {conn['sent']}, delivered {conn['delivered']}, full {conn['full']}, "
               f"dropped {conn['dropped']}{' (' + conn['overflow'] + ': allowed)' if conn['dropped'] and conn.get('lossy') else ''}, "
@@ -1277,15 +1293,23 @@ def print_run(report: dict, stream=None) -> None:
         else:
             print(f"  connection test {test.get('connection', '?')}: FAILED: no process of this run holds the "
                   "sending end of the connection", file=stream)
+    test = s.get("component_test")
+    if test:
+        if test.get("here"):
+            print(f"  component test {test.get('instance', '?')}: {'passed' if test.get('passed') else 'FAILED'}: "
+                  f"{test.get('rounds', 0)} round(s), {test.get('stops', 0)} stop(s) and start(s), "
+                  f"{test.get('stops_refused', 0)} stop(s) refused by on_stop (instance kept working), "
+                  f"{test.get('refused_while_stopped', 0)} call(s) kept out while stopped, "
+                  f"{test.get('calls_while_stopped', 0)} reached user code (process {test.get('process', '?')})",
+                  file=stream)
+        else:
+            print(f"  component test {test.get('instance', '?')}: FAILED: no process of this run holds the instance",
+                  file=stream)
     # A priority or CPU affinity of the model that the system did not apply is said, not ignored.
     late = [ctx.get("sched", name) for name, ctx in s["contexts"].items() if ctx.get("sched_as_requested") is False]
     if late:
         print(f"  scheduling: {len(late)} of {len(s['contexts'])} context(s) did not get the priority or affinity "
               f"the model requests, for example {late[0]} (every context: --json, key \"sched\")", file=stream)
-    for name, ctx in s["contexts"].items():
-        if ctx.get("sched") and ctx.get("sched_as_requested") is False:
-            # requested priority or CPU affinity that the system did not apply
-            print(f"  context {name}: scheduling not as requested: {ctx['sched']}", file=stream)
     if s["dropped"]:
         print(f"  dropped: {s['dropped_reliable']} on return_full connections (these fail the run), "
               f"{s['dropped_lossy']} on connections whose overflow policy allows loss (reported only)", file=stream)

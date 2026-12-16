@@ -153,6 +153,10 @@ PROPOSAL_OUT = _out({
     "diff": {"type": "string"}, "diagnostics_before": DIAG_LIST, "diagnostics_after": DIAG_LIST,
     "new_diagnostics": DIAG_LIST, "resolved_diagnostics": DIAG_LIST, "new_errors": DIAG_LIST,
     "status": {"enum": ["pending", "applied", "stale"]}, "ok": {"type": "boolean"}, "revision": {"type": "integer"},
+    "shared_state": {"type": "array", "items": {"type": "object", "required": ["rule_id", "message"]},
+                     "description": "A-CODE-11: user state that callbacks moved onto different contexts share; "
+                                    "they will run concurrently. Applying needs an explicit acknowledgement."},
+    "needs_acknowledgement": {"enum": ["shared_state"]},
 }, ("id", "kind", "base_model_digest", "operations", "diff", "new_errors", "status", "ok"))
 PROPOSAL_ELIDE = ("resulting_model", "resulting_content", "diagnostics_before", "resolved_diagnostics",
                   "diagnostics_after", "new_diagnostics", "diff")
@@ -914,7 +918,7 @@ def _proposal_view(proposal: dict) -> dict:
     view = {key: proposal[key] for key in (
         "id", "kind", "target", "base_model_digest", "operations", "revision", "resulting_model", "resulting_content",
         "diff", "diagnostics_before", "diagnostics_after", "new_diagnostics", "resolved_diagnostics", "new_errors",
-        "status") if key in proposal}
+        "status", "shared_state", "needs_acknowledgement") if key in proposal}
     view["ok"] = not proposal["new_errors"]
     view["errors_before"] = sum(d["severity"] == "error" for d in proposal["diagnostics_before"])
     view["errors_after"] = sum(d["severity"] == "error" for d in proposal["diagnostics_after"])
@@ -1068,7 +1072,11 @@ def _propose_user_patch(k: ToolKernel, args: dict, caller: str) -> dict:
            "approved_by": {"type": "string", "minLength": 1, "maxLength": 200,
                            "description": "Name of the person who reviewed and approved the change."},
            "accept_new_errors": {"type": "boolean",
-                                 "description": "Apply even though the result has compiler errors the model did not have."}},
+                                 "description": "Apply even though the result has compiler errors the model did not have."},
+           "accept_shared_state": {"type": "boolean",
+                                   "description": "Apply a context change although callbacks that share user state "
+                                                  "(rule A-CODE-11) will then run concurrently; the person takes "
+                                                  "responsibility for protecting that state."}},
           ("id", "approved_by")),
       _out({"id": PROPOSAL_ID, "status": {"const": "applied"}, "approved_by": {"type": "string"},
             "approval_source": {"enum": list(APPROVAL_SOURCES)},
@@ -1081,7 +1089,8 @@ def _apply_proposal(k: ToolKernel, args: dict, caller: str) -> dict:
     if k.approval_source not in APPROVAL_SOURCES:
         raise ToolError("not_permitted", "this front end cannot approve a proposal")
     return k.proposals.apply(args["id"], args["approved_by"], args.get("accept_new_errors", False),
-                             approval_source=k.approval_source)
+                             approval_source=k.approval_source,
+                             accept_shared_state=args.get("accept_shared_state", False))
 
 
 _JOB_OUT = _out({"available": {"type": "boolean"}, "ok": {"type": "boolean"}, "reason": {"type": "string"},

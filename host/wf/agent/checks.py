@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from wf.agent import aep, cscan
+from wf.agent import aep, cscan, sharedstate
 from wf.agent.project import validate_model_obj
 from wf.diagnostics import Diagnostics
 from wf.lower import is_lowered, lower_model, needs_lowering, operations_of
@@ -148,6 +148,13 @@ RULES: dict[str, Rule] = {r.id: r for r in [
          "Look the function up in SCA 4.1 Appendix B. If it is outside the profile, use a wf_ runtime service or move "
          "the call into a device or service component; if the list is wrong, correct aep_profiles.json; to check a "
          "domain against another profile pass --aep DOMAIN=PROFILE."),
+    Rule("A-CODE-11", "code", "warning", "State shared by callbacks on different contexts",
+         "Callbacks on one context are serialised and may share state without a lock; callbacks of one component on "
+         "two contexts run concurrently, so state that both use, with a write on one side, is a data race "
+         "(static analysis of the user files: file-scope variables, static locals and fields of the component "
+         "state; a lock taken on the call path or an atomic access counts as protection).",
+         "Put the callbacks back on one context, protect the state (a mutex, atomics), or hand the data over in a "
+         "message between the contexts."),
 ]}
 
 COMPILER_RULES: dict[str, tuple[str, str]] = {
@@ -1575,6 +1582,20 @@ def check_code(model: dict | None, user_dir: Path, out_dir: Path | None = None,
         cpp_findings, status = run_cppcheck([f for f in files if not f.name.lower().endswith((".h", ".hpp", ".hh", ".hxx"))],
                                             user_dir, includes, th["cppcheck_timeout_s"], th["cppcheck_max_findings"])
         findings.extend(cpp_findings)
+    # A-CODE-11 state shared by callbacks that the model puts on different contexts
+    if model and user_dir.is_dir() and not user_dir.is_symlink():
+        for comp in model.get("components", []):
+            impl_list = [i for i in comp.get("implementations", []) if i.get("target_kind") != "fpga"]
+            for impl in impl_list:
+                try:
+                    shared = sharedstate.shared_state(model, user_dir, comp["id"], impl["id"])
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
+                for sh in shared:
+                    findings.append(_finding(
+                        "A-CODE-11", f"user/{comp['id']}/{comp['id']}_{impl['id']}:{sh.key}",
+                        sharedstate.describe(sh, comp["id"], impl["id"]),
+                        {"component": comp["id"], "implementation": impl["id"], **sh.to_dict()}))
     aep_findings, aep_stats = check_aep(model, user_dir, files, out_dir, deployments, aep_selection)
     findings.extend(aep_findings)
     stats = {"user_dir": str(user_dir), "user_dir_exists": user_dir.is_dir(), "files": len(files),

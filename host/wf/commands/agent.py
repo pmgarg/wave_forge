@@ -222,6 +222,12 @@ def cmd_show(args) -> int:
         for note in op.get("notes", []):
             print(f"     note: {note}")
     print(proposal.get("diff", "").rstrip("\n"))
+    for d in proposal.get("shared_state", []):
+        print(f"  WARNING {d['rule_id']}: {d['message']}")
+        for where in d.get("where", []):
+            print(f"     at {where}")
+    if proposal.get("shared_state"):
+        print("  applying needs --accept-shared-state as well as --approve, or a change of the user code first")
     new_errors = proposal.get("new_errors", [])
     print(f"new errors: {len(new_errors)}")
     for d in new_errors:
@@ -247,6 +253,8 @@ def cmd_apply(args) -> int:
     call_args = {"id": args.id, "approved_by": approved_by}
     if args.accept_new_errors:
         call_args["accept_new_errors"] = True
+    if getattr(args, "accept_shared_state", False):
+        call_args["accept_shared_state"] = True
     result = kernel.call("apply_proposal", call_args)
     if args.json:
         _print_json(result)
@@ -417,6 +425,9 @@ def register(subparsers) -> None:
     p.add_argument("--by", metavar="NAME", help="who approved (default: the current user name)")
     p.add_argument("--accept-new-errors", action="store_true",
                    help="apply even if the result has compiler errors the model did not have")
+    p.add_argument("--accept-shared-state", action="store_true",
+                   help="apply a context change although callbacks that share user state will then run "
+                        "concurrently (rule A-CODE-11); you take responsibility for protecting that state")
     p.add_argument("--json", action="store_true")
 
     p = model_command("ask", "ask about the project (deterministic unless WF_AGENT_PROVIDER is set)", cmd_ask)

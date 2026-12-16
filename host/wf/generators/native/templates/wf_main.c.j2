@@ -12,6 +12,7 @@
 #define WF_CYCLE_WAIT_MS 5000u   /* --cycle-connection: longest wait for each of its three steps */
 #define WF_CYCLE_ROUNDS 3u        /* --cycle-component: stop / start rounds */
 #define WF_CYCLE_STOPPED_MS 20u   /* --cycle-component: how long the instance stays stopped in each round */
+#define WF_CYCLE_CALLS_BEFORE_STOP 50u   /* --cycle-component: calls into the instance before each stop */
 
 typedef struct {
     uint64_t duration_ms;                   /* 0 = until a component requests stop or SIGTERM */
@@ -249,7 +250,8 @@ static wf_status cycle_component(const char *id)
         uint64_t kept;
         wf_status st;
 
-        if (!wait_calls(id, calls_of(id), WF_CYCLE_WAIT_MS)) {
+        /* Some traffic first: the instance is working when the stop comes. */
+        if (!wait_calls(id, calls_of(id) + WF_CYCLE_CALLS_BEFORE_STOP, WF_CYCLE_WAIT_MS)) {
             wf_log("wf: %s: --cycle-component %s: no call reached the instance", WF_PROCESS_ID, id);
             return WF_TIMEOUT;
         }

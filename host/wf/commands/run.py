@@ -14,7 +14,8 @@ def cmd_run(args) -> int:
             out = buildsys.load_output(args.out)
             code, report = buildsys.run(out, duration_ms=args.duration_ms, timeout_s=args.timeout_s,
                                         overrides=args.set, quiet=not args.verbose,
-                                        cycle_connection=args.cycle_connection)
+                                        cycle_connection=args.cycle_connection,
+                                        cycle_component=args.cycle_component)
     except buildsys.BuildsysError as exc:
         print(f"wf run: {exc}", file=sys.stderr)
         return exc.code
@@ -51,6 +52,11 @@ def register(subparsers) -> None:
                    help="system test of the connection table: wait for traffic on the connection, disconnect "
                         "it, check that sends are refused and counted, connect it again and check that "
                         "traffic resumes; the run fails when a step does not happen")
+    p.add_argument("--cycle-component", metavar="INSTANCE", default=None,
+                   help="system test of the per-component stop: under traffic, stop the instance through the "
+                        "application manager, check that none of its handlers or timer hooks runs, start it "
+                        "again and check that it works, three times; a stop refused by on_stop must leave it "
+                        "running and working")
     p.add_argument("--json", action="store_true", help="print the full merged report as JSON")
     p.add_argument("--verbose", action="store_true", help="do not pass --quiet to the processes")
     p.set_defaults(func=cmd_run)

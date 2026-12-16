@@ -43,10 +43,20 @@ Run at 18:00 UTC, deployment `host_linux`:
 | SCA life cycle in the running program | `OUT/build/sca/framework/sca_demo --quiet` | 23 of 23 steps OK; `SCA_DEMO_RESULT {"status": "ok", "steps": 23, "failed": 0, ...}`, heap violations 0 |
 | CORBA server and client | see below | client `RESULT ok` after 24 steps; server `WF_RESULT` with `"status": "ok"`, `"transfer": "corba"`, heap violations 0 |
 
-`sca_demo` is built by `wf build` from `gen/sca/framework`. It links the generated SCA adapters
-(`wf_sca::ApplicationManager` and one `<Component>_Resource` or `_Device` per instance) into one
-process with the real waveform, and drives install, create, initialize, configure, start, run-time
-disconnect and connect, stop, release and uninstall through the CF-style C++ interfaces.
+`sca_demo` is built by `wf build` from `gen/sca/framework`, as a separate executable next to
+the process executables. It links the framework facade (`wf_sca::framework`: `DomainManager`,
+`DeviceManager`, `ApplicationFactory`, `Application`, with the CF-style interface types) into
+one process with the real waveform components and user code, and drives install, create,
+initialize, configure, start, run-time disconnect and connect, stop, release and uninstall
+through those interfaces. The facade calls the runtime's application manager (`wf_app`)
+directly. Checked with `nm -C` at 18:10 UTC:
+
+- `sca_demo` holds 126 `wf_sca::`/`CF::` symbols, all of the facade; the per-component
+  adapters (`wf_sca::ApplicationManager`, `wf_sca::Resource`, `wf_sca::Device`) are on its
+  link line but no object of them is pulled in.
+- The CORBA server (below) does link the per-component adapters.
+- The ordinary process executable `wf_apu_main` holds no SCA symbol: `wf run` and `wf test`
+  run the waveform through `wf_app`, not through SCA.
 
 The CORBA backend writes `gen/sca_corba`. It was built with omniORB 4.3.2:
 
@@ -117,8 +127,11 @@ configuration in the repository.
   memory resource; the v0.2 component API is C11.
 - IRSA: not started.
 - The hardware-export and device-tree importers have only been run on synthetic fixtures.
-- The hosted and local LLM providers have been run against a fake transport in the tests;
-  the cost of a live assistant session has not been measured.
+- LLM assistant: the OpenAI-compatible provider was run live on 16 December against one hosted
+  model through OpenRouter (six runs, about 0.14 US dollars in all; `docs/plan/live-assistant-test.md`).
+  The Anthropic provider has only been run against a fake transport. Six runs with one model say
+  nothing about reliability, and one applied proposal made existing user code unsafe (recorded in
+  the same file).
 - The RTOS domain is FreeRTOS on its host simulator. There is no Cortex-R5 port and no RPMsg
   transport.
 - The first RTOS is FreeRTOS, because its simulator runs as a host process. Zephyr is a later port.

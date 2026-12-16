@@ -13,6 +13,10 @@
 //                          backpressure; nothing may come out while CONTROL.ENABLE is 0;
 //                          with packet-counter=<property> that read-only property must
 //                          equal the number of looped packets and clear on soft reset.
+//                          Then rounds of traffic cut by a one-cycle (or two-cycle) rst_n
+//                          pulse: nothing sent before a reset may come out after it.
+//   reset      in every model: while rst_n is low (one cycle is enough) no provides port
+//              asserts TREADY and no uses port asserts TVALID.
 //
 // Arguments (key=value): seed=1 packets=200 stream-model=none|loopback packet-counter=<property>
 // Exit code 0 and a line starting with "PASS" on success, 1 and "FAIL" otherwise.
@@ -255,6 +259,28 @@ void test_registers(Bench &t) {
     t.h.run(4);
 }
 
+// ------------------------------------------------------------------ short hard resets
+// Review 05, F-01: rst_n low for a single cycle must reset the shell and the core together.
+// The stream masters and slaves of the bench are reset by the same rst_n (abort()), so any
+// beat that comes out afterwards must belong to a packet sent after the reset.
+void pulse_reset(Bench &t, unsigned cycles) {
+    Checker &chk = t.chk;
+    for (wfsim::AxisSourceBase *s : t.sources) s->abort();
+    for (wfsim::AxisSinkBase *s : t.sinks) s->abort();
+    t.top.rst_n = 0;
+    for (unsigned i = 0; i < cycles; i++) {
+        t.top.eval();
+{% for p in c.provides %}
+        chk(t.top.{{ p.sig }}_tready == 0, "{{ p.sig }}_tready is high while rst_n is low (a beat would be accepted in reset)");
+{% endfor %}
+{% for p in c.uses %}
+        chk(t.top.{{ p.sig }}_tvalid == 0, "{{ p.sig }}_tvalid is high while rst_n is low");
+{% endfor %}
+        t.h.tick();
+    }
+    t.top.rst_n = 1;
+}
+
 // ------------------------------------------------------------------ streams: loopback model
 std::vector<uint8_t> random_packet(wfsim::Rng &rng, std::size_t len) {
     std::vector<uint8_t> p(len);
@@ -392,6 +418,34 @@ void test_loopback(Bench &t, const Options &opt, uint64_t *total_packets) {
     run_loopback(t, 16, false, counter, 0, total_packets);
 }
 
+// Traffic with stalled sinks (the core and the slices fill up), cut by a single-cycle rst_n
+// pulse; afterwards fresh packets must come back intact and alone (a stale beat would be
+// joined to the first of them or arrive as a packet nobody sent), and the packet counter
+// must count only them.
+unsigned test_short_resets(Bench &t, const Options &opt) {
+    const Prop *counter = opt.packet_counter.empty() ? nullptr : t.find_prop(opt.packet_counter);
+    if (counter && counter->writable) counter = nullptr;
+    std::size_t max_bytes = 1;
+    for (std::size_t i = 0; i < t.sources.size(); i++) max_bytes = std::max(max_bytes, std::min(t.source_max[i], t.sink_max[i]));
+    const unsigned rounds = 24;
+    uint64_t ignored = 0;
+    for (unsigned round = 0; round < rounds; round++) {
+        t.wr(kRegControl, kControlEnable);
+        for (std::size_t i = 0; i < t.sources.size(); i++) {
+            t.sinks[i]->on_packet = nullptr;
+            t.sinks[i]->may_accept = [&t]() { return t.rng.chance(10); };
+            t.sources[i]->may_start = [&t]() { return t.rng.chance(80); };
+            const unsigned n = 2u + t.rng.below(6u);
+            for (unsigned k = 0; k < n; k++)
+                t.sources[i]->push(random_packet(t.rng, packet_length(t.rng, 100u + k, std::min(t.source_max[i], t.sink_max[i]))));
+        }
+        t.h.run(30u + t.rng.below(static_cast<uint32_t>(40u + 6u * (max_bytes / kBytesPerBeat))));
+        pulse_reset(t, round % 6u == 5u ? 2u : 1u);     // mostly one cycle, the case of review 05 F-01
+        run_loopback(t, 6, false, counter, 0, &ignored);
+    }
+    return rounds;
+}
+
 }   // namespace
 
 int main(int argc, char **argv) {
@@ -419,10 +473,14 @@ int main(int argc, char **argv) {
     t.h.reset(8);
     test_registers(t);
     const unsigned long reg_checks = t.chk.checks;
+    pulse_reset(t, 1);                                // nothing accepted or offered during a one-cycle reset
+    t.h.run(8);
 
     uint64_t packets = 0;
+    unsigned short_resets = 1;
     if (opt.stream_model == "loopback") {
         test_loopback(t, opt, &packets);
+        short_resets += test_short_resets(t, opt);
     } else {
         t.h.run(200);
     }
@@ -441,10 +499,11 @@ int main(int argc, char **argv) {
 
     const bool ok = t.chk.errors == 0;
     std::printf("%s tb_{{ c.id }}: registers=%zu register_checks=%lu axil_writes=%llu axil_reads=%llu stream_model=%s "
-                "packets=%llu beats=%llu cycles=%llu seed=%llu errors=%lu\n",
+                "packets=%llu beats=%llu short_resets=%u cycles=%llu seed=%llu errors=%lu\n",
                 ok ? "PASS" : "FAIL", sizeof(kRegs) / sizeof(kRegs[0]), reg_checks,
                 static_cast<unsigned long long>(t.axil.writes), static_cast<unsigned long long>(t.axil.reads),
                 opt.stream_model.c_str(), static_cast<unsigned long long>(packets), static_cast<unsigned long long>(beats),
+                short_resets,
                 static_cast<unsigned long long>(t.h.cycles), static_cast<unsigned long long>(opt.seed), t.chk.errors);
     return ok ? 0 : 1;
 }

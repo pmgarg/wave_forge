@@ -86,6 +86,8 @@ struct AxisSourceBase : Bfm {
     uint64_t packets = 0, beats = 0, bytes = 0;
     bool idle() const { return queue.empty(); }
     void push(std::vector<uint8_t> packet) { queue.push_back(std::move(packet)); }
+    // The master is reset with the DUT: drop everything queued and the beat in progress.
+    virtual void abort() = 0;
 };
 
 template <class TD, class TK>
@@ -127,6 +129,11 @@ struct AxisSource final : AxisSourceBase {
         }
     }
     void sample() override { fired = offering && tready; }
+    void abort() override {
+        queue.clear();
+        pos = 0;
+        offering = fired = false;
+    }
     void update() override {
         if (!fired) return;
         const std::vector<uint8_t> &pkt = queue.front();
@@ -156,6 +163,8 @@ struct AxisSinkBase : Bfm {
     std::vector<uint8_t> current;
     bool packet_truncated = false;                                 // valid inside on_packet: the packet exceeded max_bytes
     bool in_packet() const { return !current.empty(); }
+    // The slave is reset with the DUT: forget the packet in progress and any stalled beat.
+    virtual void abort() = 0;
 
   protected:
     void error(const char *what) {
@@ -182,6 +191,10 @@ struct AxisSink final : AxisSinkBase {
     void drive() override {
         ready_now = !may_accept || may_accept();
         tready = ready_now ? 1 : 0;
+    }
+    void abort() override {
+        current.clear();
+        fired = stalled = too_long = false;
     }
     void sample() override {
         const bool valid = tvalid != 0;

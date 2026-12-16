@@ -385,9 +385,21 @@ export function autoLayout(instances: Instance[], connections: Connection[], kno
     const r = rank.get(id) ?? 0;
     const row = perRank.get(r) ?? 0;
     perRank.set(r, row + 1);
-    positions[id] = { x: 40 + r * 360, y: 60 + row * 270 };
+    positions[id] = { x: 40 + r * NODE_PITCH_X, y: 60 + row * 270 + (row === 0 && spanned(rank, connections, r) ? SKIP_DROP_Y : 0) };
   }
   return positions;
+}
+
+/** How far a block is lowered when a link from an earlier to a later rank would otherwise run through it. */
+const SKIP_DROP_Y = 200;
+
+/** True when a forward link skips over rank `r` (for example a controller wired to both ends of a chain). */
+function spanned(rank: Map<string, number>, connections: Connection[], r: number): boolean {
+  return connections.some((conn) => {
+    const a = rank.get(endpoint(conn.from)[0]);
+    const b = rank.get(endpoint(conn.to)[0]);
+    return a !== undefined && b !== undefined && Math.min(a, b) < r && r < Math.max(a, b);
+  });
 }
 
 // --- fast architecture editing -----------------------------------------------------------
@@ -596,7 +608,8 @@ export function layeredLayout(instances: Instance[], connections: Connection[], 
     let bottom = top;
     for (const inst of members) {
       const r = rank.get(inst.id) ?? 0;
-      const y = nextY.get(r) ?? top;
+      const groupLinks = connections.filter((c) => members.some((m) => m.id === endpoint(c.from)[0]));
+      const y = nextY.get(r) ?? top + (spanned(rank, groupLinks, r) ? SKIP_DROP_Y : 0);
       const height = Math.max(heights[inst.id] ?? 0, 150);
       positions[inst.id] = { x: 40 + r * NODE_PITCH_X, y };
       nextY.set(r, y + height + 110);
