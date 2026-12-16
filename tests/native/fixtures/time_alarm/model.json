@@ -1,0 +1,39 @@
+{
+  "schema_version": "0.2.0",
+  "id": "TimeAlarm",
+  "description": "Test model of the time service (WINNF-TIME): a one-shot timer armed at absolute terminal times next to a periodic timer.",
+  "standard": {"name": "sca", "version": "4.1", "profile": "lightweight"},
+  "messages": [
+    {"id": "Tick", "version": "1.0.0", "description": "Unused; the schema needs one message", "fields": [{"id": "seq", "type": "u32"}]}
+  ],
+  "interfaces": [
+    {"id": "TickPush", "version": "1.0.0", "style": "push", "message": "Tick"}
+  ],
+  "components": [
+    {"id": "Alarm", "kind": "application",
+     "description": "Arms its one-shot timer three times at absolute terminal times and checks that no call comes early.",
+     "ports": [],
+     "properties": [
+       {"id": "rounds", "type": "u32", "default": 3, "access": "readwrite"},
+       {"id": "fired", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "early", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "beats", "type": "u32", "default": 0, "access": "readonly"}],
+     "implementations": [
+       {"id": "linux_c", "target_kind": "linux", "language": "c", "memory_profile": "STATIC_ONLY",
+        "contexts": [{"id": "main", "priority": 20, "stack_bytes": 65536}],
+        "timers": [
+          {"id": "alarm", "period_us": 1, "overrun": "skip", "context": "main", "mode": "oneshot", "timebase": "terminal"},
+          {"id": "beat", "period_us": 5000, "overrun": "skip", "context": "main"}],
+        "handlers": []}]}
+  ],
+  "assembly": {
+    "instances": [{"id": "al", "component": "Alarm"}],
+    "connections": []
+  },
+  "deployments": [
+    {"id": "one", "board": "host_sim",
+     "description": "One Linux process.",
+     "placements": [{"instance": "al", "domain": "apu", "implementation": "linux_c"}],
+     "bindings": []}
+  ]
+}

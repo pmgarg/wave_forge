@@ -321,6 +321,31 @@ void {{ c.id }}_handle_timer_{{ t.id }}(void *instance, void *msg, uint64_t now_
     {{ c.id }}_on_timer_{{ t.id }}(self, now_us);
     gate_leave(self);
 }
+{% if t.time_api %}
+
+/* WINNF-TIME: timer `{{ t.id }}` at an absolute time. */
+wf_status {{ c.id }}_{{ t.id }}_start_at({{ c.id }} *self, const wf_time *at)
+{
+    if (self == NULL || at == NULL) {
+        return WF_INVALID;
+    }
+    if (self->timer_{{ t.id }} == NULL) {
+        return WF_UNAVAILABLE;
+    }
+    return wf_timer_start_at(self->timer_{{ t.id }}, at);
+}
+
+wf_status {{ c.id }}_{{ t.id }}_cancel({{ c.id }} *self)
+{
+    if (self == NULL) {
+        return WF_INVALID;
+    }
+    if (self->timer_{{ t.id }} == NULL) {
+        return WF_UNAVAILABLE;
+    }
+    return wf_timer_stop(self->timer_{{ t.id }});
+}
+{% endif %}
 {% endfor %}
 
 /* ---- SCA-shaped operations ------------------------------------------------ */

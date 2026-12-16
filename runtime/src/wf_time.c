@@ -67,10 +67,17 @@ static int64_t utc_shift_ns(void)
 static void snap_read(const tb_map *m, tb_snap *s)
 {
     tb_map *mm = (tb_map *)(uintptr_t)m;
+    uint32_t spins = 0u;
     for (;;) {
         uint32_t s1 = atomic_load_explicit(&mm->seq, memory_order_acquire);
         if ((s1 & 1u) != 0u) {
-            continue; /* a write is in progress: a few instructions */
+            /* a write is in progress (a few instructions). On a single-core RTOS the writer may
+             * be preempted by this reader: yield after a short spin so it can finish. */
+            if (++spins >= 64u) {
+                spins = 0u;
+                wf_osal_sleep_us(1u);
+            }
+            continue;
         }
         s->known = atomic_load_explicit(&mm->known, memory_order_relaxed) != 0u;
         s->ref_ns = atomic_load_explicit(&mm->ref_ns, memory_order_relaxed);

@@ -31,8 +31,11 @@ endif()
 
 # name, timing-sensitive?
 set(WF_PORTABLE_TESTS test_pool test_context test_conn test_ingress test_app test_sca test_review02_local)
+# WINNF-TIME: the time service and one-shot / absolute timers (timing-sensitive).
+list(APPEND WF_PORTABLE_TESTS test_time)
 list(APPEND WF_PORTABLE_TESTS test_events)   # WP-B: event channels and log service
 set(WF_TIMING_TESTS test_context test_conn)
+list(APPEND WF_TIMING_TESTS test_time)   # WINNF-TIME
 
 foreach(t IN LISTS WF_PORTABLE_TESTS)
     if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${t}.c)

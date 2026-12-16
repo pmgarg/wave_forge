@@ -200,6 +200,57 @@ transports, connections, ingresses → `wf_app_initialize` → configure → sta
   `k` for the single late call under SKIP; `k` for the catch-up call under COALESCE and 0 for
   the current-period call that follows it. Every missed period is reported to exactly one
   call, so the values add up to `wf_timer_missed`. Outside a timer function it returns 0.
+- One-shot timers and absolute first deadlines (WINNF-TIME):
+  - `wf_timer_config.oneshot = true` (an appended field; zero keeps the periodic behaviour)
+    makes the timer fire once and become inactive. Its `period_us` may be 0; it is the delay
+    `wf_timer_start` uses (0: fire at once). A one-shot is never "missed": a late one-shot
+    fires late, with `wf_timer_call_missed() == 0`. The periodic path still refuses
+    `period_us == 0`.
+  - `wf_timer_start_at(timer, &t)` arms the first deadline at the absolute time `t`, in any
+    known timebase (see "Time service"). It is converted once, when armed, to this domain's
+    clock (rounded up to the next µs), so a later jump of TAI, UTC or a specific time does
+    not move it. A periodic timer keeps its grid of `period_us` from that instant.
+  - A deadline in the past fires at once with a missed count of 0 (a periodic grid is moved
+    forward by whole periods to the last grid point not after now).
+  - It works before and after the context starts: `wf_context_start` keeps a deadline armed
+    by `wf_timer_start_at`, where it gives `wf_timer_start`ed timers a fresh one.
+  - `WF_UNAVAILABLE` when the timebase has no reference yet; nothing is armed.
+
+### Time service (WINNF-TIME)
+
+The time service follows the concepts of WInnForum TS-3004 (Time Service Facility PIM) with
+WaveForge names. It is implemented in `src/wf_time.c`, uses no allocation, and its table is
+static memory of the process.
+
+- Timebases (`wf_timebase`): `WF_TB_MONOTONIC` (this domain's clock, the one `wf_now_us` and
+  the timers read), `WF_TB_TERMINAL` (terminal time: monotonic, never stepped), `WF_TB_TAI`
+  and `WF_TB_UTC` (one joint system-time estimate, ns since 2000-01-01T00:00:00 on that
+  scale, UTC = TAI − `wf_time_tai_utc_offset()` s, 37 until set), `WF_TB_SPECIFIC0 + n`
+  (16 application-specific times) and `WF_TB_XCVR0 + n` (16 transceiver times).
+- Terminal time on POSIX and on the FreeRTOS simulator is `CLOCK_MONOTONIC` in ns
+  (`wf_osal_now_ns`); on a FreeRTOS target it is the tick count, and
+  `wf_time_resolution_ns()` is then one tick. On the current platforms MONOTONIC and
+  TERMINAL are the same clock. Reads never go backwards.
+- Every other timebase is a linear map from terminal time, set by `wf_time_provide(tb, &ref,
+  source_id)`: `value = ref.value.ns + d + d × rate_ppb / 10⁹` with `d = terminal −
+  ref.stamp_terminal_ns`. The rate is 0 unless a reference carries
+  `WF_TIME_F_RATE_ESTIMATE`, which estimates it from the previous reference (±1000 ppm).
+  Before its first reference a timebase is unknown: `wf_time_now` and `wf_time_convert`
+  return `WF_UNAVAILABLE` with `uncertainty_ns = WF_TIME_UNCERTAINTY_UNKNOWN`. Terminal and
+  monotonic time cannot be provided (`WF_INVALID`).
+- Uncertainty (ns, a 95 % bound): reference uncertainty + stamping uncertainty (the terminal
+  resolution) + terminal rate uncertainty (ppb, `wf_time_set_rate_uncertainty_ppb`, from the
+  board pack's `timebases[].rate_uncertainty_ppb`) × time since the reference. While the rate
+  uncertainty is not stated, reads carry `WF_TIME_F_RATE_UNKNOWN` and include no growth.
+  Values above `WF_TIME_UNCERTAINTY_MAX_NS` read as `WF_TIME_UNCERTAINTY_BEYOND`.
+  `wf_time_convert` adds the uncertainty of both maps; TAI ↔ UTC is an exact shift.
+- Readers are lock-free (a seqlock per timebase); concurrent providers of one timebase are
+  serialised. Not callable from an interrupt handler. `wf_time_subscribe` registers up to
+  `WF_TIME_SUBSCRIBERS_MAX` callbacks that run in the providing thread after each reference.
+- Hardware-dependent and not implemented: a terminal time shared by A53, R5 and PL (the PL
+  counter `hdl/wf_time_counter.sv` exists and is simulated, but no software reads it yet),
+  PPS capture into software, and GNSS, PTP or NTP sources. On the host, references come from
+  user code, tests or a simulated source.
 
 ### Connections
 

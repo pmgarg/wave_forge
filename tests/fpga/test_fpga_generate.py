@@ -50,6 +50,8 @@ EXPECTED_COMMON = {
     "gen/fpga/rtl/PhyLoopback_regs_pkg.sv", "gen/fpga/rtl/PhyLoopback_regs.sv", "gen/fpga/rtl/PhyLoopback_wrapper.sv",
     "gen/fpga/rtl/RefWaveform_pl_top.sv",
     "gen/fpga/rtl/lib/wf_axis_register_slice.sv", "gen/fpga/rtl/lib/wf_sync_fifo.sv",
+    # every module of the hand-written library is copied (WINNF-TIME added wf_time_counter.sv)
+    *(f"gen/fpga/rtl/lib/{p.name}" for p in (REPO / "hdl").glob("*.sv")),
     "gen/fpga/sim/Makefile", "gen/fpga/sim/tb_PhyLoopback.cpp", "gen/fpga/sim/wf_fpga_sim.hpp",
     "user/PhyLoopback/PhyLoopback_core.sv",
 }

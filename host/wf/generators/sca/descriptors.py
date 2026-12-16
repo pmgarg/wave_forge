@@ -140,6 +140,27 @@ def _simple(parent: Element, prop: dict, ident: str, name: str, ptype: str, valu
     return node
 
 
+# WP-B: PRODUCER_LOG_LEVEL (SCA 4.1 3.1.3.1.2.1.3, SCA420/SCA421). The enabled OMG log levels of the
+# component as a log producer; kept by the runtime log service (wf_logsvc_set_producer_levels).
+PRODUCER_LOG_LEVEL = "PRODUCER_LOG_LEVEL"
+PRODUCER_LOG_LEVEL_DEFAULT = tuple(range(1, 10))   # SECURITY_ALARM .. STATISTIC_REPORT
+
+
+def _producer_log_level(root: Element) -> None:
+    node = root.add("simplesequence", [("id", PRODUCER_LOG_LEVEL), ("type", "ushort"), ("name", PRODUCER_LOG_LEVEL),
+                                       ("mode", "readwrite")])
+    node.add("description", text=(
+        "The log levels this component writes to the log service (OMG Lightweight Log levels 1..25); records of "
+        "other levels are dropped. Kept per component identifier by the runtime log service, not in the "
+        "component's own property table: ApplicationManager configure and query reach it as "
+        "<instance>.PRODUCER_LOG_LEVEL. Default: 1..9, no programmer debug levels."))
+    vals = node.add("values")
+    for level in PRODUCER_LOG_LEVEL_DEFAULT:
+        vals.add("value", text=str(level))
+    node.add("range", [("min", "1"), ("max", "25")])
+    node.add("kind", [("kindtype", "configure")])
+
+
 # The tests of TestableInterface::runTest that the generated half of every software component
 # implements (op_run_test in <Component>_gen.c). Review 05 S-09.
 BUILTIN_TESTS = (
@@ -234,6 +255,8 @@ def prf(view: View, comp: dict) -> Artifact | None:
             node = _simple(root, prop, prop["id"], prop["id"], ptype, prop.get("default"), mode, notes,
                            prop.get("units"), prop.get("range"))
             _kinds(node, prop)
+    if has_builtin_tests(view, comp) and not any(p["id"] == PRODUCER_LOG_LEVEL for p in comp["properties"]):
+        _producer_log_level(root)   # WP-B: SCA420
     if needs_match_property(comp):
         node = root.add("simple", [("id", DEVICE_MATCH_PROPERTY), ("type", "string"), ("name", "instance"),
                                    ("mode", "readonly")])
@@ -502,6 +525,9 @@ def _componentproperties(view: View, parent: Element, inst: dict, platform: bool
 def _placement(view: View, parent: Element, inst: dict, in_sad: bool) -> None:
     node = parent.add("componentplacement")
     node.add("componentfileref", [("refid", _file_id(inst["component"]))])
+    if not in_sad and has_framework(view):   # WP-C hook: an FPGA device is part of the board aggregate
+        from wf.generators.sca import platform_devices
+        platform_devices.fpga_placement_hook(view, node, inst)
     if view.is_fpga(inst):
         node.comment(f"FPGA logic in domain {inst['domain']}, represented here by its CPU-side proxy. "
                      "Inside the product boundary; not claimed as an independent SCA component.")
@@ -679,12 +705,19 @@ def sad(view: View) -> Artifact | None:
 
 
 # ---------------------------------------------------------------------------- DCD
+def _facade_logs(view: View) -> bool:
+    """WP-B: the facade's code (generated for a Linux process) writes log records for the device managers."""
+    return has_framework(view) and any(p.get("kind") == "linux" for p in view.ir.get("processes", []))
+
+
 def dcd(view: View, domain: str) -> Artifact:
     d = view.domains[domain]
     members = [i for i in view.ir["instances"] if view.placed_in[i["id"]] == domain]
     corba = "true" if domain in view.corba_domains else "false"   # gen/sca_corba serves this domain
     attrs = [("id", view.dcd_id(domain)), ("name", f"{view.board}_{domain}"), ("corba_provider", corba),
-             ("log_capable", "false"), ("log_producer", "false")]
+             # WP-B: with the facade, the device manager writes log records into the runtime's log service
+             ("log_capable", "true" if _facade_logs(view) else "false"),
+             ("log_producer", "true" if _facade_logs(view) else "false")]
     profile = view.standard.get("profile")
     if profile in ("lightweight", "medium", "full"):
         attrs.append(("oe_profile", profile))
@@ -710,12 +743,21 @@ def dcd(view: View, domain: str) -> Artifact:
         part = root.add("partitioning")
         for inst in members:
             _placement(view, part, inst, in_sad=False)
+    if has_framework(view):   # WP-C hook: board aggregate, executable device, compositepartofdevice
+        from wf.generators.sca import platform_devices
+        platform_devices.dcd_hook(view, domain, root)
     _connections(view, root, domain)
     if has_framework(view):
         root.comment("The domain manager of the generated domain manager configuration descriptor "
                      f"({view.model}.dmd.xml). The facade is in the same process; 'type' is not a naming "
                      "service or object reference lookup.")
         root.add("domainmanager", [("name", f"{view.model}_{view.deployment}"), ("type", "in_process")])
+        if d.get("os") == "linux":   # WP-E hook: the file system the facade's DeviceManager creates (SCA217, SCA218)
+            from wf.generators.sca.framework.model import executable_device_id
+            root.comment("The OS file system of this domain: a directory chosen at start-up "
+                         "(DeviceManager::createFileSystem), mounted at this name in the DomainManager's fileMgr.")
+            root.add("filesystemnames").add("filesystemname", [("mountname", f"/{view.board}_{domain}"),
+                                                                ("deviceid", executable_device_id(domain))])
     else:
         root.comment("The domain manager belongs to an external core framework. The name below is a placeholder.")
         root.add("domainmanager", [("name", EXTERNAL_DOMAIN_MANAGER_NAME), ("type", "external")])

@@ -74,13 +74,29 @@ def placements(files: dict[str, str]) -> dict[str, tuple[str, object]]:
     for name, root in xml_files(files).items():
         if not name.endswith((".sad.xml", ".dcd.xml")):
             continue
+        facade = facade_placements(root)
         for placement in root.iter("componentplacement"):
             insts = placement.findall("componentinstantiation")
             assert len(insts) == 1
             ident = insts[0].get("id")
+            if ident in facade:
+                continue   # a static platform object of the framework facade, not a model instance
             assert ident not in found, f"instance {ident} is placed more than once"
             found[ident] = (name, placement)
     return found
+
+
+def facade_placements(root) -> set[str]:
+    """componentinstantiation ids whose component file is one of the framework facade's own SPDs
+    (framework/*.spd.xml, e.g. the application component factory of WP-A)."""
+    files = {f.get("id"): f.find("localfile").get("name") for f in root.iter("componentfile")}
+    out = set()
+    for placement in root.iter("componentplacement"):
+        ref = placement.find("componentfileref")
+        # WP-C: platform/*.spd.xml (the board-level aggregate device) is a static platform object too.
+        if ref is not None and str(files.get(ref.get("refid"), "")).startswith(("framework/", "platform/")):
+            out |= {ci.get("id") for ci in placement.findall("componentinstantiation")}
+    return out
 
 
 def host_domain(ir: dict, inst: dict) -> str:
@@ -334,6 +350,16 @@ def test_prf_has_each_property_once_with_type_mode_kinds_and_default(any_ir, any
         root = parse(any_files[name])
         top = [n for n in root if isinstance(n.tag, str) and n.tag not in ("description", "test")]
         ids = [n.get("id") for n in top]
+        # WP-B (SCA420): every component that runs as software (the ones with built-in tests) has
+        # PRODUCER_LOG_LEVEL, a ushort sequence of kind configure with the default levels 1..9.
+        log_level = [n for n in top if n.get("id") == "PRODUCER_LOG_LEVEL"]
+        assert len(log_level) == (1 if root.find("test") is not None else 0)
+        for node in log_level:
+            assert node.tag == "simplesequence" and node.get("type") == "ushort" and node.get("mode") == "readwrite"
+            assert [v.text for v in node.findall("values/value")] == [str(n) for n in range(1, 10)]
+            assert [k.get("kindtype") for k in node.findall("kind")] == ["configure"]
+        top = [n for n in top if n.get("id") != "PRODUCER_LOG_LEVEL"]
+        ids = [n.get("id") for n in top]
         expected = [p["id"] for p in comp["properties"]]
         if needs_match_property(comp):
             expected.append(MATCH_PROPERTY)
@@ -523,8 +549,9 @@ def test_assembly_controller_and_collocation(any_ir, any_files):
     first = next(i for i in any_ir["start_order"] if i in {a["id"] for a in apps})
     assert sad.find("assemblycontroller/componentinstantiationref").get("refid") == first
     groups = {}
+    facade = facade_placements(sad)
     for group in sad.iter("hostcollocation"):
-        members = [ci.get("id") for ci in group.iter("componentinstantiation")]
+        members = [ci.get("id") for ci in group.iter("componentinstantiation") if ci.get("id") not in facade]
         groups[group.get("name")] = members
         assert group.get("id").startswith("DCE:")
     expected = {}

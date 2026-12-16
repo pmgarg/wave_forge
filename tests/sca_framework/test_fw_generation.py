@@ -138,6 +138,12 @@ def test_backend_cmake_adds_the_framework_once(case):
 def test_ctest_registration_is_opt_in():
     cmake = plan_files(REF_MODEL, "host_linux")["framework/CMakeLists.txt"]
     assert 'option(WF_SCA_DEMO_CTEST' in cmake and " OFF)" in cmake[cmake.index("option(WF_SCA_DEMO_CTEST"):]
+    # WP-D: the deployment plan verifier is registered only on request too (WF_SCA_PLAN_CTEST).
+    assert 'option(WF_SCA_PLAN_CTEST' in cmake and " OFF)" in cmake[cmake.index("option(WF_SCA_PLAN_CTEST"):]
+    plan_head, plan_block = cmake.split("if(WF_SCA_PLAN_CTEST)", 1)
+    plan_block, after_plan = plan_block.split("\nendif()\n", 1)
+    assert plan_block.count("add_test(") == 1 and "sca_deployment_plan_verifier" in plan_block
+    cmake = plan_head + after_plan
     head, tail = cmake.split("if(WF_SCA_DEMO_CTEST)", 1)
     assert "add_test(" not in head and tail.count("add_test(") == 3
     assert "sca_demo_symbols" in tail and "-e wf_sca -e CF::" in tail
@@ -373,7 +379,8 @@ def test_cpp_compiles_without_warnings(case, tmp_path, compiler_name):
         pytest.skip("the backend emits no include/CF/CF.hpp")
     root = write_tree({rel: t for rel, t in files.items() if rel.endswith((".hpp", ".h", ".cpp"))}, tmp_path / "sca")
     # The demo program includes the native backend's assembly.h: it is compiled in test_fw_demo.py.
-    for rel in ("framework/src/Framework.cpp", "framework/src/framework_tables.cpp"):
+    for rel in ("framework/src/Framework.cpp", "framework/src/framework_tables.cpp",
+                "framework/src/ComponentFactory.cpp"):   # WP-A
         proc = subprocess.run(
             [compiler_exe, "-std=c++17", "-fno-exceptions", "-fno-rtti", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
              "-fsyntax-only", f"-I{root / 'include'}", f"-I{root / 'framework/include'}", f"-I{RUNTIME / 'include'}",

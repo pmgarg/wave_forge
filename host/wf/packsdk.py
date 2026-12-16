@@ -87,6 +87,13 @@ RULES = {
     "P-033": ("info", "qualification 'qualified' needs hardware evidence that this tool cannot check"),
     "P-034": ("error", "outside host simulation, a memory base is backed by an import record in the "
                        "hardware sidecar (no hand-typed addresses)"),
+    # WINNF-TIME (time service): optional `timebases` section
+    "P-040": ("error", "timebase ids are unique and readable_from names domains of the pack"),
+    "P-041": ("error", "a pl_counter timebase needs an FPGA domain; a host_monotonic one only exists in host simulation"),
+    # WINNF-XCVR (transceiver): optional `rf_frontends` section
+    "P-042": ("error", "rf front-end ids are unique, name domains of the pack and give consistent ranges"),
+    "P-043": ("error", "rf front-end values claim no more than the pack: 'measured' needs a qualified pack and "
+                       "'host_model' a host-simulation pack"),
 }
 
 
@@ -193,9 +200,9 @@ def format_pack(pack: dict) -> str:
         if key == "domains" and isinstance(value, list) and value:
             body = ",\n".join(_format_domain(d) for d in value)
             parts.append(f"  \"domains\": [\n{body}\n  ]")
-        elif key == "memory_regions" and isinstance(value, list) and value:
+        elif key in ("memory_regions", "timebases", "rf_frontends") and isinstance(value, list) and value:   # timebases: WINNF-TIME, rf_frontends: WINNF-XCVR
             body = ",\n".join(f"    {_inline(r)}" for r in value)
-            parts.append(f"  \"memory_regions\": [\n{body}\n  ]")
+            parts.append(f"  {_inline(key)}: [\n{body}\n  ]")
         elif key == "links" and isinstance(value, list) and value:
             body = ",\n".join(_format_link(link) for link in value)
             parts.append(f"  \"links\": [\n{body}\n  ]")
@@ -369,6 +376,10 @@ def validate_pack(pack: dict, file_stem: str | None = None, soc_dirs: list[Path]
                                            "in-process transport (direct or local_queue)",
                         f"add a link a='{dom['id']}' b='{dom['id']}' with local_queue")
 
+    # --- timebases (WINNF-TIME) ---------------------------------------------------
+    _check_timebases(pack, domains, host, diags)
+    _check_rf_frontends(pack, domains, host, diags)   # WINNF-XCVR
+
     # --- SoC family -------------------------------------------------------------
     template = None
     try:
@@ -391,6 +402,50 @@ def validate_pack(pack: dict, file_stem: str | None = None, soc_dirs: list[Path]
         diags.info("P-033", "/qualification", "'qualified' needs hardware-in-the-loop evidence; this tool "
                                               "cannot produce or check it")
     return diags
+
+
+def _check_timebases(pack: dict, domains: dict, host: bool, diags: Diagnostics) -> None:
+    """P-040/P-041 (WINNF-TIME): the optional `timebases` section."""
+    seen: set[str] = set()
+    for i, tb in enumerate(pack.get("timebases", [])):
+        tpath = f"/timebases/{i}"
+        if tb["id"] in seen:
+            diags.error("P-040", tpath, f"duplicate timebase id '{tb['id']}'")
+        seen.add(tb["id"])
+        for dom_id in tb["readable_from"]:
+            if dom_id not in domains:
+                diags.error("P-040", f"{tpath}/readable_from", f"timebase '{tb['id']}' is readable from unknown "
+                                                               f"domain '{dom_id}'", f"domains: {', '.join(domains)}")
+        if tb["source"] == "pl_counter" and not any(d["kind"] == "fpga" for d in domains.values()):
+            diags.error("P-041", f"{tpath}/source", f"timebase '{tb['id']}' is a pl_counter but the pack has no "
+                                                    "FPGA domain")
+        if tb["source"] == "host_monotonic" and not host:
+            diags.error("P-041", f"{tpath}/source", f"timebase '{tb['id']}' is host_monotonic but the pack is not "
+                                                    "a host-simulation pack", "use pl_counter or soc_system_counter")
+
+
+def _check_rf_frontends(pack: dict, domains: dict, host: bool, diags: Diagnostics) -> None:
+    """P-042/P-043 (WINNF-XCVR): the optional `rf_frontends` section."""
+    seen: set[str] = set()
+    for i, fe in enumerate(pack.get("rf_frontends", [])):
+        fpath = f"/rf_frontends/{i}"
+        if fe["id"] in seen:
+            diags.error("P-042", fpath, f"duplicate rf front-end id '{fe['id']}'")
+        seen.add(fe["id"])
+        for key in ("control_domain", "stream_domain"):
+            if key in fe and fe[key] not in domains:
+                diags.error("P-042", f"{fpath}/{key}", f"rf front end '{fe['id']}' names unknown domain '{fe[key]}'",
+                            f"domains: {', '.join(domains)}")
+        for low, high in (("min_carrier_hz", "max_carrier_hz"), ("min_gain_mdb", "max_gain_mdb")):
+            if fe.get(low) is not None and fe.get(high) is not None and fe[low] > fe[high]:
+                diags.error("P-042", f"{fpath}/{low}", f"rf front end '{fe['id']}': {low} is above {high}")
+        if fe["values"] == "measured" and pack.get("qualification") != "qualified":
+            diags.error("P-043", f"{fpath}/values", f"rf front end '{fe['id']}' claims measured values in a "
+                                                    f"'{pack.get('qualification')}' pack",
+                        "use 'nominal' (data sheet class) or 'imported' until hardware evidence exists")
+        if (fe["values"] == "host_model" or fe["control_path"] == "host_loopback_model") and not host:
+            diags.error("P-043", f"{fpath}/values", f"rf front end '{fe['id']}' is a host model but the pack is not "
+                                                    "a host-simulation pack")
 
 
 def _check_import_records(pack: dict, pack_path: Path, diags: Diagnostics) -> None:

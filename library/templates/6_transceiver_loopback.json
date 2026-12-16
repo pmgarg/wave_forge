@@ -1,0 +1,30 @@
+{
+  "template_version": "1",
+  "id": "transceiver_loopback",
+  "title": "Transceiver bursts at absolute times",
+  "description": "An application drives the library Transceiver: tuning presets, bursts started now, after the previous burst or at an absolute transceiver time, sample blocks with first-sample time stamps, late-request and underflow errors, radio silence, reset and time access. The transceiver is a digital loopback model on the host (no RF): every transmitted block comes back stamped with its air time plus a loopback delay, and the application checks every stamp.",
+  "thumbnail": {
+    "domains": [
+      "linux"
+    ],
+    "chain": [
+      "app",
+      "transceiver"
+    ]
+  },
+  "keywords": [
+    "transceiver",
+    "burst",
+    "bursts",
+    "timestamp",
+    "time stamp",
+    "absolute time",
+    "tdma",
+    "rf",
+    "tuning",
+    "radio silence",
+    "loopback",
+    "winnforum"
+  ],
+  "example": "transceiver_loopback"
+}

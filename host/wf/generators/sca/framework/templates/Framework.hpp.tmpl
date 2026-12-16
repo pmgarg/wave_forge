@@ -29,6 +29,7 @@
 
 #include "CF/CFFramework.hpp"
 #include "wf/wf.h"
+#include "wf_sca/FileServices.hpp"   // WP-E: file services
 
 #ifndef WF_PK_CONFIGURE
 #error "wf_sca/Framework.hpp needs a WaveForge runtime with the connection table and per-component life cycle (wf.h defines WF_PK_CONFIGURE)"
@@ -277,6 +278,12 @@ public:
     CF::ComponentType componentType() noexcept;
     const ErrorInfo &lastError() const noexcept { return error_; }
 
+    // WP-E hook: the FileSystem this manager creates for the OS file system of its node
+    // (SCA217): on POSIX the directory `rootDirectory`. Call before registering with the
+    // DomainManager, which mounts it at "/<label>" (SCA218); null until created.
+    CF::FrameworkStatus createFileSystem(const char *rootDirectory) noexcept { return file_system_.create(rootDirectory); }
+    CF::FileSystem *fileSys() noexcept { return file_system_.fileSystem(); }
+
 private:
     friend class DomainManager;
     void attach(DomainManager *domain) noexcept;
@@ -287,6 +294,7 @@ private:
     DomainManager *domain_;
     FixedTable<CF::ComponentType, WF_SCA_FW_MAX_COMPONENTS> components_;
     ErrorInfo error_;
+    DeviceFileSystem file_system_;   // WP-E
 };
 
 // ---- Application: the application manager ---------------------------------------------
@@ -430,7 +438,8 @@ public:
     CF::ComponentSequence managers() const noexcept override;
     CF::ComponentSequence applications() const noexcept override;
     CF::ComponentSequence applicationFactories() const noexcept override;
-    // A file manager whose every operation returns NOT_SUPPORTED.
+    // WP-E: the domain's file manager. The domain profile (the descriptors, compiled in) is
+    // mounted at /domain; each registered DeviceManager's file system at "/<label>".
     CF::FileManager &fileMgr() noexcept override;
 
     // CF::DomainInstallation. Table operations: the only profile that can be installed is the
@@ -471,22 +480,6 @@ private:
     CF::FrameworkStatus refuse(CF::FrameworkStatus status, const char *operation, const char *subject,
                                const char *message) noexcept;
 
-    class StaticFileManager final : public CF::FileManager {
-    public:
-        CF::FrameworkStatus remove(const char *) noexcept override { return CF::FrameworkStatus::NOT_SUPPORTED; }
-        CF::FrameworkStatus copy(const char *, const char *) noexcept override { return CF::FrameworkStatus::NOT_SUPPORTED; }
-        CF::FrameworkStatus exists(const char *, bool &result) noexcept override { result = false; return CF::FrameworkStatus::NOT_SUPPORTED; }
-        CF::FrameworkStatus list(const char *, std::size_t &count) noexcept override { count = 0; return CF::FrameworkStatus::NOT_SUPPORTED; }
-        CF::FrameworkStatus create(const char *) noexcept override { return CF::FrameworkStatus::NOT_SUPPORTED; }
-        CF::FrameworkStatus open(const char *, bool) noexcept override { return CF::FrameworkStatus::NOT_SUPPORTED; }
-        CF::FrameworkStatus mkdir(const char *) noexcept override { return CF::FrameworkStatus::NOT_SUPPORTED; }
-        CF::FrameworkStatus rmdir(const char *) noexcept override { return CF::FrameworkStatus::NOT_SUPPORTED; }
-        CF::FrameworkStatus query(CF::Properties &) noexcept override { return CF::FrameworkStatus::NOT_SUPPORTED; }
-        CF::FrameworkStatus mount(const char *, CF::FileSystem *) noexcept override { return CF::FrameworkStatus::NOT_SUPPORTED; }
-        CF::FrameworkStatus unmount(const char *) noexcept override { return CF::FrameworkStatus::NOT_SUPPORTED; }
-        CF::FrameworkStatus getMounts(std::size_t &count) noexcept override { count = 0; return CF::FrameworkStatus::NOT_SUPPORTED; }
-    };
-
     Node *node_;
     FixedTable<CF::ComponentType, WF_SCA_FW_MAX_MANAGERS> managers_;
     FixedTable<CF::ComponentType, WF_SCA_FW_MAX_COMPONENTS> registry_;
@@ -495,7 +488,7 @@ private:
     bool installed_;
     bool application_alive_;
     ApplicationFactory factory_;
-    StaticFileManager file_manager_;
+    DomainFileServices file_services_;   // WP-E
     ErrorInfo error_;
 };
 

@@ -47,6 +47,10 @@ extern "C" {
 #include "wf_model.h"
 }
 #include "wf_sca/Framework.hpp"
+#include "wf_sca/ComponentFactory.hpp"   // WP-A hook
+#include "wf_sca/Events.hpp"   // WP-B hook
+#include "wf_sca/DeploymentPlan.hpp"     // WP-D hook
+#include "wf_sca_platform.hpp"           // WP-C hook: board aggregate and executable devices (gen/sca/platform)
 #include "@PROCESS@_sca.hpp"
 
 namespace fw = wf_sca::framework;
@@ -751,6 +755,17 @@ void adapter_phase(const fw::Deployment &d) {
     }
 }
 
+// WP-A hook: steps of the component factories, DEPLOYMENT_CHANNEL and COMPONENTS_ID.
+#include "sca_demo_factories.inc"
+// WP-B hook: steps of the event channels, standard events, log service and PRODUCER_LOG_LEVEL.
+#include "sca_demo_events.inc"
+// WP-D hook: steps of the deployment plan checks of create() (capacity, affinity, device assignment).
+#include "sca_demo_plan.inc"
+// WP-E hook: steps of the file services (the DeviceManager's file system, fileMgr and its mounts).
+#include "sca_demo_files.inc"
+// WP-C hook: steps of the board aggregate, the executable devices and the device releaseObject.
+#include "sca_demo_platform.inc"
+
 // ---- the sequence ------------------------------------------------------------------------
 // Steps that tear the domain down again; also run after a failed create().
 void tear_down(bool installed) {
@@ -761,9 +776,11 @@ void tear_down(bool installed) {
                   "DomainManager.uninstallApplication(%s) -> %s", d.applicationIdentifier, CF::to_string(status))) {
             why(g_domain.lastError());
         }
+        wpa_after_uninstall();   // WP-A hook
     }
     for (std::size_t m = g_manager_count; m-- > 0;) {
         fw::DeviceManager &manager = *g_managers[m];
+        wpc_release(manager);   // WP-C hook: a device's releaseObject: LOCKED and unregistered (SCA237, SCA241)
         // The first device explicitly, the others through shutdown().
         if (manager.deployedComponents().length > 0) {
             const CF::ComponentSequence deployed = manager.deployedComponents();
@@ -785,6 +802,7 @@ void tear_down(bool installed) {
             why(manager.lastError());
         }
     }
+    wpc_board_release();   // WP-C hook: the board aggregate releases its children (SCA238)
     step(g_domain.managers().length == 0 && g_domain.registeredComponents().length == 0,
          "DomainManager: managers=%u, registered components=%u",
          static_cast<unsigned>(g_domain.managers().length),
@@ -847,6 +865,8 @@ int run(const Options &opt) {
         }
     }
 
+    wpb_setup();   // WP-B hook: consumers on IDM_Channel and ODM_Channel
+
     // -- DeviceManager registers the devices and services ---------------------------------
     for (std::size_t m = 0; m < d.deviceManagerCount && m < WF_SCA_FW_MAX_MANAGERS; m++) {
         fw::DeviceManager *manager = new (g_manager_storage + m * sizeof(fw::DeviceManager))
@@ -870,6 +890,7 @@ int run(const Options &opt) {
                    fw::to_string(attributes.operationalState), fw::to_string(attributes.usageState),
                    fw::to_string(attributes.adminState), entry.local ? "" : " (not in this process)");
         }
+        wpe_create_file_system(*manager);   // WP-E hook: its file system, mounted when it registers
         const CF::FrameworkStatus status = g_domain.registerComponent(manager->componentType());
         if (!step(status == CF::FrameworkStatus::OK,
                   "DomainManager.registerComponent(DeviceManager %s) -> %s", manager->label(),
@@ -880,9 +901,12 @@ int run(const Options &opt) {
     step(g_domain.managers().length == d.deviceManagerCount,
          "DomainManager: managers=%u, registered components=%u", static_cast<unsigned>(g_domain.managers().length),
          static_cast<unsigned>(g_domain.registeredComponents().length));
+    wpe_mounts();   // WP-E hook: fileMgr().list("/") shows the mounts
+    wpc_platform();   // WP-C hook: the board aggregate and the executable devices (SCA313, D-1 Attachment 1)
 
     // -- DomainManager installs the application ---------------------------------------------
     CF::ComponentType factory_entry = {};
+    wpa_setup();   // WP-A hook: observe the DomainInstallation notifications
     {
         const CF::FrameworkStatus status = g_domain.installApplication(d.applicationProfile, factory_entry);
         installed = status == CF::FrameworkStatus::OK;
@@ -903,7 +927,9 @@ int run(const Options &opt) {
         const CF::FrameworkStatus file = g_domain.fileMgr().exists(d.applicationProfile, exists);
         const CF::FrameworkStatus event = g_domain.registerWithEventChannel(nullptr, "sca_demo", "IDM_Channel");
         const CF::FrameworkStatus foreign = g_domain.installApplication("another_waveform.sad.xml", other);
-        step(file == CF::FrameworkStatus::NOT_SUPPORTED && event == CF::FrameworkStatus::NOT_SUPPORTED
+        // WP-B hook: the event channels exist now; a nil consumer is an invalid object reference (SCA137).
+        // WP-E hook: the file manager takes absolute path names only (SCA349).
+        step(file == CF::FrameworkStatus::INVALID_FILE_NAME && event == CF::FrameworkStatus::INVALID_OBJECT_REFERENCE
              && foreign == CF::FrameworkStatus::INVALID_FILE_NAME,
              "static deployment: fileMgr %s, event channel %s, other profile %s", CF::to_string(file),
              CF::to_string(event), CF::to_string(foreign));
@@ -914,8 +940,11 @@ int run(const Options &opt) {
     char application_name[WF_SCA_FW_NAME_BYTES];
     (void)std::snprintf(application_name, sizeof application_name, "%.50s_1", factory.name());
     CF::ComponentType application_entry = {};
+    wpa_wrong_channel(factory, application_name);   // WP-A hook: DEPLOYMENT_CHANNEL of another platform
+    wpd_plan_refusals(factory, application_name);   // WP-D hook: capacity too small, affinity, device assignment
     {
-        const CF::FrameworkStatus status = factory.create(application_name, application_entry);
+        // WP-A hook: create() with DEPLOYMENT_CHANNEL naming the channel of this deployment's PDD.
+        const CF::FrameworkStatus status = wpa_create(factory, application_name, application_entry);
         application = g_domain.application();
         const bool ok = status == CF::FrameworkStatus::OK && application != nullptr
             && g_domain.applications().length == 1;
@@ -939,6 +968,7 @@ int run(const Options &opt) {
                 clean = clean && wf_app_usage_state(&wf_assembly_app, d.capacities[i].device) == WF_USAGE_IDLE;
             }
             rollback_verified = step(clean, "create() rollback: no application, components released, capacity returned");
+            wpb_create_failed(factory);   // WP-B hook: FAILURE_ALARM (SCA100)
             tear_down(installed);
             wf_log("SCA_DEMO_RESULT {\"status\": \"failed\", \"steps\": %u, \"failed\": %u, \"failed_step\": \"%s\", "
                    "\"rollback\": \"%s\", \"heap_guard\": %s, \"heap_violations\": %llu}", g_steps, g_failed,
@@ -947,6 +977,8 @@ int run(const Options &opt) {
                    static_cast<unsigned long long>(wf_heap_violations()));
             return 1;
         }
+        wpa_after_create(*application, application_entry);   // WP-A hook
+        wpb_after_create(factory, application_entry);   // WP-B hook: SCA99, SCA101
         const CF::ComponentSequence deployed = application->deployedComponents();
         for (std::size_t i = 0; i < deployed.length; i++) {
             wf_log("       deployed %s %s (%s): %s", CF::to_string(deployed.items[i].type), deployed.items[i].identifier,
@@ -968,6 +1000,9 @@ int run(const Options &opt) {
     g_node.freeze();
     step(wf_heap_frozen(), "freeze point: heap frozen, heap guard %s",
          wf_heap_guard_active() ? "active" : "not linked (build with wf build --strict)");
+    wpe_after_freeze();             // WP-E hook: the SAD through fileMgr, file operations, escapes
+    wpb_state_events();             // WP-B hook: StateChangeEventType on IDM_Channel
+    wpb_log_level(*application);    // WP-B hook: PRODUCER_LOG_LEVEL
 
     // -- configure --------------------------------------------------------------------------
     {
@@ -1102,6 +1137,8 @@ int run(const Options &opt) {
                   CF::to_string(released))) {
             why(application->lastError());
         }
+        wpa_after_release();   // WP-A hook
+        wpb_after_release(application_name);   // WP-B hook: REMOVED event, unregister, log summary
     }
 
     // -- uninstall, unregister ---------------------------------------------------------------------

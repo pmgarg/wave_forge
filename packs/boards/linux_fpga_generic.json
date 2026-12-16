@@ -27,5 +27,8 @@
       {"id": "axi_stream", "classes": ["data", "event"], "qualification": "illustrative", "max_payload_bytes": 4096, "scope": "any"}
     ]}
   ],
+  "timebases": [
+    {"id": "terminal", "kind": "terminal", "source": "pl_counter", "resolution_ns": null, "rate_uncertainty_ppb": null, "readable_from": ["apu", "pl"], "counter_hz": null, "mmio_base": null, "sync": "none"}
+  ],
   "fpga": {"part": "UNSPECIFIED", "clock_hz": 100000000, "axi_lite_addr_bits": 12, "axi_stream_data_bits": 32}
 }

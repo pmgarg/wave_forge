@@ -318,11 +318,12 @@ The wording matters. The output is SCA 4.1-aligned (SCA-targeting) and is not a 
 compliance is decided by an accredited test laboratory against the official requirements, on a
 real operating environment with a core framework. The facade is a static, in-process stand-in,
 not a core framework product. The data-path transports in this design are WaveForge transports, not
-a standardised SCA transfer mechanism. The descriptors are validated in the tests against a
-third-party copy of the SCA 4.1 DTDs (Geontech/sca-jtnc, commit 9059fc29, fetched by
-`third_party/fetch_sca41_reference.sh`), not against the official distribution, which could not be
-downloaded in the build environment. The official requirement list was not available either, so
-the matrix leaves the official tag column empty.
+a standardised SCA transfer mechanism. The tests validate the descriptors against the official SCA 4.1
+DTDs when the official release files have been imported with `third_party/import_sca41_official.sh`
+(the files stay out of the repository), and otherwise against a third-party copy (Geontech/sca-jtnc,
+commit 9059fc29, fetched by `third_party/fetch_sca41_reference.sh`). The traceability matrix
+carries the official SCAnnn requirement ids by WaveForge's own reading; applicability stays
+undetermined until an assessor reviews it (`docs/review/sca41-official-check.md`).
 
 IRSA, the second priority, is planned as a second profile over the same model with its own
 descriptor and traceability output.
@@ -421,9 +422,8 @@ This section is updated at delivery with what was built and run. See `docs/statu
 
 1. Bring up `zcu102` on hardware or in QEMU: import the hardware export into the pack, write the
    board support transports (reserved memory with IPI, AXI DMA, UIO), run the acceptance suite.
-2. Validate the SCA descriptors against the official DTDs (today: a third-party copy) and fill
-   the traceability matrix from the official requirements list; choose the core framework for the
-   operating environment.
+2. Have an assessor review the mapping of the traceability matrix to the official requirements
+   and decide applicability; choose the core framework for the operating environment.
 3. Zephyr port of the OS abstraction; C++ component API with polymorphic memory resources.
 4. IRSA profile.
 5. Request and reply interfaces, and streams with sample-rate metadata, in addition to push.

@@ -74,13 +74,27 @@
 /* ---- time --------------------------------------------------------------------------- */
 static inline uint64_t xcvr_clock_ns(void)
 {
-#if defined(WF_TB_TERMINAL)
     wf_time t;
     if (wf_time_now(WF_TB_TERMINAL, &t) == WF_OK && t.ns >= 0) {
         return (uint64_t)t.ns;
     }
-#endif
-    return wf_now_us() * 1000u;
+    return wf_now_us() * 1000u;   /* not expected: terminal time is always readable */
+}
+
+/* time_coupling 2: transceiver time equals terminal time. Publish that as the identity map
+ * of timebase WF_TB_XCVR0 so code in this process can read it with wf_time_now. */
+static inline void xcvr_publish_timebase(void)
+{
+    wf_time_ref ref;
+    wf_time now;
+    memset(&ref, 0, sizeof ref);
+    if (wf_time_now(WF_TB_TERMINAL, &now) != WF_OK) {
+        return;
+    }
+    ref.value = now;
+    ref.value.tb = WF_TB_XCVR0;
+    ref.stamp_terminal_ns = now.ns;
+    (void)wf_time_provide(WF_TB_XCVR0, &ref, 0u);
 }
 
 static inline uint64_t xcvr_now(Transceiver *self)
@@ -182,17 +196,17 @@ static inline xcvr_burst *xcvr_new_slot(Transceiver_state *s)
     return oldest;
 }
 
-/* Latest end of the live bursts of one direction (0 when none). */
-static inline uint64_t xcvr_busy_until(const Transceiver_state *s, uint8_t direction)
+/* The live burst of one direction whose interval [start, end) meets [start, end), or NULL. */
+static inline const xcvr_burst *xcvr_overlapping(const Transceiver_state *s, uint8_t direction, uint64_t start,
+                                                 uint64_t end)
 {
-    uint64_t until = 0u;
     for (uint32_t i = 0; i < XCVR_MAX_BURSTS; i++) {
         const xcvr_burst *b = &s->bursts[i];
-        if (b->used && !b->done && b->direction == direction && b->end_ns > until) {
-            until = b->end_ns;
+        if (b->used && !b->done && b->direction == direction && start < b->end_ns && b->start_ns < end) {
+            return b;
         }
     }
-    return until;
+    return NULL;
 }
 
 static inline void xcvr_drop_held(Transceiver *self, uint32_t burst_id, uint64_t from_sample)
@@ -275,6 +289,13 @@ static inline wf_status xcvr_initialize(Transceiver *self)
     memset(s, 0, sizeof *s);
     s->sample_rate_hz = XCVR_DEFAULT_RATE_HZ;
     xcvr_publish_counters(self);
+    return WF_OK;
+}
+
+static inline wf_status xcvr_start(Transceiver *self)
+{
+    (void)self;
+    xcvr_publish_timebase();
     return WF_OK;
 }
 
@@ -475,8 +496,13 @@ static inline void xcvr_on_create(Transceiver *self, const XcvrBurstReq *req)
         xcvr_publish_counters(self);
         return;
     }
-    if (start < xcvr_busy_until(s, dir)) {
-        xcvr_error(self, XCVR_ERR_OVERLAP, req->channel_mask, req->burst_id, now, xcvr_busy_until(s, dir) - start);
+    const uint32_t rate = req->tuning_preset != XCVR_NO_PRESET ? s->presets[req->tuning_preset].sample_rate_hz
+                                                                : s->sample_rate_hz;
+    const uint64_t end = req->length_samples == 0u ? XCVR_OPEN_END
+                                                   : start + xcvr_samples_ns(req->length_samples, rate);
+    const xcvr_burst *other = xcvr_overlapping(s, dir, start, end);
+    if (other != NULL) {
+        xcvr_error(self, XCVR_ERR_OVERLAP, req->channel_mask, req->burst_id, now, other->id);
         xcvr_ack(self, true, req->burst_id, XCVR_ST_OVERLAP, start);
         return;
     }
@@ -491,11 +517,10 @@ static inline void xcvr_on_create(Transceiver *self, const XcvrBurstReq *req)
     b->direction = dir;
     b->channel_mask = req->channel_mask;
     b->preset = req->tuning_preset;
-    b->rate_hz = req->tuning_preset != XCVR_NO_PRESET ? s->presets[req->tuning_preset].sample_rate_hz
-                                                       : s->sample_rate_hz;
+    b->rate_hz = rate;
     b->length = req->length_samples;
     b->start_ns = start;
-    b->end_ns = b->length == 0u ? XCVR_OPEN_END : start + xcvr_samples_ns(b->length, b->rate_hz);
+    b->end_ns = end;
     s->has_last[dir] = true;
     s->last_end_ns[dir] = b->end_ns;
     xcvr_ack(self, true, req->burst_id, XCVR_ST_OK, start);

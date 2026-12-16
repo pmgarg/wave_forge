@@ -56,6 +56,8 @@ enum class FrameworkStatus : std::uint8_t {
     INVALID_CAPACITY,                  // CapacityManagement::InvalidCapacity
     CREATE_COMPONENT_FAILURE,          // ComponentFactory::CreateComponentFailure
     INVALID_EVENT_CHANNEL_NAME,        // EventChannelRegistry::InvalidEventChannelName
+    ALREADY_CONNECTED,                 // EventChannelRegistry::AlreadyConnected (WP-B)
+    NOT_CONNECTED,                     // EventChannelRegistry::NotConnected (WP-B)
     FILE_EXCEPTION,                    // CF::FileException
     // WP-E: the exceptions of CF::File, CF::FileSystem and CF::FileManager.
     IO_EXCEPTION,                      // File::IOException
@@ -88,6 +90,8 @@ constexpr const char *to_string(FrameworkStatus s) noexcept {
     case FrameworkStatus::INVALID_CAPACITY: return "INVALID_CAPACITY";
     case FrameworkStatus::CREATE_COMPONENT_FAILURE: return "CREATE_COMPONENT_FAILURE";
     case FrameworkStatus::INVALID_EVENT_CHANNEL_NAME: return "INVALID_EVENT_CHANNEL_NAME";
+    case FrameworkStatus::ALREADY_CONNECTED: return "ALREADY_CONNECTED";   // WP-B
+    case FrameworkStatus::NOT_CONNECTED: return "NOT_CONNECTED";           // WP-B
     case FrameworkStatus::FILE_EXCEPTION: return "FILE_EXCEPTION";
     // WP-E
     case FrameworkStatus::IO_EXCEPTION: return "IO_EXCEPTION";
@@ -329,7 +333,8 @@ protected:
     ~FileManager() = default;
 };
 
-// ---- CF::EventChannelRegistry (declared; see NOT_SUPPORTED) ---------------------
+// ---- CF::EventChannelRegistry (WP-B: realised over the static channels, wf_sca/Events.hpp) ----
+// registeringObject is a CosEventComm::PushConsumer (wf_sca/Events.hpp).
 class EventChannelRegistry {
 public:
     virtual FrameworkStatus registerWithEventChannel(void *registeringObject, const char *registeringId,

@@ -35,10 +35,26 @@ NOT_SUPPORTED_LABEL = "not supported on a static deployment"
 # (the library) or a deployment with exactly one Linux process (the demo program).
 ALWAYS = ("framework/README.md", "framework/DomainManager.spd.xml", "framework/DeviceManager.spd.xml",
           "framework/ExecutableDevice.spd.xml", "framework/ComponentFactory.spd.xml",
-          "framework/idl/CF_framework.idl", "framework/include/CF/CFFramework.hpp")
+          "framework/idl/CF_framework.idl", "framework/include/CF/CFFramework.hpp",
+          # WP-B: the standard event types and the push model, written for WaveForge
+          "framework/idl/CF_StandardEvent.idl", "framework/idl/CosEventComm.idl")
 LIBRARY = ("framework/CMakeLists.txt", "framework/include/wf_sca/Framework.hpp", "framework/src/Framework.cpp",
-           "framework/src/framework_tables.cpp")
-DEMO = ("framework/demo/sca_demo.cpp",)
+           "framework/src/framework_tables.cpp",
+           # WP-A: the static application component factories
+           "framework/include/wf_sca/ComponentFactory.hpp", "framework/src/ComponentFactory.cpp",
+           # WP-E: file services and the domain profile as a read-only file system
+           "framework/include/wf_sca/FileServices.hpp", "framework/src/FileServices.cpp",
+           "framework/src/framework_files.cpp",
+           # WP-B: events and logging
+           "framework/include/wf_sca/Events.hpp", "framework/src/Events.cpp",
+           # WP-D: the deployment plan checks of create() and the deployment plan verifier
+           "framework/include/wf_sca/DeploymentPlan.hpp", "framework/src/DeploymentPlan.cpp",
+           "framework/src/deployment_plan_tables.cpp", "framework/tests/plan_dump.cpp",
+           "framework/tests/verify_deployment_plan.py")
+DEMO = ("framework/demo/sca_demo.cpp", "framework/demo/sca_demo_factories.inc",
+        "framework/demo/sca_demo_files.inc",   # WP-E
+        "framework/demo/sca_demo_events.inc",  # WP-B
+        "framework/demo/sca_demo_plan.inc")    # WP-D
 
 _IR: dict[tuple[str, str], dict] = {}
 _PLAN: dict[tuple[str, str], dict[str, str]] = {}

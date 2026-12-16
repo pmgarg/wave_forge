@@ -11,6 +11,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys   # WP-D: the deployment plan verifier runs with this interpreter
 
 import pytest
 
@@ -20,11 +21,18 @@ from fw_support import REF_MODEL, SHOWCASE_MODEL, build_demo, load_ir, plan_file
 SEQUENCE = [
     r"Node\.boot: static assembly wired -> OK",
     r"DeviceManager\(\w+\)\.registerDevice\(\w+\) -> OK",
+    r"DeviceManager\(\w+\)\.createFileSystem\(sca_fs/\w+\) -> OK",   # WP-E
     r"DomainManager\.registerComponent\(DeviceManager \w+\) -> OK",
+    r"DomainManager\.fileMgr\.list\(/\) -> OK: /domain, /\w+ \(FILE_SYSTEM\)",   # WP-E
     r"DomainManager\.installApplication\([\w.]+\.sad\.xml\) -> OK",
-    r"static deployment: fileMgr NOT_SUPPORTED, event channel NOT_SUPPORTED",
+    r"static deployment: fileMgr INVALID_FILE_NAME, event channel INVALID_OBJECT_REFERENCE",
     r"ApplicationFactory\.create\(\w+\) -> OK",
     r"freeze point: heap frozen",
+    # WP-E: the SAD read through the file manager, file operations under the root, refused escapes.
+    r"FileManager\.open\(/domain/[\w.]+\.sad\.xml\), read -> OK: [1-9]\d* octets, a softwareassembly",
+    r"FileManager create, write, close, open, read, remove\(/\w+/wf_check\.txt\) -> OK",
+    r"FileManager\.copy\(/domain/[\w.]+\.sad\.xml, /\w+/[\w.]+\.sad\.xml\) -> OK: [1-9]\d* octets",
+    r"FileManager\.create\(/\w+/\.\./escape\.txt\) -> INVALID_FILE_NAME, 41-character name -> INVALID_FILE_NAME",
     r"ApplicationManager\.configure\([\w.]+\) -> OK, query -> OK, value read back",
     r"\w+_ScaAssembly: \d+ adapter\(s\) bound, wf_sca::ApplicationManager\.getComponents -> OK",
     r"\w+_(Resource|Device|Service)\(\w+\)\.identifier -> \w+",
@@ -328,3 +336,44 @@ def test_showcase_live_switch(showcase):
     code, lines, result = run_demo(showcase["exe"], "--quiet", "--live-switch")
     assert code == 0 and result["status"] == "ok" and result["connection_switch"] == "ok", "\n".join(lines[-40:])
     assert any(re.search(r"disconnect\(\w+\) -> OK: \d+ sent, \d+ refused in 50 ms", line) for line in lines)
+
+
+# ---- WP-D: deployment plan checks of create() (SCA68, SCA71, SCA575) and the plan verifier ----
+def plan_step_lines(built) -> tuple[list[str], dict]:
+    code, lines, result = run_demo(built["exe"], "--quiet")
+    assert code == 0 and result["status"] == "ok", "\n".join(lines[-40:])
+    return lines, result
+
+
+def test_showcase_create_refuses_a_device_whose_capacity_is_too_small(showcase):
+    lines, _result = plan_step_lines(showcase)
+    text = "\n".join(lines)
+    assert re.search(r"ApplicationFactory\.create\(deploymentDependencies radio\.tx_channels=3\) -> "
+                     r"CREATE_APPLICATION_ERROR: capacity 2 too small\s+OK", text), text[-3000:]
+    assert "device radio is too small: tx_channels capacity 2, the application asks 3 (SCA71); nothing was allocated" in text
+    assert re.search(r"ApplicationFactory\.create\(executionAffinity \w+ -> core \d+\) -> "
+                     r"CREATE_APPLICATION_REQUEST_ERROR: not the model's\s+OK", text)
+    assert re.search(r"executionAffinityAssignments equal to the model: \d+ accepted \(SCA575\)\s+OK", text)
+    assert re.search(r"deviceAssignment \w+ -> radio \(the model's\): accepted \(SCA68\)\s+OK", text)
+    # the real create() still succeeds afterwards, with the capacity of the model
+    assert re.search(r"capacity radio\.tx_channels: 2 allocated", text)
+
+
+def test_ref_create_refuses_a_device_assignment_without_a_matching_property(ref):
+    lines, _result = plan_step_lines(ref)
+    text = "\n".join(lines)
+    assert re.search(r"ApplicationFactory\.create\(deviceAssignment app -> phy\) -> "
+                     r"CREATE_APPLICATION_REQUEST_ERROR: no matching property\s+OK", text), text[-3000:]
+    assert "device phy does not provide an allocation property that app requires (SCA68)" in text
+
+
+@pytest.mark.parametrize("which", ["ref", "showcase"])
+def test_deployment_plan_verifier_on_the_built_program(which, request):
+    built = request.getfixturevalue(which)
+    dumps = [p for p in built["build"].rglob("wf_sca_plan_dump") if p.is_file()]
+    assert len(dumps) == 1, dumps
+    gen = built["out"] / "gen" / "sca"
+    proc = subprocess.run([sys.executable, "-I", str(gen / "framework/tests/verify_deployment_plan.py"), "--dump",
+                           str(dumps[0]), "--descriptors", str(gen)], capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert '"status": "ok"' in proc.stdout

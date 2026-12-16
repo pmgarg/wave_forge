@@ -1,0 +1,1221 @@
+{
+  "schema_version": "0.2.0",
+  "id": "TransceiverLoopback",
+  "description": "Transceiver facility on the host: an application drives the library Transceiver (digital loopback model, no RF) with bursts at absolute and relative times and checks the time stamps of what comes back. Aligned with WInnForum TS-0008 concepts; see docs/review/07-winnf-facilities-gap-analysis.md.",
+  "standard": {
+    "name": "native"
+  },
+  "messages": [
+    {
+      "id": "XcvrSampleBlock",
+      "version": "0.1.0",
+      "description": "Block of complex baseband samples of one channel: iq holds count I/Q pairs (16-bit full scale). first_sample is the index of the first sample in its burst; time_ns is the transceiver time of that sample (receive side; ignored on transmit). flags: 1 burst start, 2 burst end, 4 time_ns valid",
+      "fields": [
+        {
+          "id": "channel",
+          "type": "u8"
+        },
+        {
+          "id": "flags",
+          "type": "u8"
+        },
+        {
+          "id": "burst_id",
+          "type": "u32"
+        },
+        {
+          "id": "block_seq",
+          "type": "u32"
+        },
+        {
+          "id": "first_sample",
+          "type": "u64"
+        },
+        {
+          "id": "time_ns",
+          "type": "u64"
+        },
+        {
+          "id": "count",
+          "type": "u16"
+        },
+        {
+          "id": "iq",
+          "type": "array",
+          "elem": "i16",
+          "count": 512
+        }
+      ]
+    },
+    {
+      "id": "XcvrBurstReq",
+      "version": "0.1.0",
+      "description": "Create a burst. direction: 0 transmit, 1 receive. when: 0 now (after the minimum lead time), 1 relative (end of the previous burst plus delay_ns), 2 absolute (at transceiver time start_ns), 3 strobed (not supported by the host model). length_samples 0 keeps the burst open until stop. tuning_preset 65535 keeps the current tuning",
+      "fields": [
+        {
+          "id": "burst_id",
+          "type": "u32"
+        },
+        {
+          "id": "direction",
+          "type": "u8"
+        },
+        {
+          "id": "channel_mask",
+          "type": "u8"
+        },
+        {
+          "id": "when",
+          "type": "u8"
+        },
+        {
+          "id": "start_ns",
+          "type": "u64"
+        },
+        {
+          "id": "delay_ns",
+          "type": "u64"
+        },
+        {
+          "id": "length_samples",
+          "type": "u32"
+        },
+        {
+          "id": "tuning_preset",
+          "type": "u16"
+        }
+      ]
+    },
+    {
+      "id": "XcvrBurstStop",
+      "version": "0.1.0",
+      "description": "Terminate a burst after a number of its samples (0: at once, pending samples are discarded)",
+      "fields": [
+        {
+          "id": "burst_id",
+          "type": "u32"
+        },
+        {
+          "id": "after_samples",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "id": "XcvrBurstAck",
+      "version": "0.1.0",
+      "description": "Answer to create or stop. status: 0 accepted, negative refused (-1 bad parameter, -2 late, -3 overlap, -4 silenced, -5 unknown burst, -6 not supported, -7 no room). planned_start_ns: transceiver time of the first sample (create) or of the end (stop)",
+      "fields": [
+        {
+          "id": "burst_id",
+          "type": "u32"
+        },
+        {
+          "id": "status",
+          "type": "i32"
+        },
+        {
+          "id": "planned_start_ns",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "id": "XcvrTuneReq",
+      "version": "0.1.0",
+      "description": "Store a tuning preset and apply it. apply: 0 now, 1 at transceiver time apply_at_ns, 2 store only (a burst that names the preset applies it at its start)",
+      "fields": [
+        {
+          "id": "preset",
+          "type": "u16"
+        },
+        {
+          "id": "channel_mask",
+          "type": "u8"
+        },
+        {
+          "id": "apply",
+          "type": "u8"
+        },
+        {
+          "id": "carrier_hz",
+          "type": "u64"
+        },
+        {
+          "id": "gain_mdb",
+          "type": "i32"
+        },
+        {
+          "id": "sample_rate_hz",
+          "type": "u32"
+        },
+        {
+          "id": "bandwidth_hz",
+          "type": "u32"
+        },
+        {
+          "id": "apply_at_ns",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "id": "XcvrTuneAck",
+      "version": "0.1.0",
+      "description": "Values actually stored after quantisation by the front end (status as in XcvrBurstAck); effective_ns is when the front end is settled on them, 0 for store only",
+      "fields": [
+        {
+          "id": "preset",
+          "type": "u16"
+        },
+        {
+          "id": "status",
+          "type": "i32"
+        },
+        {
+          "id": "carrier_hz",
+          "type": "u64"
+        },
+        {
+          "id": "gain_mdb",
+          "type": "i32"
+        },
+        {
+          "id": "sample_rate_hz",
+          "type": "u32"
+        },
+        {
+          "id": "bandwidth_hz",
+          "type": "u32"
+        },
+        {
+          "id": "effective_ns",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "id": "XcvrGainLock",
+      "version": "0.1.0",
+      "description": "Freeze (lock true) or release the automatic gain control of the receive channels in channel_mask",
+      "fields": [
+        {
+          "id": "channel_mask",
+          "type": "u8"
+        },
+        {
+          "id": "lock",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "id": "XcvrSilence",
+      "version": "0.1.0",
+      "description": "Enter (on true) or leave radio silence: while on, transmit bursts are refused and transmit samples are discarded",
+      "fields": [
+        {
+          "id": "on",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "id": "XcvrReset",
+      "version": "0.1.0",
+      "description": "Abort every burst, discard pending samples and return the channels to idle; tuning presets are kept",
+      "fields": [
+        {
+          "id": "reason",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "id": "XcvrTimeQuery",
+      "version": "0.1.0",
+      "description": "Which transceiver time to read: 0 now, 1 start of the last burst that started",
+      "fields": [
+        {
+          "id": "which",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "id": "XcvrTimeReply",
+      "version": "0.1.0",
+      "description": "Transceiver time in ns with its uncertainty; valid false when the asked time does not exist yet",
+      "fields": [
+        {
+          "id": "which",
+          "type": "u8"
+        },
+        {
+          "id": "time_ns",
+          "type": "u64"
+        },
+        {
+          "id": "uncertainty_ns",
+          "type": "u32"
+        },
+        {
+          "id": "valid",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "id": "XcvrEvent",
+      "version": "0.1.0",
+      "description": "Something happened at transceiver time time_ns. kind: 1 transmit started, 2 transmit stopped, 3 receive started, 4 receive stopped, 5 silence on, 6 silence off, 7 reset done, 8 tuning applied",
+      "fields": [
+        {
+          "id": "kind",
+          "type": "u8"
+        },
+        {
+          "id": "channel_mask",
+          "type": "u8"
+        },
+        {
+          "id": "burst_id",
+          "type": "u32"
+        },
+        {
+          "id": "time_ns",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "id": "XcvrError",
+      "version": "0.1.0",
+      "description": "A fault at transceiver time time_ns. code: 1 late start, 2 transmit underflow, 3 receive overflow, 4 burst overlap, 5 late tuning, 6 unknown burst, 7 not supported, 8 bad parameter, 9 transmit while silenced. detail: how late in ns (saturated), the id of the overlapped burst, or a count",
+      "fields": [
+        {
+          "id": "code",
+          "type": "u16"
+        },
+        {
+          "id": "channel_mask",
+          "type": "u8"
+        },
+        {
+          "id": "burst_id",
+          "type": "u32"
+        },
+        {
+          "id": "time_ns",
+          "type": "u64"
+        },
+        {
+          "id": "detail",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "id": "XcvrGainReport",
+      "version": "0.1.0",
+      "description": "Receive gain in use from transceiver time from_ns, and whether the automatic gain control is locked",
+      "fields": [
+        {
+          "id": "channel",
+          "type": "u8"
+        },
+        {
+          "id": "gain_mdb",
+          "type": "i32"
+        },
+        {
+          "id": "from_ns",
+          "type": "u64"
+        },
+        {
+          "id": "locked",
+          "type": "bool"
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "id": "XcvrSamples",
+      "version": "0.1.0",
+      "style": "push",
+      "message": "XcvrSampleBlock",
+      "description": "Baseband sample blocks, one connection per channel and direction"
+    },
+    {
+      "id": "XcvrBurstControl",
+      "version": "0.1.0",
+      "style": "operations",
+      "description": "Create and terminate bursts (now, relative, absolute)",
+      "operations": [
+        {
+          "id": "create",
+          "request": "XcvrBurstReq",
+          "reply": "XcvrBurstAck"
+        },
+        {
+          "id": "stop",
+          "request": "XcvrBurstStop",
+          "reply": "XcvrBurstAck"
+        }
+      ]
+    },
+    {
+      "id": "XcvrTuning",
+      "version": "0.1.0",
+      "style": "operations",
+      "description": "Tuning presets, timed retuning and gain locking",
+      "operations": [
+        {
+          "id": "tune",
+          "request": "XcvrTuneReq",
+          "reply": "XcvrTuneAck"
+        },
+        {
+          "id": "lock_gain",
+          "request": "XcvrGainLock"
+        }
+      ]
+    },
+    {
+      "id": "XcvrManagement",
+      "version": "0.1.0",
+      "style": "operations",
+      "description": "Reset and radio silence",
+      "operations": [
+        {
+          "id": "reset",
+          "request": "XcvrReset"
+        },
+        {
+          "id": "silence",
+          "request": "XcvrSilence"
+        }
+      ]
+    },
+    {
+      "id": "XcvrTime",
+      "version": "0.1.0",
+      "style": "request_reply",
+      "request": "XcvrTimeQuery",
+      "reply": "XcvrTimeReply",
+      "description": "Read the transceiver time"
+    },
+    {
+      "id": "XcvrEvents",
+      "version": "0.1.0",
+      "style": "push",
+      "message": "XcvrEvent",
+      "description": "Time-stamped notifications: processing started or stopped, silence, reset, tuning"
+    },
+    {
+      "id": "XcvrErrors",
+      "version": "0.1.0",
+      "style": "push",
+      "message": "XcvrError",
+      "description": "Time-stamped faults: late start, underflow, overflow, overlap, late tuning"
+    },
+    {
+      "id": "XcvrGain",
+      "version": "0.1.0",
+      "style": "push",
+      "message": "XcvrGainReport",
+      "description": "Receive gain changes stamped in transceiver time"
+    }
+  ],
+  "components": [
+    {
+      "id": "Transceiver",
+      "kind": "device",
+      "description": "Transceiver device with one transmit and one receive channel. The software models are a digital loopback for host runs: a transmit block is held until its air time (burst start plus sample index over the sample rate) and returned on rx0 stamped with that time plus loopback_delay_ns. Transceiver time is the platform terminal time in ns. No RF hardware is driven.",
+      "ports": [
+        {
+          "id": "tx0",
+          "direction": "provides",
+          "interface": "XcvrSamples"
+        },
+        {
+          "id": "rx0",
+          "direction": "uses",
+          "interface": "XcvrSamples"
+        },
+        {
+          "id": "burst",
+          "direction": "provides",
+          "interface": "XcvrBurstControl"
+        },
+        {
+          "id": "tuning",
+          "direction": "provides",
+          "interface": "XcvrTuning"
+        },
+        {
+          "id": "mgmt",
+          "direction": "provides",
+          "interface": "XcvrManagement"
+        },
+        {
+          "id": "time",
+          "direction": "provides",
+          "interface": "XcvrTime"
+        },
+        {
+          "id": "events",
+          "direction": "uses",
+          "interface": "XcvrEvents",
+          "optional": true
+        },
+        {
+          "id": "errors",
+          "direction": "uses",
+          "interface": "XcvrErrors",
+          "optional": true
+        },
+        {
+          "id": "gain",
+          "direction": "uses",
+          "interface": "XcvrGain",
+          "optional": true
+        }
+      ],
+      "properties": [
+        {
+          "id": "tx_channels",
+          "type": "u8",
+          "default": 1,
+          "access": "readonly",
+          "description": "Transmit channels",
+          "kinds": [
+            "allocation",
+            "query"
+          ]
+        },
+        {
+          "id": "rx_channels",
+          "type": "u8",
+          "default": 1,
+          "access": "readonly",
+          "description": "Receive channels",
+          "kinds": [
+            "allocation",
+            "query"
+          ]
+        },
+        {
+          "id": "full_duplex",
+          "type": "bool",
+          "default": true,
+          "access": "readonly",
+          "description": "Transmit and receive may overlap in time",
+          "kinds": [
+            "query"
+          ]
+        },
+        {
+          "id": "min_carrier_hz",
+          "type": "u64",
+          "default": 70000000,
+          "access": "readonly",
+          "description": "Lowest carrier frequency",
+          "units": "Hz",
+          "kinds": [
+            "allocation",
+            "query"
+          ]
+        },
+        {
+          "id": "max_carrier_hz",
+          "type": "u64",
+          "default": 6000000000,
+          "access": "readonly",
+          "description": "Highest carrier frequency",
+          "units": "Hz",
+          "kinds": [
+            "allocation",
+            "query"
+          ]
+        },
+        {
+          "id": "max_sample_rate_hz",
+          "type": "u32",
+          "default": 61440000,
+          "access": "readonly",
+          "description": "Highest baseband sampling rate",
+          "units": "Hz",
+          "kinds": [
+            "allocation",
+            "query"
+          ]
+        },
+        {
+          "id": "min_gain_mdb",
+          "type": "i32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Lowest gain",
+          "units": "mdB",
+          "kinds": [
+            "query"
+          ]
+        },
+        {
+          "id": "max_gain_mdb",
+          "type": "i32",
+          "default": 73000,
+          "access": "readonly",
+          "description": "Highest gain",
+          "units": "mdB",
+          "kinds": [
+            "query"
+          ]
+        },
+        {
+          "id": "tuning_duration_ns",
+          "type": "u32",
+          "default": 100000,
+          "access": "readonly",
+          "description": "Worst-case time from a tune request to a settled front end (host model value)",
+          "units": "ns",
+          "kinds": [
+            "query"
+          ]
+        },
+        {
+          "id": "time_coupling",
+          "type": "u8",
+          "default": 2,
+          "access": "readonly",
+          "description": "Transceiver time: 0 free running, 1 slaved to another time, 2 equal to the platform terminal time",
+          "kinds": [
+            "query"
+          ]
+        },
+        {
+          "id": "time_uncertainty_ns",
+          "type": "u32",
+          "default": 1000,
+          "access": "readonly",
+          "description": "Stamping uncertainty of the transceiver time (host model value)",
+          "units": "ns",
+          "kinds": [
+            "query"
+          ]
+        },
+        {
+          "id": "min_lead_time_ns",
+          "type": "u32",
+          "default": 1000000,
+          "access": "readwrite",
+          "description": "Shortest lead time accepted for a burst; earlier absolute starts are refused as late. A parameter of the host model",
+          "units": "ns",
+          "range": {
+            "min": 0,
+            "max": 1000000000
+          },
+          "kinds": [
+            "configure",
+            "query"
+          ]
+        },
+        {
+          "id": "loopback_delay_ns",
+          "type": "u32",
+          "default": 20000,
+          "access": "readwrite",
+          "description": "Delay from transmit air time to the receive stamp of the loopback model",
+          "units": "ns",
+          "range": {
+            "min": 0,
+            "max": 100000000
+          },
+          "kinds": [
+            "configure",
+            "query"
+          ]
+        },
+        {
+          "id": "bursts_started",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Bursts whose first sample went on air"
+        },
+        {
+          "id": "bursts_done",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Bursts that ended (length reached or stopped)"
+        },
+        {
+          "id": "late_requests",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Burst or tuning requests refused because their time had passed"
+        },
+        {
+          "id": "tx_blocks",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Transmit blocks put on air"
+        },
+        {
+          "id": "rx_blocks",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Receive blocks delivered on rx0"
+        },
+        {
+          "id": "tx_underflows",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Transmit blocks that arrived after their air time"
+        },
+        {
+          "id": "rx_overflows",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Blocks lost because rx0 or the transmit hold queue was full"
+        },
+        {
+          "id": "tx_discarded",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Transmit blocks discarded: radio silence, reset, stop, unknown burst or bad block"
+        }
+      ],
+      "implementations": [
+        {
+          "id": "linux_c",
+          "target_kind": "linux",
+          "language": "c",
+          "memory_profile": "STATIC_ONLY",
+          "contexts": [
+            {
+              "id": "xcvr",
+              "priority": 70,
+              "stack_bytes": 65536
+            }
+          ],
+          "timers": [
+            {
+              "id": "gate",
+              "period_us": 250,
+              "overrun": "coalesce",
+              "context": "xcvr"
+            }
+          ],
+          "handlers": [
+            {
+              "port": "tx0",
+              "context": "xcvr"
+            },
+            {
+              "port": "burst_create",
+              "context": "xcvr"
+            },
+            {
+              "port": "burst_stop",
+              "context": "xcvr"
+            },
+            {
+              "port": "tuning_tune",
+              "context": "xcvr"
+            },
+            {
+              "port": "tuning_lock_gain",
+              "context": "xcvr"
+            },
+            {
+              "port": "mgmt_reset",
+              "context": "xcvr"
+            },
+            {
+              "port": "mgmt_silence",
+              "context": "xcvr"
+            },
+            {
+              "port": "time_call",
+              "context": "xcvr"
+            }
+          ]
+        },
+        {
+          "id": "rtos_c",
+          "target_kind": "rtos",
+          "language": "c",
+          "memory_profile": "STATIC_ONLY",
+          "contexts": [
+            {
+              "id": "xcvr",
+              "priority": 6,
+              "stack_bytes": 8192
+            }
+          ],
+          "timers": [
+            {
+              "id": "gate",
+              "period_us": 1000,
+              "overrun": "coalesce",
+              "context": "xcvr"
+            }
+          ],
+          "handlers": [
+            {
+              "port": "tx0",
+              "context": "xcvr"
+            },
+            {
+              "port": "burst_create",
+              "context": "xcvr"
+            },
+            {
+              "port": "burst_stop",
+              "context": "xcvr"
+            },
+            {
+              "port": "tuning_tune",
+              "context": "xcvr"
+            },
+            {
+              "port": "tuning_lock_gain",
+              "context": "xcvr"
+            },
+            {
+              "port": "mgmt_reset",
+              "context": "xcvr"
+            },
+            {
+              "port": "mgmt_silence",
+              "context": "xcvr"
+            },
+            {
+              "port": "time_call",
+              "context": "xcvr"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "XcvrLoopbackApp",
+      "kind": "application",
+      "description": "Drives the transceiver loopback: tunes, schedules bursts at absolute times, one relative to the previous burst and one immediate, sends their sample blocks and checks every received block and its time stamp. It also checks that a late request and a late block are reported as errors, and exercises stop, radio silence, reset and time access. Declares the verdict of the run.",
+      "ports": [
+        {
+          "id": "tx0",
+          "direction": "uses",
+          "interface": "XcvrSamples"
+        },
+        {
+          "id": "rx0",
+          "direction": "provides",
+          "interface": "XcvrSamples"
+        },
+        {
+          "id": "burst",
+          "direction": "uses",
+          "interface": "XcvrBurstControl"
+        },
+        {
+          "id": "tuning",
+          "direction": "uses",
+          "interface": "XcvrTuning"
+        },
+        {
+          "id": "mgmt",
+          "direction": "uses",
+          "interface": "XcvrManagement"
+        },
+        {
+          "id": "time",
+          "direction": "uses",
+          "interface": "XcvrTime"
+        },
+        {
+          "id": "events",
+          "direction": "provides",
+          "interface": "XcvrEvents"
+        },
+        {
+          "id": "errors",
+          "direction": "provides",
+          "interface": "XcvrErrors"
+        },
+        {
+          "id": "gain",
+          "direction": "provides",
+          "interface": "XcvrGain"
+        }
+      ],
+      "properties": [
+        {
+          "id": "bursts",
+          "type": "u32",
+          "default": 8,
+          "access": "readwrite",
+          "description": "Transmit bursts scheduled at absolute times",
+          "range": {
+            "min": 1,
+            "max": 10
+          }
+        },
+        {
+          "id": "spacing_us",
+          "type": "u32",
+          "default": 2000,
+          "access": "readwrite",
+          "description": "Spacing of the absolute burst starts",
+          "units": "us",
+          "range": {
+            "min": 600,
+            "max": 100000
+          }
+        },
+        {
+          "id": "first_offset_us",
+          "type": "u32",
+          "default": 20000,
+          "access": "readwrite",
+          "description": "Start of the first absolute burst after the time read",
+          "units": "us",
+          "range": {
+            "min": 2000,
+            "max": 1000000
+          }
+        },
+        {
+          "id": "expect_delay_ns",
+          "type": "u32",
+          "default": 20000,
+          "access": "readwrite",
+          "description": "Loopback delay the transceiver is configured with",
+          "units": "ns"
+        },
+        {
+          "id": "accepted",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Burst requests accepted"
+        },
+        {
+          "id": "refused_late",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Burst requests refused as late (one is expected)"
+        },
+        {
+          "id": "rx_blocks",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Blocks received back"
+        },
+        {
+          "id": "stamp_errors",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Received blocks whose time stamp or content was wrong"
+        },
+        {
+          "id": "underflows_seen",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Underflow errors reported by the transceiver (at least one is expected)"
+        },
+        {
+          "id": "events_seen",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Events received"
+        },
+        {
+          "id": "max_rx_lag_us",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Largest delay from a receive stamp to its delivery (host timing, informational)",
+          "units": "us"
+        },
+        {
+          "id": "done",
+          "type": "bool",
+          "default": false,
+          "access": "readonly",
+          "description": "All checks ran"
+        }
+      ],
+      "implementations": [
+        {
+          "id": "linux_c",
+          "target_kind": "linux",
+          "language": "c",
+          "memory_profile": "STATIC_ONLY",
+          "contexts": [
+            {
+              "id": "main",
+              "priority": 50,
+              "stack_bytes": 65536
+            }
+          ],
+          "timers": [
+            {
+              "id": "step",
+              "period_us": 1000,
+              "overrun": "coalesce",
+              "context": "main"
+            }
+          ],
+          "handlers": [
+            {
+              "port": "rx0",
+              "context": "main"
+            },
+            {
+              "port": "events",
+              "context": "main"
+            },
+            {
+              "port": "errors",
+              "context": "main"
+            },
+            {
+              "port": "gain",
+              "context": "main"
+            },
+            {
+              "port": "burst_create_reply",
+              "context": "main"
+            },
+            {
+              "port": "burst_stop_reply",
+              "context": "main"
+            },
+            {
+              "port": "tuning_tune_reply",
+              "context": "main"
+            },
+            {
+              "port": "time_call_reply",
+              "context": "main"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "assembly": {
+    "instances": [
+      {
+        "id": "xcvr",
+        "component": "Transceiver"
+      },
+      {
+        "id": "app",
+        "component": "XcvrLoopbackApp"
+      }
+    ],
+    "connections": [
+      {
+        "id": "c_tx0",
+        "from": "app.tx0",
+        "to": "xcvr.tx0",
+        "class": "data",
+        "queue_depth": 32,
+        "overflow": "return_full"
+      },
+      {
+        "id": "c_rx0",
+        "from": "xcvr.rx0",
+        "to": "app.rx0",
+        "class": "data",
+        "queue_depth": 32,
+        "overflow": "return_full"
+      },
+      {
+        "id": "c_burst",
+        "from": "app.burst",
+        "to": "xcvr.burst",
+        "class": "control",
+        "queue_depth": 16,
+        "overflow": "return_full"
+      },
+      {
+        "id": "c_tuning",
+        "from": "app.tuning",
+        "to": "xcvr.tuning",
+        "class": "control",
+        "queue_depth": 8,
+        "overflow": "return_full"
+      },
+      {
+        "id": "c_mgmt",
+        "from": "app.mgmt",
+        "to": "xcvr.mgmt",
+        "class": "control",
+        "queue_depth": 4,
+        "overflow": "return_full"
+      },
+      {
+        "id": "c_time",
+        "from": "app.time",
+        "to": "xcvr.time",
+        "class": "control",
+        "queue_depth": 4,
+        "overflow": "return_full"
+      },
+      {
+        "id": "c_events",
+        "from": "xcvr.events",
+        "to": "app.events",
+        "class": "event",
+        "queue_depth": 64,
+        "overflow": "return_full"
+      },
+      {
+        "id": "c_errors",
+        "from": "xcvr.errors",
+        "to": "app.errors",
+        "class": "event",
+        "queue_depth": 32,
+        "overflow": "return_full"
+      },
+      {
+        "id": "c_gain",
+        "from": "xcvr.gain",
+        "to": "app.gain",
+        "class": "event",
+        "queue_depth": 8,
+        "overflow": "return_full"
+      }
+    ]
+  },
+  "deployments": [
+    {
+      "id": "host_linux",
+      "board": "host_sim",
+      "description": "Both instances in one Linux process with in-process queues.",
+      "placements": [
+        {
+          "instance": "xcvr",
+          "domain": "apu",
+          "implementation": "linux_c"
+        },
+        {
+          "instance": "app",
+          "domain": "apu",
+          "implementation": "linux_c"
+        }
+      ],
+      "bindings": [
+        {
+          "connection": "c_tx0",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_rx0",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_burst",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_tuning",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_mgmt",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_time",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_events",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_errors",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_gain",
+          "transport": "local_queue"
+        }
+      ]
+    },
+    {
+      "id": "host_split",
+      "board": "host_sim",
+      "description": "The transceiver model on the RTOS simulator, the application on Linux; shared-memory rings between the two processes. The transceiver time is the RTOS domain's terminal time (one tick resolution).",
+      "placements": [
+        {
+          "instance": "xcvr",
+          "domain": "rpu",
+          "implementation": "rtos_c"
+        },
+        {
+          "instance": "app",
+          "domain": "apu",
+          "implementation": "linux_c"
+        }
+      ],
+      "bindings": [
+        {
+          "connection": "c_tx0",
+          "transport": "shm_ring"
+        },
+        {
+          "connection": "c_rx0",
+          "transport": "shm_ring"
+        },
+        {
+          "connection": "c_burst",
+          "transport": "shm_ring"
+        },
+        {
+          "connection": "c_tuning",
+          "transport": "shm_ring"
+        },
+        {
+          "connection": "c_mgmt",
+          "transport": "shm_ring"
+        },
+        {
+          "connection": "c_time",
+          "transport": "shm_ring"
+        },
+        {
+          "connection": "c_events",
+          "transport": "shm_ring"
+        },
+        {
+          "connection": "c_errors",
+          "transport": "shm_ring"
+        },
+        {
+          "connection": "c_gain",
+          "transport": "shm_ring"
+        }
+      ]
+    }
+  ]
+}

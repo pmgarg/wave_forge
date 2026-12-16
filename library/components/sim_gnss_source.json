@@ -1,0 +1,55 @@
+{
+  "library_version": "0.1.0",
+  "title": "Simulated GNSS time source",
+  "summary": "Host simulation only: emits one TAI reference per period from the terminal clock plus a configurable offset and jitter. No receiver, no PPS.",
+  "tags": ["time", "source", "simulation"],
+  "messages": [
+    {
+      "id": "TimeReference",
+      "version": "1.0.0",
+      "description": "A time reference: value in timebase tb, the terminal time it was true at, and its uncertainty",
+      "fields": [
+        {"id": "tb", "type": "u16"},
+        {"id": "source", "type": "u16"},
+        {"id": "flags", "type": "u16"},
+        {"id": "value_ns", "type": "i64"},
+        {"id": "stamp_ns", "type": "i64"},
+        {"id": "uncertainty_ns", "type": "u32"}
+      ]
+    }
+  ],
+  "interfaces": [
+    {"id": "TimeReferences", "version": "1.0.0", "style": "push", "message": "TimeReference"}
+  ],
+  "component": {
+    "id": "SimGnssSource",
+    "kind": "application",
+    "description": "Stands in for a GNSS receiver in host tests: every period it sends a TAI reference stamped with terminal time. The value is base_tai_s + terminal time + offset_ns + uniform jitter within +-jitter_ns. Real GNSS, PPS or PTP needs hardware.",
+    "ports": [
+      {"id": "references", "direction": "uses", "interface": "TimeReferences"}
+    ],
+    "properties": [
+      {"id": "base_tai_s", "type": "i64", "default": 852076800, "access": "readwrite", "description": "TAI seconds since 2000-01-01 at terminal time 0"},
+      {"id": "offset_ns", "type": "i64", "default": 0, "access": "readwrite", "description": "Constant error added to every reference"},
+      {"id": "jitter_ns", "type": "u32", "default": 0, "access": "readwrite", "description": "Uniform jitter bound added to every reference"},
+      {"id": "uncertainty_ns", "type": "u32", "default": 100, "access": "readwrite", "description": "Uncertainty stated with every reference"},
+      {"id": "stop_after", "type": "u32", "default": 0, "access": "readwrite", "description": "Request stop after this many references; 0 never stops"},
+      {"id": "sent", "type": "u32", "default": 0, "access": "readonly", "description": "References sent"}
+    ],
+    "implementations": [
+      {
+        "id": "linux_c",
+        "target_kind": "linux",
+        "language": "c",
+        "memory_profile": "NO_HEAP",
+        "contexts": [
+          {"id": "gnss", "priority": 20, "stack_bytes": 65536}
+        ],
+        "timers": [
+          {"id": "pps", "period_us": 1000000, "overrun": "skip", "context": "gnss"}
+        ],
+        "handlers": []
+      }
+    ]
+  }
+}

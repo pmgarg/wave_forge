@@ -6,7 +6,9 @@
 // runtime/include/wf/wf.h; the life-cycle state of a component is owned by the runtime's
 // application manager and is only read here.
 #include "wf_sca/Framework.hpp"
+#include "wf_sca/Events.hpp"   // WP-B hook: event channels, log records, PRODUCER_LOG_LEVEL
 #include "wf_sca/ComponentFactory.hpp"   // WP-A hook: component factories, DEPLOYMENT_CHANNEL, COMPONENTS_ID
+#include "wf_sca/DeploymentPlan.hpp"     // WP-D hook: create() checks against the deployment plan
 
 #include <cstring>
 
@@ -287,6 +289,7 @@ CF::FrameworkStatus DeviceManager::registerComponent(const CF::ComponentType &re
         return CF::FrameworkStatus::REGISTER_ERROR;
     }
     node_->trace("registerComponent", registeringComponent.identifier, WF_OK, entry_->label);
+    events::deviceRegistered(entry_->identifier, registeringComponent);   // WP-B hook: ADMINISTRATIVE_EVENT record
     if (domain_ != nullptr) {
         const CF::FrameworkStatus status = domain_->registerComponent(registeringComponent);
         if (status != CF::FrameworkStatus::OK) {
@@ -479,6 +482,9 @@ CF::Status Application::releaseObject() noexcept {
     ok = teardown() && ok;
     state_ = State::RELEASED;
     domain_->applicationReleased();
+    // WP-B hook: ComponentChangeEventType REMOVED on ODM_Channel and an ADMINISTRATIVE_EVENT record.
+    events::applicationReleased(domain_->identifier(),
+                                {name_, profile(), CF::ComponentEnumType::APPLICATION_MANAGER_COMPONENT, this});
     return ok ? CF::Status::OK : CF::Status::RELEASE_ERROR;
 }
 
@@ -562,6 +568,20 @@ CF::Status Application::configure(CF::Properties &configProperties) noexcept {
     std::size_t applied = 0;
     for (std::size_t i = 0; i < configProperties.length; i++) {
         CF::DataType &item = configProperties.items[i];
+        {   // WP-B hook: PRODUCER_LOG_LEVEL (SCA420, SCA421) is kept by the runtime log service
+            const ComponentEntry *logEntry = nullptr;
+            const char *logProperty = nullptr;
+            if (resolve(item.id, logEntry, logProperty) && events::isProducerLogLevel(logProperty)) {
+                item.invalid = !events::configureProducerLogLevel(logEntry->identifier, item);
+                if (item.invalid) {
+                    rejected++;
+                    fail("configure", item.id, WF_INVALID, "PRODUCER_LOG_LEVEL takes OMG log levels 1..25");
+                } else {
+                    applied++;
+                }
+                continue;
+            }
+        }
         const ComponentEntry *entry = nullptr;
         const char *property = nullptr;
         wf_component *component = nullptr;
@@ -630,6 +650,17 @@ CF::Status Application::query(CF::Properties &configProperties) noexcept {
     CF::Status result = CF::Status::OK;
     for (std::size_t i = 0; i < configProperties.length; i++) {
         CF::DataType &item = configProperties.items[i];
+        {   // WP-B hook: PRODUCER_LOG_LEVEL is read from the runtime log service (a SEQUENCE in item.data)
+            const ComponentEntry *logEntry = nullptr;
+            const char *logProperty = nullptr;
+            if (resolve(item.id, logEntry, logProperty) && events::isProducerLogLevel(logProperty)) {
+                item.invalid = !events::queryProducerLogLevel(logEntry->identifier, item);
+                if (item.invalid) {
+                    result = CF::Status::INSUFFICIENT_CAPACITY;
+                }
+                continue;
+            }
+        }
         const ComponentEntry *entry = nullptr;
         const char *property = nullptr;
         wf_component *component = nullptr;
@@ -775,6 +806,7 @@ Application *ApplicationFactory::application() noexcept {
 CF::FrameworkStatus ApplicationFactory::refuse(CF::FrameworkStatus status, const char *operation, const char *subject,
                                                wf_status runtime, const char *message) noexcept {
     error_ = {operation, subject, runtime, message};
+    events::applicationCreateFailed(identifier(), operation, subject, message);   // WP-B hook: FAILURE_ALARM (SCA100)
     return status;
 }
 
@@ -814,11 +846,7 @@ CF::FrameworkStatus ApplicationFactory::create(
         return refuse(CF::FrameworkStatus::CREATE_APPLICATION_ERROR, "create", name, WF_STATE,
                       "create() must run before the freeze point: it creates the execution contexts");
     }
-    if (executionAffinityAssignments.length != 0) {
-        return refuse(CF::FrameworkStatus::CREATE_APPLICATION_REQUEST_ERROR, "create",
-                      executionAffinityAssignments.items[0].componentId, WF_INVALID,
-                      "execution affinity is fixed by the model in a static deployment");
-    }
+    // executionAffinityAssignments: checked by the WP-D hook below (equal to the model, else refused; SCA575).
     {   // WP-A hook: DEPLOYMENT_CHANNEL deploymentDependency against the PDD channel (SCA93-SCA96)
         const char *rejected = nullptr;
         const char *selected = nullptr;
@@ -850,6 +878,14 @@ CF::FrameworkStatus ApplicationFactory::create(
                 return refuse(CF::FrameworkStatus::CREATE_APPLICATION_ERROR, "create", end, WF_UNAVAILABLE,
                               "a device or service the assembly connects to is not registered in the domain");
             }
+        }
+    }
+    {   // WP-D hook: allocation-property matching (SCA68), device assignments, capacity (SCA71) and
+        // execution affinity (SCA575) against the deployment plan, before anything is allocated.
+        plan::Refusal r = {CF::FrameworkStatus::OK, nullptr, nullptr, WF_OK, nullptr};
+        if (!plan::checkCreate(*app, deviceAssignments, deploymentDependencies, executionAffinityAssignments, r)) {
+            node_->trace(r.operation, r.subject, r.runtime, r.message);
+            return refuse(r.status, r.operation, r.subject, r.runtime, r.message);
         }
     }
 
@@ -976,13 +1012,14 @@ CF::FrameworkStatus ApplicationFactory::create(
     domain_->applicationCreated();
     application = {a.name_, d.applicationProfile, CF::ComponentEnumType::APPLICATION_MANAGER_COMPONENT, &a};
     application.specializedInfo = componentsInfo(a.deployedComponents());   // WP-A hook: COMPONENTS_ID (SCA576)
+    events::applicationCreated(identifier(), domain_->identifier(), application);   // WP-B hook: SCA99, SCA101
     return CF::FrameworkStatus::OK;
 }
 
 // ====================================================================== DomainManager
 DomainManager::DomainManager(Node &node) noexcept
     : node_(&node), managers_{{}, 0}, registry_{{}, 0}, factory_entry_{}, application_entry_{},
-      installed_(false), application_alive_(false), factory_(), file_manager_(),
+      installed_(false), application_alive_(false), factory_(), file_services_(),
       error_{nullptr, nullptr, WF_OK, nullptr} {
     factory_.node_ = node_;
     factory_.domain_ = this;
@@ -1015,7 +1052,7 @@ CF::ComponentSequence DomainManager::applicationFactories() const noexcept {
 }
 
 CF::FileManager &DomainManager::fileMgr() noexcept {
-    return file_manager_;
+    return file_services_.fileMgr();   // WP-E hook
 }
 
 CF::ComponentSequence DomainManager::registeredComponents() const noexcept {
@@ -1025,6 +1062,9 @@ CF::ComponentSequence DomainManager::registeredComponents() const noexcept {
 CF::FrameworkStatus DomainManager::refuse(CF::FrameworkStatus status, const char *operation, const char *subject,
                                           const char *message) noexcept {
     error_ = {operation, subject, WF_OK, message};
+    if (operation != nullptr && std::strcmp(operation, "registerComponent") == 0) {
+        events::componentRegisterFailed(identifier(), subject, message);   // WP-B hook: FAILURE_ALARM (SCA191)
+    }
     return status;
 }
 
@@ -1104,7 +1144,15 @@ CF::FrameworkStatus DomainManager::registerComponent(const CF::ComponentType &re
             }
         }
         manager->attach(this);
+        if (manager->fileSys() != nullptr) {   // WP-E hook: mount its file system at "/<label>" (SCA218)
+            char point[WF_SCA_FS_MOUNT_BYTES] = "/";
+            std::strncat(point, manager->label(), sizeof point - 2);
+            const CF::FrameworkStatus mounted = file_services_.fileMgr().mount(point, manager->fileSys());
+            node_->trace("fileMgr.mount", point, mounted == CF::FrameworkStatus::OK ? WF_OK : WF_INVALID,
+                         CF::to_string(mounted));
+        }
         node_->trace("registerComponent", registeringComponent.identifier, WF_OK, "device manager");
+        events::componentRegistered(identifier(), registeringComponent);   // WP-B hook: SCA189, SCA193
         return CF::FrameworkStatus::OK;
     }
     const ComponentEntry *entry = node_->findComponent(registeringComponent.identifier);
@@ -1120,6 +1168,7 @@ CF::FrameworkStatus DomainManager::registerComponent(const CF::ComponentType &re
         return refuse(CF::FrameworkStatus::REGISTER_ERROR, "registerComponent", registeringComponent.identifier,
                       "the registry is full");
     }
+    events::componentRegistered(identifier(), registeringComponent);   // WP-B hook: SCA189, SCA193
     return CF::FrameworkStatus::OK;
 }
 
@@ -1137,6 +1186,11 @@ CF::FrameworkStatus DomainManager::unregisterComponent(const char *identifier) n
         if (manager->domain_ == this) {
             manager->attach(nullptr);
         }
+        if (manager->fileSys() != nullptr) {   // WP-E hook: unmount its file system
+            char point[WF_SCA_FS_MOUNT_BYTES] = "/";
+            std::strncat(point, manager->label(), sizeof point - 2);
+            (void)file_services_.fileMgr().unmount(point);
+        }
         managers_.removeAt(static_cast<std::size_t>(index));
         node_->trace("unregisterComponent", identifier, WF_OK, "device manager");
         return CF::FrameworkStatus::OK;
@@ -1149,13 +1203,25 @@ CF::FrameworkStatus DomainManager::unregisterComponent(const char *identifier) n
     return CF::FrameworkStatus::OK;
 }
 
-CF::FrameworkStatus DomainManager::registerWithEventChannel(void *, const char *registeringId, const char *) noexcept {
-    return refuse(CF::FrameworkStatus::NOT_SUPPORTED, "registerWithEventChannel", registeringId, CF::NOT_SUPPORTED_TEXT);
+// WP-B hook: CF::EventChannelRegistry over the static channels (SCA136-SCA142). registeringObject
+// is a CosEventComm::PushConsumer (wf_sca/Events.hpp).
+CF::FrameworkStatus DomainManager::registerWithEventChannel(void *registeringObject, const char *registeringId,
+                                                            const char *eventChannelName) noexcept {
+    const CF::FrameworkStatus status = events::connectConsumer(
+        static_cast<CosEventComm::PushConsumer *>(registeringObject), registeringId, eventChannelName);
+    node_->trace("registerWithEventChannel", registeringId, WF_OK, eventChannelName);
+    return status == CF::FrameworkStatus::OK ? status
+                                             : refuse(status, "registerWithEventChannel", registeringId,
+                                                      "the consumer could not be connected to the event channel");
 }
 
-CF::FrameworkStatus DomainManager::unregisterFromEventChannel(const char *unregisteringId, const char *) noexcept {
-    return refuse(CF::FrameworkStatus::NOT_SUPPORTED, "unregisterFromEventChannel", unregisteringId,
-                  CF::NOT_SUPPORTED_TEXT);
+CF::FrameworkStatus DomainManager::unregisterFromEventChannel(const char *unregisteringId,
+                                                              const char *eventChannelName) noexcept {
+    const CF::FrameworkStatus status = events::disconnectConsumer(unregisteringId, eventChannelName);
+    node_->trace("unregisterFromEventChannel", unregisteringId, WF_OK, eventChannelName);
+    return status == CF::FrameworkStatus::OK ? status
+                                             : refuse(status, "unregisterFromEventChannel", unregisteringId,
+                                                      "no such channel, or the id is not connected to it");
 }
 
 bool DomainManager::findComponent(const char *identifierOrName, CF::ComponentType &component) const noexcept {

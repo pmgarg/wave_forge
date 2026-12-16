@@ -18,8 +18,7 @@ wf_status Transceiver_on_initialize(Transceiver *self)
 
 wf_status Transceiver_on_start(Transceiver *self)
 {
-    (void)self;
-    return WF_OK;
+    return xcvr_start(self);
 }
 
 wf_status Transceiver_on_stop(Transceiver *self)

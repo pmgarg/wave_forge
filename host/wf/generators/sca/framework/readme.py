@@ -6,6 +6,13 @@ from wf.generators.sca.framework.descriptors import DRAFT
 from wf.generators.sca.framework.model import FwView
 
 DESCRIPTIONS = {
+    # WP-B: events and logging
+    "Events.hpp": "StandardEvent types, CosEventComm PushConsumer/PushSupplier, EventProducer, the facade's log "
+                  "records and PRODUCER_LOG_LEVEL over the runtime's event channels and log service",
+    "Events.cpp": "Their implementation over `wf_event_*` and `wf_logsvc_*` (static, no heap)",
+    "CF_StandardEvent.idl": "Module StandardEvent: state-change and component-change event types (written for WaveForge)",
+    "CosEventComm.idl": "The push model interfaces PushConsumer and PushSupplier (written for WaveForge)",
+    "sca_demo_events.inc": "The steps of sca_demo for event channels, standard events, log records and PRODUCER_LOG_LEVEL",
     "CFFramework.hpp": "SCA 4.1 framework control interfaces as C++ abstract classes (namespace `CF`)",
     "Framework.hpp": "The facade classes: `Node`, `DeviceManager`, `DomainManager`, `ApplicationFactory`, `Application`",
     "Framework.cpp": "Their implementation over the runtime's `wf_app_*` functions",
@@ -15,6 +22,13 @@ DESCRIPTIONS = {
     "CF_framework.idl": "IDL of the framework control interfaces",
     "CMakeLists.txt": "Library `wf_sca_framework` and, for a one-process Linux deployment, executable `sca_demo`",
     "README.md": "This file",
+    # WP-E: file services
+    "FileServices.hpp": "File services: `CF::File`, `CF::FileSystem`, `CF::FileManager` (read-only domain profile, "
+                        "one POSIX directory, the domain's mount table)",
+    "FileServices.cpp": "Their implementation: fixed tables of open files and mounts, no heap",
+    "framework_files.cpp": "The descriptors of this deployment as constant tables: the file system mounted at `/domain`",
+    "sca_demo_files.inc": "The steps of `sca_demo` for the file services: mounts, the SAD read through `fileMgr`, "
+                          "file operations and refused escapes",
     "DomainManager.spd.xml": "Software Package Descriptor of the facade's domain manager (referenced by the DMD)",
     "DeviceManager.spd.xml": "Software Package Descriptor of the facade's device manager",
 }
@@ -72,7 +86,7 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
          "and registers one of them; `unregisterComponent` releases it; `shutdown` unregisters all and leaves the "
          "domain; `deviceAttributes` reads operational, usage and admin state"],
         ["`DomainManager`", "`DomainManager`, `DomainInstallation`, `ComponentRegistry`, `FullComponentRegistry`, "
-                            "`EventChannelRegistry` (declared)",
+                            "`EventChannelRegistry` (IDM_Channel, ODM_Channel; WP-B)",
          "`managers`, `applications`, `applicationFactories`; `installApplication` / `uninstallApplication` as table "
          "operations; registry of platform components; `findComponent` stands in for the naming service"],
         ["`ApplicationFactory`", "`ApplicationFactory`",
@@ -83,6 +97,12 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
                           "`TestableInterface`, `PortAccessor`, attribute `name`), `DeploymentAttributes`",
          "`start`, `stop`, `releaseObject`, `configure`, `query`, `runTest`, `connectUsesPorts`, `disconnectPorts` "
          "(and the one-connection forms `connect`, `disconnect`)"],
+        # WP-A: the static application component factories
+        ["`ApplicationComponentFactory` (`wf_sca/ComponentFactory.hpp`)",
+         "`ComponentFactory`, `LifeCycle`, `ComponentIdentifier` (an ApplicationComponentFactoryComponent)",
+         "One per process with application components; the SAD names it with `componentfactoryref`. "
+         "`createComponent` hands out a pre-built application component once (a second request, an unknown id or "
+         "a platform component is `CREATE_COMPONENT_FAILURE`); `releaseObject` releases everything it handed out"],
     ]))
     w("")
     w("Operation names are those of SCA 4.1 (`registerComponent`, `unregisterComponent`, `installApplication`, "
@@ -117,6 +137,17 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
          "`wf_app_connect` / `wf_app_disconnect`"],
         ["`DeploymentAttributes::deployedComponents`", "`DeviceManager::deployedComponents`, `Application::deployedComponents`",
          "none"],
+        # WP-A
+        ["`ComponentFactory::createComponent`", "`ApplicationComponentFactory::createComponent`, called by `create()` "
+         "for each application component with a `componentfactoryref`", "none (the component is linked in)"],
+        ["`LifeCycle::releaseObject` of a component factory", "`ApplicationComponentFactory::releaseObject`, called by "
+         "`Application::releaseObject`", "`wf_app_component_stop` when running, `wf_app_component_release`"],
+        ["`create()` `deploymentDependencies` `DEPLOYMENT_CHANNEL`", "`deploymentChannelAccepted`: the first alternative "
+         "that is the PDD channel is used; none is `CREATE_APPLICATION_REQUEST_ERROR`", "none"],
+        ["`create()` result `specializedInfo` `COMPONENTS_ID`", "`componentsInfo` / `componentsOf`: the deployed "
+         "components", "none"],
+        ["install and uninstall notifications (DomainInstallation)", "`setInstallationObserver`, called after a "
+         "successful `installApplication` / `uninstallApplication`", "none"],
     ]))
     w("")
     w("### The C++ mapping")
@@ -165,9 +196,12 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
     w("")
     out.extend(md_table(["SCA 4.1", "Here"], [
         ["`CF::FileSystem`, `CF::FileManager`, `CF::File` (`DomainManager::fileMgr`)",
-         "`fileMgr()` returns a file manager whose every operation returns `NOT_SUPPORTED`; `CF::File` is IDL only"],
-        ["`CF::EventChannelRegistry` (`registerWithEventChannel`, `unregisterFromEventChannel`)", "`NOT_SUPPORTED`: no event service"],
-        ["`CF::ComponentFactory::createComponent`", "Declared in `CF/CFFramework.hpp`; no class realises it: components are linked in"],
+         "Supported (WP-E, `FileServices.hpp`): `/domain` is the read-only domain profile; a DeviceManager's "
+         "`createFileSystem(dir)` adds one POSIX directory at `/<label>`. Not supported: following symbolic links, "
+         "names beyond 40 characters, paths beyond 1024, files beyond 4 GiB"],
+        ["`CF::EventChannelRegistry` (`registerWithEventChannel`, `unregisterFromEventChannel`)",
+         "Supported (WP-B, `Events.hpp`): static in-process channels `IDM_Channel` and `ODM_Channel`, synchronous "
+         "push; no CORBA event service, no pull model, at most 16 consumers per channel"],
         ["`CF::LoadableInterface`, `CF::ExecutableInterface` during `create()`", "Not called: nothing is loaded or executed"],
         ["Naming service, CORBA transport", "None. The CORBA transfer mechanism is a separate backend"],
         ["`installApplication` of another profile", "`INVALID_FILE_NAME`"],

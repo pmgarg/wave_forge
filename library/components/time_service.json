@@ -1,0 +1,59 @@
+{
+  "library_version": "0.1.0",
+  "title": "Time service",
+  "summary": "Accepts time references (TAI, UTC, specific times) for the runtime time service and notifies them on. WInnForum TS-3004-aligned concepts with WaveForge names.",
+  "tags": ["time", "service"],
+  "messages": [
+    {
+      "id": "TimeReference",
+      "version": "1.0.0",
+      "description": "A time reference: value in timebase tb, the terminal time it was true at, and its uncertainty",
+      "fields": [
+        {"id": "tb", "type": "u16"},
+        {"id": "source", "type": "u16"},
+        {"id": "flags", "type": "u16"},
+        {"id": "value_ns", "type": "i64"},
+        {"id": "stamp_ns", "type": "i64"},
+        {"id": "uncertainty_ns", "type": "u32"}
+      ]
+    }
+  ],
+  "interfaces": [
+    {"id": "TimeReferences", "version": "1.0.0", "style": "push", "message": "TimeReference"}
+  ],
+  "component": {
+    "id": "TimeService",
+    "kind": "service",
+    "description": "Hands every reference it receives to wf_time_provide (system time or a specific time of this process) and forwards accepted ones on notify. Reports whether system time is known and its uncertainty.",
+    "ports": [
+      {"id": "references", "direction": "provides", "interface": "TimeReferences"},
+      {"id": "notify", "direction": "uses", "interface": "TimeReferences", "optional": true}
+    ],
+    "properties": [
+      {"id": "rate_uncertainty_ppb", "type": "u32", "default": 4294967295, "access": "readwrite", "description": "Rate uncertainty of the terminal clock in ppb; 4294967295 means not stated"},
+      {"id": "tai_utc_offset_s", "type": "i32", "default": 37, "access": "readwrite", "description": "TAI minus UTC in seconds (leap seconds)"},
+      {"id": "accepted", "type": "u32", "default": 0, "access": "readonly", "description": "References accepted"},
+      {"id": "refused", "type": "u32", "default": 0, "access": "readonly", "description": "References refused (bad timebase or unknown uncertainty)"},
+      {"id": "last_source", "type": "u32", "default": 0, "access": "readonly", "description": "Source id of the last accepted reference"},
+      {"id": "system_time_known", "type": "bool", "default": false, "access": "readonly", "description": "TAI and UTC have a reference"},
+      {"id": "tai_uncertainty_ns", "type": "u32", "default": 4294967294, "access": "readonly", "description": "Uncertainty of TAI now, ns (4294967294: unknown)"}
+    ],
+    "implementations": [
+      {
+        "id": "linux_c",
+        "target_kind": "linux",
+        "language": "c",
+        "memory_profile": "NO_HEAP",
+        "contexts": [
+          {"id": "time", "priority": 30, "stack_bytes": 65536}
+        ],
+        "timers": [
+          {"id": "status", "period_us": 100000, "overrun": "skip", "context": "time"}
+        ],
+        "handlers": [
+          {"port": "references", "context": "time"}
+        ]
+      }
+    ]
+  }
+}

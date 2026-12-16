@@ -16,7 +16,8 @@ from wf import service as studio_service
 
 from studio_support import REPO, Client
 
-TEMPLATES = ["linux_rtos_fpga", "linux_chain", "dual_link_router", "linux_fpga_accelerator", "sca_showcase"]
+TEMPLATES = ["linux_rtos_fpga", "linux_chain", "dual_link_router", "linux_fpga_accelerator", "sca_showcase",
+             "transceiver_loopback"]   # WINNF-XCVR: points at examples/transceiver_loopback
 LIBRARY_USER = REPO / "library" / "user"
 
 

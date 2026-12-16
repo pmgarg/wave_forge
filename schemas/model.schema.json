@@ -201,7 +201,9 @@
         "id": {"$ref": "#/$defs/id"},
         "period_us": {"type": "integer", "minimum": 1, "maximum": 1000000000},
         "overrun": {"enum": ["skip", "coalesce"]},
-        "context": {"$ref": "#/$defs/id"}
+        "context": {"$ref": "#/$defs/id"},
+        "mode": {"enum": ["periodic", "oneshot"], "description": "WINNF-TIME. periodic (default): started with the component, every period_us. oneshot: armed by user code with <Comp>_<timer>_start_at and fires once; period_us is then unused."},
+        "timebase": {"enum": ["monotonic", "terminal"], "description": "WINNF-TIME. The clock the timer's absolute times are meant in (default monotonic). On the current platforms both are the same clock."}
       }
     },
     "handler": {

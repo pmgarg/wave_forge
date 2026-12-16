@@ -10,9 +10,11 @@ VFLAGS    := --cc --exe --build -Wall -Wno-fatal --assert -j 0 -CFLAGS "-O1 -std
 .PHONY: all test clean
 all: test
 
-test: $(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo $(OBJ_DIR)/wf_axis_register_slice/Vwf_axis_register_slice
+test: $(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo $(OBJ_DIR)/wf_axis_register_slice/Vwf_axis_register_slice \
+      $(OBJ_DIR)/wf_time_counter/Vwf_time_counter
 	$(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo
 	$(OBJ_DIR)/wf_axis_register_slice/Vwf_axis_register_slice
+	$(OBJ_DIR)/wf_time_counter/Vwf_time_counter
 
 $(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo: $(HDL)/wf_sync_fifo.sv $(TB)/tb_wf_sync_fifo.cpp
 	@mkdir -p $(OBJ_DIR)/wf_sync_fifo
@@ -23,6 +25,12 @@ $(OBJ_DIR)/wf_axis_register_slice/Vwf_axis_register_slice: $(HDL)/wf_axis_regist
 	@mkdir -p $(OBJ_DIR)/wf_axis_register_slice
 	$(VERILATOR) $(VFLAGS) -GDATA_W=32 --Mdir $(OBJ_DIR)/wf_axis_register_slice \
 	    --top-module wf_axis_register_slice $(HDL)/wf_axis_register_slice.sv $(TB)/tb_wf_axis_register_slice.cpp
+
+# WINNF-TIME: time-stamp counter
+$(OBJ_DIR)/wf_time_counter/Vwf_time_counter: $(HDL)/wf_time_counter.sv $(TB)/tb_wf_time_counter.cpp
+	@mkdir -p $(OBJ_DIR)/wf_time_counter
+	$(VERILATOR) $(VFLAGS) --Mdir $(OBJ_DIR)/wf_time_counter \
+	    --top-module wf_time_counter $(HDL)/wf_time_counter.sv $(TB)/tb_wf_time_counter.cpp
 
 clean:
 	rm -rf $(OBJ_DIR)

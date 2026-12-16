@@ -149,8 +149,8 @@ BLOCKS: list[tuple[str, str, str]] = [
         void deallocateCapacity(in CF::Properties capacities)
             raises (CF::CapacityManagement::InvalidCapacity, CF::InvalidState);
     };"""),
-    ("File", "not_supported", """
-    // Declared only: not supported on a static deployment.
+    ("File", "realised", """
+    // Realised by the files of the facade's file systems (WP-E, wf_sca/FileServices.hpp).
     interface File {
         exception IOException {
             CF::ErrorNumberType errorNumber;
@@ -167,9 +167,9 @@ BLOCKS: list[tuple[str, str, str]] = [
         void setFilePointer(in unsigned long filePointer)
             raises (CF::File::InvalidFilePointer, CF::FileException);
     };"""),
-    ("FileSystem", "not_supported", """
-    // Declared only: not supported on a static deployment (every operation of the facade's
-    // file manager returns NOT_SUPPORTED).
+    ("FileSystem", "realised", """
+    // Realised by StaticFileSystem (the domain profile, read-only) and PosixFileSystem (one
+    // directory) of the facade (WP-E). Names: at most 40 characters, paths at most 1024 (SCA1).
     interface FileSystem {
         exception UnknownFileSystemProperties {
             CF::Properties invalidProperties;
@@ -205,7 +205,8 @@ BLOCKS: list[tuple[str, str, str]] = [
         void query(inout CF::Properties fileSystemProperties)
             raises (CF::FileSystem::UnknownFileSystemProperties);
     };"""),
-    ("FileManager", "not_supported", """
+    ("FileManager", "realised", """
+    // Realised by the DomainManager's file manager (fileMgr) of the facade (WP-E).
     interface FileManager : FileSystem {
         struct MountType {
             string mountPoint;
@@ -224,8 +225,9 @@ BLOCKS: list[tuple[str, str, str]] = [
         void unmount(in string mountPoint) raises (CF::FileManager::NonExistentMount);
         CF::FileManager::MountSequence getMounts();
     };"""),
-    ("EventChannelRegistry", "not_supported", """
-    // Declared only: not supported on a static deployment (there is no event service).
+    ("EventChannelRegistry", "realised", """
+    // Realised by DomainManager of the facade over the static channels IDM_Channel and ODM_Channel
+    // (WP-B; the event types are in CF_StandardEvent.idl, the push model in CosEventComm.idl).
     interface EventChannelRegistry {
         exception AlreadyConnected {
         };

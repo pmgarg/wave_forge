@@ -448,6 +448,7 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
         "",
     ]
     lines += _status_block(view)
+    lines += uof_statement(view)   # WP-A (quick win 10)
     lines += [
         "",
         "## What is uncertain relative to the official SCA 4.1 files",
@@ -460,9 +461,14 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
         "files are not shipped here.",
         "2. SPD: `author` is a generator note and `softpkg/@version` is the model version unless the model "
         "records an author or a version for the component.",
-        "3. SPD: `usesdevice` with the descriptor-only matching property `wf.instance` is how an application "
-        "component names a device instance it is connected to; a core framework may expect real allocation "
-        "properties there.",
+        "3. SPD: `usesdevice` names the device's own integer allocation properties (for example a channel "
+        "count) with the capacity each instance asks, one unit per connected application component instance; "
+        "the SAD repeats the amounts as `deploymentdependencies`. A device without an integer allocation "
+        "property is still named by the descriptor-only matching property `wf.instance`. `code` carries "
+        "`stacksize` and `priority` (the largest stack and highest priority of the component's execution "
+        "contexts) and the SAD `coreaffinity` the union of their cores; `dependency` repeats the "
+        "implementation's `os` and `processor` as the D-1 Attachment 1 allocation properties os_name and "
+        "processor_name.",
         "4. SCD: `componenttype` uses the `CF::ComponentEnumType` names of Appendix D-1 D-1.9.1.2 "
         f"(`{COMPONENT_TYPE['application']}`, `{COMPONENT_TYPE['device']}`, `{COMPONENT_TYPE['service']}`); "
         "`componentrepid` is a "
@@ -507,12 +513,67 @@ def _reached(view: View, inst: dict) -> str:
     return f"`wf_component` in executable {view.executable(inst['process'])}; links over {how}"
 
 
+def uof_rows(view: View) -> list[list[str]]:
+    """WP-A (quick win 10): the SCA 4.1 Appendix F Units of Functionality this output realises.
+    Only realised units are listed; "partly" says what is missing. Never a conformance claim."""
+    fw = has_framework(view)
+    has_device = any(c["kind"] == "device" for c in view.software_components())
+    res = "`wf_sca::Resource` (`<Component>_Resource`)"
+    rows = [
+        ["BaseComponent: Interrogable", "SCA 4.1-aligned", res, "`identifier` is the instance id"],
+        ["BaseComponent: LifeCycle, Releasable", "SCA 4.1-aligned", res, "`initialize`, `releaseObject`"],
+        ["BaseComponent: Controllable", "SCA 4.1-aligned", res, "`start`, `stop`, `started`"],
+        ["BaseComponent: Configurable", "SCA 4.1-aligned", res,
+         "`configure`, `query`; values are typed scalars or fixed-size storage, not a CORBA `any`"],
+        ["BaseComponent: Connectable", "partly SCA 4.1-aligned", res, "only the connections of the model"],
+        ["BaseComponent: Testable", "partly SCA 4.1-aligned", res, "built-in tests 0 and 1; no test values"],
+    ]
+    if has_device:
+        rows.append(["Device: Allocatable, Manageable", "SCA 4.1-aligned", "`wf_sca::Device` (`<Component>_Device`)",
+                     "capacity of allocation-kind integer properties; LOCKED, SHUTTING_DOWN, UNLOCKED"])
+    if fw:
+        facade = "`framework/` (see `framework/README.md`)"
+        rows += [
+            ["AppDeploymentData, DeviceMgrDeploymentData", "SCA 4.1-aligned", facade,
+             "`deployedComponents` of the application and of each device manager"],
+            ["AppReleasable", "SCA 4.1-aligned", facade, "`releaseObject` of the application manager"],
+            ["Deployment", "partly SCA 4.1-aligned", facade,
+             "static, pre-planned deployment: `create()` allocates, obtains the application components from their "
+             "component factories, initialises, configures and connects; no matching, load or execute"],
+            ["Channel Extension", "partly SCA 4.1-aligned", facade,
+             "one channel per deployment (PDD, ADD); `create()` recognises `DEPLOYMENT_CHANNEL`"],
+            ["Application Installable", "partly SCA 4.1-aligned", facade, "only the software assembly compiled in"],
+            ["Management Registration, Un-Registration, Releasable", "partly SCA 4.1-aligned", facade,
+             "in-process registries only"],
+        ]
+    if view.corba_domains:
+        rows.append(["CORBA Provider", "partly SCA 4.1-aligned", "`gen/sca_corba` (separate backend)",
+                     "component objects only; the facade is not served over CORBA"])
+    return rows
+
+
+def uof_statement(view: View) -> list[str]:
+    lines = [
+        "",
+        "## Units of Functionality: alignment statement",
+        "",
+        "The SCA 4.1 Appendix F Units of Functionality (UoF) that this output realises, and how far. A unit "
+        "that is not in the table is not realised here. The statement describes design alignment only; "
+        "nothing here was assessed.",
+        "",
+    ]
+    lines += md_table(["Unit of Functionality (Appendix F)", "Statement", "Realised by", "Limits"], uof_rows(view))
+    return lines
+
+
 def coverage_rows(view: View) -> list[list[str]]:
     """The coverage checklist: area, SCA 4.1 item, state, implemented by, note."""
     fw = has_framework(view)
     has_device = any(c["kind"] == "device" for c in view.software_components())
     has_service = any(c["kind"] == "service" for c in view.software_components())
     has_source = bool(view.source_interfaces)
+    # WP-A: as descriptors.has_builtin_tests: a component with an instance that runs as software.
+    any_tests = any(not view.is_fpga(i) for c in view.software_components() for i in view.instances_of(c["id"]))
     res = "`include/wf_sca/Resource.hpp`, `src/Resource.cpp`"
     dev = "`include/wf_sca/Device.hpp`, `src/Device.cpp`"
     app = "`include/wf_sca/ApplicationManager.hpp`, `src/ApplicationManager.cpp`"
@@ -540,8 +601,11 @@ def coverage_rows(view: View) -> list[list[str]]:
          "request in the sending process"],
         ["Base application", "`CF::PortAccessor::getProvidesPorts`", "Partial", res,
          "returns port name and repository id; the handle is a pointer to the port record, not an object reference"],
-        ["Base application", "`CF::ResourceComponent` per component", "Supported",
-         f"`idl/{view.model}.components.idl`, `components/*/*_sca.hpp` (`<Component>_Resource`)", ""],
+        # WP-A (quick win 9, review finding S-04): CF::ResourceComponent is WaveForge's name, not an SCA 4.1 type.
+        ["Base application", "Per-component interface (`CF::ResourceComponent`)", "Partial",
+         f"`idl/{view.model}.components.idl`, `components/*/*_sca.hpp` (`<Component>_Resource`)",
+         "`CF::ResourceComponent` is a WaveForge-defined interface that combines the base application "
+         "interfaces; it is not an SCA 4.1 type"],
         ["Base device", "`CF::DeviceAttributes` (`operationalState`)", "Supported" if has_device else "Draft",
          f"`idl/CF_device.idl`, `include/CF/CFDevice.hpp`, {dev}", "" if has_device else "this deployment has no software device component"],
         ["Base device", "`CF::AdministratableInterface` (`adminState`)", "Supported" if has_device else "Draft", dev,
@@ -571,7 +635,12 @@ def coverage_rows(view: View) -> list[list[str]]:
         ["Descriptors", "PRF: `simplesequence`", "Draft", "`<Component>.prf.xml`", "sequence properties of scalar elements"],
         ["Descriptors", "PRF: `struct`", "Draft", "`<Component>.prf.xml`", "member ids are `<property>.<field>`"],
         ["Descriptors", "PRF: `structsequence`", "Not supported", "none", "the model has no sequence of structs"],
-        ["Descriptors", "PRF: `enumerations`, `test`", "Not supported", "none", "the model has neither"],
+        # WP-A (quick win 9): PRF `test` is emitted for every component that runs as software.
+        ["Descriptors", "PRF: `test`", "Draft" if any_tests else "Not supported",
+         "`<Component>.prf.xml`" if any_tests else "none",
+         "test 0 (presence) and test 1 (generated self check) of `runTest`; no input or result values"
+         if any_tests else "no component runs as software in this deployment"],
+        ["Descriptors", "PRF: `enumerations`", "Not supported", "none", "the model has no enumerations"],
         ["Descriptors", "SAD", "Draft" if view.has_sad else "Not supported",
          f"`{view.sad_name()}`" if view.has_sad else "none", "" if view.has_sad else "the model has no application instance"],
         ["Descriptors", "DCD", "Draft" if view.dcd_domains else "Not supported",
@@ -586,8 +655,11 @@ def coverage_rows(view: View) -> list[list[str]]:
          + (", request/reply and operations interfaces one operation per model operation" if has_source else "")],
         ["Transfer", "Standardised transfer mechanism (for example CORBA)", "Not supported", "none",
          "WaveForge native transports; the separate `sca_corba` backend, when selected, adds a CORBA binding"],
-        ["Environment", "Check of component code against an Application Environment Profile", "Not supported", "none",
-         "not checked; SPDs say `aep_non_compliant`"],
+        # WP-A (quick win 9): rule A-CODE-10 of `wf agent check` exists; the SPDs still say aep_non_compliant.
+        ["Environment", "Check of component code against an Application Environment Profile", "Partial",
+         "`wf agent check` rule A-CODE-10 (`host/wf/agent/aep.py`)",
+         "checks the calls of component code against WaveForge's AEP function tables when it is run; it is not "
+         "run by the generator, so the SPDs say `aep_non_compliant`"],
         ["Services", "Log, event and naming services", "Not supported", "none", ""],
         ["Requirements", "Official requirement tags", "Not supported", "`traceability.csv`",
          "the tag column is empty on purpose; no tag was invented"],

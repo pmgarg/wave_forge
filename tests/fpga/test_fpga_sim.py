@@ -22,7 +22,7 @@ def summary(stdout: str, name: str) -> dict:
 
 
 # ---------------------------------------------------------------------------- lint
-@pytest.mark.parametrize("module", ["wf_sync_fifo", "wf_axis_register_slice"])
+@pytest.mark.parametrize("module", ["wf_sync_fifo", "wf_axis_register_slice", "wf_time_counter"])
 def test_library_lint_clean(module):
     proc = lint([HDL / f"{module}.sv"], module)
     assert proc.returncode == 0 and proc.stderr.strip() == "" and proc.stdout.strip() == "", proc.stderr + proc.stdout
@@ -59,8 +59,9 @@ def test_make_lint_target_and_file_list(host_full):
     # files.f on its own names every generated and library source (user cores are added by the caller).
     listed = [ln.strip() for ln in (host_full["fpga"] / "files.f").read_text().splitlines()
               if ln.strip() and not ln.startswith("//")]
-    assert listed == ["rtl/lib/wf_axis_register_slice.sv", "rtl/lib/wf_sync_fifo.sv", "rtl/PhyLoopback_regs_pkg.sv",
-                      "rtl/PhyLoopback_regs.sv", "rtl/PhyLoopback_wrapper.sv", "rtl/RefWaveform_pl_top.sv"]
+    library = sorted(f"rtl/lib/{p.name}" for p in HDL.glob("*.sv"))   # every library module (WINNF-TIME added one)
+    assert listed == library + ["rtl/PhyLoopback_regs_pkg.sv",
+                                "rtl/PhyLoopback_regs.sv", "rtl/PhyLoopback_wrapper.sv", "rtl/RefWaveform_pl_top.sv"]
     assert all((host_full["fpga"] / rel).is_file() for rel in listed)
 
 
@@ -88,6 +89,10 @@ def test_library_testbenches_pass(tmp_path):
     assert rs["verdict"] == "PASS" and int(rs["errors"]) == 0 and int(rs["received"]) > 10000
     # Review 05 F-01/F-04: both run through many one-cycle resets, checking nothing is taken or offered in them.
     assert int(fifo["one_cycle_resets"]) >= 20 and int(rs["one_cycle_resets"]) >= 20
+    # WINNF-TIME: the time-stamp counter (count model, LO/HI latch, PPS, strobe, alarm)
+    tc = summary(proc.stdout, "tb_wf_time_counter")
+    assert tc["verdict"] == "PASS" and int(tc["errors"]) == 0
+    assert int(tc["latch_pairs"]) >= 400 and int(tc["pps"]) >= 20 and int(tc["alarms"]) >= 20
 
 
 @pytest.mark.parametrize("module,old,new,expect", [

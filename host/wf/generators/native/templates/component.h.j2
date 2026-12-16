@@ -49,6 +49,22 @@ void {{ c.id }}_on_{{ p.id }}({{ c.id }} *self, const {{ p.message }} *msg);
  * {{ c.upper }}_TIMER_{{ t.id | upper }}_PERIOD_US. Host simulation proves function, not timing. */
 #define {{ c.upper }}_TIMER_{{ t.id | upper }}_PERIOD_US {{ t.period_us }}u
 void {{ c.id }}_on_timer_{{ t.id }}({{ c.id }} *self, uint64_t now_us);
+{% if t.time_api %}
+/* Timer `{{ t.id }}` at an absolute time (mode {{ t.mode }}, timebase {{ t.timebase }}).{% if t.mode == "oneshot" %}
+
+ * One-shot: it is NOT started with the component; it fires once each time it is armed, and
+ * its period_us is unused.{% else %}
+
+ * Periodic: it is started with the component; start_at moves its grid to the given instant.{% endif %}
+
+ * start_at arms the next call at *at, in any known timebase (wf_time_now in wf.h): it is
+ * converted once, when armed, to this domain's clock (wf_timer_start_at). A time in the past
+ * fires at once. Callable from any hook. WF_UNAVAILABLE: the timebase has no reference yet,
+ * or the instance has no runtime timer (unit-test harness). cancel disarms it. */
+#define {{ c.upper }}_TIMER_{{ t.id | upper }}_TIMEBASE {{ "WF_TB_TERMINAL" if t.timebase == "terminal" else "WF_TB_MONOTONIC" }}
+wf_status {{ c.id }}_{{ t.id }}_start_at({{ c.id }} *self, const wf_time *at);
+wf_status {{ c.id }}_{{ t.id }}_cancel({{ c.id }} *self);
+{% endif %}
 {% endfor %}
 
 /* ---- API generated for your code ---------------------------------------- */

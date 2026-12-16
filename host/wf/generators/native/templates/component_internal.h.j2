@@ -41,6 +41,9 @@ struct {{ c.id }} {
 {% for p in c.uses %}
     wf_conn *port_{{ p.id }};        /* connection behind uses port `{{ p.id }}`; NULL when not connected */
 {% endfor %}
+{% for t in c.timers if t.time_api %}
+    wf_timer *timer_{{ t.id }};      /* WINNF-TIME: runtime timer behind `{{ t.id }}`; NULL in the unit-test harness */
+{% endfor %}
     {{ c.id }}_data *d;              /* properties and user state */
     const void *candidate;           /* inside on_configure: the value being checked, else NULL */
     uint32_t candidate_index;        /* the property that `candidate` belongs to */

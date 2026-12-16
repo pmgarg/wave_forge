@@ -24,6 +24,9 @@ from dataclasses import replace
 from wf.artifacts import Artifact
 from wf.generators.sca.common import View
 from wf.generators.sca.framework import code, descriptors, idl, readme
+from wf.generators.sca.framework import events   # WP-B
+from wf.generators.sca.framework import files   # WP-E
+from wf.generators.sca.framework import plan as deployment_plan   # WP-D
 from wf.generators.sca.framework.model import (COMPONENT_FACTORY_SPD, EXECUTABLE_DEVICE_SPD, FwView,  # noqa: F401
                                                component_factory_id, executable_device_id)
 
@@ -73,9 +76,22 @@ def plan(view: View, backend_artifacts: list[Artifact]) -> list[Artifact]:
             _art("framework/src/Framework.cpp", code.template("Framework.cpp.tmpl", fw), "standard:sca"),
             _art("framework/src/framework_tables.cpp", code.tables_cpp(fw), f"deployment:{view.deployment}"),
             _art("framework/CMakeLists.txt", code.cmakelists(fw), model),
+            # WP-A: the static application component factories (ComponentFactory, SCA 4.1 3.1.3.1.1.1)
+            _art("framework/include/wf_sca/ComponentFactory.hpp", code.template("ComponentFactory.hpp.tmpl", fw),
+                 "standard:sca"),
+            _art("framework/src/ComponentFactory.cpp", code.template("ComponentFactory.cpp.tmpl", fw), "standard:sca"),
         ]
         if fw.single_process:
             out.append(_art("framework/demo/sca_demo.cpp", code.demo_cpp(fw), f"process:{fw.process_id}"))
+            out.append(_art("framework/demo/sca_demo_factories.inc",   # WP-A: the demo's factory steps
+                            code.template("sca_demo_factories.inc.tmpl", fw), f"process:{fw.process_id}"))
+    if has_code:   # WP-D hook: create() checks, their tables and the deployment plan verifier
+        out += [_art(path, text, f"deployment:{view.deployment}") for path, text in deployment_plan.files(fw).items()]
+        if fw.single_process:
+            out += [_art(path, text, f"process:{fw.process_id}") for path, text in deployment_plan.demo_files(fw).items()]
+    if has_code:   # WP-E hook: file services and the domain profile as a read-only file system
+        out += files.plan(fw, list(backend_artifacts) + out, f"deployment:{view.deployment}")
+    out += events.plan(fw, has_code, lambda path, text, origin: _art(path, text, origin))   # WP-B: events, log
     out.append(_art("framework/README.md", readme.readme(fw, [a.path for a in out], skipped, REFERENCE), model))
     return out
 

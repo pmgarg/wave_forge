@@ -140,7 +140,7 @@
     {
       "id": "XcvrError",
       "version": "0.1.0",
-      "description": "A fault at transceiver time time_ns. code: 1 late start, 2 transmit underflow, 3 receive overflow, 4 burst overlap, 5 late tuning, 6 unknown burst, 7 not supported, 8 bad parameter, 9 transmit while silenced. detail: how late in ns (saturated), or a count",
+      "description": "A fault at transceiver time time_ns. code: 1 late start, 2 transmit underflow, 3 receive overflow, 4 burst overlap, 5 late tuning, 6 unknown burst, 7 not supported, 8 bad parameter, 9 transmit while silenced. detail: how late in ns (saturated), the id of the overlapped burst, or a count",
       "fields": [
         {"id": "code", "type": "u16"},
         {"id": "channel_mask", "type": "u8"},

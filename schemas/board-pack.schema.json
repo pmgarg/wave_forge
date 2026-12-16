@@ -113,6 +113,57 @@
         }
       }
     },
+    "timebases": {
+      "description": "WINNF-TIME: clocks of the board that the time service reads (docs/review/07, section 4.2). Optional. Values not imported from hardware stay null.",
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "source", "readable_from"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "kind": {"enum": ["terminal", "system", "transceiver"]},
+          "source": {"enum": ["host_monotonic", "pl_counter", "soc_system_counter"]},
+          "resolution_ns": {"type": ["integer", "null"], "minimum": 1, "maximum": 1000000000},
+          "rate_uncertainty_ppb": {"type": ["integer", "null"], "minimum": 0, "maximum": 1000000000},
+          "readable_from": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/id"}},
+          "counter_hz": {"type": ["integer", "null"], "minimum": 1},
+          "mmio_base": {"type": ["string", "null"], "pattern": "^0x[0-9A-Fa-f]{1,16}$"},
+          "sync": {"enum": ["none", "pps", "ptp", "gnss"]}
+        }
+      }
+    },
+    "rf_frontends": {
+      "description": "WINNF-XCVR: RF front ends of the board, the capability values a Transceiver instance runs with (docs/review/07, section 4.2). Optional. `values` says where the numbers come from; a value nobody has imported or measured stays null.",
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "chip", "qualification", "values", "control_path", "control_domain"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "chip": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9 _.+/()-]+$"},
+          "qualification": {"enum": ["illustrative", "experimental", "qualified"]},
+          "values": {"enum": ["host_model", "nominal", "imported", "measured"]},
+          "description": {"type": "string", "maxLength": 500},
+          "tx_channels": {"type": ["integer", "null"], "minimum": 0, "maximum": 64},
+          "rx_channels": {"type": ["integer", "null"], "minimum": 0, "maximum": 64},
+          "full_duplex": {"type": ["boolean", "null"]},
+          "min_carrier_hz": {"type": ["integer", "null"], "minimum": 0},
+          "max_carrier_hz": {"type": ["integer", "null"], "minimum": 0},
+          "max_sample_rate_hz": {"type": ["integer", "null"], "minimum": 1},
+          "min_gain_mdb": {"type": ["integer", "null"]},
+          "max_gain_mdb": {"type": ["integer", "null"]},
+          "tuning_duration_ns": {"type": ["integer", "null"], "minimum": 0},
+          "stream_bits": {"type": ["integer", "null"], "enum": [8, 16, 32, 64, 128, 256, 512, null]},
+          "control_path": {"enum": ["host_loopback_model", "linux_iio", "pl_registers", "rfdc_driver"]},
+          "control_domain": {"$ref": "#/$defs/id"},
+          "stream_domain": {"$ref": "#/$defs/id"}
+        }
+      }
+    },
     "fpga": {
       "type": "object",
       "additionalProperties": false,

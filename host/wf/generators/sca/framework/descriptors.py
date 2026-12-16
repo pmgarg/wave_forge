@@ -129,6 +129,13 @@ def dpd(fw: FwView) -> str:
 
 
 # --------------------------------------------------------------------------- DMD
+def _create_knows_channels() -> bool:
+    """WP-D: the facade's create() handles the DEPLOYMENT_CHANNEL deployment dependency (SCA93)."""
+    from wf.generators.sca.framework.code import TEMPLATES
+    path = TEMPLATES / "Framework.cpp.tmpl"
+    return path.is_file() and "DEPLOYMENT_CHANNEL" in path.read_text(encoding="utf-8")
+
+
 def dmd(fw: FwView) -> str:
     profile = fw.view.standard.get("profile")
     root = X("domainmanagerconfiguration", [
@@ -136,13 +143,17 @@ def dmd(fw: FwView) -> str:
         ("accardinality", "single"),               # one instance of the application at a time
         ("app_backwards_compatible", "false"),
         ("app_deployment_data", "true"),           # CF::DeploymentAttributes::deployedComponents
-        ("app_installable", "true"),               # CF::DomainInstallation, as table operations
+        # WP-D (row 76): installApplication accepts only the compiled-in profile; nothing is installed
+        # dynamically, so the Application Installable UoF is not claimed.
+        ("app_installable", "false"),
         ("app_releasable", "true"),                # LifeCycle::releaseObject on the application manager
         # true when this generate run also produced gen/sca_corba with a server for a CPU domain
         ("corba_provider", "true" if fw.view.corba_domains else "false"),
-        ("channel_extension", "true"),             # a PDD and an ADD are generated
-        ("event_channel", "false"),
-        ("log_producer", "false"),
+        # WP-D (row 76): true only when create() recognises DEPLOYMENT_CHANNEL (SCA93) against the PDD channel
+        ("channel_extension", "true" if _create_knows_channels() else "false"),
+        # WP-B: the facade code (one Linux process) has IDM_Channel / ODM_Channel and writes log records
+        ("event_channel", "true" if fw.process is not None else "false"),
+        ("log_producer", "true" if fw.process is not None else "false"),
         ("nested_deployment", "false"),
         ("oe_profile", profile if profile in ("lightweight", "medium", "full") else None),
     ])
@@ -150,15 +161,18 @@ def dmd(fw: FwView) -> str:
         f"Domain of model {fw.model}, deployment {fw.deployment}, on board {fw.board}. The domain manager is the "
         "WaveForge static core framework facade (framework/README.md): installation and registration are table "
         "operations, nothing is loaded at run time."))
-    root.comment("The unit-of-functionality attributes describe what this generate run produced: app_installable, "
-                 "app_releasable, app_deployment_data and channel_extension are the table operations of the "
-                 "in-process facade; corba_provider is true only when gen/sca_corba (omniORB, management plane) "
+    root.comment("The unit-of-functionality attributes describe what this generate run produced: app_releasable "
+                 "and app_deployment_data are operations of the in-process facade; channel_extension is true when "
+                 "ApplicationFactory create() deploys onto the PDD channel named by DEPLOYMENT_CHANNEL; "
+                 "app_installable is false because only the compiled-in profile can be installed; corba_provider is true only when gen/sca_corba (omniORB, management plane) "
                  "was generated with a server; oe_profile is a label and changes no generated interface.")
     root.comment("The domain manager is linked into the process; its software package describes that.")
     root.add("domainmanagersoftpkg").add("localfile", [("name", fw.domain_manager_spd)])
     root.comment("Platform Deployment Descriptor of this deployment.")
     root.add("deploymentlayout").add("localfile", [("name", fw.pdd_name)])
-    root.comment("No services element: the facade offers no file, log, event or naming service.")
+    root.comment("No services element: the facade's event channels and log service are runtime facilities "
+                 "linked into the process (WP-B, wf_event / wf_logsvc), not separate service components; "
+                 "event_channel and log_producer say that they exist.")
     return document(fw, f"Domain Manager Configuration Descriptor of {fw.domain_name}", root,
                     "domainmanagerconfiguration.4.1.dtd")
 
@@ -173,8 +187,14 @@ def pdd(fw: FwView) -> str:
     channel = root.add("channel", [("name", fw.channel)])
     devices = [c for c in fw.platform if c["kind"] == "device"]
     services = [c for c in fw.platform if c["kind"] != "device"]
-    if devices:
+    # WP-C hook: the platform devices the DCDs place (board aggregate, executable devices) are on the channel.
+    platform_devices = [(name, i) for name, found in fw.dcd_instantiations.items() for i in found
+                        if i["spd"] in ("framework/ExecutableDevice.spd.xml", "platform/BoardDevice.spd.xml")]
+    if devices or platform_devices:
         dlist = channel.add("devicelist")
+        for name, inst in platform_devices:
+            dlist.comment(f"Platform device {inst['usagename']}, in {name}.")
+            dlist.add("deviceref", [("refid", inst["id"])])
         for comp in devices:
             dlist.comment(f"Device {comp['identifier']} ({comp['component']}), in {_dcd_of(fw, comp)}.")
             dlist.add("deviceref", [("refid", comp["instantiation_id"])])
@@ -183,7 +203,7 @@ def pdd(fw: FwView) -> str:
         for comp in services:
             slist.comment(f"Service {comp['identifier']} ({comp['component']}), in {_dcd_of(fw, comp)}.")
             slist.add("serviceref", [("servicename", comp["registration_name"])])
-    if not devices and not services:
+    if not devices and not services and not platform_devices:
         channel.comment("This deployment has no device or service component.")
     return document(fw, f"Platform Deployment Descriptor of {fw.board}, deployment {fw.deployment}", root,
                     "platformdeployment.4.1.dtd")
@@ -222,13 +242,23 @@ def manager_spd(fw: FwView, role: str) -> str:
         "ExecutableDevice": "the executable device of the processor that runs the process: "
                             "CF::DeviceAttributes and CF::CapacityManagement; load and execute are declared "
                             "and answer NOT_SUPPORTED because every component is linked in",
-        "ComponentFactory": "CF::ComponentFactory: createComponent returns the component of the given "
-                            "identifier, which is already linked into the process; nothing is loaded",
+        "ComponentFactory": "CF::ComponentFactory, CF::LifeCycle and CF::ComponentIdentifier (an application "
+                            "component factory): createComponent hands out the application component of the given "
+                            "identifier once, which is already linked into the process; nothing is loaded; "
+                            "releaseObject releases every component it handed out",
     }[role]
+    header = "framework/include/wf_sca/Framework.hpp"
+    if role == "ComponentFactory":   # WP-A: realised by ApplicationComponentFactory
+        cls, header = "wf_sca::framework::ApplicationComponentFactory", "framework/include/wf_sca/ComponentFactory.hpp"
     root.add("description", text=(
-        f"Class {cls} (framework/include/wf_sca/Framework.hpp): {interfaces}, as a static in-process facade "
+        f"Class {cls} ({header}): {interfaces}, as a static in-process facade "
         "over the WaveForge runtime's application manager. It is linked into the process; it is not loaded or "
         "executed by a core framework."))
+    if role == "ExecutableDevice":   # WP-C hook: the D-1 Attachment 1 properties (wf_sca::ExecutableDevice)
+        root.comment("WP-C: realised by wf_sca::ExecutableDevice (include/wf_sca/PlatformDevice.hpp), one per CPU "
+                     "domain, with the D-1 Attachment 1 allocation properties os_name, processor_name and "
+                     "supported_load_types; the file name is relative to gen/sca, like the DCD's.")
+        root.add("propertyfile").add("localfile", [("name", "platform/ExecutableDevice.prf.xml")])
     exe = "sca_demo" if fw.single_process else f"wf_{fw.process_id or 'process'}"
     impl = root.add("implementation", [("id", dce(fw.model, "framework", role, fw.deployment, "implementation")),
                                        ("aepcompliance", "aep_non_compliant")])

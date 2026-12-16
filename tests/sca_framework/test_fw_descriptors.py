@@ -137,9 +137,16 @@ def test_dmd_attributes(case):
     for attribute in DMD_BOOLEANS:
         assert root.get(attribute) in ("true", "false"), f"{rel}: {attribute}={root.get(attribute)!r}"
     # What the static facade does not offer is not claimed.
-    assert root.get("corba_provider") == "false" and root.get("event_channel") == "false"
-    assert root.get("log_producer") == "false" and root.get("nested_deployment") == "false"
+    assert root.get("corba_provider") == "false" and root.get("nested_deployment") == "false"
+    # WP-B: the facade code has the static IDM_Channel / ODM_Channel and writes log records.
+    has_code = "framework/src/Events.cpp" in case["files"]
+    assert root.get("event_channel") == root.get("log_producer") == ("true" if has_code else "false")
     assert root.find("services") is None
+    # WP-D (row 76): only the compiled-in profile can be installed, so no Application Installable UoF;
+    # channel_extension follows whether create() handles DEPLOYMENT_CHANNEL.
+    assert root.get("app_installable") == "false"
+    if root.get("channel_extension") == "true":
+        assert "DEPLOYMENT_CHANNEL" in case["files"].get("framework/src/Framework.cpp", "DEPLOYMENT_CHANNEL")
 
 
 def test_manager_packages_claim_nothing(case):
@@ -180,6 +187,9 @@ def test_local_files_exist(case):
         base = rel.rsplit("/", 1)[0] + "/" if "/" in rel else ""
         for element in ET.fromstring(text).iter("localfile"):
             name = element.get("name")
+            if rel.endswith(".spd.xml") and name == "platform/ExecutableDevice.prf.xml":
+                assert name in files, f"{rel}: propertyfile {name} is not generated"   # WP-C, relative to gen/sca
+                continue
             if rel.endswith(".spd.xml"):
                 # The code of a manager package is a program of this deployment: the demo, or the
                 # generated process the facade library is built for.
@@ -305,6 +315,13 @@ def test_tables_and_descriptors_carry_the_same_identifiers(case):
         if rel.endswith(".dcd.xml"):
             assert f'"{root.get("id")}"' in tables and f'"{rel}"' in tables, f"{rel} is not in the tables"
             for inst in root.iter("componentinstantiation"):
+                board = case["ir"]["board"]["id"]
+                if inst.get("id") == f"{board}_board_device" or inst.get("id").endswith("_executable_device"):
+                    # WP-C: the board aggregate and the executable devices are wf_sca::BoardDevice and
+                    # wf_sca::ExecutableDevice of gen/sca/platform (<board>_Platform).
+                    platform = files[f"platform/{board}_platform.hpp"] + files[f"platform/{board}_platform.cpp"]
+                    assert f'"{inst.get("id")}"' in platform
+                    continue
                 assert f'"{inst.get("id")}"' in tables, f"{rel}: {inst.findtext('usagename')} is not in the tables"
         if rel.endswith(".sad.xml"):
             assert f'"{rel}"' in tables

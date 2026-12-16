@@ -236,6 +236,9 @@ static const wf_timer_config cfg_{{ t.var }} = {
     .overrun = {{ t.overrun }},
     .fn = {{ t.handler }},
     .instance = &{{ t.instance_var }},
+{% if t.oneshot %}
+    .oneshot = true,   /* WINNF-TIME: armed by the component (start_at), not at start */
+{% endif %}
 };
 {% endfor %}
 {% if p.io %}
@@ -286,6 +289,9 @@ static {{ i.component }} {{ i.var }} = {
     .component = &{{ i.comp_var }},
 {% for u in i.uses %}
     .port_{{ u.id }} = {{ "&" ~ u.conn if u.conn else "NULL" }},
+{% endfor %}
+{% for t in i.timer_api %}
+    .timer_{{ t.id }} = &{{ t.var }},
 {% endfor %}
     .d = &data_{{ i.id }},
 };
@@ -504,6 +510,11 @@ wf_status wf_assembly_activate(void)
 {
 {% if p.timers or p.io %}
     for (size_t i = 0; i < COUNT_OF(k_timers); i++) {
+{% if p.has_oneshot %}
+        if (k_timers[i].cfg->oneshot) {
+            continue;   /* WINNF-TIME: a one-shot is armed by its component */
+        }
+{% endif %}
         const wf_status st = wf_timer_start(k_timers[i].timer);
 
         if (st != WF_OK) {
@@ -519,7 +530,7 @@ void wf_assembly_deactivate(void)
 {
 {% if p.timers or p.io %}
     for (size_t i = COUNT_OF(k_timers); i-- > 0u;) {
-        if (timer_started[i]) {
+        if (timer_started[i]{% if p.has_oneshot %} || k_timers[i].cfg->oneshot{% endif %}) {
             (void)wf_timer_stop(k_timers[i].timer);
             timer_started[i] = false;
         }

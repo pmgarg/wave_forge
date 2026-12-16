@@ -1,8 +1,11 @@
 # WaveForge v0.2 status
 
-Updated 16 December 2026, 18:30 UTC. This page says what exists, what was run and the result.
-Every result below was run on the working tree on that day; the time is given where it matters.
-The tree was still changing while these runs were made. The state that is presented is the tag
+Updated 16 December 2026, 19:44 UTC. This page says what exists, what was run and the result.
+Every result below was run on the in-progress working tree on that day, not on a committed
+commit, while other agents were still editing it; the time is given where it matters. At 19:40
+UTC, with several packages being changed, `sca_demo` ran 45 of 45 steps (one more step from work
+in progress), and the `zcu102` compile check of the RTOS sources failed on runtime files that
+were being added (`wf_event.c`, `wf_logsvc.c`); the results below are from before those edits. The state that is presented is the tag
 `showcase-final`; its verification on a clean checkout is recorded in
 `docs/plan/freeze-verification.md`.
 
@@ -92,7 +95,7 @@ identifier, query, configure, start/stop of `modem`, three refused requests
 |---|---|---|
 | Compiler core: schema, semantic rules, resolution, artifact writer | `python3 -m pytest tests/core -q`, 18:00 UTC | 343 passed |
 | Test packages | `python3 -m pytest tests/<package> -q`, one package at a time, 19:23 to 19:36 UTC | See "Test runs" below |
-| SCA descriptors | Tests in `tests/sca` and `tests/sca_framework` validate every generated descriptor with `xmllint`/`lxml` | Checked against a third-party copy of the SCA 4.1 DTDs (Geontech/sca-jtnc, commit 9059fc29fb333d81d2e39a83995ff13c7460b431, fetched by `third_party/fetch_sca41_reference.sh`), not the official distribution |
+| SCA descriptors | Tests in `tests/sca` and `tests/sca_framework` validate every generated descriptor with `xmllint`/`lxml` | Validated against the official SCA 4.1 DTDs: the DTD text of the official SCA 4.1 release (JTNC, 20 August 2015), supplied by the owner as PDFs and turned into text by `third_party/import_sca41_official.sh`. The release files are git-ignored (`third_party/sca41-official/`); without them, as in a clean clone, the tests use the third-party copy (Geontech/sca-jtnc, commit 9059fc29fb333d81d2e39a83995ff13c7460b431), whose nine DTDs match the official ones except one corrupted content model in `softpkg` (`docs/review/sca41-official-check.md`). Checked here at 19:42 UTC on the in-progress tree (HEAD b6ac1a9 plus uncommitted changes): the 19 descriptors of `examples/sca_showcase` `host_linux` are valid with `xmllint --dtdvalid` against the official DTD each one names, and `tests/sca` and `tests/sca_framework` report that they used the official DTDs |
 | Generated IDL | omniidl in the tests | Compiles for the reference waveform and the showcase |
 | FPGA backend: AXI4-Lite register block, AXI4-Stream ports, wrapper, top level, register headers, testbenches | `tests/fpga` | Generated RTL is lint-clean in Verilator. The Vivado script has never been run |
 | Board-pack SDK: list, show, validate, new, import, test | `tests/packs` | 26 of the 27 tests in `tests/packs/test_acceptance.py` use fake backends or a stubbed command line; the end-to-end test runs only with `WF_PACK_E2E=1` |
@@ -127,16 +130,20 @@ configuration in the repository.
 
 The requirements matrix `baseline/WaveForge-v0.2/verification/rtm.csv` was filled at 18:27 UTC and updated at 19:40 UTC
 from these runs: 121 requirements, 83 PASS, 26 PARTIAL, 5 BLOCKED (they need hardware, an
-external core framework or the official SCA requirement list), 7 FAIL (not implemented and
+external core framework or an assessor's comparison with the official SCA requirements), 7 FAIL (not implemented and
 deferred to a later gate, for example bare metal, IRSA and the isolated tool runner). A row is
 PASS only when the tests it names passed in these runs. `check_package.py` passes.
 
 ## Limits of what is claimed
 
-- **SCA.** The output is SCA 4.1-aligned. It is not a compliance claim, and it has not been
-  validated against the official SCA 4.1 DTDs, IDL or requirement list, which were not reachable
-  from the build environment. The descriptors were checked against a third-party copy of the SCA
-  4.1 DTDs (Geontech/sca-jtnc), not the official distribution. The SPDs say `sca_non_compliant`
+- **SCA.** The output is SCA 4.1-aligned. It is not a compliance claim: no assessment has
+  taken place. The descriptors are validated against the official SCA 4.1 DTDs (text taken from
+  the release PDFs the owner supplied; see the table above), and the generated CF IDL was compared
+  with the official Appendix C IDL, as recorded in `docs/review/sca41-official-check.md`. That
+  IDL comparison was not re-checked for this page: its test could not run at 19:43 UTC because
+  `wf generate` fails on the in-progress tree. `traceability.csv`
+  now carries the official SCAnnn requirement ids; the mapping is WaveForge's own reading and has
+  not been reviewed by an assessor, and every row's applicability stays `UNDETERMINED`. The SPDs say `sca_non_compliant`
   and `aep_non_compliant` on purpose. The core framework is an in-process facade with static
   tables, not a core framework product; deployment is static (all components of a process are
   one executable, the connections are those of the model). Per-component `stop` (review 05
@@ -167,6 +174,7 @@ PASS only when the tests it names passed in these runs. `check_package.py` passe
 | Item | State |
 |---|---|
 | Review findings | Each finding of reviews 01, 02, 04 and 05 has a status in `docs/review/responses.md`; open items are listed there |
+| Package work | Several packages (among them the SCA component factory and new runtime services) were being changed after 19:40 UTC; the full suite and the clean-clone check are run again at integration, before the freeze |
 | Freeze | Tag `showcase-final` and its clean-checkout verification (`docs/plan/freeze-verification.md`) |
 
 ## Not done and not claimed

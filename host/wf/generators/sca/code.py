@@ -869,6 +869,10 @@ def cmakelists(view: View) -> Artifact:
     lines += [
         ")",
         "target_link_libraries(wf_sca_adapters PUBLIC wf_runtime)",
+    ]
+    from wf.generators.sca import platform_devices   # WP-C hook: platform devices, FPGA device adapters
+    lines += platform_devices.cmake_lines(view)
+    lines += [
         "target_compile_features(wf_sca_adapters PUBLIC cxx_std_17)",
         'if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")',
         "  # The product rule: no exceptions, no RTTI, no heap. A caller that wants the SCA",
@@ -918,6 +922,8 @@ def plan(view: View) -> list[Artifact]:
         out.extend(_cpp_art(a) for a in adapter(view, comp))
     for process in sca_processes(view):
         out.extend(_cpp_art(a) for a in assembly(view, process))
+    from wf.generators.sca import platform_devices   # WP-C hook: platform devices, FPGA device adapters
+    out.extend(_cpp_art(a) if not a.path.endswith(".xml") else a for a in platform_devices.plan(view))
     out.append(cmakelists(view))
     return out
 

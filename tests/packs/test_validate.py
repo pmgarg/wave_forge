@@ -169,6 +169,27 @@ def m_qualified(p):
     p["memory_regions"][0]["base"] = "0x60000000"
 
 
+# WINNF-TIME: the optional timebases section
+def _tb(**extra):
+    return {"id": "terminal", "kind": "terminal", "source": "pl_counter", "readable_from": ["apu", "rpu", "pl"], **extra}
+
+
+def m_timebase_unknown_domain(p):
+    p["timebases"] = [_tb(readable_from=["apu", "nowhere"])]
+
+
+def m_timebase_duplicate_id(p):
+    p["timebases"] = [_tb(), _tb(source="soc_system_counter")]
+
+
+def m_timebase_host_clock_on_board(p):
+    p["timebases"] = [_tb(source="host_monotonic")]
+
+
+def m_schema_timebase_bad_kind(p):
+    p["timebases"] = [_tb(kind="wallclock")]
+
+
 NEGATIVE = [
     ("P-001", "error", m_schema_missing_links),
     ("P-001", "error", m_schema_unknown_key),
@@ -206,7 +227,21 @@ NEGATIVE = [
     ("P-031", "warning", m_foreign_cluster),
     ("P-032", "warning", m_placeholder_part),
     ("P-033", "info", m_qualified),
+    ("P-001", "error", m_schema_timebase_bad_kind),
+    ("P-040", "error", m_timebase_unknown_domain),
+    ("P-040", "error", m_timebase_duplicate_id),
+    ("P-041", "error", m_timebase_host_clock_on_board),
 ]
+
+
+def test_valid_timebases_raise_no_rule(zynq_pack, host_pack):
+    """WINNF-TIME: a complete timebase entry on a board pack and on a host pack is accepted."""
+    zynq_pack["timebases"] = [_tb(resolution_ns=4, rate_uncertainty_ppb=20000, counter_hz=250000000,
+                                  mmio_base=None, sync="pps")]
+    host_pack["timebases"] = [_tb(source="host_monotonic", readable_from=[d["id"] for d in host_pack["domains"]])]
+    for pack in (zynq_pack, host_pack):
+        diags = packsdk.validate_pack(pack, file_stem=pack["id"])
+        assert diags.items == [], [d.format() for d in diags.items]
 
 
 def test_positive_fixture_raises_no_rule(zynq_pack, host_pack):

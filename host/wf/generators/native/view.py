@@ -419,7 +419,11 @@ def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
                  # the test harness keeps the first messages sent on each uses port (about 1 MiB at most)
                  "capture_max": max(4, min(TEST_CAPTURE_MAX, (1 << 20) // message_bytes[p["message"]]))}
                 for p in ports if p["direction"] == "uses"]
-        timers = [{"id": t["id"], "period_us": t["period_us"], "context": t["context"], "overrun": t["overrun"]}
+        timers = [{"id": t["id"], "period_us": t["period_us"], "context": t["context"], "overrun": t["overrun"],
+                   # WINNF-TIME: one-shot / absolute timers. time_api only when the model uses the keys,
+                   # so a model without them generates byte-identical output.
+                   "mode": t.get("mode", "periodic"), "timebase": t.get("timebase", "monotonic"),
+                   "time_api": "mode" in t or "timebase" in t}
                   for t in first["timers"]]
         props = []
         for p in first["properties"]:
@@ -595,6 +599,7 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
                 "overrun": "WF_OVERRUN_COALESCE" if t["overrun"] == "coalesce" else "WF_OVERRUN_SKIP",
                 "handler": f"{inst['component']}_handle_timer_{t['id']}",
                 "instance_var": f"inst_{inst['id']}", "ctx_var": var,
+                "oneshot": t.get("mode") == "oneshot",   # WINNF-TIME: armed by user code, not at start
             })
     _unique_names([(t["var"], f"timer '{t['name']}'") for t in timers], f"process '{pid}'")
 
@@ -694,7 +699,11 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
                   "configured": p["access"] != "readonly" and "configure" in p.get("kinds", ["configure"]),
                   "literal": c_value(p, p["value"]),
                   "macro": f"{inst['component'].upper()}_PROP_{p['id'].upper()}"} for p in inst["properties"]]
+        # WINNF-TIME: timers whose wf_timer the instance can reach (<Comp>_<timer>_start_at)
+        timer_api = [{"id": t["id"], "var": f"timer_{inst['id']}_{t['id']}"} for t in inst["timers"]
+                     if "mode" in t or "timebase" in t]
         inst_views.append({
+            "timer_api": timer_api,
             "id": inst["id"], "var": f"inst_{inst['id']}", "comp_var": f"comp_{inst['id']}",
             "component": inst["component"], "upper": inst["component"].upper(),
             "implementation": inst["implementation"], "kind": inst["kind"], "wf_kind": KINDS[inst["kind"]],
@@ -725,6 +734,7 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
         "execution": proc["execution"],
         "platform": _platform(proc), "rtos": rtos,
         "contexts": contexts, "io": io, "timers": timers, "senders": senders, "ingresses": ingresses,
+        "has_oneshot": any(t["oneshot"] for t in timers),   # WINNF-TIME
         "links": links, "connections": table, "instances": inst_views, "start_order": start_order, "variants": used_variants,
         "messages": messages, "external_transports": externals,
         "strict_any": any(c["strict"] for c in contexts),

@@ -212,7 +212,12 @@ def cmakelists(fw: FwView) -> str:
         "add_library(wf_sca_framework STATIC",
         "  src/Framework.cpp",
         "  src/framework_tables.cpp",
+        "  src/Events.cpp",            # WP-B: event channels, log records
         "  src/ComponentFactory.cpp",
+        "  src/FileServices.cpp",      # WP-E: file services
+        "  src/framework_files.cpp",   # WP-E: the domain profile as a read-only file system
+        "  src/DeploymentPlan.cpp",          # WP-D: create() checks (matching, capacity, affinity)
+        "  src/deployment_plan_tables.cpp",  # WP-D: their tables
         ")",
         "target_include_directories(wf_sca_framework PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)",
         "target_link_libraries(wf_sca_framework PUBLIC wf_sca_adapters wf_runtime)",
@@ -229,6 +234,8 @@ def cmakelists(fw: FwView) -> str:
         "endif()",
         "",
     ]
+    from wf.generators.sca.framework.plan import CMAKE_TAIL   # WP-D: deployment plan verifier
+    lines += CMAKE_TAIL
     if not fw.single_process:
         lines += [
             f"# No sca_demo for this deployment: it has {len(fw.ir['processes'])} process(es) and the demo runs the",
