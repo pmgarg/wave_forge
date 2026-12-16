@@ -24,9 +24,10 @@ def summary(stdout: str, name: str) -> dict:
 # ---------------------------------------------------------------------------- lint
 @pytest.mark.parametrize("module", ["wf_sync_fifo", "wf_axis_register_slice", "wf_time_counter",
                                     "wf_axis_time_gate",    # WINNF-XCVR: time gate
-                                    "wf_cmd_mailbox", "wf_axis_stamp"])   # FPGA-XCVR
+                                    "wf_cmd_mailbox", "wf_axis_stamp",   # FPGA-XCVR
+                                    "wf_divu", "wf_axis_msg_out"])       # FPGA-XCVR: FPGA Transceiver
 def test_library_lint_clean(module):
-    proc = lint([HDL / f"{module}.sv"], module)
+    proc = lint([HDL / f"{module}.sv"], module, include_dirs=[HDL])   # wf_axis_msg_out uses wf_sync_fifo
     assert proc.returncode == 0 and proc.stderr.strip() == "" and proc.stdout.strip() == "", proc.stderr + proc.stdout
 
 
@@ -109,6 +110,13 @@ def test_library_testbenches_pass(tmp_path):
         at = summary(proc.stdout, name)
         assert at["verdict"] == "PASS" and int(at["errors"]) == 0, name
         assert int(at["latch_checks"]) >= 400 and int(at["read_stalls"]) > 0, name
+    # FPGA-XCVR: the divider and the message queues of the FPGA Transceiver
+    dv = summary(proc.stdout, "tb_wf_divu")
+    assert dv["verdict"] == "PASS" and int(dv["errors"]) == 0
+    assert int(dv["divisions"]) > 10000 and int(dv["zero_divs"]) > 0 and int(dv["ignored_starts"]) > 0
+    mo = summary(proc.stdout, "tb_wf_axis_msg_out")
+    assert mo["verdict"] == "PASS" and int(mo["errors"]) == 0
+    assert int(mo["sent"]) > 5000 and int(mo["full_cycles"]) > 0 and int(mo["resets"]) > 0
 
 
 @pytest.mark.parametrize("old,new,expect", [

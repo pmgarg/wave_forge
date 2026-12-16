@@ -41,13 +41,29 @@ void wf_sleep_us(uint64_t us)
     nanosleep(&ts, NULL);
 }
 
-/* FIX-FPGA hook: the Verilated process reads the terminal time (FPGA-XCVR); the stand-in has
- * no time service, so it reports none and the process falls back to wf_now_us(). */
+/* The Verilated process couples the PL time counter to the terminal time (FPGA-XCVR). As in the
+ * real runtime (wf_time.c), MONOTONIC and TERMINAL read CLOCK_MONOTONIC in ns; the other
+ * timebases have no reference here. WF_STANDIN_NO_TIME=1 makes every read WF_UNAVAILABLE, so a
+ * test can check the process's fallback to wf_now_us() (a runtime without a time service). */
 wf_status wf_time_now(wf_timebase tb, wf_time *out)
 {
-    (void)tb;
-    (void)out;
-    return WF_UNAVAILABLE;
+    const char *off = getenv("WF_STANDIN_NO_TIME");
+    if (out == NULL) {
+        return WF_INVALID;
+    }
+    if ((off != NULL && off[0] == '1') || (tb != WF_TB_MONOTONIC && tb != WF_TB_TERMINAL)) {
+        memset(out, 0, sizeof *out);
+        out->tb = tb;
+        out->uncertainty_ns = WF_TIME_UNCERTAINTY_UNKNOWN;
+        return WF_UNAVAILABLE;
+    }
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    out->ns = (int64_t)ts.tv_sec * 1000000000 + (int64_t)ts.tv_nsec;
+    out->uncertainty_ns = 1u;
+    out->tb = tb;
+    out->flags = WF_TIME_F_MONOTONIC;
+    return WF_OK;
 }
 
 wf_status wf_runtime_init(void) { return WF_OK; }

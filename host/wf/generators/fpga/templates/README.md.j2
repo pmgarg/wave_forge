@@ -108,9 +108,26 @@ On hardware, something must move packets between these ports and the CPU (typica
 or an AXI4-Stream FIFO IP plus a driver that adds and removes the 24-byte frame header). That
 bridge is **not generated** in this version.
 {% for c in (d.ext_in + d.ext_out) if c.no_stream_bridge %}
-Connection `{{ c.id }}` is bound to the `axi_lite` transport: its AXI4-Stream port is still exposed,
-but no AXI4-Lite mailbox is generated for it.
+Connection `{{ c.id }}` is bound to the `axi_lite` transport, but its message (up to {{ c.max_bytes }} bytes) is
+larger than the command mailbox takes (256 bytes, W-LINK-02): it uses this AXI4-Stream port instead.
 {% endfor %}
+{% if d.mbox_in or d.mbox_out %}
+
+## Command mailbox connections
+
+These connections are bound to `axi_lite` and travel through the command mailbox of the FPGA
+instance's register block (see its `regs.md`), not through a stream port:
+
+| Connection | From | To | Message | Largest | Mailbox op |
+|---|---|---|---|---|---|
+{% for c in d.mbox_in %}
+| `{{ c.id }}` | `{{ c.from }}` | `{{ c.to }}` | `{{ c.message }}` | {{ c.max_bytes }} bytes | command {{ c.op }} of `{{ c.instance }}` |
+{% endfor %}
+{% for c in d.mbox_out %}
+| `{{ c.id }}` | `{{ c.from }}` | `{{ c.to }}` | `{{ c.message }}` | {{ c.max_bytes }} bytes | reply {{ c.op }} of `{{ c.instance }}` |
+{% endfor %}
+
+{% endif %}
 A provides port with more than one connection is rejected by the backend (no stream merger is
 generated). A port without a connection is tied off: slaves see no data, masters are always
 ready and their packets are discarded.
@@ -161,7 +178,8 @@ registers at start-up, sets CONTROL.ENABLE, and reports the read-only properties
 ## Limits of this version
 
 - One PL top level per deployment; all FPGA instances must be in one process.
-- No fan-in on provides ports, no AXI4-Lite decoder, no DMA or mailbox bridge, no interrupts.
+- No fan-in on provides ports, no AXI4-Lite decoder, no DMA bridge for the stream ports. The
+  command mailbox raises an instance's `irq` output; the top routes no interrupt controller.
 - Properties are scalar registers; there is no notification to the core when one is written.
 - 64-bit properties are atomic only in the documented order: write LO then HI (the HI write
   commits both words in one cycle), read LO then HI (the LO read captures HI). Two masters that

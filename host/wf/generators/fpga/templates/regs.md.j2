@@ -68,6 +68,33 @@ single clock, synchronous active-low reset.
   sees a torn value. Read LO first: that read captures the HI word of the same instant, and the
   following HI read returns it. The C accessors in `{{ c.id }}_regs.h` keep this order.
 - Floating-point properties are stored as their IEEE 754 bit pattern.
+{% if c.mbox %}
+
+## Command mailbox
+
+Operations bound to the `axi_lite` transport reach the core as commands and leave it as replies,
+through the `MBOX_*` registers ({{ c.mbox.words }} argument and {{ c.mbox.words }} reply words). The message
+travels encoded, fields in order, little-endian, no padding (byte i of a message is in bits
+8*(i%4)+7:8*(i%4) of word i/4).
+
+| Op | Direction | Port | Message | Largest (bytes) |
+|---|---|---|---|---|
+{% for p in c.mbox.cmds %}
+| `MBOX_OP_{{ p.id | upper }}` = {{ p.op }} | command (CPU to core) | `{{ p.id }}` | `{{ p.message }}` | {{ p.max_bytes }} |
+{% endfor %}
+{% for p in c.mbox.reps %}
+| `MBOX_REP_{{ p.id | upper }}` = {{ p.op }} | reply (core to CPU) | `{{ p.id }}` | `{{ p.message }}` | {{ p.max_bytes }} |
+{% endfor %}
+
+- Command: wait until `MBOX_STATUS.CMD_BUSY` is 0, write `MBOX_CMD_ARG*`, `MBOX_CMD_OP` and
+  `MBOX_CMD_LEN`, then write 1 to `MBOX_DOORBELL`. The doorbell commits the whole command in one
+  clock cycle; the core takes it (`cmd_valid`/`cmd_ready`) and `CMD_BUSY` stays 1 until then. A
+  doorbell while `CMD_BUSY` is refused and sets `CMD_OVERFLOW`.
+- Reply: when `MBOX_STATUS.REP_VALID` is 1, read `MBOX_REP_OP`, `MBOX_REP_LEN` and
+  `MBOX_REP_DATA*` (held, they do not change), then write 1 to `REP_VALID` to free them for the
+  next reply. `MBOX_IRQ_EN` routes "reply held" and "command overflow" to the instance's `irq`.
+- The C accessors in `{{ c.id }}_regs.h` implement both sequences.
+{% endif %}
 
 ## Stream ports
 

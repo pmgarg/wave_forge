@@ -26,7 +26,8 @@ from pathlib import Path
 
 import pytest
 
-from fpga_support import HAVE_CMAKE, HAVE_VERILATOR, REPO, compile_model, generate, ir_from, run
+from fpga_support import (HAVE_CMAKE, HAVE_VERILATOR, REPO, build_twoproc, compile_model, env_with, generate, ir_from,
+                          result_line, run)
 
 from wf.generators.fpga import model as fpga_model
 
@@ -228,6 +229,35 @@ def test_time_increment_from_the_pl_clock(hz, incr):
 def test_pl_clock_too_slow_for_the_time_counter_is_refused(hz):
     with pytest.raises(fpga_model.FpgaBackendError, match="clock_hz"):
         fpga_model.time_increment("b", {"clock_hz": hz})
+
+
+# ---- the terminal time the Verilated process couples to ---------------------------------------------
+
+@pytest.fixture(scope="module")
+def mbox_standin(mbox, tmp_path_factory):
+    """The fixture's Verilated process built against the stand-in runtime (tests/fpga/twoproc)."""
+    if not (HAVE_VERILATOR and HAVE_CMAKE):
+        pytest.skip("verilator and cmake are both needed")
+    build = tmp_path_factory.mktemp("mbox_standin")
+    proc = build_twoproc(mbox["out"], mbox["user"], build, standin=True)
+    assert proc.returncode == 0, proc.stdout[-6000:] + proc.stderr[-6000:]
+    return build
+
+
+@pytest.mark.parametrize("no_time,source", [("0", "terminal"), ("1", "wf_now_us")])
+def test_pl_time_couples_to_the_terminal_time_or_falls_back(mbox_standin, no_time, source):
+    """The PL counter is loaded from the terminal time and follows it. A runtime that cannot read the
+    terminal time (the stand-in with WF_STANDIN_NO_TIME=1) leaves wf_now_us(): also monotonic, in
+    microsecond steps; the run still couples and says which source it used."""
+    env = env_with(WF_RUN_ID="tm" + os.urandom(5).hex(), WF_STANDIN_NO_TIME=no_time)
+    res = run([mbox_standin / "wf_pl_sim", "--duration-ms", "300", "--quiet"], env=env, timeout=60)
+    assert res.returncode == 0, res.stdout + res.stderr
+    pl = result_line(res.stdout, "WF_RESULT")
+    assert pl["status"] == "ok", pl
+    sim = pl["sim"]
+    assert sim["time_coupling"] == "host_terminal" and sim["time_source"] == source
+    # read right after the load: the counter is behind the terminal time by less than 50 ms, never ahead
+    assert 0 <= sim["time_offset_ns"] < 50_000_000
 
 
 # ---- end to end on Verilator --------------------------------------------------------------------

@@ -260,8 +260,9 @@ it comes from.
 2. Implement the hooks in `<Component>_<implementation>.c`. `gen/components/<Component>/<Component>.h`
    lists them, together with the API for the ports (`loan` / `commit` / `cancel` / `send`), the
    properties (`get_` / `set_`) and `request_stop`.
-3. Write tests in `test_<Component>.c` (`.cpp` for a C++ class implementation) with the harness: inject a message on a provides port, fire a
-   timer with a chosen time, read what the component sent on each uses port. No threads involved.
+3. Write tests in `test_<Component>.c` (`.cpp` for a C++ class implementation) with the harness:
+   inject a message on a provides port, fire a timer with a chosen time, read what the component
+   sent on each uses port. No threads involved.
 4. `wf test OUT --strict`.
 
 Host simulation proves function, not timing.
