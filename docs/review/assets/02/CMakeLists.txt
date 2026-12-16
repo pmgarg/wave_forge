@@ -1,0 +1,22 @@
+# Review 02 reproduction programs. Build OUTSIDE the repository:
+#   cmake -S docs/review/assets/02 -B <scratch>/rv-<san> -G Ninja -DWF_RUNTIME_DIR=$PWD/runtime [-DWF_SANITIZE=address|thread|undefined]
+#   cmake --build <scratch>/rv-<san>
+cmake_minimum_required(VERSION 3.16)
+project(wf_review02 C)
+if(NOT DEFINED WF_RUNTIME_DIR)
+  message(FATAL_ERROR "set -DWF_RUNTIME_DIR=<repo>/runtime")
+endif()
+set(WF_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory("${WF_RUNTIME_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/wf_runtime")
+set(CMAKE_C_STANDARD 11)
+function(rv_prog name)
+  add_executable(${name} ${name}.c)
+  target_compile_options(${name} PRIVATE -Wall -Wextra -g)
+  target_include_directories(${name} PRIVATE "${WF_RUNTIME_DIR}/src")
+  target_link_libraries(${name} PRIVATE wf_runtime wf_platform_posix ${ARGN})
+endfunction()
+file(GLOB RV_SOURCES RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "t_*.c")
+foreach(src ${RV_SOURCES})
+  get_filename_component(n ${src} NAME_WE)
+  rv_prog(${n})
+endforeach()
