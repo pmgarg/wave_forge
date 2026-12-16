@@ -16,7 +16,7 @@ import pytest
 from agent_support import by_rule, impl_of, load, new_shapes, rule_ids
 
 from wf import cli
-from wf.agent import assistant, checks, mcp_server, tools
+from wf.agent import assistant, checks, tools
 from wf.agent.providers import MockProvider
 from wf.agent.tools import EDIT_SCOPE, SAFE_EFFECTS, ToolError, ToolKernel
 
@@ -263,7 +263,13 @@ def test_edit_scope_names_every_proposal_tool_and_says_what_is_out_of_reach() ->
         assert phrase in EDIT_SCOPE, phrase
     by_name = {t.name: t for t in tools.all_tools()}
     assert EDIT_SCOPE in by_name["project_summary"].description
-    assert EDIT_SCOPE in mcp_server.INSTRUCTIONS and EDIT_SCOPE in assistant.SYSTEM_PROMPT
+    assert EDIT_SCOPE in assistant.SYSTEM_PROMPT
+    try:                                     # the MCP server needs the optional mcp SDK
+        from wf.agent import mcp_server
+    except ImportError:
+        mcp_server = None
+    if mcp_server is not None:
+        assert EDIT_SCOPE in mcp_server.INSTRUCTIONS
     assert "{edit_scope}" not in assistant.SYSTEM_PROMPT
     # Each of the four descriptions says what it changes and where its limit is.
     assert "every instance placed with that implementation" in by_name["add_context"].description

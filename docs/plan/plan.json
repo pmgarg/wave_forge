@@ -327,7 +327,7 @@
    "checks": [
     {
      "type": "cmd",
-     "run": "PATH=$PATH scripts/demo.sh 2>&1 | tail -3",
+     "run": "PATH=$PATH scripts/demo.sh 2>&1 | grep -E '^RESULT: '",
      "timeout": 900,
      "expect": "RESULT: PASS",
      "slow": true

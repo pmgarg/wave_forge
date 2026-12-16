@@ -42,7 +42,7 @@ python3 -m venv "$work/venv" || exit 2
 . "$work/venv/bin/activate"
 export WF_HOME=$src
 unset PYTHONPATH
-step "install"                  install.log   pip install -q -e "$src[test]"
+step "install"                  install.log   pip install -q -e "$src[test,agent]"
 step "fetch FreeRTOS"           fetch_freertos.log "$src/third_party/fetch_freertos.sh"
 step "fetch SCA 4.1 reference"  fetch_sca41.log    "$src/third_party/fetch_sca41_reference.sh"
 
@@ -58,7 +58,7 @@ for dep in host_linux host_split; do
         wf build '$out/$dep' --strict && wf test '$out/$dep' --strict"
 done
 step "sca_demo"                 sca_demo.log  bash -c "
-    '$out/host_linux/build/sca/framework/sca_demo' && grep -q 'SCA_DEMO_RESULT status ok' '$work/sca_demo.log'"
+    '$out/host_linux/build/sca/framework/sca_demo' && grep -q '^SCA_DEMO_RESULT {\"status\": \"ok\"' '$work/sca_demo.log'"
 
 if command -v omniidl >/dev/null 2>&1; then
     step "CORBA server and client" corba.log bash -c "
