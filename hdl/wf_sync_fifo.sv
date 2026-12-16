@@ -2,8 +2,14 @@
 //
 // - Single clock, synchronous active-low reset.
 // - First-word fall-through: m_data is valid whenever m_valid is high.
-// - Storage is a register array read combinationally (maps to LUT RAM on most FPGAs);
-//   intended for small FIFOs. DEPTH must be a power of two, at least 2.
+// - Two read architectures (review 05, F-13), the same interface and level/full/empty rules:
+//     REG_READ = 0  the memory is read combinationally (m_data straight from the array): maps
+//                   to distributed (LUT) RAM; a word written in cycle t is offered in t+1.
+//     REG_READ = 1  the memory is read through a register (synchronous read with enable, the
+//                   form block RAM needs) into an output stage: a word written in cycle t is
+//                   offered in t+2; back-to-back reads still run at one word per cycle.
+//   By default REG_READ is 1 from REG_READ_MIN_DEPTH (128) words on, 0 below; set either
+//   parameter to choose. DEPTH must be a power of two, at least 2.
 // - No combinational path between the two sides: s_ready depends only on the fill level
 //   registers and rst_n, m_valid likewise.
 // - While rst_n is low, s_ready and m_valid are low: no word is written or offered during
@@ -16,6 +22,8 @@
 module wf_sync_fifo #(
     parameter  int unsigned WIDTH  = 8,
     parameter  int unsigned DEPTH  = 16,
+    parameter  int unsigned REG_READ_MIN_DEPTH = 128,                  // automatic choice, see above
+    parameter  bit          REG_READ = (DEPTH >= REG_READ_MIN_DEPTH),  // 1: registered (block RAM) read
     localparam int unsigned ADDR_W = $clog2(DEPTH)
 ) (
     input  wire logic              clk,
@@ -50,11 +58,7 @@ module wf_sync_fifo #(
     logic push;
     logic pop;
 
-    assign level   = wr_ptr_q - rd_ptr_q;
     assign s_ready = rst_n && !level[ADDR_W];    // full exactly when level == DEPTH
-    assign m_valid = rst_n && (level != '0);
-    assign m_data  = mem[rd_ptr_q[ADDR_W-1:0]];
-
     assign push = s_valid && s_ready;
     assign pop  = m_valid && m_ready;
 
@@ -67,13 +71,54 @@ module wf_sync_fifo #(
     always_ff @(posedge clk) begin
         if (!rst_n) begin
             wr_ptr_q <= '0;
-            rd_ptr_q <= '0;
-        end else begin
-            if (push) begin
-                wr_ptr_q <= wr_ptr_q + 1'b1;
-            end
-            if (pop) begin
+        end else if (push) begin
+            wr_ptr_q <= wr_ptr_q + 1'b1;
+        end
+    end
+
+    if (!REG_READ) begin : g_comb_read
+        // ---- combinational read: the oldest word is mem[rd_ptr]
+        assign level   = wr_ptr_q - rd_ptr_q;
+        assign m_valid = rst_n && (level != '0);
+        assign m_data  = mem[rd_ptr_q[ADDR_W-1:0]];
+
+        always_ff @(posedge clk) begin
+            if (!rst_n) begin
+                rd_ptr_q <= '0;
+            end else if (pop) begin
                 rd_ptr_q <= rd_ptr_q + 1'b1;
+            end
+        end
+    end else begin : g_reg_read
+        // ---- registered read: rd_ptr is the next word to fetch from the memory; the oldest
+        // word sits in the output register out_q. A fetch happens when the memory holds a word
+        // and the output register is empty or being emptied, so a stream of pops is served
+        // every cycle. The fetched address never equals the one written in the same cycle
+        // (fetch needs wr_ptr != rd_ptr; a full memory takes no write).
+        logic [WIDTH-1:0] out_q;
+        logic             out_valid_q;
+        logic             fetch;
+
+        assign fetch   = (wr_ptr_q != rd_ptr_q) && (!out_valid_q || pop);
+        assign level   = (wr_ptr_q - rd_ptr_q) + {{ADDR_W{1'b0}}, out_valid_q};
+        assign m_valid = rst_n && out_valid_q;
+        assign m_data  = out_q;
+
+        always_ff @(posedge clk) begin
+            if (fetch) begin
+                out_q <= mem[rd_ptr_q[ADDR_W-1:0]];
+            end
+        end
+
+        always_ff @(posedge clk) begin
+            if (!rst_n) begin
+                rd_ptr_q    <= '0;
+                out_valid_q <= 1'b0;
+            end else if (fetch) begin
+                rd_ptr_q    <= rd_ptr_q + 1'b1;
+                out_valid_q <= 1'b1;
+            end else if (pop) begin
+                out_valid_q <= 1'b0;
             end
         end
     end

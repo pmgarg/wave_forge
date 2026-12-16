@@ -445,6 +445,61 @@ overwritten:
 
 Run `wf validate` first: renaming a component or port also renames the generated functions.
 
+### Time and transceivers (WInnForum-aligned facilities)
+
+WaveForge has a time service and a transceiver component whose design follows the WInnForum Time
+Service Facility (TS-3004) and Transceiver Facility (TS-0008). They use WaveForge's own names; no
+WInnForum interface is generated, and nothing here claims conformance.
+`docs/review/07-winnf-facilities-gap-analysis.md` lists what is covered.
+
+**Time service.** The runtime keeps several timebases (see the "WINNF-TIME" section of `wf.h`):
+- this domain's monotonic clock;
+- terminal time, which is monotonic and never stepped;
+- TAI and UTC, from one system-time estimate, in ns since 2000-01-01;
+- 16 application-specific times and 16 transceiver times.
+
+The functions:
+- `wf_time_now(tb, &t)` reads a timebase together with its uncertainty.
+- `wf_time_convert` maps an instant from one timebase to another.
+- `wf_time_provide` gives TAI, UTC or a specific time a reference: a value, a terminal-time stamp
+  and an uncertainty. Until a timebase has a reference, it reads as unknown (`WF_UNAVAILABLE`).
+
+Timers:
+- A timer can fire once: `"mode": "oneshot"` in the model.
+- It can be armed at an absolute time with the generated `<Comp>_<timer>_start_at(self, &t)`; the
+  time is converted once, when the timer is armed.
+
+Board packs describe their clocks in `timebases[]`. The compiler warns (`W-TIME-01`) when a
+connection with a deadline crosses domains that share no timebase. The library adds `TimeService`,
+which feeds references into the runtime, and `SimGnssSource`, a host-only stand-in for a GNSS
+receiver. `hdl/wf_time_counter.sv` is a time-stamp counter for the FPGA, simulated in Verilator.
+Real PPS, GNSS and PTP inputs, and one time base shared by the A53, R5 and FPGA, need the board.
+
+**Transceiver.** The library entry `Transceiver` (`library/components/transceiver.json`) is a
+transceiver device. It provides:
+- sample blocks (`XcvrSampleBlock`), each with a burst id, its first-sample index and a `time_ns`
+  stamp;
+- bursts that start now, after the previous burst, or at an absolute transceiver time, and stop;
+- tuning presets, gain lock, radio silence, reset and time access;
+- time-stamped events and errors: late start, underflow, overflow, overlap and late tuning.
+
+Its Linux and RTOS models are a digital loopback for host runs, and drive no RF hardware:
+- A transmitted block comes back on `rx0`, stamped with its air time plus `loopback_delay_ns`.
+- A request to start earlier than now plus `min_lead_time_ns` is refused and reported on `errors`.
+
+Start from the Studio template "Transceiver bursts at absolute times"
+(`examples/transceiver_loopback`). `wf test --strict` checks every stamp and every error report:
+
+```
+wf generate examples/transceiver_loopback/model.json --deployment host_split --out out/xcvr
+wf build out/xcvr --strict && wf test out/xcvr --strict
+```
+
+Board packs may describe RF front ends in `rf_frontends[]`. The zcu102 (AD9361 FMC) and zcu111
+(RF data converter) entries are illustrative, with nominal values only. An RF driver, and measured
+tuning and stamping figures, need the hardware. `hdl/wf_axis_time_gate.sv`, an AXI4-Stream gate
+that releases a packet at its time, is ready for an FPGA transceiver but not yet wired into one.
+
 ## 8. Move parts to the RTOS and the FPGA
 
 Your logic does not change. Add or choose a deployment that places instances elsewhere. A
