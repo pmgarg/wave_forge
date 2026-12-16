@@ -198,7 +198,7 @@ def test_readme_lists_every_file_and_states_the_status(case):
     for rel in mine:
         name = rel[len("framework/"):] if rel.startswith("framework/") else rel
         assert name in readme, f"README.md does not mention {rel}"
-    for heading in ("## Files", "## Running sca_demo", "## What is not supported", "## What is static instead of dynamic"):
+    for heading in ("## Files", "## Running sca_demo", "## Supported with limits, and not supported", "## What is static instead of dynamic"):
         assert any(line.startswith(heading) for line in readme.splitlines()), f"README.md has no '{heading}' section"
     for interface in ("DomainManager", "DomainInstallation", "ApplicationFactory", "ApplicationManager",
                       "ComponentRegistry", "FullComponentRegistry", "DeviceAttributes", "FileManager",

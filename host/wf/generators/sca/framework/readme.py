@@ -189,10 +189,11 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
       "thread strict, so any allocation made by the facade or by a strict execution context afterwards is counted "
       "as a violation (when the program is linked with the heap guard, `wf build --strict`).")
     w("")
-    w("## What is not supported")
+    w("## Supported with limits, and not supported")
     w("")
-    w("These exist in SCA 4.1 and are declared here; each returns `CF::FrameworkStatus::NOT_SUPPORTED`, which means "
-      "\"not supported on a static deployment\", or is absent as stated:")
+    w("These exist in SCA 4.1. Each row says whether it is supported here and within which limits; an operation "
+      "that is not supported returns `CF::FrameworkStatus::NOT_SUPPORTED`, which means \"not supported on a static "
+      "deployment\", or is absent as stated:")
     w("")
     out.extend(md_table(["SCA 4.1", "Here"], [
         ["`CF::FileSystem`, `CF::FileManager`, `CF::File` (`DomainManager::fileMgr`)",
