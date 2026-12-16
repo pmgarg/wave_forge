@@ -11,8 +11,8 @@ import subprocess
 
 import pytest
 
-from native_support import (GEN_FLAGS, REF_MODEL, REF_USER, RELAY_MODEL, RELAY_USER, RUNTIME, compile_jobs, generate,
-                            need_tools, plan_ir)
+from native_support import (GEN_FLAGS, REF_MODEL, REF_USER, RELAY_MODEL, RELAY_USER, RUNTIME, SHOW_MODEL, SHOW_USER,
+                            compile_jobs, generate, need_tools, plan_ir)
 
 R5_FLAGS = ["-mcpu=cortex-r5", "-mfloat-abi=hard", "-mfpu=vfpv3-d16"]
 CASES = [
@@ -31,6 +31,11 @@ CASES = [
     ("relay-split-user", RELAY_MODEL, "split", RELAY_USER, "gcc", []),
     ("relay-cpp-templates", RELAY_MODEL, "cpp", None, "gcc", []),
     ("relay-cpp-user", RELAY_MODEL, "cpp", RELAY_USER, "gcc", []),
+    # string, struct and sequence properties, a device component, lowered request/reply and operations
+    ("showcase-host_linux-templates", SHOW_MODEL, "host_linux", None, "gcc", []),
+    ("showcase-host_linux-user", SHOW_MODEL, "host_linux", SHOW_USER, "gcc", []),
+    ("showcase-host_split-user", SHOW_MODEL, "host_split", SHOW_USER, "gcc", []),
+    ("showcase-host_split-user-cortex-r5", SHOW_MODEL, "host_split", SHOW_USER, "arm-none-eabi-gcc", R5_FLAGS),
 ]
 
 

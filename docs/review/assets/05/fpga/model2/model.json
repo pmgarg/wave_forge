@@ -1,0 +1,458 @@
+{
+ "schema_version": "0.2.0",
+ "id": "M2",
+ "description": "review model",
+ "standard": {
+  "name": "sca",
+  "version": "4.1",
+  "profile": "lightweight"
+ },
+ "messages": [
+  {
+   "id": "Tiny",
+   "version": "1.0.0",
+   "fields": [
+    {
+     "id": "v",
+     "type": "u8"
+    }
+   ]
+  },
+  {
+   "id": "Big",
+   "version": "1.0.0",
+   "fields": [
+    {
+     "id": "seq",
+     "type": "u32"
+    },
+    {
+     "id": "payload",
+     "type": "bytes",
+     "max_bytes": 300
+    }
+   ]
+  }
+ ],
+ "interfaces": [
+  {
+   "id": "TinyPush",
+   "version": "1.0.0",
+   "style": "push",
+   "message": "Tiny"
+  },
+  {
+   "id": "BigPush",
+   "version": "1.0.0",
+   "style": "push",
+   "message": "Big"
+  }
+ ],
+ "components": [
+  {
+   "id": "Host",
+   "kind": "application",
+   "ports": [
+    {
+     "id": "ta",
+     "direction": "uses",
+     "interface": "TinyPush"
+    },
+    {
+     "id": "ra",
+     "direction": "provides",
+     "interface": "TinyPush"
+    },
+    {
+     "id": "tb",
+     "direction": "uses",
+     "interface": "BigPush"
+    },
+    {
+     "id": "rb",
+     "direction": "provides",
+     "interface": "BigPush"
+    }
+   ],
+   "properties": [],
+   "implementations": [
+    {
+     "id": "linux_c",
+     "target_kind": "linux",
+     "language": "c",
+     "memory_profile": "NO_HEAP",
+     "contexts": [
+      {
+       "id": "c",
+       "priority": 20,
+       "stack_bytes": 65536
+      }
+     ],
+     "timers": [],
+     "handlers": [
+      {
+       "port": "ra",
+       "context": "c"
+      },
+      {
+       "port": "rb",
+       "context": "c"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Dut",
+   "kind": "device",
+   "ports": [
+    {
+     "id": "ia",
+     "direction": "provides",
+     "interface": "TinyPush"
+    },
+    {
+     "id": "oa",
+     "direction": "uses",
+     "interface": "TinyPush"
+    },
+    {
+     "id": "ib",
+     "direction": "provides",
+     "interface": "BigPush"
+    },
+    {
+     "id": "ob",
+     "direction": "uses",
+     "interface": "BigPush"
+    }
+   ],
+   "properties": [
+    {
+     "id": "w_u8",
+     "type": "u8",
+     "default": 165,
+     "access": "readwrite"
+    },
+    {
+     "id": "r_u8",
+     "type": "u8",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "w_u16",
+     "type": "u16",
+     "default": 48879,
+     "access": "readwrite"
+    },
+    {
+     "id": "r_u16",
+     "type": "u16",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "w_u32",
+     "type": "u32",
+     "default": 3735928559,
+     "access": "readwrite"
+    },
+    {
+     "id": "r_u32",
+     "type": "u32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "w_u64",
+     "type": "u64",
+     "default": 81985529216486895,
+     "access": "readwrite"
+    },
+    {
+     "id": "r_u64",
+     "type": "u64",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "w_i8",
+     "type": "i8",
+     "default": -5,
+     "access": "readwrite"
+    },
+    {
+     "id": "r_i8",
+     "type": "i8",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "w_i16",
+     "type": "i16",
+     "default": -1234,
+     "access": "readwrite"
+    },
+    {
+     "id": "r_i16",
+     "type": "i16",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "w_i32",
+     "type": "i32",
+     "default": -123456789,
+     "access": "readwrite"
+    },
+    {
+     "id": "r_i32",
+     "type": "i32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "w_i64",
+     "type": "i64",
+     "default": -1234567890123456789,
+     "access": "readwrite"
+    },
+    {
+     "id": "r_i64",
+     "type": "i64",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "w_bool",
+     "type": "bool",
+     "default": true,
+     "access": "readwrite"
+    },
+    {
+     "id": "r_bool",
+     "type": "bool",
+     "default": false,
+     "access": "readonly"
+    },
+    {
+     "id": "w_f32",
+     "type": "f32",
+     "default": 1.5,
+     "access": "readwrite"
+    },
+    {
+     "id": "r_f32",
+     "type": "f32",
+     "default": 0,
+     "access": "readonly"
+    },
+    {
+     "id": "w_f64",
+     "type": "f64",
+     "default": -2.25,
+     "access": "readwrite"
+    },
+    {
+     "id": "r_f64",
+     "type": "f64",
+     "default": 0,
+     "access": "readonly"
+    }
+   ],
+   "implementations": [
+    {
+     "id": "fpga_sv",
+     "target_kind": "fpga",
+     "language": "sv",
+     "memory_profile": "STATIC_ONLY"
+    }
+   ]
+  }
+ ],
+ "assembly": {
+  "instances": [
+   {
+    "id": "host",
+    "component": "Host"
+   },
+   {
+    "id": "dut",
+    "component": "Dut"
+   }
+  ],
+  "connections": [
+   {
+    "id": "c_a_in",
+    "from": "host.ta",
+    "to": "dut.ia",
+    "class": "data",
+    "queue_depth": 8,
+    "overflow": "return_full"
+   },
+   {
+    "id": "c_a_out",
+    "from": "dut.oa",
+    "to": "host.ra",
+    "class": "data",
+    "queue_depth": 8,
+    "overflow": "return_full"
+   },
+   {
+    "id": "c_b_in",
+    "from": "host.tb",
+    "to": "dut.ib",
+    "class": "data",
+    "queue_depth": 8,
+    "overflow": "return_full"
+   },
+   {
+    "id": "c_b_out",
+    "from": "dut.ob",
+    "to": "host.rb",
+    "class": "data",
+    "queue_depth": 8,
+    "overflow": "return_full"
+   }
+  ]
+ },
+ "deployments": [
+  {
+   "id": "w8",
+   "board": "host_sim_w8",
+   "placements": [
+    {
+     "instance": "host",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "dut",
+     "domain": "pl",
+     "implementation": "fpga_sv"
+    }
+   ],
+   "bindings": [
+    {
+     "connection": "c_a_in",
+     "transport": "axi_stream"
+    },
+    {
+     "connection": "c_a_out",
+     "transport": "axi_stream"
+    },
+    {
+     "connection": "c_b_in",
+     "transport": "axi_stream"
+    },
+    {
+     "connection": "c_b_out",
+     "transport": "axi_stream"
+    }
+   ]
+  },
+  {
+   "id": "w32",
+   "board": "host_sim_w32",
+   "placements": [
+    {
+     "instance": "host",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "dut",
+     "domain": "pl",
+     "implementation": "fpga_sv"
+    }
+   ],
+   "bindings": [
+    {
+     "connection": "c_a_in",
+     "transport": "axi_stream"
+    },
+    {
+     "connection": "c_a_out",
+     "transport": "axi_stream"
+    },
+    {
+     "connection": "c_b_in",
+     "transport": "axi_stream"
+    },
+    {
+     "connection": "c_b_out",
+     "transport": "axi_stream"
+    }
+   ]
+  },
+  {
+   "id": "w64",
+   "board": "host_sim_w64",
+   "placements": [
+    {
+     "instance": "host",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "dut",
+     "domain": "pl",
+     "implementation": "fpga_sv"
+    }
+   ],
+   "bindings": [
+    {
+     "connection": "c_a_in",
+     "transport": "axi_stream"
+    },
+    {
+     "connection": "c_a_out",
+     "transport": "axi_stream"
+    },
+    {
+     "connection": "c_b_in",
+     "transport": "axi_stream"
+    },
+    {
+     "connection": "c_b_out",
+     "transport": "axi_stream"
+    }
+   ]
+  },
+  {
+   "id": "w128",
+   "board": "host_sim_w128",
+   "placements": [
+    {
+     "instance": "host",
+     "domain": "apu",
+     "implementation": "linux_c"
+    },
+    {
+     "instance": "dut",
+     "domain": "pl",
+     "implementation": "fpga_sv"
+    }
+   ],
+   "bindings": [
+    {
+     "connection": "c_a_in",
+     "transport": "axi_stream"
+    },
+    {
+     "connection": "c_a_out",
+     "transport": "axi_stream"
+    },
+    {
+     "connection": "c_b_in",
+     "transport": "axi_stream"
+    },
+    {
+     "connection": "c_b_out",
+     "transport": "axi_stream"
+    }
+   ]
+  }
+ ]
+}

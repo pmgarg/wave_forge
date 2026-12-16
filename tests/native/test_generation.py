@@ -8,11 +8,13 @@ import shutil
 
 import pytest
 
-from native_support import REF_MODEL, REF_USER, RELAY_MODEL, RELAY_USER, REPO, generate, plan_ir, tree_digest, wf
+from native_support import (REF_MODEL, REF_USER, RELAY_MODEL, RELAY_USER, REPO, SHOW_MODEL, generate, plan_ir,
+                            tree_digest, wf)
 
 REF_DEPLOYMENTS = ["host_linux", "host_split", "host_full", "zcu102"]
 RELAY_DEPLOYMENTS = ["one", "split", "cpp"]
-ALL = [(REF_MODEL, d) for d in REF_DEPLOYMENTS] + [(RELAY_MODEL, d) for d in RELAY_DEPLOYMENTS]
+ALL = [(REF_MODEL, d) for d in REF_DEPLOYMENTS] + [(RELAY_MODEL, d) for d in RELAY_DEPLOYMENTS] \
+    + [(SHOW_MODEL, d) for d in ("host_linux", "host_split")]
 ALL_IDS = [f"{m.parent.name}-{d}" for m, d in ALL]
 
 

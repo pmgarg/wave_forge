@@ -235,6 +235,11 @@ def user_code_report(rel: str, template: str, user_file: Path, user_root: Path,
         return None
     component = parts[1]
     required = c_function_definitions(template, external_only=True)
+    if generated_text:
+        # Only what generated code really refers to is required; anything else the template
+        # defines is an example the user may have deleted.
+        required = {name: span for name, span in required.items()
+                    if re.search(rf"\b{re.escape(name)}\b", generated_text)}
     sources = _with_local_includes(user_file, user_root)
     if not sources:
         return None

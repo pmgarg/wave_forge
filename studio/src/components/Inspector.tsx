@@ -232,7 +232,7 @@ function ModelInspector() {
           <TextField value={model.id} mono check={idCheck([], "model")} onCommit={(next) => edit((draft) => { draft.id = next; })} />
         </Row>
         <Row label="description">
-          <TextField value={model.description ?? ""} onCommit={(next) => edit((draft) => {
+          <TextField value={model.description ?? ""} testId="model-description" onCommit={(next) => edit((draft) => {
             if (next) draft.description = next; else delete draft.description;
           })} />
         </Row>

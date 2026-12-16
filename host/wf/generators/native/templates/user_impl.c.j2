@@ -2,7 +2,12 @@
 {{ banner.user_c("Component " ~ c.id ~ ", implementation " ~ c.impl ~ " (" ~ c.target_kind ~ ", memory profile " ~ c.memory_profile ~ "): your logic.") }}
 /* Every hook below is called by generated code; the declarations and the API you can
  * call are in {{ c.id }}.h (generated). Rules for hooks: do not block, do not call
- * malloc/free, do not keep a pointer to `msg` after the handler returns. */
+ * malloc/free, do not keep a pointer to `msg` after the handler returns.
+ *
+ * More than one implementation of {{ c.id }} (Linux and RTOS, say)? Keep the logic once: in
+ * {{ c.id }}_logic.h (static inline functions called from the hooks of each implementation)
+ * or in further .c files in this directory, which are compiled into every implementation.
+ * See "Sharing logic between implementations" in gen/README.md. */
 {% if c.language == "cpp" %}
 #include <cstring>
 

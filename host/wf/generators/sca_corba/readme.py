@@ -68,8 +68,9 @@ def render(plan) -> str:
             "executables next to the server, started by you, with the same `WF_RUN_ID`): "
             + ", ".join(f"`{p['id']}` ({p['kind']}, {p['execution']})" for p in plan.other_processes) + ".",
             "The server waits for them when it brings its links up, exactly as the native process does.",
-            "This combination is generated and compiled; the automated tests run the single-process",
-            "deployment only.",
+            "This combination is generated and compiled, and was run by hand for the reference waveform",
+            "(`host_full`: 2000 PDUs through the three domains, counted through CORBA); the automated tests",
+            "run the single-process deployment only.",
             "",
         ]
     lines += [
@@ -86,12 +87,28 @@ def render(plan) -> str:
         "",
         "## What is mapped",
         "",
-        "One CORBA object per component instance, interface `" + model + "::Remote::<Component>`",
-        f"(`idl/{model}_remote.idl`): the component interface of `gen/sca/idl/{model}.components.idl` plus",
-        "`CF::PortAccessor`. The servant is `wf_corba::ComponentServant<POA_...>` and delegates to the",
-        "adapter class the SCA backend generated for the component.",
+        "One CORBA object per component instance. Its interface is the one the SCA backend wrote for the",
+        "component (the repository id named by `componentrepid` in the component's descriptor); the",
+        "servant is `wf_corba::ComponentServant<POA_...>` (`DeviceServant` for a device) and delegates",
+        "every operation to the adapter class the SCA backend generated for the component.",
         "",
     ]
+    seen = []
+    for s in plan.servers:
+        for inst in s["instances"]:
+            if inst["component"] not in seen:
+                seen.append(inst["component"])
+    lines += _table(["Component", "Kind", "IDL interface served", "Adapter class (gen/sca)"], [
+        [f"`{c}`", plan.components[c].get("kind", ""), f"`{plan.served(c)['interface']}`",
+         f"`{plan.served(c)['adapter']}`"] for c in seen])
+    lines += [""]
+    if plan.remote_components():
+        lines += [
+            f"`{model}::Remote::<Component>` (`idl/{model}_remote.idl`) is the component interface of",
+            f"`gen/sca/idl/{model}.components.idl` plus `CF::PortAccessor`, for the components whose",
+            "interface does not inherit it.",
+            "",
+        ]
     lines += _table(
         ["IDL (gen/sca/idl/CF_base.idl)", "Servant behaviour", "Exceptions that reach the client"],
         [
@@ -110,19 +127,18 @@ def render(plan) -> str:
             ["`CF::TestableInterface::runTest`", "adapter `runTest()`; the verdict is returned as the test value "
              "`wf.test.result`", "`UnknownTest`"],
             ["`CF::PortAccessor::connectUsesPorts`, `disconnectPorts`, `getProvidesPorts`",
-             "adapter operations with the port names and connection ids of the model; `portReference` is nil "
-             "(data ports are not CORBA objects)", "`InvalidPort`"],
-        ])
+             "adapter operations with the port names and connection ids of the model: the connections of "
+             "the model are connected and disconnected in the runtime's connection table (a sender on a "
+             "disconnected connection is refused and counted); no new connection can be made. "
+             "`portReference` is nil in both directions (data ports are not CORBA objects)",
+             "`InvalidPort`; `errorCode` is the adapter's code (1 unknown port, 2 wrong direction, 3 unknown "
+             "connection, 5 refused by the runtime; the SCA text leaves the values to the implementation)"],
+        ] + _device_rows(plan))
     lines += [
         "",
-        "One application-level object per server, interface `WFRemote::WaveformApplication`",
-        "(`idl/WFRemote.idl`). **It is WaveForge-specific, not an SCA interface**: it plays the role of an",
-        "application manager for the assembly of the process (life cycle of every component in the order",
-        "of the assembly, properties as `<instance>.<property>`, the list of component objects) and adds",
-        "the read-only process properties `wf.heap_guard`, `wf.heap_frozen`, `wf.heap_violations`,",
-        "`wf.heap_allocs`, `wf.stop_requested`, `wf.model`, `wf.deployment`, `wf.process`.",
-        "`releaseObject` on it releases the assembly and ends the server process.",
-        "",
+    ]
+    lines += _application(plan)
+    lines += [
         "Property values in `CORBA::Any`:",
         "",
     ]
@@ -141,7 +157,9 @@ def render(plan) -> str:
         "- **No Core Framework over CORBA.** No `DomainManager`, `ApplicationFactory`, `DeviceManager`,",
         "  component registry or deployment: the server is started by hand (or by a test) and hosts a",
         "  statically assembled process. The objects are not registered with a core framework.",
-        "- **No file services** (`CF::File`, `FileSystem`, `FileManager`) and no loading of code.",
+        "- **No file services** (`CF::File`, `FileSystem`, `FileManager`) and no loading of code:",
+        "  `CF::LoadableInterface` and `CF::ExecutableInterface` are compiled from the IDL but no object",
+        "  serves them (every component is linked into the server at build time)." + _placeholder_note(plan),
         "- **No event channels**, no log service.",
         "- **No data plane over CORBA.** Ports are named, not referenced: `getProvidesPorts` returns nil",
         "  object references, and the port interfaces in `gen/sca/idl` (compiled here as well) have no",
@@ -207,7 +225,8 @@ def render(plan) -> str:
         "cycle step failed and no strict context touched the heap.",
         "",
         "Client options: `--ior-file PATH` or `--naming`; `--scenario full|per-component|negative`;",
-        "`--set <instance>.<property>=<value>` (configure through the component object and read back);",
+        "`--set <instance>.<property>=<value>` (configure through the component object and read back; a",
+        "sequence is written `[v,v,v]`, a struct `{field=value,field=value}` with any subset of its fields);",
         "`--expect <instance>.<property>=<value>` (wait for traffic until the query returns the value;",
         "`--timeout-ms N`, default 30000); `--run-ms N` (without `--expect`: wait until a component asks",
         "for the end of the run, at most N ms, default 1000); `--wait-server-ms N`. The client prints one",
@@ -234,9 +253,15 @@ def render(plan) -> str:
     lines += _table(["File", "Content"], [
         ["`CMakeLists.txt`", "detection of omniORB and omniidl, IDL compilation, the programs; usable on its own "
                              "or with `add_subdirectory` from the generated project"],
-        ["`idl/WFRemote.idl`", "the application-level interface (WaveForge-specific)"],
-        [f"`idl/{model}_remote.idl`", "one served interface per component: component interface + `CF::PortAccessor`"],
+        ["`idl/WFRemote.idl`", "the interface of the application object"],
+    ] + ([["`idl/WFPlaceholders.idl`", "empty definitions of interfaces `gen/sca/idl` only declares: "
+           + ", ".join(f"`CF::{n}`" for n in plan.placeholders) + " (placeholder, not the SCA definition)"]]
+         if plan.placeholders else [])
+      + ([[f"`idl/{model}_remote.idl`", "component interface + `CF::PortAccessor` for the components that need it"]]
+         if plan.remote_components() else []) + [
         ["`include/wf_corba/servants.hpp`, `src/servants.cpp`", "the servants and the `CORBA::Any` conversion"],
+        ["`src/property_layouts.cpp`", "where the fields of struct properties and the items of sequence "
+                                       "properties are in the runtime's value (from the model)"],
         ["`include/wf_corba/server.hpp`, `src/server.cpp`", "the server process around one generated assembly"],
         ["`include/wf_corba/lightweight.hpp`", "the adapter headers of `gen/sca` with their namespace `CF` renamed "
                                                "to `WFCF` (it would collide with the omniORB mapping)"],
@@ -247,6 +272,67 @@ def render(plan) -> str:
     lines += [""]
     lines += _tooling(TOOLING, INSTALL_COMMAND)
     return "\n".join(lines)
+
+
+def _device_rows(plan) -> list[list[str]]:
+    devices = [c for s in plan.servers for i in s["instances"] for c in [i["component"]] if plan.served(c)["device"]]
+    if not devices:
+        return []
+    return [
+        ["`CF::DeviceAttributes::operationalState` (device components; `gen/sca/idl/CF_device.idl`)",
+         "adapter `operationalState()`", "-"],
+        ["`CF::AdministratableInterface::adminState` (read, write)",
+         "adapter `adminState()`; only `LOCKED` and `UNLOCKED` can be requested",
+         "the IDL attribute has no exception: a refused request raises the system exception `CORBA::BAD_PARAM`"],
+        ["`CF::CapacityManagement::usageState`, `allocateCapacity`, `deallocateCapacity`",
+         "adapter operations on the properties of kind allocation; the amount has the type of the property",
+         "`InvalidCapacity` (`msg`, `capacities`), `CF::InvalidState`"],
+    ]
+
+
+def _application(plan) -> list[str]:
+    common = [
+        "the read-only process properties `wf.heap_guard`, `wf.heap_frozen`, `wf.heap_violations`,",
+        "`wf.heap_allocs`, `wf.stop_requested`, `wf.model`, `wf.deployment`, `wf.process`.",
+        "`releaseObject` on it releases the assembly and ends the server process.",
+        "",
+    ]
+    if plan.has_application_manager:
+        return [
+            "One application object per server, interface `WFRemote::WaveformApplication` (`idl/WFRemote.idl`).",
+            "It inherits `CF::ApplicationManager` (`gen/sca/idl/CF_application.idl`) and",
+            "`CF::ComponentIdentifier`, and a client may narrow it to `CF::ApplicationManager`. It is served",
+            "over the SCA backend's `wf_sca::ApplicationManager` adapter for the `wf_app` of the process:",
+            "",
+            "- `initialize`, `start`, `stop`, `releaseObject`: the adapter's operations on every component in",
+            "  the order of the assembly. Around them the server does what `wf_main.c` does in the native",
+            "  process: the property values of the model after `initialize`; execution contexts and heap",
+            "  freeze before `start`, timers after it; timers and contexts stopped before `stop`.",
+            "- `connectUsesPorts`, `disconnectPorts`, `getProvidesPorts`: the adapter's operations on the",
+            "  connection table (an entry names a connection id; an empty `getProvidesPorts` lists them all).",
+            "- `configure`, `query`: ids are `<instance>.<property>`, routed to the component servants, so the",
+            "  values use the same `CORBA::Any` conversion; `runTest` runs the test on every component.",
+            "- `name`: the adapter's `name()`.",
+            "",
+            "**Two things on it are WaveForge-specific and not SCA:** the attribute `components` (the list of",
+            "component objects; in SCA that information comes from the registration data of a core",
+            "framework, which is not there) and",
+        ] + common
+    return [
+        "One application-level object per server, interface `WFRemote::WaveformApplication`",
+        "(`idl/WFRemote.idl`). **It is WaveForge-specific, not an SCA interface**: it plays the role of an",
+        "application manager for the assembly of the process (life cycle of every component in the order",
+        "of the assembly, properties as `<instance>.<property>`, the list of component objects) and adds",
+    ] + common
+
+
+def _placeholder_note(plan) -> str:
+    if not plan.placeholders:
+        return ""
+    names = ", ".join(f"`CF::{n}`" for n in plan.placeholders)
+    return (f"\n  {names}: only declared in `gen/sca/idl`; `idl/WFPlaceholders.idl` defines "
+            + ("it" if len(plan.placeholders) == 1 else "them")
+            + " empty so that the stubs link. A placeholder, not the SCA definition.")
 
 
 def _example(plan) -> list[str]:

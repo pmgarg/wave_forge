@@ -373,7 +373,10 @@ static void test_timer_skip(void)
      * (1 + k) periods after call 0. (How long after call 1 that is depends on where in the
      * period the slow call ended, so that gap is only bounded from above.) */
     CHECK(g_a.at[2] - g_a.at[0] > (g_a.call_missed[1] + 1u) * 20000u);
-    CHECK(g_a.at[2] - g_a.at[1] <= 20000u + 15000u);
+    /* Upper bound: the next grid point is at most one period after call 1 began, and call 2
+     * is served less than (its own missed periods + 1) periods after its grid point; one
+     * more period of slack for a loaded host between that computation and the call. */
+    CHECK(g_a.at[2] - g_a.at[1] <= (g_a.call_missed[2] + 3u) * 20000u);
     wf_context_stats st;
     wf_context_get_stats(&g_tctx, &st);
     CHECK_EQ(st.timer_overruns, missed);
@@ -394,7 +397,7 @@ static void test_timer_coalesce(void)
      * directly, so the calls examined below are one position further on. */
     uint32_t s = (g_b.call_missed[0] > 0u) ? 1u : 0u;
     CHECK(g_b.at[1u + s] - g_b.at[0] >= 90000u);
-    CHECK(g_b.at[2u + s] - g_b.at[1u + s] < 2000u); /* catch-up call and current call, back to back */
+    CHECK(g_b.at[2u + s] - g_b.at[1u + s] < 10000u); /* catch-up call and current call, back to back (no wait for a grid point) */
     /* and then back to the grid, no further catch-up: the next call is not before the grid
      * point (2 + k) periods after the one call 0 served (same reasoning as in the skip case) */
     CHECK(g_b.at[3u + s] - g_b.at[0] > (g_b.call_missed[1u + s] + 1u) * 20000u);

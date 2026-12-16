@@ -197,6 +197,10 @@ class Plan:
                 linux.append(proc)
             else:
                 self.other_processes.append(proc)
+        # processes of the deployment the native view does not list (the simulated FPGA domain)
+        listed = {p["id"] for p in view["processes"]}
+        self.other_processes += [{"id": p["id"], "kind": p["kind"], "execution": p.get("execution", "")}
+                                 for p in self.ir.get("processes", []) if p["id"] not in listed]
         if not linux:
             kinds = sorted({f"{p['kind']}/{p['execution']}" for p in view["processes"]}) or ["none"]
             self.reason = ("deployment '" + self.deployment + "' has no Linux process that runs on the build host "

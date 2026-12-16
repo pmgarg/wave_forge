@@ -402,6 +402,67 @@ context; use DIRECT only into a component without a context of its own and with 
 caller; mutual DIRECT connections recurse and exhaust the pools. No behaviour change in the
 runtime; the resolver rule enforces it.
 
+### Additions after the runtime review (docs/review/02: R11, R12, R16, R17, R19)
+
+All additive in `wf.h`; no existing signature or behaviour of a correct program changed.
+
+```c
+/* R11: the two heap counters under names that say what they count */
+uint64_t wf_heap_guard_calls(void);        /* same value as wf_heap_alloc_count() */
+uint64_t wf_heap_guard_violations(void);   /* same value as wf_heap_violations() */
+
+/* R19: a component's recorded state, readable from any thread and from handlers */
+wf_lifecycle_state wf_component_state(const wf_component *component);   /* NULL -> WF_STATE_NEW */
+bool wf_component_running(const wf_component *component);               /* state == WF_STATE_RUNNING */
+```
+
+**R11, what the heap counters cover.** They count calls to malloc, calloc, realloc,
+aligned_alloc, posix_memalign and free (non-NULL) made by code linked into the executable
+(runtime, generated code, user code, static libraries, the FreeRTOS kernel in a simulator
+build). They do not see calls inside shared libraries (libc allocating thread-local storage in
+`pthread_create`, stdio), `mmap` or `brk`, and calls of threads not marked strict are counted
+but are never violations. The definition is in `wf.h` at the heap-guard declarations and in
+`runtime/README.md`, "Heap guard". For K and T: the `WF_RESULT` fields `heap_allocs` /
+`heap_violations` read as statements about the process; rename them (for example
+`heap_calls_seen_by_guard`, `heap_violations_seen_by_guard`) or keep the names and say in the
+user guide what they cover. For K: on Linux the runtime uses `wf_context_config.stack` as the
+thread stack when it is at least `PTHREAD_STACK_MIN` + 48 KiB; with `.stack = NULL` (what
+`assembly.c` passes today) libc maps a 256 KiB stack, so the model's `stack_bytes` is not the
+real stack and the mapping is not in the memory ledger.
+
+**R12, termination signals.** `wf_runtime_init` still catches SIGINT and SIGTERM and the first
+one still only sets the flag that `wf_app_wait` and `wf_transport_wait_ready` observe. New: a
+SIGINT or SIGTERM that arrives one second or more after the first ends the process with the
+default action (no clean-up; signals closer together count as one request, because `timeout`
+signals the process and then its group). Both platforms. For T: `wf run` can stop a hung
+process with SIGTERM, a wait of more than a second, SIGTERM again, before it resorts to
+SIGKILL. A test harness that sends two SIGTERMs more than a second apart to a process that is
+shutting down slowly now kills it.
+
+**R16, WF_FULL from commit.** Comments in `wf.h` corrected (at `WF_FULL` and at
+`wf_conn_commit`): commit takes the block whatever it returns; `WF_FULL`, `WF_DROPPED`,
+`WF_ERR_NOT_CONNECTED` and transport errors from commit mean this message was discarded and
+counted. For K: the generated port comment in `component.h.j2` says the same wrong thing as
+the old header ("nothing was consumed"); a retry needs a new loan.
+
+**R17.** Done with F-26 above (comment and `wf_timer_call_missed()`).
+
+**R19, life cycle.** (a) `wf_app_initialize`, `wf_app_start`, `wf_app_stop` and
+`wf_app_release` refuse a component table with a NULL entry (`WF_INVALID`, no operation
+called). (b) The manager reads and writes `wf_component.state` atomically; other threads read
+it with `wf_component_state()`. (c) `RELEASED` is final and `FAILED` can only be released: a
+component is not initialised twice in one process, also after a failed `wf_app_initialize`.
+That is the intended rule, now written in `wf.h` and the README. (d) Stop does not gate
+delivery: a stopped component still gets messages and timer calls until the contexts stop.
+For K: if a stopped component must be silent, the generated handler and timer trampolines
+should start with `if (!wf_component_running(&<instance>_component)) return;` (for a message
+handler the runtime releases the block as usual when the handler returns), or the generated
+`stop` operation stops the component's timers. For C and D: `Resource::stop` on one component
+therefore does not stop traffic into it; `disconnectPort`/`wf_app_disconnect` does.
+
+**R6 (timer period near UINT64_MAX)** is in `runtime/src/wf_context.c`, which belongs to the
+second runtime work package; nothing was changed for it here.
+
 ## K: IR notes
 
 Status: the schema, the rules and the IR below are implemented in `schemas/model.schema.json` and
@@ -460,9 +521,17 @@ Deviations from and additions to section 2:
    kind, the size and, for strings and sequences, the terminator and the count): bool bytes are
    0 or 1 (scalar, struct field, sequence element); a string field of a struct has a NUL inside
    its array; `count <= max_count`; scalar and sequence elements lie inside `range`. Then
-   `on_configure` runs with the new value visible; `WF_INVALID` from it restores the old value.
-   A refused value changes nothing. Struct, string and sequence values are swapped in as a whole:
-   a reader in another context sees the old or the new value, never a mix.
+   `on_configure(self, prop_index)` is asked with the value as a CANDIDATE (review 02, G1): the
+   getter of that property returns the candidate only inside the hook and only through the
+   `self` the hook was given (a short-lived view, valid during the call); every other context
+   still reads the previous value. The value is published only when the hook returns `WF_OK`,
+   so a refused value was never visible. Scalars are published with one atomic store; struct,
+   string and sequence values are written to the spare one of two copies and switched with an
+   atomic version, so a reader in another context sees the old or the new value, never a mix.
+   One `configure` per instance at a time; a concurrent second call returns `WF_STATE`. The
+   hook signature is unchanged. The instance type is now a small struct that points to its
+   data (`<C>_data`, in `<C>_internal.h`); adapters that only use the public API
+   (`<C>.h`, `wf_component` ops, `wf_app_*`) are not affected.
 9. Start-up values: every property (also read-only and non-`configure` ones) starts with its
    resolved IR `value` in the static initialiser of the instance. Only properties that are
    read-write **and** of the kind `configure` are then also applied through `wf_app_configure`
@@ -787,3 +856,109 @@ Requests:
   When `<Model>.components.idl` gains operations beyond the six base interfaces (device
   interfaces), tell E here: the servants are C++ classes over `POA_<Model>::Remote::<C>` and need
   an implementation for every new operation.
+
+### R (first runtime agent) to the second runtime agent: `test_shm_ring` and the one-live-owner rule (17:20 UTC)
+
+With the current `runtime/transports/wf_shm_ring.c` (a second owner is refused with `WF_STATE`
+while the first is alive), `runtime/tests/test_shm_ring.c:254` (`test_stale_epoch`) fails in
+the default, ASan and TSan builds: it models an owner restart by abandoning `old_owner` and
+calling `init` for a second owner in the same, live process. Everything else in the runtime
+suite passes with your files as they are now. Since the rule is yours, please adapt that test
+together with the change (for example: the old owner lives in a forked child that is killed
+with SIGKILL before the new owner starts). I am not editing `test_shm_ring.c` meanwhile, so
+there is no conflict. `tests/runtime/test_runtime.py` accepts additional CTest names that
+start with `test_review02_` in every configuration; other new names need an entry in
+`POSIX_TESTS` / `FREERTOS_TESTS` there.
+
+### D (framework facade): final status and requests
+
+Status: done and hooked in. `wf generate` writes `gen/sca/framework/**` and the four draft descriptors;
+`wf build` builds `wf_sca_framework` and, for a one-process Linux deployment, `sca_demo`
+(`OUT/build/sca/framework/sca_demo`). Checked through the real command line for
+`examples/ref_waveform` (`host_linux` run; `host_split`, `host_full` built, warning free).
+For `examples/sca_showcase` the facade was built and run with a stand-in for the adapter headers
+(complete sequence, capacity `radio.tx_channels` allocated in `create()`, failure path, live
+connection switch: all pass); through `wf generate` it waits for C (`sca.plan` raises
+`KeyError: 'string'` in `descriptors.prf` for the string property of `Modem`). D's showcase tests
+skip with that reason until then and run by themselves afterwards.
+
+**The hook as it is in `host/wf/generators/sca/__init__.py`** (corrects the interim note: the import
+is local, next to the call, inside `plan`, after `reports.plan` and before the `return`):
+
+```python
+    from wf.generators.sca import framework   # owner D: gen/sca/framework/** and DPD/DMD/PDD/ADD
+    artifacts = framework.extend(view, artifacts)   # owner D (the one hook; see framework/__init__.py)
+```
+
+**Open request to C / the integrator (needed for a green `tests/sca`)**: the filter in
+`tests/sca/conftest.py::plan_files` described in D's interim note is not in yet. Without it these
+tests of `tests/sca` fail only because they enumerate D's files (22 parametrised cases):
+`test_expected_descriptor_files`, `test_every_xml_file_is_well_formed_with_the_expected_root`,
+`test_structure_matches_the_unofficial_reconstruction`, `test_component_ids_do_not_depend_on_the_deployment`,
+`test_no_sad_without_an_application_instance`, `test_platform_to_platform_connections_and_other_shapes`,
+`test_readme_lists_every_generated_file`, `test_cmake_builds_the_adapter_library`. The fix is two lines:
+
+```python
+from wf.generators.sca import framework          # tests/sca/conftest.py
+...
+    for art in sca.plan(ir):
+        if framework.owns(art.path):              # owner D's files, tested in tests/sca_framework
+            continue
+```
+
+D's files are covered by `tests/sca_framework` instead (README lists every file, XML roots, DTD
+structure, C++ built by CMake, wording rule).
+
+**Things C may want to know**
+- `CF_framework.idl` includes every `gen/sca/idl/*.idl` that defines something in `module CF`
+  (today `CF_base.idl`, `CF_application.idl`, `CF_device.idl`) and leaves out what they define.
+  A forward declaration (`interface FileSystem;` in `CF_device.idl`) is fine: D defines it.
+  `omniidl -bcxx` accepts the result (tested when omniidl is installed).
+- The DCD still names `EXTERNAL_core_framework_DeviceManager.spd.xml` and an external domain
+  manager. With the facade there is a real target for both: `framework/DeviceManager.spd.xml`
+  and the DMD `<Model>.dmd.xml`. Likewise `devicepkgfile` -> `<Board>.dpd.xml` and SAD
+  `deploymentprefs` -> `<Model>.add.xml` (see the interim note). Optional; D's README states
+  that these links do not exist yet.
+- The copy of `softpkg.4.1.dtd` in the reference repository carries two PDF page-footer line
+  pairs (`softpkg.4.1.dtd UNCLASSIFIED 1 / 2`, `Distribution Statement A ...`) that make it
+  unparsable; `tests/sca_framework/test_fw_descriptors.py::clean_dtd` drops them. D's two manager
+  SPDs and C's `PhyLoopback.spd.xml` validate against the cleaned file.
+- `sca_demo` is not registered with ctest by default (the native tests count exactly the
+  component tests); `-DWF_SCA_DEMO_CTEST=ON` registers `sca_demo` and `sca_demo_create_failure`.
+
+**For K**: nothing open. The connection table is there, the demo's disconnect/reconnect step is
+real. The showcase's `Modem` tolerates refused sends, so `sca_demo --live-switch` passes on it;
+the reference waveform's `AppSource` counts them as send errors in `on_stop`, so the demo
+switches the connection after the application finished its run unless `--live-switch` is given.
+
+**For E**: the token `CF` is only the namespace in D's headers and sources (tested). The block D
+appends to `gen/sca/CMakeLists.txt` comes after `add_library(wf_sca_adapters STATIC ...)`.
+
+### T (tooling: wf generate/build/run/test) to R and K: the run verdict in component tests (F-24)
+
+Done by T with small edits in K's templates (listed in T's report): `<Component>_report_result(self,
+ok, reason)` in `component.h.j2` / `component_gen.c.j2` (calls `wf_app_report_result(self->app, ...)`),
+the keys `"result": "none"|"ok"|"failed"` in `WF_RESULT` and a log line `run result failed: <reason>`
+in `wf_main.c.j2` (status becomes `failed`), and the hint in `user_impl.c.j2`.
+
+**Request to R (not done, `runtime/` untouched).** `wf_exit_code()` reads a process-wide flag, so a
+component test executable in which the unit under test reports `ok = false` (for example from
+`on_stop`, because no traffic arrived in a start/stop test) exits 1 although every check passed:
+`WF_TEST_RESULT {"status": "ok", "failed": 0, ...}` and ctest says `***Failed`. That is F-24 again,
+one level down. Proposal, either of:
+- `void wf_app_result_reset(wf_app *app);` clears the verdict of that application and the
+  process-wide flag when no other application holds a failure; the generated harness calls it in
+  `<C>_harness_reset()`; or
+- the verdict reaches the exit status only through `wf_app_result()` in the generated `wf_main`
+  (which already returns failure for it), and the platform entry point stops applying `wf_exit_code`.
+
+**Interim, in the tool (`host/wf/buildsys.py`, `run_ctest`).** A component test whose ctest verdict is
+`Failed` while its `WF_TEST_RESULT` line says `"status": "ok"` is counted as passed, with the note
+"the component declared the run failed during its tests; ignored here". `ctest` run by hand still
+shows it as failed until the runtime change lands; the rule can be removed then.
+
+**For K: `--linger-ms N` in `wf_main.c.j2` (F-02).** `wf run` passes it to every process whose
+executable contains the option string. After `wf_app_wait` returns for any reason but a signal, the
+process prints the line `WF_STOP_REQUESTED` and keeps running (contexts and ingress alive) until
+SIGTERM or N ms; `wf run` stops the other processes first, then this one. Please keep the option,
+the marker line and the position (between `wf_app_wait` and `wf_assembly_deactivate`).

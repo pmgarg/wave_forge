@@ -6,6 +6,12 @@
 
 set(WF_TEST_TIMEOUT 180)
 
+# Transport names carry WF_RUN_ID. Two builds of this suite may run at the same time on one
+# host (they share /dev/shm and the abstract socket namespace), and since a second owner or a
+# second peer of a live ring is refused, each build directory gets its own run id.
+string(MD5 WF_TEST_RUN_TAG "${CMAKE_BINARY_DIR}")
+string(SUBSTRING "${WF_TEST_RUN_TAG}" 0 8 WF_TEST_RUN_TAG)
+
 function(wf_test_target target source platform)
     add_executable(${target} ${source})
     wf_runtime_private_settings(${target})
@@ -15,7 +21,7 @@ endfunction()
 function(wf_register_test name target)
     add_test(NAME ${name} COMMAND ${target} ${ARGN})
     set_tests_properties(${name} PROPERTIES TIMEOUT ${WF_TEST_TIMEOUT}
-        ENVIRONMENT "WF_RUN_ID=ctest.${name}")
+        ENVIRONMENT "WF_RUN_ID=ctest.${WF_TEST_RUN_TAG}.${name}")
 endfunction()
 
 set(WF_SIM_TESTS OFF)
@@ -24,7 +30,7 @@ if(WF_HAVE_FREERTOS AND WF_SANITIZE STREQUAL "")
 endif()
 
 # name, timing-sensitive?
-set(WF_PORTABLE_TESTS test_pool test_context test_conn test_ingress test_app test_sca)
+set(WF_PORTABLE_TESTS test_pool test_context test_conn test_ingress test_app test_sca test_review02_local)
 set(WF_TIMING_TESTS test_context test_conn)
 
 foreach(t IN LISTS WF_PORTABLE_TESTS)
@@ -53,7 +59,7 @@ endforeach()
 function(wf_register_exit_test name target expect)
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${target}> -DEXPECT=${expect}
                                   -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
-    set_tests_properties(${name} PROPERTIES TIMEOUT ${WF_TEST_TIMEOUT} ENVIRONMENT "WF_RUN_ID=ctest.${name}")
+    set_tests_properties(${name} PROPERTIES TIMEOUT ${WF_TEST_TIMEOUT} ENVIRONMENT "WF_RUN_ID=ctest.${WF_TEST_RUN_TAG}.${name}")
 endfunction()
 if(WF_PLATFORM STREQUAL "posix")
     wf_test_target(test_verdict test_verdict.c wf_platform_posix)
@@ -65,7 +71,7 @@ if(WF_SIM_TESTS)
 endif()
 
 if(WF_PLATFORM STREQUAL "posix")
-    foreach(t test_shm_ring test_unix_socket test_sca_remote)
+    foreach(t test_shm_ring test_unix_socket test_sca_remote test_review02_transports)
         if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${t}.c)
             wf_test_target(${t} ${t}.c wf_platform_posix)
             wf_register_test(${t} ${t})

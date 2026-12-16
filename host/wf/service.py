@@ -130,6 +130,41 @@ def _unsafe_integers(node, path: str = "") -> list[str]:
     return found
 
 
+def _link_operations(iface: dict) -> list[dict]:
+    """Operations of a request/reply or operations interface, in the compiler's own terms (wf.lower)."""
+    from .lower import operations_of
+    return [op for op in operations_of(iface) if isinstance(op.get("id"), str) and isinstance(op.get("request"), str)]
+
+
+def _link_message(iface: dict | None, messages: dict) -> dict | None:
+    """What a connection carries: the message of a push interface, or the request and reply messages of a
+    request/reply or operations interface with the largest wire size among them (each direction is checked
+    against the transport by the compiler on its own lowered connection)."""
+    if not iface:
+        return None
+    if iface.get("style", "push") == "push":
+        message = messages.get(iface.get("message"))
+        return {"id": message["id"], "max_wire_bytes": message_layout(message)["max_wire_bytes"]} if message else None
+    ops = _link_operations(iface)
+    names = [n for op in ops for n in (op["request"], op.get("reply")) if isinstance(n, str)]
+    known = [messages[n] for n in dict.fromkeys(names) if n in messages]
+    if not ops or len(known) != len(dict.fromkeys(names)):
+        return None
+    label = "; ".join(op["request"] + (f" -> {op['reply']}" if op.get("reply") else "") for op in ops)
+    return {"id": label, "max_wire_bytes": max(message_layout(m)["max_wire_bytes"] for m in known),
+            "messages": [m["id"] for m in known]}
+
+
+def _link_interface(iface: dict | None) -> dict | None:
+    if not iface:
+        return None
+    out = {"id": iface.get("id"), "style": iface.get("style", "push")}
+    if out["style"] != "push":
+        out["operations"] = [{"id": op["id"], "request": op["request"], "reply": op.get("reply")}
+                             for op in _link_operations(iface)]
+    return out
+
+
 def _default_process(domain: dict) -> str:
     """Default process name of a domain; mirrors the naming in wf.resolve.resolve()."""
     if domain["kind"] != "fpga":
@@ -173,6 +208,7 @@ class StudioService:
                  library_dir: Path | None = None, templates_dir: Path | None = None) -> None:
         self._bind(Path(model_path))
         self.templates_dir = Path(templates_dir).resolve() if templates_dir else repo_root() / "library" / "templates"
+        self.examples_dir = repo_root() / "examples"
         self.ai_enabled = False            # the agent layer is off until the user switches it on
         self._kernel = None
         self.pack_dirs = [Path(p).resolve() for p in (pack_dirs or [])]
@@ -568,12 +604,12 @@ class StudioService:
                 scope = "inter_process"
             else:
                 scope = "intra_process"
-            message = messages.get(interfaces.get(f_port["interface"], {}).get("message")) if f_port else None
-            wire = message_layout(message)["max_wire_bytes"] if message else None
+            iface = interfaces.get(f_port["interface"]) if f_port else None
             entry.update({
                 "available": True,
                 "link": {"from_domain": f_dom["id"], "to_domain": t_dom["id"], "scope": scope},
-                "message": {"id": message["id"], "max_wire_bytes": wire} if message else None,
+                "message": _link_message(iface, messages),
+                "interface": _link_interface(iface),
                 "_fpga_sides": (f_dom["kind"] == "fpga") + (t_dom["kind"] == "fpga"),
                 "_offered": _link_transports(pack, f_dom["id"], t_dom["id"]),
             })
@@ -825,6 +861,7 @@ class StudioService:
         return self._kernel
 
     def _agent_call(self, tool: str, args: dict) -> dict:
+        self._agent_on()   # before any import of wf.agent
         from wf.agent.tools import ToolError
         kernel, _assistant = self._agent_kernels()
         try:
@@ -956,6 +993,7 @@ class StudioService:
         return pid
 
     def _load_proposal(self, pid: str) -> dict:
+        self._agent_on()   # before any import of wf.agent
         from wf.agent.proposals import OpError
         kernel, _assistant = self._agent_kernels()
         try:
@@ -1116,7 +1154,8 @@ class StudioService:
 
     def _reference_logic(self) -> dict:
         """Component id -> [(shape, directory, source label)] for every reference user-logic directory shipped
-        with the library (library/user/<Component>) and with the templates (library/templates/user/<id>/<Component>)."""
+        with the library (library/user/<Component>) and with the templates (library/templates/user/<id>/<Component>,
+        or examples/<name>/user/<Component> for a template that points at an example)."""
         found: dict[str, list] = {}
         for entry in self._library()[0]:
             comp = entry["component"]
@@ -1125,7 +1164,9 @@ class StudioService:
                 found.setdefault(comp["id"], []).append((self._component_shape(comp), folder, f"library component {comp['id']}"))
         for entry in self._templates()[0]:
             for comp in entry["model"]["components"]:
-                folder = self.templates_dir / "user" / entry["id"] / str(comp.get("id"))
+                root = (self.examples_dir / entry["example"] / "user" if entry.get("example")
+                        else self.templates_dir / "user" / entry["id"])
+                folder = root / str(comp.get("id"))
                 if folder.is_dir() and not folder.is_symlink():
                     found.setdefault(comp["id"], []).append((self._component_shape(comp), folder, f"template {entry['id']}"))
         return found
@@ -1176,8 +1217,18 @@ class StudioService:
         for path in sorted(self.templates_dir.glob("*.json")):
             try:
                 doc = parse_json(path.read_bytes())
+                example = doc.get("example") if isinstance(doc, dict) else None
+                if example is not None:
+                    # A template may point at an example of this checkout (examples/<name>/model.json with its
+                    # user code) instead of carrying a copy. It is offered only while that example exists.
+                    if not isinstance(example, str) or not NAME_RE.match(example):
+                        raise ValueError("'example' must be the name of a directory under examples/")
+                    source = self.examples_dir / example / "model.json"
+                    if not source.is_file() or source.is_symlink():
+                        continue
+                    doc = {**doc, "model": parse_json(source.read_bytes())}
                 if not isinstance(doc, dict) or not isinstance(doc.get("model"), dict):
-                    raise ValueError("a template is an object with a 'model'")
+                    raise ValueError("a template is an object with a 'model' or an 'example'")
                 diags = Diagnostics()
                 validate_model_schema(doc["model"], diags)
                 if diags.has_errors:
@@ -1198,7 +1249,7 @@ class StudioService:
                 "counts": {"components": len(model["components"]), "instances": len(model["assembly"]["instances"]),
                            "connections": len(model["assembly"]["connections"]), "deployments": len(model["deployments"])},
                 "deployments": [{"id": d["id"], "board": d["board"]} for d in model["deployments"]],
-                "model": model})
+                "example": example, "model": model})
         return entries, problems
 
     def templates(self) -> dict:

@@ -35,13 +35,13 @@ def assert_clean_run(report: dict, strict: bool = True) -> None:
     assert report["ok"], json.dumps({p: r["problem"] for p, r in report["processes"].items()})
     assert not report["timed_out"]
     summary = report["summary"]
-    assert summary["heap_violations"] == 0
+    assert summary["heap_violations"] == (0 if strict else None), "without the heap guard nothing is measured"
     assert summary["heap_guard"] is strict
     assert summary["dropped"] == 0
     for pid, proc in report["processes"].items():
         assert proc["ok"] and proc["exit_code"] == 0, f"process {pid}: {proc['problem']}"
         assert proc["result"]["status"] == "ok"
-        assert proc["result"]["heap_violations"] == 0
+        assert proc["result"]["heap_violations"] == (0 if strict else None)
         if strict:
             assert proc["result"]["heap_guard"] is True
     for cid, conn in summary["connections"].items():
@@ -232,10 +232,15 @@ def test_fresh_templates_build_and_pass_their_tests(tmp_path):
     out, user = prepare(tmp_path, REF_MODEL, "host_linux", None)
     assert (user / "AppSource" / "test_AppSource.c").is_file()
     proc = wf("test", out, "--strict", "--duration-ms", "300", "--json")
-    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    # Empty logic sends nothing. The tool reports that as INCOMPLETE (exit code 3: nothing to judge yet),
+    # not as a pass and not as a failure.
+    assert proc.returncode in (0, 3), proc.stdout[-3000:] + proc.stderr[-3000:]
     report = json.loads(proc.stdout)
     assert report["component_tests"]["passed"] == 3 and report["component_tests"]["failed"] == 0
-    assert report["system"]["ok"] is True          # nothing is sent, nothing is lost, nothing allocates
+    run = report["system"]["run"]                  # nothing is sent, nothing is lost, nothing allocates
+    assert all(p["ok"] for p in run["processes"].values()) and all(run["acceptance"].values())
+    if proc.returncode == 3:
+        assert report["verdict"].startswith("INCOMPLETE") and run["nothing_moved"] is True
     assert props(report["system"]["run"], "app")["pdus_ok"] == 0
     log = (out / "build" / "wf-build-host.log").read_text()
     assert "warning:" not in log
@@ -306,11 +311,16 @@ def test_relay_overrides_reach_the_right_process(tmp_path):
     assert code == 1 and report["ok"] is False
     assert report["processes"]["apu_main"]["result"]["failed_step"] == "stop"
     assert props(report, "src")["ok"] == 0
-    for value in ("src.level=256", "src.level=101", "src.trim=-129", "src.count=abc", "src.enabled=2", "src.gain=x"):
+    # A value the component itself refuses (on_configure) ends the run at once, in the process.
+    for value in ("src.level=101",):
         code, report = run_json(out, "--set", value)
         assert code == 1, f"--set {value} must be rejected"
         assert report["processes"]["apu_main"]["result"]["failed_step"] == "overrides"
         assert report["elapsed_s"] < 5, "a rejected value must end the run at once"
+    # A value that is not of the property type is refused by `wf run` before anything starts (exit code 2).
+    for value in ("src.level=256", "src.trim=-129", "src.count=abc", "src.enabled=2", "src.gain=x"):
+        proc = wf("run", out, "--json", "--set", value)
+        assert proc.returncode == 2 and proc.stdout == "", f"--set {value} must be rejected before the start"
 
 
 def test_heap_guard_catches_allocation_in_a_handler(tmp_path):
@@ -370,11 +380,11 @@ def test_user_compile_error_is_a_tool_failure(tmp_path):
     out = tmp_path / "out"
     generate(RELAY_MODEL, "one", out, user)
     proc = wf("build", out, "--strict")
-    assert proc.returncode == 5
+    assert proc.returncode == 6, "exit code 6: the build failed in user or generated code"
     assert "Relay_linux_c.c" in proc.stdout + proc.stderr
     assert wf("run", out).returncode == 3, "nothing to run after a failed build"
     test = wf("test", out, "--strict")
-    assert test.returncode == 5 and "RESULT: FAIL" in test.stdout
+    assert test.returncode == 6 and "RESULT: FAIL" in test.stdout
 
 
 # --------------------------------------------------------------------------- deployments that do not (fully) run here

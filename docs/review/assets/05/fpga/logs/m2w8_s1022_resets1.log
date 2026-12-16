@@ -1,0 +1,18 @@
+ERROR @41533: m1 packet 307 differs: got 2 bytes, expected 1
+ERROR @41534: m0 packet 403 differs: got 2 bytes, expected 1
+ERROR @108253: m1 packet 2066 differs: got 3 bytes, expected 2
+ERROR @138849: m0 packet 2299 differs: got 2 bytes, expected 1
+ERROR @168219: m1 packet 3161 differs: got 3 bytes, expected 2
+ERROR @168224: m0 packet 2624 differs: got 3 bytes, expected 2
+ERROR @181732: m1 packet 3494 differs: got 3 bytes, expected 2
+ERROR @182264: m0 packet 2993 differs: got 45 bytes, expected 44
+ERROR @202299: m0 packet 3359 differs: got 3 bytes, expected 2
+ERROR @205568: m1 packet 4091 differs: got 65 bytes, expected 64
+ERROR @213782: m0 packet 3803 differs: got 2 bytes, expected 1
+ERROR @245509: m0 packet 4467 differs: got 3 bytes, expected 2
+ERROR @245523: m1 packet 4722 differs: got 2 bytes, expected 1
+ERROR @281121: m0 packet 5474 differs: got 2 bytes, expected 1
+ERROR @281621: m1 packet 5329 differs: got 37 bytes, expected 36
+ERROR @294329: m1 packet 5925 differs: got 2 bytes, expected 1
+ERROR @294708: m0 packet 5588 differs: got 32 bytes, expected 31
+RESULT comp=Dut data_w=8 seed=1022 cycles=300236 resets=11 errors=17 | axil: writes=23019 (slverr 4471) reads=21967 (slverr 4345) aw_first=3165 w_first=3323 same_cycle=16534 aw_while_b_pending=16912 read_during_write=4512 enable_toggles=303 loop_count_reads=0 | comb_probes=18820 | s0: pkts_in=5618 beats_in=121498 pkts_out=5618 beats_out=121478 stalled_cycles=53683 | s1: pkts_in=6154 beats_in=134948 pkts_out=6153 beats_out=134887 stalled_cycles=90212 | FAIL

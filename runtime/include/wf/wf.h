@@ -287,6 +287,8 @@ typedef struct {
     uint64_t sent, delivered, full, dropped, deadline_miss, errors;
     uint32_t high_water;
     uint64_t refused;            /* loans, commits and sends refused while disconnected (appended) */
+    uint64_t dropped_at_stop;    /* part of `dropped`: accepted messages given up because the destination
+                                  * context stopped before it handled them (appended) */
 } wf_conn_stats;
 
 wf_status wf_conn_init(wf_conn *conn, const wf_conn_config *cfg);
@@ -501,6 +503,11 @@ typedef enum {
     WF_WAIT_NONE = 0, WF_WAIT_STOP_REQUESTED, WF_WAIT_SIGNAL, WF_WAIT_DURATION
 } wf_wait_reason;
 wf_wait_reason wf_app_wait_reason(void);
+
+/* True once SIGINT or SIGTERM has arrived (hosted targets; always false elsewhere). For
+ * start-up loops that run before wf_app_wait, such as waiting for the links of a process:
+ * wf_app_stop_requested() is true as well from that moment on. */
+bool wf_termination_requested(void);
 
 /* ---- SCA completion: connections that can be disconnected -------------- */
 /* A connection is enabled after wf_conn_init. While it is disabled, wf_conn_loan,

@@ -65,8 +65,9 @@ language model.
 
 ```
 wf agent check MODEL [--deployment D] [--out OUT] [--user-dir DIR] [--scope all|architecture|code]
-                     [--no-cppcheck] [--strict] [--json]
+                     [--aep DOMAIN=PROFILE]... [--no-cppcheck] [--strict] [--json]
 wf agent rules [--all] [--json]
+wf agent aep [--profile sca_aep|lw_aep] [--json]
 ```
 
 A finding is `{rule_id, severity, subject, message, evidence, suggestion}`. Rule ids are stable:
@@ -74,11 +75,69 @@ A finding is `{rule_id, severity, subject, message, evidence, suggestion}`. Rule
 source. `wf agent rules` prints the table with severity and rationale. Exit code 2 when the compiler
 reports errors or a finding has severity error (`--strict` adds warnings), otherwise 0.
 
-Code rules read **user-owned code only** (default `<model dir>/user`); generated code is never
-analysed. The scanner is a small C tokenizer and function-body scanner, not a compiler front end:
-it finds call sites, definitions and simple patterns, and it says so in each finding's evidence. If
-`cppcheck` is installed it is run with a time bound and its XML output is folded in as `A-CODE-09`;
-without it the report states `cppcheck absent`.
+There are 17 architecture rules (`A-ARCH-01` to `A-ARCH-17`) and 10 code rules (`A-CODE-01` to
+`A-CODE-10`). Code rules read **user-owned code only** (default `<model dir>/user`), with one
+exception: `A-CODE-10` also reads the generated per-component sources when `--out` is given. The
+scanner is a small C tokenizer and function-body scanner, not a compiler front end: it finds call
+sites, definitions and simple patterns, and it says so in each finding's evidence. If `cppcheck` is
+installed it is run with a time bound and its XML output is folded in as `A-CODE-09`; without it
+the report states `cppcheck absent`.
+
+Some rules worth knowing:
+
+- `A-ARCH-17` (error): a connection bound to `direct` runs the receiver's handler in the sender's
+  thread. That is safe only into a component without timers, whose inputs are all `direct` from one
+  sender that has a single context, and when the `direct` connections form no cycle. The finding
+  lists every reason that applies and carries the change that removes it as a typed proposal:
+  `bind_transport` with `transport: local_queue` (`evidence.proposal`). It states the same
+  condition as the resolver's rule for `direct`, so the compiler error and the explanation point at
+  the same connection.
+- `A-CODE-05`: a handler keeps a pointer to its message. Targets that outlive the call are reported:
+  component state, file-scope variables and **function-static** variables (`static const Pdu *last;`
+  inside the handler, also when initialised in the declaration). A local alias (`const Pdu *p = msg;`)
+  is followed one assignment at a time.
+- `A-CODE-06`: the result of a generated `_send`, `_commit` or `_loan` is ignored. A call whose
+  value is used through a conditional expression (`rc = a ? X_commit(..) : Y_commit(..);`) is not
+  reported.
+- `A-ARCH-14` (warning): a property of kind `allocation` on a component that is not a device.
+  `A-ARCH-15` (warning): an operation with a reply whose client implementation has no handler for
+  the reply port. `A-ARCH-16` (note): request and reply share no integer field to correlate on.
+
+**Model shapes.** Properties of type `string`, `struct` and `sequence` with `kinds`, and interfaces
+of style `request_reply` and `operations`, are accepted everywhere. The architecture rules and the
+per-connection tools work on the lowered model (the push connections `c__op` and `c__op_reply` the
+loader derives), so a finding may name a lowered connection or port; hooks are named after the
+lowered ports (`Comp_on_port_op`, `Comp_on_port_op_reply`). Tools that take a connection id take
+the id as written in the model file.
+
+### AEP limits check (`A-CODE-10`)
+
+> **Indicative: derived from POSIX option groups, unverified against the official SCA 4.1
+> Appendix B tables.** A finding from this rule is a prompt to look the function up in Appendix B.
+> It is not a statement about the standard, and its absence is not evidence of anything.
+
+The rule reports calls from component code to functions outside the allow-list of the Application
+Environment Profile assumed for the component's domain: `lw_aep` (SCA 4.1 Lightweight AEP) for a
+component placed on an `rtos` domain, `sca_aep` (SCA 4.1 AEP) for one placed on a `linux` domain.
+`--aep DOMAIN=PROFILE` selects per board domain or per target kind (`--aep rpu=sca_aep`,
+`--aep linux=lw_aep`, `--aep rpu=off`); a bare `--aep off` turns the rule off.
+
+- The allow-lists are data: `aep_profiles.json` (POSIX option groups with their functions, and the
+  groups each profile draws on). They were written from memory of POSIX.1-2008 and POSIX.13 and
+  were not compared with Appendix B; the file says so in its `label`, and a copy whose label was
+  changed is refused when it is loaded. `wf agent aep` prints the profiles. Correct the data file, not your
+  code, when a function is wrongly listed.
+- Always allowed: `wf_*` and generated `wfgen_*` calls, the component's own functions (those
+  defined or declared in its sources, in the generated headers, or in shared user code outside the
+  component directories), function-like macros it defines, and compiler built-ins.
+- Dynamic memory (`malloc`, `calloc`, `realloc`, `free`, `new`) is left to `A-CODE-01` and is not
+  reported twice.
+- Findings are warnings with `file:line`, never errors. A known POSIX function outside the profile
+  is reported with the group it belongs to; a call to a function the data file does not know at
+  all is reported as unknown. In C++ sources only known POSIX names are reported.
+- Scanned: user sources per component, and with `--out` the generated sources under
+  `gen/components/<Component>/`. Test files (`test_*`) are skipped. Shared user code is checked
+  against every profile in use.
 
 ## Part 2: tool kernel
 
@@ -111,15 +170,27 @@ Every call is:
   `truncated_fields`;
 - recorded in `<project>/.wf/audit.jsonl`: time, tool, effect, caller, SHA-256 of the arguments and
   of the result, outcome, and for proposals the id and the approver. Apply and job calls also
-  record `approval_source`: `cli` or `studio`.
+  record `approval_source`: `cli` or `studio`. A provider run adds one line of its own
+  (`assistant.ask` or `assistant.draft`, see "Token usage").
 
 **Proposals.** A proposal is `{id, base_model_digest, operations[], resulting_model, diff,
 diagnostics_before, diagnostics_after, new_errors, status}`. Edits compose by passing
 `proposal_id` to the next edit. `apply_proposal` refuses a stale proposal (the model changed since),
 refuses a proposal file that was modified after creation, re-validates, refuses new compiler errors
 unless `accept_new_errors` is given, keeps a backup under `.wf/backups/` and writes atomically.
-Applying rewrites the model file as indented JSON with the original key order; comments do not
-exist in JSON, but hand formatting of the file is not preserved.
+
+**Applying keeps the layout of the model file** (`jsonfmt.py`). Values that did not change are
+copied character for character; objects keep the order of their keys (new keys go after the
+existing ones); array elements are matched by `id`, so adding or removing one leaves the others
+alone; a new element is written like its neighbours (on one line if they are) with the file's
+indent width and line endings. Changing one value of the hand-formatted reference model changes
+one line. The rewritten text is parsed and compared with the proposal before it is written. If the
+layout cannot be kept (for example a file with duplicate keys), the file is written as indented
+JSON in the original key order instead, and the result says so: `layout_kept: false`. The result
+also reports `lines_changed: {removed, added}`, and `wf agent apply` prints it.
+
+`set_property` takes a scalar, a string, a list of scalars (sequence) or an object (struct); the
+compiler checks the value against the property's declaration.
 
 ```
 wf agent call MODEL connect_ports '{"from": "mac.to_phy", "to": "phy.tx"}'
@@ -150,7 +221,9 @@ file must be a `.json` file that loads and passes the WaveForge model schema; an
 refused without quoting its content. Paths under `.wf/`, `out/` or any hidden directory are refused.
 The result is structural: ids added and removed, and for changed elements the names of the changed
 keys plus before/after of type-like keys (`type`, `max_bytes`, `direction`, `interface`, `version`,
-wire size). Descriptions, defaults and whole objects are not returned.
+wire size). For `request_reply` and `operations` interfaces the operations are compared by id
+(added, removed, and request or reply message changed). Descriptions, defaults and whole objects
+are not returned.
 
 **Pinned tool manifest.** `tools.manifest.json` pins two things, and the kernel refuses to start
 when either differs:
@@ -160,10 +233,11 @@ when either differs:
    **tampering with tool descriptions and schemas**: a changed description cannot reach a client
    unreviewed, and a tool cannot be added, removed or change effect class silently.
 2. The SHA-256 of the source of the modules that hold the handlers and what they rely on:
-   `tools.py`, `proposals.py`, `project.py` and `catalogue.py` (line endings normalised). A changed
-   handler module is detected at start-up even when every description stayed the same.
+   `tools.py`, `proposals.py`, `project.py`, `catalogue.py` and `jsonfmt.py` (line endings
+   normalised). A changed handler module is detected at start-up even when every description
+   stayed the same.
 
-What it does not cover: the other modules of this package (`checks.py`, `cscan.py`,
+What it does not cover: the other modules of this package (`checks.py`, `cscan.py`, `aep.py`,
 `mcp_server.py`, `assistant.py`, `providers.py`), the WaveForge compiler, the Python interpreter and
 its libraries, and the manifest file itself (someone who can rewrite both a module and the manifest
 defeats it). It is a review aid and a tripwire for accidental or partial changes, not a privilege
@@ -225,7 +299,7 @@ Off unless configured through the environment:
 | `WF_AGENT_MODEL` | model id. Default for `anthropic`: `claude-opus-5-5`. Required for `openai_compatible` |
 | `WF_AGENT_BASE_URL` | API base. Must be `https://`, or `http://` on a loopback host. Required for `openai_compatible` (for example `http://localhost:8000/v1` for a local vLLM server). For `anthropic` it defaults to `https://api.anthropic.com`; `ANTHROPIC_BASE_URL` is honoured when this is unset |
 | `WF_AGENT_SHARE_SOURCE` | `off` (default) or `on`: whether a hosted provider is offered `read_user_file` and `propose_user_patch`. Ignored for a loopback provider, which always gets them |
-| `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), `OPENAI_API_KEY` | the provider's usual key variable |
+| `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), `OPENAI_API_KEY` | the provider's usual key variable. For `openai_compatible` the value is sent as `Authorization: Bearer <value>` exactly as given, so a placeholder works where a proxy on the way puts in the real key; without the variable no such header is sent |
 | `WF_AGENT_EFFORT` | Anthropic output effort: `low`, `medium` (default), `high`, `xhigh`, `max`, or `off` to omit the field for models that reject it |
 | `WF_AGENT_FALLBACKS` | Anthropic server-side refusal fallback: `auto` (default), `on`, `off` |
 | `WF_AGENT_MOCK_SCRIPT` | JSON file of scripted steps for the `mock` provider |
@@ -279,10 +353,31 @@ remove it. What bounds the damage is structural: the loop refuses to run on a ke
 apply or job tools and also passes an effect filter on every call, a tool name that is not
 registered is refused and recorded, and every call is validated and audited.
 
+**Token usage.** Every provider run reports what it used, and no price is computed here:
+
+- `wf agent ask` prints one line on stderr after the answer (stdout stays the answer alone). With
+  invented figures, to show the form: `[openai_compatible/vendor/model at openrouter.ai: 3 step(s), 30052 input tokens (24000
+  read from cache), 410 output tokens, as reported by the provider; stopped: end_turn]`.
+  `wf agent draft` prints the same figures as a `usage:` line, and on stderr when the draft fails
+  after a request was sent.
+- `--json` holds them under `usage`: `steps`, `input_tokens` (cache reads and writes included),
+  `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `per_step`, and
+  `token_source`: `provider` when every step's figures came from the provider response,
+  `estimate` when the provider reported none and sizes were estimated locally, `mixed` otherwise.
+  An estimate is good enough to stop a run; do not compute a bill from it.
+- If the provider response carries its own cost figure (some routers send `usage.cost`), it is
+  summed and passed on as `provider_reported_cost`, in the provider's unit and unchecked.
+- One line per run goes to the audit log (`<project>/.wf/audit.jsonl`, for `draft` next to the
+  output file): `tool: assistant.ask` or `assistant.draft`, provider, model, host, steps, token
+  counts, `token_source`, the stop reason. It holds counts and names only: no question, no
+  description, no reply text, no key. `usage.recorded` says whether the line was written.
+
 **Cost.** The system prompt and the tool list are byte-stable (no timestamps, sorted tools) and are
 marked cacheable for the Anthropic provider, with a second moving cache point on the newest
 message, so each step re-reads the prefix at the cached rate. The deterministic router answers the
-common questions with no tokens at all.
+common questions with no tokens at all. No cost per run is stated in this document: none has been
+measured against a live endpoint. With the mock provider a three-step run was estimated at about
+10,000 input tokens per step; measure with the usage line above on the first live run.
 
 **Provider status.**
 
@@ -298,8 +393,15 @@ common questions with no tokens at all.
   `WF_AGENT_FALLBACKS=off` to disable it. If the official SDK becomes a dependency, replace
   `AnthropicProvider` with a thin wrapper over it.
 - `openai_compatible`: Chat Completions over `urllib` for a local or self-hosted server such as
-  vLLM. **Not exercised against a live endpoint.** Only the request builder and the response parser
-  are unit-tested.
+  vLLM, or a hosted endpoint that speaks the same protocol (for example
+  `WF_AGENT_BASE_URL=https://openrouter.ai/api/v1` with the router's model id in `WF_AGENT_MODEL`).
+  **Not exercised against a live endpoint.** The request builder, the response parser, the usage
+  fields and a whole run are tested against that request and response shape over a local stand-in;
+  no test contacts a hosted address. The request holds the model id, `max_tokens`, `temperature: 0`,
+  the messages and the tool list, and no header or field that identifies you or the project. If the
+  endpoint refuses `response_format` (HTTP 400, 404 or 422 during `draft`), the request is sent once
+  more without it and later requests leave it out; the reply is checked against the schema on this
+  side either way.
 
 Requests go only to the configured base URL, over https unless it is a loopback address, and a
 redirect is an error. See "What leaves your machine" at the top for what is sent. Do not point the
@@ -310,9 +412,11 @@ assistant at a provider that must not see your model file.
 | File | Content |
 |---|---|
 | `checks.py`, `cscan.py` | analysers, rule tables, C scanner |
+| `aep.py`, `aep_profiles.json` | AEP limits check (`A-CODE-10`) and its data: POSIX option groups and the two profiles. Indicative, unverified against SCA 4.1 Appendix B |
 | `project.py` | project confinement, safe path joining, atomic writes, in-memory validation |
 | `catalogue.py` | components (model and library), boards, transports, searchable by id |
 | `proposals.py` | typed model edits, unified-diff patches, proposal store, apply |
+| `jsonfmt.py` | layout-preserving rewrite of the model file on apply |
 | `tools.py`, `tools.manifest.json` | tool registry, kernel, pinned manifest |
 | `mcp_server.py` | MCP front end |
 | `providers.py`, `assistant.py` | providers, router, tool-use loop, draft flow |

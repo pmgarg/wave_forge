@@ -94,10 +94,15 @@ def test_well_formed_with_the_expected_root(case):
     assert {rel for rel in mine if "/" not in rel} and {"framework/DomainManager.spd.xml",
                                                         "framework/DeviceManager.spd.xml"} <= set(mine)
     for rel, text in mine.items():
-        assert text.startswith('<?xml version="1.0" encoding="UTF-8"?>\n'), rel
-        assert "<!DOCTYPE" not in text, rel
+        lines = text.splitlines()
+        assert lines[0] == '<?xml version="1.0" encoding="UTF-8"?>', rel
         root = ET.fromstring(text)
         assert root.tag == root_name(rel), f"{rel}: root <{root.tag}>"
+        # The DOCTYPE names the DTD file of this kind of descriptor, as the adapter layer's files do.
+        dtd = next(name for suffix, name in SUFFIX_DTD.items() if rel.endswith(suffix))
+        assert text.count("<!DOCTYPE") == 1, rel
+        assert re.fullmatch(rf'<!DOCTYPE {root.tag} (PUBLIC "-//JTRS//DTD SCA V4\.1 [A-Z]+//EN"|SYSTEM) "{re.escape(dtd)}">',
+                            lines[1]), f"{rel}: {lines[1]}"
 
 
 def test_every_descriptor_carries_the_draft_label(case):
@@ -246,6 +251,30 @@ def test_add_references_resolve(case):
     assert [o.get("deployedname") for o in options] == [sad.get("name")]
     for ref in root.iter("channelref"):
         assert ref.get("refname") in channels, f"{rel}: channelref {ref.get('refname')} is no channel of the PDD"
+
+
+def test_links_from_the_adapter_layers_descriptors_resolve(case):
+    """SAD -> ADD, DCD -> device manager package, DPD and domain manager: every name exists."""
+    files, mine = case["files"], mine_xml(case)
+    (dmd_text,) = by_suffix(mine, ".dmd.xml").values()
+    domain_name = ET.fromstring(dmd_text).get("name")
+    for rel, root in case["xml"].items():
+        if rel in mine:
+            continue
+        for path in ("deploymentprefs/localfile", "devicemanagersoftpkg/localfile"):
+            for element in root.findall(path):
+                name = element.get("name")
+                if name.startswith("EXTERNAL_"):
+                    continue      # the adapter layer's placeholder for a core framework that is not generated
+                assert name in files, f"{rel}: {path} names {name}, which is not generated"
+                assert name in mine, f"{rel}: {path} names {name}, which is not a file of the facade"
+        for element in root.iter("devicepkgfile"):
+            name = element.find("localfile").get("name")
+            assert name in by_suffix(mine, ".dpd.xml"), f"{rel}: devicepkgfile names {name}"
+        if rel.endswith(".dcd.xml"):
+            manager = root.find("domainmanager")
+            if manager is not None and manager.get("name") is not None:
+                assert manager.get("name") == domain_name, f"{rel}: domainmanager {manager.get('name')}"
 
 
 def test_dpd_describes_the_board(case):

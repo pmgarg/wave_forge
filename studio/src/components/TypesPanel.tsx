@@ -2,7 +2,7 @@ import { useStudio } from "../studio";
 import { renameInterface, renameMessage, uniqueId } from "../modelOps";
 import { Button, NumberField, RemoveButton, Select, TextField, idCheck } from "../widgets";
 import { FIELD_TYPES, SCALARS } from "../types";
-import type { Field, FieldType, Message, Scalar } from "../types";
+import type { Field, FieldType, InterfaceStyle, Message, Scalar } from "../types";
 
 const semverCheck = (value: string) => (/^[0-9]+\.[0-9]+\.[0-9]+$/.test(value) ? null : "use MAJOR.MINOR.PATCH");
 
@@ -115,31 +115,92 @@ export function TypesPanel() {
         })}>Add interface</Button>
       </div>
       <div className="types-list">
-        <div className="iface-line iface-head muted"><span>id</span><span>message</span><span>version</span><span /></div>
+        <div className="iface-line iface-head muted"><span>id</span><span>style</span><span>carries</span><span>version</span><span /></div>
         {model.interfaces.map((iface, index) => {
           const users = model.components.reduce((n, c) => n + c.ports.filter((p) => p.interface === iface.id).length, 0);
+          const messageOptions = model.messages.map((m) => ({ value: m.id }));
+          const first = model.messages[0]?.id ?? "";
           return (
-            <div className="iface-line" key={index} data-testid={`interface-${iface.id}`}>
-              <TextField
-                value={iface.id}
-                mono
-                ariaLabel="interface id"
-                check={idCheck(model.interfaces.filter((i) => i !== iface).map((i) => i.id), "interface")}
-                onCommit={(next) => edit((draft) => renameInterface(draft, iface.id, next))}
-              />
-              <Select value={iface.message} ariaLabel="interface message" options={model.messages.map((m) => ({ value: m.id }))}
-                onChange={(next) => edit((draft) => { draft.interfaces[index].message = next; })} />
-              <TextField value={iface.version} mono ariaLabel="interface version" check={semverCheck}
-                onCommit={(next) => edit((draft) => { draft.interfaces[index].version = next; })} />
-              <RemoveButton
-                title={users ? `used by ${users} port${users === 1 ? "" : "s"}` : "remove interface"}
-                disabled={users > 0 || model.interfaces.length <= 1}
-                onClick={() => edit((draft) => { draft.interfaces.splice(index, 1); })}
-              />
+            <div className="iface-block" key={index} data-testid={`interface-${iface.id}`}>
+              <div className="iface-line">
+                <TextField
+                  value={iface.id}
+                  mono
+                  ariaLabel="interface id"
+                  check={idCheck(model.interfaces.filter((i) => i !== iface).map((i) => i.id), "interface")}
+                  onCommit={(next) => edit((draft) => renameInterface(draft, iface.id, next))}
+                />
+                <Select value={iface.style ?? "push"} ariaLabel="interface style" testId={`interface-style-${iface.id}`}
+                  options={[
+                    { value: "push", label: "push", title: "one message, one way" },
+                    { value: "request_reply", label: "request/reply", title: "a request and its reply" },
+                    { value: "operations", label: "operations", title: "several named operations, each a request with an optional reply" },
+                  ]}
+                  onChange={(next) => edit((draft) => {
+                    const target = draft.interfaces[index];
+                    const seed = target.message ?? target.request ?? target.operations?.[0]?.request ?? first;
+                    const reply = target.reply ?? target.operations?.[0]?.reply ?? seed;
+                    delete target.message; delete target.request; delete target.reply; delete target.operations;
+                    target.style = next as InterfaceStyle;
+                    if (next === "push") target.message = seed;
+                    else if (next === "request_reply") { target.request = seed; target.reply = reply; }
+                    else target.operations = [{ id: "call", request: seed, reply }];
+                  })} />
+                {iface.style === "request_reply" ? (
+                  <span className="iface-pair">
+                    <Select value={iface.request ?? ""} ariaLabel="request message" options={messageOptions}
+                      onChange={(next) => edit((draft) => { draft.interfaces[index].request = next; })} />
+                    <span className="muted" title="reply">{"\u21c4"}</span>
+                    <Select value={iface.reply ?? ""} ariaLabel="reply message" options={messageOptions}
+                      onChange={(next) => edit((draft) => { draft.interfaces[index].reply = next; })} />
+                  </span>
+                ) : iface.style === "operations" ? (
+                  <span className="muted small">{(iface.operations ?? []).length} operation{(iface.operations ?? []).length === 1 ? "" : "s"}, below</span>
+                ) : (
+                  <Select value={iface.message ?? ""} ariaLabel="interface message" options={messageOptions}
+                    onChange={(next) => edit((draft) => { draft.interfaces[index].message = next; })} />
+                )}
+                <TextField value={iface.version} mono ariaLabel="interface version" check={semverCheck}
+                  onCommit={(next) => edit((draft) => { draft.interfaces[index].version = next; })} />
+                <RemoveButton
+                  title={users ? `used by ${users} port${users === 1 ? "" : "s"}` : "remove interface"}
+                  disabled={users > 0 || model.interfaces.length <= 1}
+                  onClick={() => edit((draft) => { draft.interfaces.splice(index, 1); })}
+                />
+              </div>
+              {iface.style === "operations" ? (
+                <div className="iface-ops" data-testid={`interface-ops-${iface.id}`}>
+                  {(iface.operations ?? []).map((op, opIndex) => (
+                    <div className="iface-op" key={opIndex}>
+                      <TextField value={op.id} mono ariaLabel="operation id"
+                        check={idCheck((iface.operations ?? []).filter((o) => o !== op).map((o) => o.id), "operation")}
+                        onCommit={(next) => edit((draft) => { draft.interfaces[index].operations![opIndex].id = next; })} />
+                      <Select value={op.request} ariaLabel="request message" options={messageOptions}
+                        onChange={(next) => edit((draft) => { draft.interfaces[index].operations![opIndex].request = next; })} />
+                      <span className="muted">{"\u2192"}</span>
+                      <Select value={op.reply ?? ""} ariaLabel="reply message" options={[{ value: "", label: "no reply" }, ...messageOptions]}
+                        onChange={(next) => edit((draft) => {
+                          const target = draft.interfaces[index].operations![opIndex];
+                          if (next) target.reply = next; else delete target.reply;
+                        })} />
+                      <RemoveButton title="remove operation" disabled={(iface.operations ?? []).length <= 1}
+                        onClick={() => edit((draft) => { draft.interfaces[index].operations!.splice(opIndex, 1); })} />
+                    </div>
+                  ))}
+                  <button type="button" className="link-btn" onClick={() => edit((draft) => {
+                    const ops = (draft.interfaces[index].operations ??= []);
+                    ops.push({ id: uniqueId("operation", ops.map((o) => o.id)), request: first });
+                  })}>Add operation</button>
+                </div>
+              ) : null}
             </div>
           );
         })}
-        <div className="muted types-note">Interfaces are one-way pushes of one message type. A uses port sends; a provides port receives.</div>
+        <div className="muted types-note">
+          A push interface carries one message one way: a uses port sends, a provides port receives. A request/reply interface
+          carries a request and its reply; an operations interface has several named operations, each with a request and an
+          optional reply. On those, the uses port calls and the provides port serves; handlers are written per operation.
+        </div>
       </div>
     </div>
   );

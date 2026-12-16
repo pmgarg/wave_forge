@@ -1,0 +1,8 @@
+[
+ {"offset": 0, "read_resp": 0, "write_resp": 0, "reset": 2244134091, "after_ones": 2244134091, "after_zeros": 2244134091},
+ {"offset": 4, "read_resp": 0, "write_resp": 0, "reset": 16777728, "after_ones": 16777728, "after_zeros": 16777728},
+ {"offset": 8, "read_resp": 0, "write_resp": 0, "reset": 0, "after_ones": 3, "after_zeros": 0},
+ {"offset": 12, "read_resp": 0, "write_resp": 0, "reset": 16777216, "after_ones": 16777216, "after_zeros": 16777216},
+ {"offset": 16, "read_resp": 0, "write_resp": 0, "reset": 1, "after_ones": 4294967295, "after_zeros": 0},
+ {"offset": 20, "read_resp": 0, "write_resp": 0, "reset": 0, "after_ones": 0, "after_zeros": 0}
+]

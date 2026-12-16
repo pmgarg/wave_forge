@@ -1,0 +1,7 @@
+scenario 1: packet A (40 bytes, bytes 0xA0..) is inside the shell and half delivered when SOFT_RESET is pulsed; packet B (8 bytes, 0xB0..) follows
+    beats of A delivered before the reset: 3 (no TLAST yet)
+    packet 1 out: 28 bytes, first byte 0xA0, last byte 0xB7
+    result: 1 packet(s) delivered, 12 beats in, 7 beats out, loop_count=1, sink protocol errors=0
+scenario 2: SOFT_RESET is pulsed while the CPU side is half way through sending packet A (64 bytes); the rest of A keeps arriving
+    packet 1 out: 44 bytes, first byte 0xA0, last byte 0xAF
+    result: 1 packet(s) delivered, 16 beats in, 11 beats out, loop_count=1, sink protocol errors=0

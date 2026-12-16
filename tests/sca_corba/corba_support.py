@@ -132,7 +132,8 @@ class Server:
             raise AssertionError("the server did not end:\n" + self.output()) from None
 
     def output(self) -> str:
-        self._out.flush()
+        if not self._out.closed:
+            self._out.flush()
         return self.log.read_text(errors="replace")
 
     def result(self) -> dict:

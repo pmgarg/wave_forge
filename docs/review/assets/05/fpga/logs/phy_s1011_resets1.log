@@ -1,0 +1,5 @@
+ERROR @102927: m0 packet 5045 differs: got 7 bytes, expected 3
+ERROR @126967: m0 packet 6728 differs: got 217 bytes, expected 213
+ERROR @150117: m0 packet 9892 differs: got 8 bytes, expected 4
+ERROR @221711: m0 packet 17453 differs: got 10 bytes, expected 6
+RESULT comp=PhyLoopback data_w=32 seed=1011 cycles=300071 resets=6 errors=4 | axil: writes=34952 (slverr 8985) reads=32170 (slverr 8246) aw_first=5191 w_first=5179 same_cycle=24585 aw_while_b_pending=26852 read_during_write=18835 enable_toggles=930 loop_count_reads=4011 | comb_probes=18539 | s0: pkts_in=18548 beats_in=112660 pkts_out=18535 beats_out=112620 stalled_cycles=71551 | FAIL

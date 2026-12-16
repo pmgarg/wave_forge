@@ -1,0 +1,11 @@
+inject: 10-byte frame (shorter than the header)
+inject: 0-byte frame
+inject: wrong type hash
+inject: payload_len 200 in a frame carrying 16
+inject: payload_len 8 in a frame carrying 16
+inject: header only, payload_len 0
+inject: payload_len 0xFFFFFFFF
+inject: frame one byte longer than the ring's frame size
+  try_send(len 291) -> too_small
+inject: sequence gap of 5, then 50 valid frames (lengths 1, 2, 3, 4, 5, 266 included)
+injector: valid frames sent 100, frames received back 100, compared 100, differing 0, missing 0

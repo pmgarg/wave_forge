@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from pathlib import Path, PurePosixPath
 
 from wf import compiler
@@ -113,6 +114,31 @@ def validate_model_obj(model: dict, deployment: str | None = None,
     return irs, diags
 
 
+_AUDIT_LOCK = threading.Lock()
+
+
+def append_audit(root: Path, record: dict) -> None:
+    """Append one record to ``<root>/.wf/audit.jsonl``. Raises ``OSError`` or ``PathRejected``.
+
+    Used for records that are not tool calls (a provider run and its token usage); tool calls are
+    recorded by the kernel in the same file. Symbolic links are refused, as everywhere else.
+    """
+    state = Path(root) / STATE_DIR_NAME
+    if state.is_symlink():
+        raise PathRejected(f"{STATE_DIR_NAME} is a symbolic link")
+    state.mkdir(exist_ok=True)
+    path = state / "audit.jsonl"
+    if path.is_symlink():
+        raise PathRejected("audit log is a symbolic link")
+    line = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+    with _AUDIT_LOCK:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+
+
 def diag_key(d: dict) -> tuple:
     return (d.get("rule_id"), d.get("severity"), d.get("path"), d.get("message"))
 
@@ -214,5 +240,5 @@ class Project:
 
 
 __all__ = ["Project", "PathRejected", "safe_join", "atomic_write", "validate_model_obj", "diag_key",
-           "sha256_bytes", "pretty_json", "sorted_json_lines", "canonical_json", "digest",
+           "sha256_bytes", "append_audit", "pretty_json", "sorted_json_lines", "canonical_json", "digest",
            "MAX_USER_FILE_BYTES", "USER_FILE_SUFFIXES", "STATE_DIR_NAME"]

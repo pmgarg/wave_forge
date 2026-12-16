@@ -8,6 +8,7 @@
  * queue_depth, bounds what is in flight. */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <poll.h>
 #include <stdatomic.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -20,6 +21,7 @@
 
 #define UDS_STATE_MAGIC 0x57465553u /* "WFUS" */
 #define UDS_CONNECT_RETRY_US 1000u
+#define UDS_EMPTY_AT_EOF 16u /* empty records skipped after the peer hung up before the stream is taken as ended */
 
 typedef struct {
     uint32_t magic;
@@ -31,6 +33,7 @@ typedef struct {
     struct sockaddr_un addr;
     uint64_t last_try_us;
     bool had_peer;
+    bool stopped;                 /* between stop() and the next start(): no connect, no accept */
     _Atomic uint64_t sent, received, full, malformed, unavailable, resets;
 } uds_state;
 
@@ -106,6 +109,9 @@ static wf_status uds_init(void *state, const wf_transport_config *cfg)
 
 static wf_status uds_connect(uds_state *s)
 {
+    if (s->stopped) {
+        return WF_UNAVAILABLE; /* stop() was called; start() opens the link again */
+    }
     if (s->fd >= 0) {
         return WF_OK;
     }
@@ -152,14 +158,15 @@ static wf_status uds_start(void *state)
     if (!s->owner) {
         s->last_try_us = 0u;
     }
+    s->stopped = false;
     return uds_connect(s);
 }
 
 static wf_status uds_try_send(void *state, const uint8_t *frame, size_t len)
 {
     uds_state *s = (uds_state *)state;
-    if (s == NULL || s->magic != UDS_STATE_MAGIC || frame == NULL) {
-        return WF_INVALID;
+    if (s == NULL || s->magic != UDS_STATE_MAGIC || frame == NULL || !s->sender) {
+        return WF_INVALID; /* one direction per link, as configured */
     }
     if (len > s->max_frame_bytes) {
         return WF_TOO_SMALL;
@@ -195,8 +202,8 @@ static wf_status uds_try_send(void *state, const uint8_t *frame, size_t len)
 static wf_status uds_try_recv(void *state, uint8_t *frame, size_t cap, size_t *len)
 {
     uds_state *s = (uds_state *)state;
-    if (s == NULL || s->magic != UDS_STATE_MAGIC || frame == NULL || len == NULL) {
-        return WF_INVALID;
+    if (s == NULL || s->magic != UDS_STATE_MAGIC || frame == NULL || len == NULL || s->sender) {
+        return WF_INVALID; /* one direction per link, as configured */
     }
     *len = 0u;
     wf_status st = uds_connect(s);
@@ -204,23 +211,45 @@ static wf_status uds_try_recv(void *state, uint8_t *frame, size_t cap, size_t *l
         atomic_fetch_add_explicit(&s->unavailable, 1u, memory_order_relaxed);
         return st;
     }
-    ssize_t n;
-    do {
-        n = recv(s->fd, frame, cap, MSG_DONTWAIT | MSG_TRUNC);
-    } while (n < 0 && errno == EINTR);
-    if (n > 0) {
-        if ((size_t)n > cap) {
-            atomic_fetch_add_explicit(&s->malformed, 1u, memory_order_relaxed);
-            return WF_TOO_SMALL; /* record was longer than the buffer and is discarded */
+    /* recv() returns 0 both for an empty record and at the end of the stream. A peer
+     * that is still connected can only have sent an empty record: it is counted and
+     * skipped. After the peer hung up the two cannot be told apart, so a bounded number
+     * of zero-length reads is skipped to reach records that are still queued. */
+    for (uint32_t empties = 0u;;) {
+        ssize_t n;
+        do {
+            n = recv(s->fd, frame, cap, MSG_DONTWAIT | MSG_TRUNC);
+        } while (n < 0 && errno == EINTR);
+        if (n > 0) {
+            if ((size_t)n > cap) {
+                atomic_fetch_add_explicit(&s->malformed, 1u, memory_order_relaxed);
+                return WF_TOO_SMALL; /* record was longer than the buffer and is discarded */
+            }
+            *len = (size_t)n;
+            atomic_fetch_add_explicit(&s->malformed, empties, memory_order_relaxed);
+            atomic_fetch_add_explicit(&s->received, 1u, memory_order_relaxed);
+            return WF_OK;
         }
-        *len = (size_t)n;
-        atomic_fetch_add_explicit(&s->received, 1u, memory_order_relaxed);
-        return WF_OK;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            return WF_EMPTY;
+        }
+        if (n < 0) {
+            break; /* connection error */
+        }
+        struct pollfd pfd = { .fd = s->fd, .events = POLLIN | POLLRDHUP, .revents = 0 };
+        int rc;
+        do {
+            rc = poll(&pfd, 1, 0);
+        } while (rc < 0 && errno == EINTR);
+        if (rc >= 0 && (pfd.revents & (POLLHUP | POLLRDHUP | POLLERR | POLLNVAL)) == 0) {
+            atomic_fetch_add_explicit(&s->malformed, 1u, memory_order_relaxed);
+            return WF_INVALID; /* an empty record; the connection stays */
+        }
+        if (++empties > UDS_EMPTY_AT_EOF) {
+            break; /* the end of the stream */
+        }
     }
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-        return WF_EMPTY;
-    }
-    close_fd(&s->fd); /* orderly shutdown (0) or a connection error */
+    close_fd(&s->fd);
     atomic_fetch_add_explicit(&s->unavailable, 1u, memory_order_relaxed);
     return WF_UNAVAILABLE;
 }
@@ -232,6 +261,7 @@ static wf_status uds_stop(void *state)
         return WF_INVALID;
     }
     close_fd(&s->fd);
+    s->stopped = true; /* a stopped end neither connects nor accepts until start() */
     return WF_OK;
 }
 

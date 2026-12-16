@@ -1,0 +1,5 @@
+rc_eaea3ee/g_m2/gen/sca/Dut.prf.xml:39: element simple: validity error : Value "ulonglong" for attribute type of simple is not among the enumerated set
+rc_eaea3ee/g_m2/gen/sca/Dut.prf.xml:44: element simple: validity error : Value "ulonglong" for attribute type of simple is not among the enumerated set
+rc_eaea3ee/g_m2/gen/sca/Dut.prf.xml:85: element simple: validity error : Value "longlong" for attribute type of simple is not among the enumerated set
+rc_eaea3ee/g_m2/gen/sca/Dut.prf.xml:90: element simple: validity error : Value "longlong" for attribute type of simple is not among the enumerated set
+Document rc_eaea3ee/g_m2/gen/sca/Dut.prf.xml does not validate against ref/sca-jtnc/dtd_clean/properties.4.1.dtd

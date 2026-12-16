@@ -38,6 +38,26 @@ function(wf_generated)   # generated sources: warnings are errors
   set_source_files_properties(${ARGN} PROPERTIES COMPILE_OPTIONS "${WF_GEN_FLAGS}")
 endfunction()
 
+# Shared user sources of one component: every .c file (C++ implementations: also .cpp) in the
+# component's user directory except the implementation file itself, the tests (test_*), and
+# files that define <Component>_on_initialize, which are other implementations of the
+# component. This is how two implementations (Linux and RTOS, say) share one logic file.
+function(wf_shared_user_sources out component own)
+  set(found "")
+  file(GLOB candidates CONFIGURE_DEPENDS ${ARGN})
+  foreach(candidate IN LISTS candidates)
+    get_filename_component(name "${candidate}" NAME)
+    if(name STREQUAL "${own}" OR name MATCHES "^test_")
+      continue()
+    endif()
+    file(STRINGS "${candidate}" hook LIMIT_COUNT 1 REGEX "^[A-Za-z_].*[^A-Za-z0-9_]${component}_on_initialize[ \t]*\\(")
+    if("${hook}" STREQUAL "")
+      list(APPEND found "${candidate}")
+    endif()
+  endforeach()
+  set(${out} "${found}" PARENT_SCOPE)
+endfunction()
+
 function(wf_link_strict target)
   if(WF_STRICT)
     target_link_libraries(${target} PRIVATE wf_heap_guard)
@@ -65,12 +85,21 @@ target_link_libraries(wf_gen_common PUBLIC wf_runtime)
 
 # ---- components: generated half + user half ----------------------------------
 {% for c in m.variants %}
+wf_shared_user_sources(wf_shared_{{ c.id }}_{{ c.impl }} {{ c.id }} {{ c.user_source.split("/")[-1] }} "${WF_USER_DIR}/{{ c.id }}/*.c"{% if c.language == "cpp" %} "${WF_USER_DIR}/{{ c.id }}/*.cpp"{% endif %})
 add_library(wf_component_{{ c.id }}_{{ c.impl }} STATIC EXCLUDE_FROM_ALL
   {{ c.cmake_dir }}/{{ c.id }}_gen.c
   "${WF_USER_DIR}/{{ c.user_source }}"
+  ${wf_shared_{{ c.id }}_{{ c.impl }}}
 )
 wf_generated({{ c.cmake_dir }}/{{ c.id }}_gen.c)
 set_source_files_properties("${WF_USER_DIR}/{{ c.user_source }}" PROPERTIES COMPILE_OPTIONS "{{ "${WF_USER_CXX_FLAGS}" if c.language == "cpp" else "${WF_USER_C_FLAGS}" }}")
+foreach(shared IN LISTS wf_shared_{{ c.id }}_{{ c.impl }})
+  if(shared MATCHES "\\.cpp$")
+    set_source_files_properties("${shared}" PROPERTIES COMPILE_OPTIONS "${WF_USER_CXX_FLAGS}")
+  else()
+    set_source_files_properties("${shared}" PROPERTIES COMPILE_OPTIONS "${WF_USER_C_FLAGS}")
+  endif()
+endforeach()
 target_include_directories(wf_component_{{ c.id }}_{{ c.impl }} PUBLIC {{ c.cmake_dir }} "${WF_USER_DIR}/{{ c.id }}")
 target_link_libraries(wf_component_{{ c.id }}_{{ c.impl }} PUBLIC wf_gen_common)
 

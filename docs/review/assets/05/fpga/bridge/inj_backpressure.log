@@ -1,0 +1,3 @@
+backpressure: 400 frames sent while the FPGA->CPU ring is not read for the first 1.5 s
+  all 400 accepted after 1503 ms
+injector: valid frames sent 400, frames received back 400, compared 400, differing 0, missing 0

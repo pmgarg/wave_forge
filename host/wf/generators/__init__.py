@@ -13,7 +13,7 @@ import importlib
 
 from wf.artifacts import Artifact
 
-KNOWN_BACKENDS = ("native", "sca", "fpga", "docs")
+KNOWN_BACKENDS = ("native", "sca", "fpga", "docs", "sca_corba")
 
 
 def available_backends() -> list[str]:

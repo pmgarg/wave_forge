@@ -41,7 +41,13 @@ wf_status {{ c.id }}_on_configure({{ c.id }} *self, uint32_t prop_index);
 void {{ c.id }}_on_{{ p.id }}({{ c.id }} *self, const {{ p.message }} *msg);
 {% endfor %}
 {% for t in c.timers %}
-/* Timer `{{ t.id }}`: every {{ t.period_us }} us in context `{{ t.context }}` (overrun policy: {{ t.overrun }}). */
+/* Timer `{{ t.id }}`: every {{ t.period_us }} us in context `{{ t.context }}` (overrun policy: {{ t.overrun }}).
+ * now_us is monotonic time. wf_timer_call_missed() (wf.h), called inside this hook, returns
+ * the number of missed periods this call accounts for: 0 when on time; with `skip` the
+ * periods that were dropped before it; with `coalesce` the periods the extra catch-up call
+ * stands for (the call for the current period that follows returns 0). The period is
+ * {{ c.upper }}_TIMER_{{ t.id | upper }}_PERIOD_US. Host simulation proves function, not timing. */
+#define {{ c.upper }}_TIMER_{{ t.id | upper }}_PERIOD_US {{ t.period_us }}u
 void {{ c.id }}_on_timer_{{ t.id }}({{ c.id }} *self, uint64_t now_us);
 {% endfor %}
 

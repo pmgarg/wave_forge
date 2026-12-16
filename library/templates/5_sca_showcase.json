@@ -1,0 +1,34 @@
+{
+  "template_version": "1",
+  "id": "sca_showcase",
+  "title": "SCA showcase radio",
+  "description": "Controller, modem and radio device that show the SCA-targeting model features: a request/reply interface, an operations interface, string, struct and sequence properties, property kinds, units and ranges. The user logic is a placeholder (no RF, no real modem algorithm); it runs on the host simulator.",
+  "thumbnail": {
+    "domains": [
+      "linux",
+      "rtos"
+    ],
+    "chain": [
+      "controller",
+      "modem",
+      "radio"
+    ]
+  },
+  "keywords": [
+    "sca",
+    "radio",
+    "modem",
+    "controller",
+    "request",
+    "reply",
+    "operations",
+    "struct",
+    "sequence",
+    "string",
+    "properties",
+    "showcase",
+    "device",
+    "allocation"
+  ],
+  "example": "sca_showcase"
+}

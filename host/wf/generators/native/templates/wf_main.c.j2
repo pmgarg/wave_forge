@@ -43,6 +43,13 @@ static bool step(const char *name, wf_status st)
     return st == WF_OK;
 }
 
+static void usage(void)
+{
+    wf_log("usage: {{ p.exe }} [--duration-ms N] [--linger-ms N] [--set <instance>.<property>=<value>]... "
+           "[--cycle-connection <connection>] [--quiet] [--help]");
+    wf_log("  numbers are decimal, or hexadecimal with 0x; WF_RUN_ID in the environment names the run");
+}
+
 static wf_status parse_arguments(int argc, char **argv, options *opt)
 {
     memset(opt, 0, sizeof *opt);
@@ -79,8 +86,7 @@ static wf_status parse_arguments(int argc, char **argv, options *opt)
             opt->cycle_connection = argv[++i];
         } else {
             wf_log("wf: %s: unknown or incomplete option '%s'", WF_PROCESS_ID, arg);
-            wf_log("usage: {{ p.exe }} [--duration-ms N] [--set <instance>.<property>=<value>]... "
-                   "[--cycle-connection <connection>] [--quiet]");
+            usage();
             return WF_INVALID;
         }
     }
@@ -264,6 +270,12 @@ int wf_main(int argc, char **argv)
     bool started = false;
     bool passed;
 
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            usage();   /* asked for: no run, no WF_RESULT line, exit code 0 */
+            return EXIT_SUCCESS;
+        }
+    }
     memset(&opt, 0, sizeof opt);
     ok = step("runtime_init", wf_runtime_init());
     runtime_up = ok;

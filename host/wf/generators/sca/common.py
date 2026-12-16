@@ -4,6 +4,7 @@ Everything here is a pure function of the IR.
 """
 from __future__ import annotations
 
+import re
 import uuid
 
 # Fixed namespace for every identifier this backend derives (uuid5, so the same model
@@ -91,8 +92,16 @@ IDL_KEYWORDS = {
 }
 
 
+def single_underscores(name: str) -> str:
+    """`name` with every run of underscores reduced to one: an identifier with two adjacent
+    underscores is reserved in C++, also when it comes from the C++ mapping of an IDL name."""
+    return re.sub(r"__+", "_", name)
+
+
 def idl_escape(name: str) -> str:
-    """IDL identifiers that clash with a keyword (case-insensitively) are escaped with '_'."""
+    """The IDL identifier of a model id: runs of underscores reduced to one, and an id that
+    clashes with a keyword (case-insensitively) escaped with '_'."""
+    name = single_underscores(name)
     return "_" + name if name.lower() in IDL_KEYWORDS else name
 
 
@@ -187,6 +196,9 @@ class View:
                             if any(self.placed_in[i["id"]] == d for i in ir["instances"])]
         self.unplaced = [i["id"] for i in ir["instances"] if self.placed_in[i["id"]] is None]
         self.has_sad = bool(self.sad_instances)
+        # Set by the backend entry module when the framework facade sub-package adds its files
+        # (DeviceManager / DomainManager packages, DPD, DMD, PDD, ADD) to the output.
+        self.framework_files = False
 
         # Which descriptor carries each connection.
         self.conn_doc: dict[str, str | None] = {}
@@ -235,7 +247,10 @@ class View:
         return dce(self.model, "component", component, "implementation", impl, self.board, domain, process)
 
     def instance_uuid(self, instance: str) -> str:
-        return dce(self.model, "instance", instance)
+        """The componentinstantiation id of an instance: the instance id itself, so that the
+        descriptors, the runtime's component identifiers and CF::ComponentIdentifier agree.
+        (The name is historical; until the SCA 4.1 structure it was a derived DCE id.)"""
+        return instance
 
     def sad_id(self) -> str:
         return dce(self.model, "assembly", self.deployment)
@@ -264,11 +279,12 @@ class View:
 
             def give(kind: str, ident: str, suffix: str) -> None:
                 name = idl_escape(ident)
+                base = single_underscores(ident)
                 if name.lower() in taken:
-                    name = f"{ident}_{suffix}"
+                    name = f"{base}_{suffix}"
                 n = 2
                 while name.lower() in taken:
-                    name = f"{ident}_{suffix}{n}"
+                    name = f"{base}_{suffix}{n}"
                     n += 1
                 taken.add(name.lower())
                 names[(kind, ident)] = name

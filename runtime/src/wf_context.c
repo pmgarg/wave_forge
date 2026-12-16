@@ -14,6 +14,7 @@
 #define WF_EVENT_BATCH 8u            /* events dispatched between two timer checks */
 #define WF_FLUSH_RETRY_US 500u       /* retry interval for unsent REMOTE messages */
 #define WF_JOIN_GRACE_US 2000000u    /* extra wait for the thread to exit after the drain window */
+#define WF_TIMER_PERIOD_MAX_US (UINT64_MAX / 4u) /* keeps `now + period` far from wrapping */
 
 enum { CTX_INIT = 0, CTX_RUNNING, CTX_STOPPING, CTX_STOPPED };
 
@@ -193,9 +194,15 @@ static void context_main(void *arg)
         (void)wf_osal_event_wait(&c->wake, timeout);
     }
 
-    /* Whatever the drain window left behind is discarded; loaned blocks go home. */
+    /* Whatever the drain window left behind is discarded; loaned blocks go home. A
+     * service token of a connection or ingress stands for one message waiting there:
+     * that message is given up with it, returned to its pool and counted as dropped, so
+     * nothing stays behind in the queue of a context that is no longer running. */
     wf_event ev;
     while (pop_event(c, &ev)) {
+        if (ev.fn == wf_mq_service_ && ev.instance != NULL) {
+            wf_mq_abandon_token_((wf_mq *)ev.instance);
+        }
         if (ev.msg_pool != NULL && ev.msg != NULL) {
             (void)wf_pool_release(ev.msg_pool, ev.msg);
         }
@@ -368,8 +375,9 @@ size_t wf_context_sched_str(const wf_context *ctx, char *buf, size_t cap)
     return ((size_t)n < cap) ? (size_t)n : cap - 1u;
 }
 
-wf_status wf_context_post(wf_context *ctx, const wf_event *event)
+wf_status wf_context_post_nowake_(wf_context *ctx, const wf_event *event, bool *wake_out)
 {
+    *wake_out = false;
     if (ctx == NULL || event == NULL || cimpl(ctx)->magic != WF_CONTEXT_MAGIC) {
         return WF_INVALID;
     }
@@ -398,8 +406,21 @@ wf_status wf_context_post(wf_context *ctx, const wf_event *event)
         c->waiting = false;
     }
     wf_osal_lock_release(&c->lock);
+    *wake_out = wake;
+    return st;
+}
+
+void wf_context_wake_(wf_context *ctx)
+{
+    wf_osal_event_signal(&cimpl(ctx)->wake);
+}
+
+wf_status wf_context_post(wf_context *ctx, const wf_event *event)
+{
+    bool wake = false;
+    wf_status st = wf_context_post_nowake_(ctx, event, &wake);
     if (wake) {
-        wf_osal_event_signal(&c->wake);
+        wf_context_wake_(ctx);
     }
     return st;
 }
@@ -472,7 +493,7 @@ void wf_context_get_stats(const wf_context *ctx, wf_context_stats *out)
 wf_status wf_timer_init(wf_timer *timer, wf_context *ctx, const wf_timer_config *cfg)
 {
     if (timer == NULL || ctx == NULL || cfg == NULL || cfg->fn == NULL || cfg->period_us == 0u ||
-        cimpl(ctx)->magic != WF_CONTEXT_MAGIC ||
+        cfg->period_us > WF_TIMER_PERIOD_MAX_US || cimpl(ctx)->magic != WF_CONTEXT_MAGIC ||
         (cfg->overrun != WF_OVERRUN_SKIP && cfg->overrun != WF_OVERRUN_COALESCE)) {
         return WF_INVALID;
     }

@@ -1,6 +1,13 @@
 /* Fixed-block pool: lock-free LIFO free list (Treiber stack) with a version
  * counter against ABA. O(1) acquire and release, safe from any thread, no
- * blocking and therefore no priority inversion. */
+ * blocking and therefore no priority inversion.
+ *
+ * The head of the free list is one 64-bit word: the low `index_bits` bits hold the
+ * index of the first free block (all ones = empty), the rest is the version, which
+ * every push and pop increments. The index field is only as wide as the pool needs,
+ * so a pool of 64 blocks has a 57-bit version and a pool of a million blocks a
+ * 43-bit one: the version does not come round within the life of a system. (With
+ * the fixed 32/32 split used before, it wrapped after 2^32 operations on one pool.) */
 #include "wf_internal.h"
 
 #define WF_POOL_MAGIC 0x57465031u /* "WFP1" */
@@ -11,7 +18,9 @@ typedef struct {
     uint32_t stride;
     uint32_t count;
     unsigned char *base;          /* first block header */
-    _Atomic uint64_t free_head;   /* version (high 32) | block index (low 32) */
+    uint32_t index_bits;          /* width of the index field of free_head */
+    uint64_t index_mask;          /* (1 << index_bits) - 1; as an index it means "empty" */
+    _Atomic uint64_t free_head;   /* version (high bits) | block index (low index_bits) */
     _Atomic uint32_t in_use;
     _Atomic uint32_t high_water;
     _Atomic uint64_t acquired, released, exhausted, invalid_release;
@@ -48,6 +57,11 @@ wf_status wf_pool_init(wf_pool *pool, void *storage, size_t storage_bytes, uint3
     p->stride = (uint32_t)stride;
     p->count = count;
     p->base = (unsigned char *)storage;
+    p->index_bits = 1u;
+    while ((((uint64_t)1u << p->index_bits) - 1u) < (uint64_t)count) {
+        p->index_bits++; /* the all-ones value must not be a block index */
+    }
+    p->index_mask = ((uint64_t)1u << p->index_bits) - 1u;
     for (uint32_t i = 0; i < count; i++) {
         wf_block_hdr *h = hdr_at(p, i);
         atomic_init(&h->next, (i + 1u < count) ? i + 1u : WF_NIL);
@@ -108,15 +122,16 @@ wf_status wf_pool_acquire(wf_pool *pool, void **block)
     uint64_t old = atomic_load_explicit(&p->free_head, memory_order_acquire);
     uint32_t index;
     for (;;) {
-        index = (uint32_t)old;
-        if (index == WF_NIL) {
+        if ((old & p->index_mask) == p->index_mask) {
             atomic_fetch_add_explicit(&p->exhausted, 1u, memory_order_relaxed);
             *block = NULL;
             return WF_EXHAUSTED;
         }
+        index = (uint32_t)(old & p->index_mask);
         /* A stale `next` is harmless: the version check makes the exchange fail. */
         uint32_t next = atomic_load_explicit(&hdr_at(p, index)->next, memory_order_relaxed);
-        uint64_t desired = (((old >> 32) + 1u) << 32) | next;
+        uint64_t desired = (((old >> p->index_bits) + 1u) << p->index_bits) |
+                           ((next == WF_NIL) ? p->index_mask : (uint64_t)next);
         if (atomic_compare_exchange_weak_explicit(&p->free_head, &old, desired, memory_order_acq_rel,
                                                   memory_order_acquire)) {
             break;
@@ -142,8 +157,9 @@ static void push_free(wf_pool_impl *p, uint32_t index)
     atomic_fetch_sub_explicit(&p->in_use, 1u, memory_order_relaxed);
     uint64_t old = atomic_load_explicit(&p->free_head, memory_order_acquire);
     for (;;) {
-        atomic_store_explicit(&h->next, (uint32_t)old, memory_order_relaxed);
-        uint64_t desired = (((old >> 32) + 1u) << 32) | index;
+        uint64_t first = old & p->index_mask;
+        atomic_store_explicit(&h->next, (first == p->index_mask) ? WF_NIL : (uint32_t)first, memory_order_relaxed);
+        uint64_t desired = (((old >> p->index_bits) + 1u) << p->index_bits) | index;
         if (atomic_compare_exchange_weak_explicit(&p->free_head, &old, desired, memory_order_acq_rel,
                                                   memory_order_acquire)) {
             break;

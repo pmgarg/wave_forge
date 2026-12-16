@@ -48,7 +48,7 @@ def test_no_provider_means_no_network_and_a_deterministic_answer(project: Path, 
     result = assistant.ask(project, FREE_FORM, "zcu102")
     assert result["mode"] == "off" and "assistant is off" in result["answer"]
     assert "Validation passed" in result["answer"] and "RefWaveform" in result["answer"]
-    assert result["usage"] == {"steps": 0, "input_tokens": 0, "output_tokens": 0}
+    assert result["usage"] == {"steps": 0, "input_tokens": 0, "output_tokens": 0, "token_source": "none"}
     assert result["pending_proposals"] == [] and [c["tool"] for c in result["tool_calls"]] == ["project_summary", "validate"]
     for question, intent in (("validate", "validate"), ("run the checks", "checks"), ("summary please", "summary")):
         answer = assistant.ask(project, question, "zcu102")

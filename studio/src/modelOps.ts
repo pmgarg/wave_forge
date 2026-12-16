@@ -354,7 +354,7 @@ export function autoLayout(instances: Instance[], connections: Connection[], kno
  * Add an implementation for a target kind the component does not have yet. Software kinds copy
  * contexts, timers and handlers from an existing software implementation; FPGA gets an sv entry.
  */
-export function addImplementation(comp: Component, kind: TargetKind): Implementation {
+export function addImplementation(comp: Component, kind: TargetKind, interfaces: Interface[] = []): Implementation {
   const ids = comp.implementations.map((i) => i.id);
   if (kind === "fpga") {
     const impl: Implementation = { id: uniqueId("fpga_sv", ids), target_kind: "fpga", language: "sv", memory_profile: "STATIC_ONLY" };
@@ -362,15 +362,14 @@ export function addImplementation(comp: Component, kind: TargetKind): Implementa
     return impl;
   }
   const donor = comp.implementations.find((i) => i.target_kind !== "fpga");
-  const provides = comp.ports.filter((p) => p.direction === "provides");
+  const receiving = handlerPorts(interfaces, comp);
   const impl: Implementation = donor
     ? { ...structuredClone(donor), id: uniqueId(`${kind}_${donor.language === "cpp" ? "cpp" : "c"}`, ids), target_kind: kind }
     : {
       id: uniqueId(`${kind}_c`, ids), target_kind: kind, language: "c", memory_profile: "NO_HEAP",
       contexts: [{ id: "main", priority: kind === "rtos" ? 5 : 40, stack_bytes: kind === "rtos" ? 4096 : 65536 }],
-      timers: [], handlers: provides.map((p) => ({ port: p.id, context: "main" })),
+      timers: [], handlers: receiving.map((p) => ({ port: p.id, context: "main" })),
     };
-  void provides;
   if (donor && donor.target_kind !== kind) {
     // Stack sizes and priorities follow the usual scale of the target (small stacks and 1..7 on the RTOS).
     for (const ctx of impl.contexts ?? []) {

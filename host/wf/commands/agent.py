@@ -302,9 +302,11 @@ def cmd_ask(args) -> int:
         if result.get("refused_calls"):
             print(f"\nrefused tool calls: {', '.join(c['tool'] for c in result['refused_calls'])}", file=sys.stderr)
         if result["mode"] == "assistant":
-            u = result["usage"]
-            print(f"\n[{result['provider']}/{result['model']}: {u['steps']} step(s), {u['input_tokens']} input and "
-                  f"{u['output_tokens']} output tokens, stopped: {result['stopped_reason']}]", file=sys.stderr)
+            # On stderr, so that stdout stays the answer alone. The same figures are in --json and in the audit log.
+            line = assistant.format_usage(result["provider"], result["model"], result["usage"], result.get("provider_host"))
+            print(f"\n[{line}; stopped: {result['stopped_reason']}]", file=sys.stderr)
+            if not result["usage"].get("recorded"):
+                print("[the usage of this run could not be written to .wf/audit.jsonl]", file=sys.stderr)
     return 5 if result.get("stopped_reason") == "provider_error" else 0
 
 
@@ -318,6 +320,9 @@ def cmd_draft(args) -> int:
                                  pack_dirs=_pack_dirs(args), include_library=not args.no_library)
     except assistant.DraftError as exc:
         print(f"error: {exc}", file=sys.stderr)
+        if exc.usage:       # a failed draft still used tokens: say how many
+            print("[" + assistant.format_usage(exc.usage["provider"], exc.usage["model"], exc.usage,
+                                               exc.usage.get("provider_host")) + "; nothing was written]", file=sys.stderr)
         return 3 if "assistant is off" in str(exc) else 2
     except ProviderError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -337,6 +342,8 @@ def cmd_draft(args) -> int:
             print(f"  not in the catalogue, left out: {item}")
         for item in result["missing"]:
             print(f"  not covered by the catalogue: {item}")
+        print("usage: " + assistant.format_usage(result["provider"], result["model"], result["usage"],
+                                                 result.get("provider_host")))
         print("This is a draft: review it, then run `wf validate` and `wf agent check` on it.")
     return 0 if result["ok"] else 2
 

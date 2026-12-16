@@ -13,7 +13,8 @@ def cmd_run(args) -> int:
         with buildsys.interruptible():
             out = buildsys.load_output(args.out)
             code, report = buildsys.run(out, duration_ms=args.duration_ms, timeout_s=args.timeout_s,
-                                        overrides=args.set, quiet=not args.verbose)
+                                        overrides=args.set, quiet=not args.verbose,
+                                        cycle_connection=args.cycle_connection)
     except buildsys.BuildsysError as exc:
         print(f"wf run: {exc}", file=sys.stderr)
         return exc.code
@@ -46,6 +47,10 @@ def register(subparsers) -> None:
     p.add_argument("--set", action="append", default=[], metavar="INSTANCE.PROPERTY=VALUE",
                    help="override a read-write property before start (repeatable); the value is checked "
                         "against the property type before anything is started")
+    p.add_argument("--cycle-connection", metavar="CONNECTION", default=None,
+                   help="system test of the connection table: wait for traffic on the connection, disconnect "
+                        "it, check that sends are refused and counted, connect it again and check that "
+                        "traffic resumes; the run fails when a step does not happen")
     p.add_argument("--json", action="store_true", help="print the full merged report as JSON")
     p.add_argument("--verbose", action="store_true", help="do not pass --quiet to the processes")
     p.set_defaults(func=cmd_run)

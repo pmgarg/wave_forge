@@ -1,0 +1,15 @@
+slice DATA_W=8 seed=1 cycles=1000000 in=347629 out=347567 stalled=380102 back_to_back_out=279315 resets=54 errors=0 PASS
+slice DATA_W=8 seed=2 cycles=1000000 in=345648 out=345614 stalled=331211 back_to_back_out=279557 resets=35 errors=0 PASS
+slice DATA_W=8 seed=3 cycles=1000000 in=351508 out=351448 stalled=349178 back_to_back_out=285612 resets=47 errors=0 PASS
+slice DATA_W=16 seed=1 cycles=1000000 in=347629 out=347567 stalled=380102 back_to_back_out=279315 resets=54 errors=0 PASS
+slice DATA_W=16 seed=2 cycles=1000000 in=345648 out=345614 stalled=331211 back_to_back_out=279557 resets=35 errors=0 PASS
+slice DATA_W=16 seed=3 cycles=1000000 in=351508 out=351448 stalled=349178 back_to_back_out=285612 resets=47 errors=0 PASS
+slice DATA_W=32 seed=1 cycles=1000000 in=347629 out=347567 stalled=380102 back_to_back_out=279315 resets=54 errors=0 PASS
+slice DATA_W=32 seed=2 cycles=1000000 in=345648 out=345614 stalled=331211 back_to_back_out=279557 resets=35 errors=0 PASS
+slice DATA_W=32 seed=3 cycles=1000000 in=351508 out=351448 stalled=349178 back_to_back_out=285612 resets=47 errors=0 PASS
+slice DATA_W=64 seed=1 cycles=1000000 in=363616 out=363565 stalled=352228 back_to_back_out=293720 resets=49 errors=0 PASS
+slice DATA_W=64 seed=2 cycles=1000000 in=372438 out=372391 stalled=336828 back_to_back_out=294834 resets=43 errors=0 PASS
+slice DATA_W=64 seed=3 cycles=1000000 in=341899 out=341837 stalled=344728 back_to_back_out=275346 resets=55 errors=0 PASS
+slice DATA_W=128 seed=1 cycles=1000000 in=324911 out=324858 stalled=368892 back_to_back_out=258490 resets=45 errors=0 PASS
+slice DATA_W=128 seed=2 cycles=1000000 in=321613 out=321574 stalled=333021 back_to_back_out=250648 resets=44 errors=0 PASS
+slice DATA_W=128 seed=3 cycles=1000000 in=350647 out=350603 stalled=337565 back_to_back_out=282079 resets=50 errors=0 PASS

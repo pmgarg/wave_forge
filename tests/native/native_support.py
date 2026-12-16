@@ -21,6 +21,8 @@ if str(REPO / "host") not in sys.path:      # tests import wf in process as well
 RUNTIME = REPO / "runtime"
 REF_MODEL = REPO / "examples" / "ref_waveform" / "model.json"
 REF_USER = REPO / "examples" / "ref_waveform" / "user"
+SHOW_MODEL = REPO / "examples" / "sca_showcase" / "model.json"
+SHOW_USER = REPO / "examples" / "sca_showcase" / "user"
 RELAY_MODEL = Path(__file__).resolve().parent / "fixtures" / "relay" / "model.json"
 RELAY_USER = Path(__file__).resolve().parent / "fixtures" / "relay" / "user"
 GEN_FLAGS = ["-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]

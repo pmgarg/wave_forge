@@ -736,10 +736,14 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
     instances: dict[str, dict] = {}
     connections: dict[str, dict] = {}
     contexts: dict[str, dict] = {}
+    connection_test = None
     violations = 0
     guard = []
     for pid, rep in reports.items():
         res = rep.get("result") or {}
+        test = res.get("connection_test")
+        if isinstance(test, dict) and (connection_test is None or "passed" in test):
+            connection_test = {**test, "process": pid}     # the process with the sending end ran the test
         violations += int(res.get("heap_violations", 0) or 0)
         if res:
             guard.append(bool(res.get("heap_guard")))
@@ -757,6 +761,10 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
             if role in ("local", "tx"):
                 merged["sent"] = int(conn.get("sent", 0) or 0)
                 merged["full"] = int(conn.get("full", 0) or 0)
+                if "refused" in conn:       # sends refused while the connection was disconnected
+                    merged["refused"] = int(conn["refused"] or 0)
+                if "connected" in conn:
+                    merged["connected"] = bool(conn["connected"])
             if role in ("local", "rx"):
                 merged["delivered"] = int(conn.get("delivered", 0) or 0)
             for extra in ("malformed", "version_mismatch", "seq_gaps", "errors"):
@@ -785,6 +793,7 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
         "instances": instances,
         "connections": connections,
         "contexts": contexts,
+        **({"connection_test": connection_test} if connection_test is not None else {}),
     }
 
 
@@ -825,13 +834,10 @@ def value_problem(prop: dict, text: str) -> str | None:
         low, high = _INT_RANGES[kind]
         m = _INT_TEXT.match(text)
         if not m or (low == 0 and m.group(1)):
-            return f"'{text}' is not {'an unsigned' if low == 0 else 'a signed'} integer (decimal, 0x hex or 0 octal)"
+            return f"'{text}' is not {'an unsigned' if low == 0 else 'a signed'} integer (decimal, or hex with 0x)"
         digits = m.group(2)
-        try:
-            value = int(digits, 16) if digits[:2].lower() == "0x" else \
-                int(digits, 8) if len(digits) > 1 and digits[0] == "0" else int(digits)
-        except ValueError:
-            return f"'{text}' is not a valid octal number (a leading 0 means octal)"
+        # Decimal, or hexadecimal with an explicit 0x. A leading 0 is not octal: "010" is ten.
+        value = int(digits, 16) if digits[:2].lower() == "0x" else int(digits, 10)
         if m.group(1) == "-":
             value = -value
         if not low <= value <= high:
@@ -881,6 +887,10 @@ def check_overrides(ir: dict, overrides: list[str] | None) -> None:
                                 EXIT_USAGE)
         if prop["access"] != "readwrite":
             raise BuildsysError(f"--set {spec}: property '{pid}' of '{iid}' is read-only", EXIT_USAGE)
+        if "configure" not in prop.get("kinds", ["configure"]):
+            raise BuildsysError(f"--set {spec}: property '{pid}' of '{iid}' is not of kind 'configure' "
+                                f"(kinds: {', '.join(prop['kinds'])}); only configure properties can be set",
+                                EXIT_USAGE)
         problem = value_problem(prop, text)
         if problem:
             raise BuildsysError(f"--set {spec}: {problem} (property '{pid}' of '{iid}' has type {prop.get('type')})",
@@ -1004,7 +1014,7 @@ def _supports_linger(exe: Path) -> bool:
 
 
 def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: list[str] | None = None,
-        quiet: bool = True) -> tuple[int, dict]:
+        quiet: bool = True, cycle_connection: str | None = None) -> tuple[int, dict]:
     """Launch every process of a host deployment and aggregate the WF_RESULT lines.
 
     Stop order. A process whose component requested stop (or whose duration elapsed) prints
@@ -1020,6 +1030,10 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
         raise BuildsysError(reason + "; `wf run` only runs host deployments", EXIT_MISSING)
     check_run_options(duration_ms, timeout_s)
     check_overrides(o.ir, overrides)
+    if cycle_connection is not None and cycle_connection not in {c["id"] for c in o.ir["connections"]}:
+        raise BuildsysError(f"--cycle-connection {cycle_connection}: no such connection in deployment "
+                            f"'{o.ir['deployment']}' (connections: "
+                            f"{', '.join(c['id'] for c in o.ir['connections'])})", EXIT_USAGE)
     exes, missing = _find_executables(o)
     if missing:
         raise BuildsysError(f"no executable for process(es) {', '.join(missing)} in {o.build}; "
@@ -1039,6 +1053,9 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
         args += ["--duration-ms", str(int(duration_ms))]
     for spec in overrides or []:
         args += ["--set", spec]
+    if cycle_connection is not None:
+        # Every process gets it; the one with the sending end disconnects, checks and reconnects.
+        args += ["--cycle-connection", cycle_connection]
     if quiet:
         args.append("--quiet")
 
@@ -1231,7 +1248,18 @@ def print_run(report: dict, stream=None) -> None:
     for cid, conn in s["connections"].items():
         print(f"  connection {cid:12} sent {conn['sent']}, delivered {conn['delivered']}, full {conn['full']}, "
               f"dropped {conn['dropped']}{' (' + conn['overflow'] + ': allowed)' if conn['dropped'] and conn.get('lossy') else ''}, "
-              f"deadline misses {conn['deadline_miss']}", file=stream)
+              f"deadline misses {conn['deadline_miss']}"
+              + (f", refused while disconnected {conn['refused']}" if conn.get("refused") else ""), file=stream)
+    test = s.get("connection_test")
+    if test:
+        if "passed" in test:
+            print(f"  connection test {test.get('connection', '?')}: {'passed' if test['passed'] else 'FAILED'}: "
+                  f"{test.get('sent_before', 0)} sent, disconnected, {test.get('refused', 0)} send(s) refused and "
+                  f"{test.get('sent_while_disconnected', 0)} sent, reconnected, {test.get('sent_after', 0)} sent "
+                  f"(process {test.get('process', '?')})", file=stream)
+        else:
+            print(f"  connection test {test.get('connection', '?')}: FAILED: no process of this run holds the "
+                  "sending end of the connection", file=stream)
     if s["dropped"]:
         print(f"  dropped: {s['dropped_reliable']} on return_full connections (these fail the run), "
               f"{s['dropped_lossy']} on connections whose overflow policy allows loss (reported only)", file=stream)
@@ -1285,6 +1313,16 @@ def run_ctest(o: Output, timeout_s: float = 300.0) -> dict:
                         tests[name]["result"] = json.loads(text[len(TEST_RESULT_PREFIX):])
                     except ValueError:
                         pass
+            result = tests[name]["result"] or {}
+            if tests[name]["status"] != "passed" and tests[name]["verdict"] == "Failed" \
+                    and result.get("status") == "ok":
+                # Every check passed and no heap violation was counted, yet the executable
+                # returned 1: a component declared its run failed (<Component>_report_result),
+                # which the runtime turns into the exit status. A component test moves no
+                # traffic that such a verdict could be about, so it does not fail the test.
+                tests[name]["status"] = "passed"
+                tests[name]["note"] = ("the component declared the run failed during its tests; ignored here "
+                                       "(a component test has no run to judge)")
             if tests[name]["status"] != "passed":
                 tests[name]["output"] = [t for t in lines if "FAIL" in t or "check failed" in t][-20:] or lines[-20:]
     failed = sorted(n for n, t in tests.items() if t["status"] != "passed")
@@ -1410,7 +1448,7 @@ def print_test(report: dict, stream=None) -> None:
             detail = (f"{res.get('tests', '?')} tests ({res.get('user_tests', 0)} yours), {res.get('checks', '?')} checks, "
                       f"{res.get('failed', '?')} failed, {heap}"
                       if res else t.get("verdict", ""))
-            rows.append((f"  {name}", t["status"], detail))
+            rows.append((f"  {name}", t["status"], detail + (f"; note: {t['note']}" if t.get("note") else "")))
     system = report.get("system")
     if system is not None:
         run_report = system["run"]

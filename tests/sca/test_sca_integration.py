@@ -1,14 +1,20 @@
-"""End to end on Linux: the SCA adapters drive the real generated components.
+"""End to end on Linux: the SCA adapters drive the real generated components of the showcase.
 
-`wf generate` (all backends) writes the reference waveform for deployment host_linux with fresh
-user skeletons; a small CMake project builds the native backend's component libraries, the
-runtime, the SCA adapter library and tests/sca/cpp/sca_real_components.cpp into one program;
-the program drives app, mac and phy through CF::LifeCycle, CF::PropertySet,
-CF::ControllableInterface, CF::TestableInterface and CF::PortAccessor and must print RESULT ok.
+`wf generate` (backends native and sca) writes examples/sca_showcase for deployment host_linux,
+with a copy of the example's user logic; a small CMake project builds the native backend's
+component libraries, the runtime, the SCA adapter library and tests/sca/cpp/sca_adapter_walk.cpp
+into one program. The program walks
+
+    initialize -> configure (scalar, string, struct, sequence) -> connect -> start -> traffic
+    -> disconnect -> refused sends counted -> reconnect -> every frame returned -> stop
+    -> releaseObject
+
+and, on the device, allocate / deallocate with the usage state and the administrative state,
+through the generated adapters, and must print RESULT ok.
 
 The names this test takes from the native backend's output (wf_assembly_app, wf_assembly_wire,
 the wf_component_<Component>_<impl> targets) are not part of docs/contracts.md. When they are
-not there the test skips and says so; see docs/contract-requests/sca.md, request C-2.
+not there the test skips and says so.
 """
 from __future__ import annotations
 
@@ -22,13 +28,17 @@ import pytest
 from wf import generators
 from wf.paths import repo_root, runtime_dir
 
-CPP = Path(__file__).parent / "cpp" / "sca_real_components.cpp"
-REF_MODEL = repo_root() / "examples" / "ref_waveform" / "model.json"
-COMPONENT_TARGETS = ["wf_component_AppSource_linux_c", "wf_component_MacScheduler_linux_c",
-                     "wf_component_PhyLoopback_linux_c"]
+CPP = Path(__file__).parent / "cpp" / "sca_adapter_walk.cpp"
+SHOWCASE = repo_root() / "examples" / "sca_showcase"
+COMPONENT_TARGETS = ["wf_component_Controller_linux_c", "wf_component_Modem_linux_c",
+                     "wf_component_RadioDevice_linux_c"]
+STEPS = ("identify", "initialize", "configure", "exceptions", "ports", "start", "traffic", "disconnect",
+         "reconnect", "device", "complete", "stop", "releaseObject")
+ALLOCATORS = ("malloc", "calloc", "realloc", "free", "_Znwm", "_Znam", "_ZdlPv", "_ZdaPv", "_ZdlPvm",
+              "aligned_alloc", "posix_memalign", "strdup")
 
 
-def test_adapters_drive_the_real_generated_components_on_linux(tmp_path):
+def _need_tools() -> str:
     cmake = shutil.which("cmake")
     if cmake is None:
         pytest.skip("cmake is not installed")
@@ -38,11 +48,22 @@ def test_adapters_drive_the_real_generated_components_on_linux(tmp_path):
         pytest.skip("the native backend is not available in this checkout")
     if not (runtime_dir() / "CMakeLists.txt").is_file():
         pytest.skip("the runtime has no CMakeLists.txt in this checkout")
+    if not (SHOWCASE / "model.json").is_file():
+        pytest.skip("examples/sca_showcase is not in this checkout")
+    return cmake
 
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    """The showcase generated and the walk program built; (program, build directory)."""
+    cmake = _need_tools()
+    tmp_path = tmp_path_factory.mktemp("sca_walk")
     out = tmp_path / "out"
     user = tmp_path / "user"
-    gen = subprocess.run([sys.executable, "-m", "wf", "generate", str(REF_MODEL), "--deployment", "host_linux",
-                          "--out", str(out), "--user-dir", str(user)], capture_output=True, text=True, timeout=300)
+    shutil.copytree(SHOWCASE / "user", user)     # nothing is written into the examples directory
+    gen = subprocess.run([sys.executable, "-m", "wf", "generate", str(SHOWCASE / "model.json"),
+                          "--deployment", "host_linux", "--out", str(out), "--user-dir", str(user),
+                          "--backends", "native,sca"], capture_output=True, text=True, timeout=300)
     assert gen.returncode == 0, gen.stdout + gen.stderr
 
     assembly_h = out / "gen" / "processes" / "apu_main" / "assembly.h"
@@ -52,7 +73,8 @@ def test_adapters_drive_the_real_generated_components_on_linux(tmp_path):
         missing.append("gen/processes/apu_main/assembly.h or gen/CMakeLists.txt")
     else:
         header, project = assembly_h.read_text(), gen_cmake.read_text()
-        missing += [n for n in ("wf_assembly_app", "wf_assembly_wire") if n not in header]
+        missing += [n for n in ("wf_assembly_app", "wf_assembly_wire", "wf_assembly_start_contexts",
+                                "wf_assembly_activate", "wf_assembly_deactivate") if n not in header]
         missing += [t for t in COMPONENT_TARGETS + ["wf_gen_common"] if t not in project]
     if missing:
         pytest.skip("the native backend output does not provide " + ", ".join(missing)
@@ -60,9 +82,10 @@ def test_adapters_drive_the_real_generated_components_on_linux(tmp_path):
 
     project_dir = tmp_path / "project"
     project_dir.mkdir()
+    process_dir = (out / "gen" / "processes" / "apu_main").as_posix()
     (project_dir / "CMakeLists.txt").write_text(
         "cmake_minimum_required(VERSION 3.16)\n"
-        "project(sca_real_components C CXX)\n"
+        "project(sca_adapter_walk C CXX)\n"
         f'set(WF_RUNTIME_DIR "{runtime_dir().as_posix()}")\n'
         f'set(WF_USER_DIR "{user.as_posix()}")\n'
         'set(WF_COMPONENT_TESTS OFF CACHE BOOL "" FORCE)\n'
@@ -75,10 +98,11 @@ def test_adapters_drive_the_real_generated_components_on_linux(tmp_path):
         "if(NOT TARGET wf_osal_posix)\n"
         '  message(FATAL_ERROR "WF_SKIP: the runtime has no target wf_osal_posix")\n'
         "endif()\n"
-        f'add_executable(sca_real_components "{CPP.as_posix()}" "{(out / "gen/processes/apu_main/assembly.c").as_posix()}")\n'
-        f'target_include_directories(sca_real_components PRIVATE "{(out / "gen/processes/apu_main").as_posix()}")\n'
-        "target_compile_options(sca_real_components PRIVATE -fno-exceptions -fno-rtti)\n"
-        "target_link_libraries(sca_real_components PRIVATE wf_sca_adapters\n  "
+        f'add_executable(sca_adapter_walk "{CPP.as_posix()}" "{process_dir}/assembly.c")\n'
+        f'target_include_directories(sca_adapter_walk PRIVATE "{process_dir}")\n'
+        "target_compile_features(sca_adapter_walk PRIVATE cxx_std_17)\n"
+        "target_compile_options(sca_adapter_walk PRIVATE -Wall -Wextra)\n"
+        "target_link_libraries(sca_adapter_walk PRIVATE wf_sca_adapters\n  "
         + "\n  ".join(COMPONENT_TARGETS) + "\n  wf_gen_common wf_runtime wf_osal_posix)\n")
     build = tmp_path / "build"
     configure = subprocess.run([cmake, "-S", str(project_dir), "-B", str(build)],
@@ -86,16 +110,36 @@ def test_adapters_drive_the_real_generated_components_on_linux(tmp_path):
     if configure.returncode != 0 and "WF_SKIP:" in configure.stderr:
         pytest.skip(configure.stderr.split("WF_SKIP:")[1].splitlines()[0].strip())
     assert configure.returncode == 0, configure.stdout[-4000:] + configure.stderr[-4000:]
-    compiled = subprocess.run([cmake, "--build", str(build), "--target", "sca_real_components"],
+    compiled = subprocess.run([cmake, "--build", str(build), "--target", "sca_adapter_walk"],
                               capture_output=True, text=True, timeout=900)
     assert compiled.returncode == 0, compiled.stdout[-6000:] + compiled.stderr[-6000:]
-    exe = next(build.rglob("sca_real_components"))
+    return next(p for p in build.rglob("sca_adapter_walk") if p.is_file()), build
+
+
+def test_adapters_walk_the_real_showcase_components_on_linux(built):
+    exe, _build = built
     run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120)
     assert run.returncode == 0, run.stdout + run.stderr
     lines = run.stdout.strip().splitlines()
     assert lines[-1] == "RESULT ok", run.stdout
-    for step in ("initialize", "configure", "ports", "start", "stop", "releaseObject"):
-        assert step in lines, f"step {step} missing from the transcript"
-    assert "  mac provides from_app (IDL:RefWaveform/PduPush:1.0)" in lines
-    assert "  mac.to_phy / c_mac_phy: STATICALLY_CONNECTED" in lines
-    assert any(line.startswith("  mac  started=1 properties: slot_budget=8 slots=0") for line in lines)
+    assert [line for line in lines if line in STEPS] == list(STEPS), run.stdout
+    assert "  modem provides mgmt (IDL:ScaShowcase/ModemMgmt:1.0)" in lines
+    assert "  component radio profile RadioDevice.spd.xml" in lines
+    refused = [line for line in lines if line.startswith("  refused sends on c_tx: ")]
+    assert refused and int(refused[0].rsplit(" ", 1)[1]) >= 3
+
+
+def test_the_adapter_library_calls_no_allocator(built):
+    """Zero-heap rule: the adapter library has no reference to an allocation function, so its
+    operations cannot allocate, before or after the freeze point."""
+    _exe, build = built
+    nm = shutil.which("nm")
+    if nm is None:
+        pytest.skip("nm is not installed")
+    library = next(build.rglob("libwf_sca_adapters.a"))
+    listing = subprocess.run([nm, "-u", str(library)], capture_output=True, text=True, timeout=60)
+    assert listing.returncode == 0, listing.stderr
+    undefined = {line.split()[-1] for line in listing.stdout.splitlines() if line.strip().startswith("U ")}
+    assert undefined, "nm listed no undefined symbol: the check would be vacuous"
+    assert not undefined & set(ALLOCATORS), sorted(undefined & set(ALLOCATORS))
+    assert not {s for s in undefined if s.startswith("__cxa_")}, "exception or RTTI support is referenced"

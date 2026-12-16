@@ -1,0 +1,2 @@
+sigterm_inflight: 32 frames written, SIGTERM sent to wf_pl_sim immediately
+injector: valid frames sent 32, frames received back 0, compared 0, differing 0, missing 32

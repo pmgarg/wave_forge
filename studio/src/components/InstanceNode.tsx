@@ -1,7 +1,8 @@
 import { memo } from "react";
 import { Handle, Position } from "@xyflow/react";
 import type { NodeProps, Node } from "@xyflow/react";
-import type { Component, ComponentKind, Instance, Port, TargetKind } from "../types";
+import { formatValue } from "./PropertyEditors";
+import type { Component, ComponentKind, Instance, Port, PropertyValue, TargetKind } from "../types";
 
 export interface InstanceNodeData extends Record<string, unknown> {
   instance: Instance;
@@ -15,7 +16,7 @@ export interface InstanceNodeData extends Record<string, unknown> {
   /** Message carried by each port's interface (shown on hover). */
   portMessages: Record<string, string>;
   /** State and property values of the last run, when they belong to the model as shown. */
-  results: { state?: string; properties?: Record<string, number | boolean> } | null;
+  results: { state?: string; properties?: Record<string, PropertyValue> } | null;
 }
 export type InstanceFlowNode = Node<InstanceNodeData, "instance">;
 
@@ -116,7 +117,7 @@ function InstanceNodeView({ data, selected }: NodeProps<InstanceFlowNode>) {
         <div className="node-results" data-testid={`node-results-${instance.id}`} title="Values reported by the last run">
           <span className="result-state">{results.state ?? "?"}</span>
           {status.map((p) => (
-            <span key={p.id} className="result-prop"><span className="result-key">{p.id}</span> {String(results.properties?.[p.id] ?? "–")}</span>
+            <span key={p.id} className="result-prop"><span className="result-key">{p.id}</span> {results.properties?.[p.id] === undefined ? "–" : formatValue(results.properties[p.id])}</span>
           ))}
         </div>
       ) : null}

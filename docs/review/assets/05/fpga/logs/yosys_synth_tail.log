@@ -1,0 +1,40 @@
+   Number of cells:                  1
+     PhyLoopback_wrapper             1
+
+=== design hierarchy ===
+
+   RefWaveform_pl_top                1
+     PhyLoopback_wrapper             1
+       $paramod\PhyLoopback_core\DATA_W=s32'00000000000000000000000000100000      1
+         $paramod$084b5fcaaaa20a5c4897e00d371391f667009186\wf_sync_fifo      1
+       $paramod\wf_axis_register_slice\DATA_W=32'00000000000000000000000000100000      2
+       PhyLoopback_regs              1
+
+   Number of wires:               1190
+   Number of wire bits:           3120
+   Number of public wires:         196
+   Number of public wire bits:    2045
+   Number of memories:               0
+   Number of memory bits:            0
+   Number of processes:              0
+   Number of cells:               2030
+     $_ANDNOT_                     220
+     $_AND_                         11
+     $_DFFE_PP_                    740
+     $_DFF_P_                        1
+     $_MUX_                        634
+     $_NAND_                        27
+     $_NOR_                         10
+     $_NOT_                         11
+     $_ORNOT_                       43
+     $_OR_                         116
+     $_SDFFE_PN0P_                 160
+     $_SDFFE_PN1P_                   1
+     $_SDFFE_PP0P_                   4
+     $_SDFF_PN0_                     4
+     $_XNOR_                        17
+     $_XOR_                         31
+
+End of script. Logfile hash: 65895ac86c, CPU: user 0.50s system 0.01s, MEM: 19.77 MB peak
+Yosys 0.33 (git sha1 2584903a060)
+Time spent: 30% 1x abc (0 sec), 17% 24x opt_expr (0 sec), ...

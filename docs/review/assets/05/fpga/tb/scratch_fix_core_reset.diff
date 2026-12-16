@@ -1,0 +1,11 @@
+--- generated/rtl/PhyLoopback_wrapper.sv	2026-12-16 16:28:49.796474094 +0000
++++ scratch_fix/rtl/PhyLoopback_wrapper.sv	2026-12-16 16:38:34.239288580 +0000
+@@ -171,7 +171,7 @@
+         .DATA_W (32)
+     ) u_core (
+         .clk     (clk),
+-        .rst_n   (core_rst_n_q),
++        .rst_n   (core_rst_n_q && rst_n),
+         .enable  (ctrl_enable),
+         .status  (core_status),
+         .prop_gain (prop_gain),

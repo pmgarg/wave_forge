@@ -1,0 +1,7 @@
+ERROR @60977: m0 packet 3336 differs: got 56 bytes, expected 52
+ERROR @92608: m0 packet 6207 differs: got 8 bytes, expected 4
+ERROR @228885: m0 packet 12840 differs: got 9 bytes, expected 5
+ERROR @263025: m0 packet 13476 differs: got 9 bytes, expected 5
+ERROR @272172: m0 packet 14190 differs: got 8 bytes, expected 4
+ERROR @285664: m0 packet 15315 differs: got 5 bytes, expected 1
+RESULT comp=PhyLoopback data_w=32 seed=1044 cycles=300075 resets=9 errors=6 | axil: writes=43645 (slverr 11436) reads=21871 (slverr 5787) aw_first=8000 w_first=7943 same_cycle=27709 aw_while_b_pending=32951 read_during_write=14744 enable_toggles=1167 loop_count_reads=2631 | comb_probes=18560 | s0: pkts_in=15715 beats_in=94091 pkts_out=15703 beats_out=94006 stalled_cycles=85373 | FAIL

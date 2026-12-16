@@ -663,6 +663,28 @@ void connectionSteps(WFRemote::WaveformApplication_ptr app, bool reconnect)
 
 // ---------------------------------------------------------------------------- scenarios
 
+// True when the value read back is the value written. A struct may be written field by field:
+// then every field that was written must read back, the others are not compared.
+bool holds(const CORBA::Any &read, const CORBA::Any &written)
+{
+    const CF::Properties *have = nullptr;
+    const CF::Properties *want = nullptr;
+    if ((read >>= have) && (written >>= want) && have != nullptr && want != nullptr) {
+        for (CORBA::ULong n = 0; n < want->length(); ++n) {
+            bool same = false;
+            for (CORBA::ULong k = 0; k < have->length(); ++k) {
+                same = same || (std::string((*want)[n].id.in()) == (*have)[k].id.in()
+                                && show((*want)[n].value) == show((*have)[k].value));
+            }
+            if (!same) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return show(read) == show(written);
+}
+
 // The values given with --set, through the component objects; each one is read back.
 void applySets(std::vector<Component> &components, const Options &opt)
 {
@@ -679,8 +701,9 @@ void applySets(std::vector<Component> &components, const Options &opt)
                 throw Failure("'" + value + "' is not a value of the type of " + instance + "." + property);
             }
             c->property_set->configure(one(property, wanted));
-            const std::string now = show(queryOne(c->property_set, property));
-            if (now != show(wanted)) {
+            const CORBA::Any read = queryOne(c->property_set, property);
+            const std::string now = show(read);
+            if (!holds(read, wanted)) {
                 throw Failure("query returns " + now + " after configure");
             }
             return "query returns " + now;

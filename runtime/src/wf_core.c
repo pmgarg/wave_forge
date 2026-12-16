@@ -56,6 +56,8 @@ void wf_runtime_shutdown(void)
     wf_osal_shutdown();
 }
 
+bool wf_termination_requested(void) { return wf_osal_termination_requested(); }
+
 wf_status wf_transport_wait_ready(const wf_transport_v1 *transport, void *state, uint64_t timeout_us)
 {
     if (transport == NULL || state == NULL || transport->start == NULL) {

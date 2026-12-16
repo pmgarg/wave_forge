@@ -7,6 +7,7 @@ Every test here needs omniORB and omniidl; without them it is skipped with the r
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import signal
 import socket
@@ -64,6 +65,8 @@ def test_omniidl_compiles_all_generated_idl(tmp_path, model, deployment):
     assert "CF_base.idl" in names and "WFRemote.idl" in names and len(files) >= 5, names
     include = sorted({f.parent for f in files})
     produced = tmp_path / "cxx"
+    placeholder_file = out / "gen" / "sca_corba" / "idl" / "WFPlaceholders.idl"
+    placeholders = placeholder_file.read_text() if placeholder_file.is_file() else ""
     for idl in files:
         target = produced / idl.parent.name
         target.mkdir(parents=True, exist_ok=True)
@@ -71,7 +74,15 @@ def test_omniidl_compiles_all_generated_idl(tmp_path, model, deployment):
                                     *[f"-I{d}" for d in include], f"-C{target}", str(idl)],
                              capture_output=True, text=True, timeout=120)
         assert run.returncode == 0, f"omniidl {idl.relative_to(out)}:\n{run.stdout}{run.stderr}"
-        assert run.stderr.strip() == "", f"omniidl warns about {idl.relative_to(out)}:\n{run.stderr}"
+        # No warning, except the one for an interface that gen/sca/idl declares and never defines
+        # (reported to the owner of that IDL); idl/WFPlaceholders.idl must then cover it.
+        for line in run.stderr.splitlines():
+            known = re.search(r"Forward declared interface 'CF::(\w+)' was never fully defined", line)
+            if known:
+                assert f"interface {known.group(1)} {{" in placeholders, line
+            else:
+                assert re.fullmatch(r"omniidl: \d+ warnings?\.", line.strip()) or not line.strip(), \
+                    f"omniidl warns about {idl.relative_to(out)}:\n{run.stderr}"
         stem = idl.name[:-len(".idl")]
         assert (target / f"{stem}.hh").is_file() and (target / f"{stem}SK.cc").is_file()
 
@@ -105,6 +116,15 @@ def test_full_scenario_2000_pdus_verified_through_corba(corba_build, tmp_path):
     assert log[name][1].startswith("refused as expected: CF::PropertySet::InvalidConfiguration")
     # ports through CF::PortAccessor, identifiers through CF::ComponentIdentifier
     assert log["ports of mac"][1] == "provides: from_app from_phy"
+    # the base device interfaces of the device component, and the connection table through
+    # CF::ApplicationManager, when the sca backend generates them
+    features = (corba_build["out"] / "gen/sca_corba/include/wf_corba/idl_features.hpp").read_text()
+    if "#define WF_CORBA_HAS_DEVICE_IDL 1" in features:
+        assert log["device phy"][1] == "operational=ENABLED admin=UNLOCKED usage=IDLE"
+    if "#define WF_CORBA_HAS_APPLICATION_MANAGER 1" in features:
+        table = log["connections of the application"][1].split(" ")
+        assert sorted(table) == sorted(["c_app_mac->mac.from_app", "c_mac_phy->phy.tx", "c_phy_mac->mac.from_phy",
+                                        "c_mac_app->app.rx"])
     assert log["resolve components"][1] == ("phy (PhyLoopback, device), app (AppSource, application), "
                                             "mac (MacScheduler, application)")
 
@@ -157,6 +177,10 @@ def test_per_component_scenario_drives_each_component_object(corba_build, tmp_pa
         assert names.index(f"mac.{op}") < names.index(f"app.{op}") < names.index(f"phy.{op}")
     assert all(verdict == "ok" for verdict, _ in log.values()), client.stdout
     assert log["query app (counters)"][1].endswith(f"pdus_ok={PDUS}")
+    # a connection of the model disconnected and connected again before the start: all PDUs still arrive
+    reconnect = [name for name in log if name.startswith("disconnect and connect ")]
+    features = (corba_build["out"] / "gen/sca_corba/include/wf_corba/idl_features.hpp").read_text()
+    assert len(reconnect) == (1 if "#define WF_CORBA_HAS_APPLICATION_MANAGER 1" in features else 0)
     assert code == 0 and server.result()["status"] == "ok", server.output()
     assert server.result()["heap_violations"] == 0
 
@@ -192,11 +216,76 @@ def test_negative_requests_raise_the_cf_exceptions_at_the_client(corba_build, tm
     assert refused("runTest(4294967295)") == "CF::TestableInterface::UnknownTest"
     assert refused("connectUsesPorts with an unknown port").startswith("CF::PortAccessor::InvalidPort")
     assert refused("getProvidesPorts with an unknown port").startswith("CF::PortAccessor::InvalidPort")
+    features = (corba_build["out"] / "gen/sca_corba/include/wf_corba/idl_features.hpp").read_text()
+    if "#define WF_CORBA_INVALID_PORT_HAS_CONNECTION 1" in features:
+        assert refused("connectUsesPorts with an unknown port") == \
+            "CF::PortAccessor::InvalidPort: port 'wf_no_such_port', connection 'wf_no_such_connection', errorCode 1"
+    if "#define WF_CORBA_HAS_DEVICE_IDL 1" in features:
+        capacity = refused("allocateCapacity of an unknown capacity on phy")
+        assert capacity.startswith("CF::CapacityManagement::InvalidCapacity: ")
+        assert capacity.endswith("[capacities: wf_no_such_capacity=1]")
+    if "#define WF_CORBA_HAS_APPLICATION_MANAGER 1" in features:
+        assert refused("application.disconnectPorts with an unknown connection").startswith(
+            "CF::PortAccessor::InvalidPort")
     assert refused("application.configure wf.heap_violations").startswith("CF::PropertySet::InvalidConfiguration")
     assert refused("application.query unknown id").startswith("CF::UnknownProperties ")
     assert refused("call after releaseObject").startswith("CORBA::")
     # refused requests are not failures of the waveform
     assert code == 0 and server.result()["status"] == "ok", server.output()
+
+
+def test_showcase_string_struct_sequence_and_device_capacity_through_corba(tmp_path):
+    """examples/sca_showcase: a string, a struct (written field by field) and a sequence
+    property are configured and read back in CORBA::Any, a capacity of the device is allocated
+    and given back through CF::CapacityManagement, and the frames still arrive."""
+    reason = missing_build_tools()
+    if reason:
+        pytest.skip(reason)
+    if not SHOWCASE_MODEL.is_file():
+        pytest.skip("examples/sca_showcase is not in this checkout")
+    out, build = tmp_path / "out", tmp_path / "build"
+    done = generate(SHOWCASE_MODEL, "host_linux", out)
+    assert done.returncode == 0, done.stdout + done.stderr
+    features = (out / "gen/sca_corba/include/wf_corba/idl_features.hpp").read_text()
+    conf = configure(out, build, SHOWCASE_MODEL.parent / "user", strict=True)
+    assert conf.returncode == 0, conf.stdout[-4000:] + conf.stderr[-4000:]
+    made = build_targets(build, ["scashowcase_corba_server", CLIENT])
+    assert made.returncode == 0, made.stdout[-8000:] + made.stderr[-4000:]
+    server = Server(build / "scashowcase_corba_server", tmp_path / "run")
+    try:
+        client = run_client(build / CLIENT, server, [
+            "--set", "modem.waveform_name=DEMO-PSK",
+            "--set", "modem.hop_set=[433100,433500,434100,434500,435100]",
+            "--set", "modem.framing={preamble_len=8,crc=false}",
+            "--set", "radio.channel={label=ISM-B,gain_db=-6.5}",
+            "--set", "radio.tx_power_dbm=-5",
+            "--set", "modem.total_frames=300", "--expect", "modem.frames_ok=300"])
+        code = server.wait_exit()
+    finally:
+        server.close()
+    assert client.returncode == 0, client.stdout + client.stderr + server.output()
+    log = steps(client.stdout)
+    assert all(verdict == "ok" for verdict, _ in log.values()), client.stdout
+    assert log["configure modem.waveform_name=DEMO-PSK"][1] == "query returns DEMO-PSK"
+    assert log["configure modem.hop_set=[433100,433500,434100,434500,435100]"][1] == \
+        "query returns [433100,433500,434100,434500,435100]"
+    # the struct fields that were not named keep their value
+    assert log["configure modem.framing={preamble_len=8,crc=false}"][1] == \
+        "query returns {preamble_len=8 sync_word=2596069104 crc=false}"
+    channel = log["configure radio.channel={label=ISM-B,gain_db=-6.5}"][1]
+    assert "gain_db=-6.5 label=ISM-B}" in channel and "center_khz=" in channel
+    assert log["configure radio.tx_power_dbm=-5"][1] == "query returns -5"      # i8 carried as short
+    after = log["query modem (counters)"][1]
+    assert "waveform_name=DEMO-PSK" in after and "hop_set=[433100,433500,434100,434500,435100]" in after
+    assert "frames_ok=300" in after
+    if "#define WF_CORBA_HAS_DEVICE_IDL 1" in features:
+        assert log["device radio"][1] == "operational=ENABLED admin=UNLOCKED usage=IDLE"
+        allocated = log["allocate radio.tx_channels"][1]
+        assert allocated.startswith("1 allocated (") and "usage=ACTIVE" in allocated
+        assert allocated.endswith("usage=IDLE)")
+    assert code == 0, server.output()
+    result = server.result()
+    assert result["status"] == "ok" and result["heap_violations"] == 0
 
 
 def test_client_fails_when_the_expected_traffic_does_not_arrive(corba_build, tmp_path):

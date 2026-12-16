@@ -374,4 +374,5 @@ void wf_conn_get_stats(const wf_conn *conn, wf_conn_stats *out)
     out->errors = atomic_load_explicit(&c->errors, memory_order_relaxed);
     out->high_water = ps.high_water;
     out->refused = atomic_load_explicit(&c->refused, memory_order_relaxed);
+    out->dropped_at_stop = atomic_load_explicit(&c->mq.dropped_at_stop, memory_order_relaxed);
 }

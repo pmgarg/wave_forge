@@ -18,11 +18,15 @@ from wf.generators import sca, sca_corba
 from wf.paths import runtime_dir
 
 ROOT = "gen/sca_corba/"
+# Always written for a deployment with a host Linux process. idl/WFPlaceholders.idl and
+# idl/<Model>_remote.idl are added only when the IDL of the sca backend needs them.
 HOST_LINUX_FILES = {
-    "CMakeLists.txt", "README.md", "client/sca_corba_client.cpp", "idl/RefWaveform_remote.idl", "idl/WFRemote.idl",
+    "CMakeLists.txt", "README.md", "client/sca_corba_client.cpp", "idl/WFRemote.idl",
     "include/wf_corba/idl_features.hpp", "include/wf_corba/lightweight.hpp", "include/wf_corba/servants.hpp",
-    "include/wf_corba/server.hpp", "processes/apu_main/server_main.cpp", "src/servants.cpp", "src/server.cpp",
+    "include/wf_corba/server.hpp", "processes/apu_main/server_main.cpp", "src/property_layouts.cpp",
+    "src/servants.cpp", "src/server.cpp",
 }
+OPTIONAL_FILES = {"idl/WFPlaceholders.idl", "idl/RefWaveform_remote.idl"}
 FORBIDDEN_WORDS = re.compile(r"\b(SCA[- ]compliant|compliant|conformant|conformance|certified)\b", re.IGNORECASE)
 
 
@@ -46,7 +50,7 @@ def test_backend_is_registered_and_selected_by_default():
 
 def test_host_linux_file_set():
     files = plan_files(load_ir("host_linux"))
-    assert set(files) == HOST_LINUX_FILES
+    assert set(files) - OPTIONAL_FILES == HOST_LINUX_FILES
     for name, text in files.items():
         assert text.endswith("\n") and "\r" not in text and "\t" not in text, name
         if name != "README.md":
@@ -120,9 +124,70 @@ def test_servers_follow_the_start_order_and_the_sca_backend_files():
     for comp in ("AppSource", "MacScheduler", "PhyLoopback"):
         assert f"components/{comp}/{comp}_sca.cpp" in cmake
         assert f"wf_component_{comp}_linux_c" in cmake
-        assert f"POA_RefWaveform::Remote::{comp}" in main
+        served = sca_corba.Plan(ir).served(comp)
+        assert served["interface"].startswith("RefWaveform::") and f"POA_{served['interface']}>" in main
+        assert f"static {served['adapter']} adapter_" in main
         assert f'#include "{comp}_sca.hpp"' in files["include/wf_corba/lightweight.hpp"]
     assert "add_executable(refwaveform_corba_server" in cmake and "add_executable(sca_corba_client" in cmake
+
+
+def test_served_interfaces_follow_the_idl_of_the_sca_backend():
+    """A device is served with the device interfaces when the sca backend wrote them, every
+    other component with its component interface; the application object inherits
+    CF::ApplicationManager when that IDL exists."""
+    ir = load_ir("host_linux")
+    plan = sca_corba.Plan(ir)
+    files = plan_files(ir)
+    features = files["include/wf_corba/idl_features.hpp"]
+    for macro, value in (("WF_CORBA_HAS_DEVICE_IDL", plan.has_device_idl),
+                         ("WF_CORBA_HAS_APPLICATION_MANAGER", plan.has_application_manager),
+                         ("WF_CORBA_INVALID_PORT_HAS_CONNECTION", "ConnectionErrorType" in plan.cf_idl)):
+        assert f"#define {macro} {1 if value else 0}\n" in features, macro
+    kinds = {c["id"]: c["kind"] for c in ir["components"]}
+    for comp, kind in kinds.items():
+        served = plan.served(comp)
+        assert served["device"] == (kind == "device" and plan.has_device_idl), comp
+        assert served["module"] == ("Devices" if served["device"] else served["module"])
+        if served["module"] == "Remote":
+            assert f"idl/{ir['model_id']}_remote.idl" in files
+    remote = files["idl/WFRemote.idl"]
+    assert ("CF::ApplicationManager" in remote) == plan.has_application_manager
+    assert ("idl/WFPlaceholders.idl" in files) == bool(plan.placeholders)
+    for name in plan.placeholders:
+        assert f"interface {name} {{" in files["idl/WFPlaceholders.idl"]
+        assert f"CF::{name}" in files["README.md"]
+
+
+def test_struct_and_sequence_layouts_come_from_the_model():
+    if not SHOWCASE_MODEL.is_file():
+        pytest.skip("examples/sca_showcase is not in this checkout")
+    ir = load_ir("host_linux", SHOWCASE_MODEL)
+    try:
+        files = plan_files(ir)
+    except Exception as error:   # the sca backend, which this backend builds on, cannot plan the model
+        pytest.fail(f"the sca backend does not generate examples/sca_showcase: {type(error).__name__}: {error}")
+    layouts = files["src/property_layouts.cpp"]
+    expected = 0
+    for comp in ir["components"]:
+        for prop in comp["properties"]:
+            if prop["type"] == "struct":
+                expected += 1
+                assert f'{{"{comp["id"]}", "{prop["id"]}", WF_T_U8, 0u, 0u, 0u, k_fields_{comp["id"]}_{prop["id"]}, ' \
+                       f'{len(prop["fields"])}u}},' in layouts
+                for field in prop["fields"]:
+                    assert f'{{"{field["id"]}", WF_T_{field["type"].upper()}, {field["offset"]}u, ' \
+                           f'{field["storage_bytes"]}u}},' in layouts
+            elif prop["type"] == "sequence":
+                expected += 1
+                assert f'{{"{comp["id"]}", "{prop["id"]}", WF_T_{prop["elem"].upper()}, ' in layouts
+                assert f'u, {prop["max_count"]}u, {prop["items_offset"]}u, nullptr, 0u}},' in layouts
+    assert expected >= 2, "the showcase has struct and sequence properties"
+    # the client knows the capacities of the devices
+    client = files["client/sca_corba_client.cpp"]
+    for comp in ir["components"]:
+        for prop in comp["properties"]:
+            if "allocation" in prop.get("kinds", []) and comp["kind"] == "device":
+                assert client.count(f'{{"{comp["id"]}", "{prop["id"]}"}},') >= 1
 
 
 def test_client_knows_the_read_only_properties_of_the_model():
@@ -131,7 +196,8 @@ def test_client_knows_the_read_only_properties_of_the_model():
     for comp in ir["components"]:
         for prop in comp["properties"]:
             row = f'{{"{comp["id"]}", "{prop["id"]}"}},'
-            assert (row in client) == (prop["access"] == "readonly"), row
+            allocation = "allocation" in prop.get("kinds", []) and comp["kind"] == "device"
+            assert client.count(row) == int(prop["access"] == "readonly") + int(allocation), row
 
 
 def test_no_unreplaced_placeholders_and_wording():
@@ -169,10 +235,10 @@ def test_wf_generate_writes_the_tree_by_default(tmp_path):
     assert "sca_corba" in done.stdout
     written = {p.relative_to(out / "gen" / "sca_corba").as_posix()
                for p in (out / "gen" / "sca_corba").rglob("*") if p.is_file()}
-    assert written == HOST_LINUX_FILES
+    assert written - OPTIONAL_FILES == HOST_LINUX_FILES
     manifest = json.loads((out / "wf-manifest.json").read_text())
     mine = [f for f in manifest["files"] if f["backend"] == "sca_corba"]
-    assert {f["path"] for f in mine} == {ROOT + name for name in HOST_LINUX_FILES}
+    assert {f["path"] for f in mine} == {ROOT + name for name in written}
     # a second generation over the same tree changes nothing and removes nothing
     again = generate(REF_MODEL, "host_linux", out, user=tmp_path / "user")
     assert again.returncode == 0 and "removed 0" in again.stdout, again.stdout + again.stderr

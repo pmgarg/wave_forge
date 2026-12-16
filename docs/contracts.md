@@ -210,9 +210,16 @@ void Modem_get_hop_set(const Modem *self, Modem_hop_set_t *out);
 void Modem_set_status_text(Modem *self, const char *text);      /* setters for read-only properties */
 ```
 
-`configure` copies the whole value, checks it (size, kind, terminator, `count`, `range`, bool
-bytes), makes it visible, calls `on_configure`, and restores the previous value when the hook
-returns an error. A reader in another context gets the old or the new value, never a mix.
+`configure` validates first and publishes last (this replaces "after a property was set" in the
+hook comment of section 6): it copies the candidate, checks it (size, kind, terminator, `count`,
+`range`, bool bytes), then asks `on_configure(self, prop_index)`. Inside that call, and only with
+the `self` the hook was given (valid during the call only), the getter of that property returns
+the candidate; every other context still reads the previous value. The value is published only
+when the hook returns `WF_OK`; a refused value was never visible to anyone else. Publication:
+scalar properties with one atomic store; string, struct and sequence properties by writing the
+spare one of two copies and switching an atomic version, so a reader in another context gets the
+old or the new value, never a mix (getters copy the whole value out). One `configure` runs per
+instance at a time; a second caller gets `WF_STATE`.
 `wf_property_desc` carries `.kinds` and, for sequences, `.max_count`. `--set` and the
 `WF_RESULT` line use JSON forms: `"text"` (or plain text), `[1, 2]`, `{"field": value}` (fields
 left out keep their value). An `allocation` property is an ordinary integer property whose value

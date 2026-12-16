@@ -1,0 +1,178 @@
+ok   [mac] disconnectPorts(unknown connection)                                      got=INVALID_PORT           want=INVALID_PORT
+ok   [mac] disconnectPorts(==================
+WARNING: ThreadSanitizer: data race (pid=22160)
+  Read of size 4 at 0x563bce253490 by main thread:
+    #0 AppSource_on_stop rc_28da5e3/u_ref_waveform_host_linux/AppSource/AppSource_linux_c.c:69 (sca_driver2+0x13b16) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #1 op_stop rc_28da5e3/g_ref_waveform_host_linux/gen/components/AppSource/AppSource_gen.c:270 (sca_driver2+0x130c7) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #2 comp_do snap_28da5e3/runtime/src/wf_app.c:306 (sca_driver2+0x1c560) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #3 comp_call snap_28da5e3/runtime/src/wf_app.c:340 (sca_driver2+0x1ce12) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #4 wf_app_component_stop snap_28da5e3/runtime/src/wf_app.c:355 (sca_driver2+0x1ced3) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #5 wf_sca::Resource::stop() rc_28da5e3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:203 (sca_driver2+0xec59) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #6 wf_main sca_driver/driver2.cpp:189 (sca_driver2+0xd12d) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #7 main snap_28da5e3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+
+  Previous write of size 4 at 0x563bce253490 by thread T1:
+    #0 AppSource_on_timer_tick rc_28da5e3/u_ref_waveform_host_linux/AppSource/AppSource_linux_c.c:137 (sca_driver2+0x13e16) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #1 AppSource_handle_timer_tick rc_28da5e3/g_ref_waveform_host_linux/gen/components/AppSource/AppSource_gen.c:143 (sca_driver2+0x13901) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #2 run_timers snap_28da5e3/runtime/src/wf_context.c:95 (sca_driver2+0x181ae) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #3 context_main snap_28da5e3/runtime/src/wf_context.c:133 (sca_driver2+0x181ae)
+    #4 thread_entry snap_28da5e3/runtime/platform/posix/wf_osal_posix.c:216 (sca_driver2+0x6468) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+
+  As if synchronized via sleep:
+    #0 nanosleep ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:397 (libtsan.so.2+0x58cc6) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
+    #1 wf_osal_sleep_us snap_28da5e3/runtime/platform/posix/wf_osal_posix.c:100 (sca_driver2+0x61fd) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #2 wf_sleep_us snap_28da5e3/runtime/src/wf_core.c:42 (sca_driver2+0x17bee) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #3 wf_main sca_driver/driver2.cpp:187 (sca_driver2+0xd091) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #4 main snap_28da5e3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+
+  Location is global 'data_app' of size 72 at 0x563bce253480 (sca_driver2+0x32490)
+
+--
+app: 88 of 2000 PDUs returned intact; 0 lost, 0 duplicated, 0 corrupted; sent 92, 0 full-queue retries
+==================
+WARNING: ThreadSanitizer: data race (pid=22160)
+  Atomic write of size 4 at 0x563bce253934 by main thread:
+    #0 state_set snap_28da5e3/runtime/src/wf_app.c:132 (sca_driver2+0x1c57a) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #1 comp_do snap_28da5e3/runtime/src/wf_app.c:307 (sca_driver2+0x1c57a)
+    #2 comp_call snap_28da5e3/runtime/src/wf_app.c:340 (sca_driver2+0x1ce12) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #3 wf_app_component_stop snap_28da5e3/runtime/src/wf_app.c:355 (sca_driver2+0x1ced3) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #4 wf_sca::Resource::stop() rc_28da5e3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:203 (sca_driver2+0xec59) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #5 wf_main sca_driver/driver2.cpp:189 (sca_driver2+0xd12d) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #6 main snap_28da5e3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+
+  Previous read of size 4 at 0x563bce253934 by thread T5:
+    #0 wf_sca::Resource::started() const rc_28da5e3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:178 (sca_driver2+0xeb32) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #1 operator() sca_driver/driver2.cpp:184 (sca_driver2+0x7213) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #2 __invoke_impl<void, wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:61 (sca_driver2+0x7213)
+    #3 __invoke<wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:96 (sca_driver2+0x7213)
+    #4 _M_invoke<0> /usr/include/c++/13/bits/std_thread.h:292 (sca_driver2+0x7213)
+    #5 operator() /usr/include/c++/13/bits/std_thread.h:299 (sca_driver2+0x7213)
+    #6 _M_run /usr/include/c++/13/bits/std_thread.h:244 (sca_driver2+0x7213)
+    #7 <null> <null> (libstdc++.so.6+0xecdb3) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+
+  Location is global 'comp_app' of size 200 at 0x563bce253900 (sca_driver2+0x32934)
+
+  Thread T5 (tid=22171, running) created by main thread at:
+    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xeceb0) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+    #2 main snap_28da5e3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+
+--
+==================
+==================
+WARNING: ThreadSanitizer: data race (pid=22160)
+  Write of size 4 at 0x7ffeba018e08 by main thread:
+    #0 wf_sca::Resource::stop() rc_28da5e3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:196 (sca_driver2+0xec28) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #1 wf_main sca_driver/driver2.cpp:189 (sca_driver2+0xd12d) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #2 main snap_28da5e3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+
+  Previous write of size 4 at 0x7ffeba018e08 by thread T5:
+    #0 wf_sca::Resource::query(CF::Properties&) rc_28da5e3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:239 (sca_driver2+0xf58d) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #1 AppSource_Resource::query_pdus_ok(unsigned int&) rc_28da5e3/g_ref_waveform_host_linux/gen/sca/components/AppSource/AppSource_sca.cpp:75 (sca_driver2+0x12861) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #2 operator() sca_driver/driver2.cpp:183 (sca_driver2+0x71e8) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #3 __invoke_impl<void, wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:61 (sca_driver2+0x71e8)
+    #4 __invoke<wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:96 (sca_driver2+0x71e8)
+    #5 _M_invoke<0> /usr/include/c++/13/bits/std_thread.h:292 (sca_driver2+0x71e8)
+    #6 operator() /usr/include/c++/13/bits/std_thread.h:299 (sca_driver2+0x71e8)
+    #7 _M_run /usr/include/c++/13/bits/std_thread.h:244 (sca_driver2+0x71e8)
+    #8 <null> <null> (libstdc++.so.6+0xecdb3) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+
+  Location is stack of main thread.
+
+  Location is global '<null>' at 0x000000000000 ([stack]+0x1de08)
+
+  Thread T5 (tid=22171, running) created by main thread at:
+    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xeceb0) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+    #2 main snap_28da5e3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+
+SUMMARY: ThreadSanitizer: data race rc_28da5e3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:196 in wf_sca::Resource::stop()
+==================
+==================
+WARNING: ThreadSanitizer: data race (pid=22160)
+  Write of size 4 at 0x7ffeba018e08 by main thread:
+    #0 wf_sca::Resource::query(CF::Properties&) rc_28da5e3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:239 (sca_driver2+0xf58d) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #1 AppSource_Resource::query_pdus_ok(unsigned int&) rc_28da5e3/g_ref_waveform_host_linux/gen/sca/components/AppSource/AppSource_sca.cpp:75 (sca_driver2+0x12861) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #2 wf_main sca_driver/driver2.cpp:190 (sca_driver2+0xd13a) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #3 main snap_28da5e3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+
+  Previous write of size 4 at 0x7ffeba018e08 by thread T5:
+    #0 wf_sca::Resource::query(CF::Properties&) rc_28da5e3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:239 (sca_driver2+0xf58d) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #1 AppSource_Resource::query_pdus_ok(unsigned int&) rc_28da5e3/g_ref_waveform_host_linux/gen/sca/components/AppSource/AppSource_sca.cpp:75 (sca_driver2+0x12861) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #2 operator() sca_driver/driver2.cpp:183 (sca_driver2+0x71e8) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #3 __invoke_impl<void, wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:61 (sca_driver2+0x71e8)
+    #4 __invoke<wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:96 (sca_driver2+0x71e8)
+    #5 _M_invoke<0> /usr/include/c++/13/bits/std_thread.h:292 (sca_driver2+0x71e8)
+    #6 operator() /usr/include/c++/13/bits/std_thread.h:299 (sca_driver2+0x71e8)
+    #7 _M_run /usr/include/c++/13/bits/std_thread.h:244 (sca_driver2+0x71e8)
+    #8 <null> <null> (libstdc++.so.6+0xecdb3) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+
+  Location is stack of main thread.
+
+  Location is global '<null>' at 0x000000000000 ([stack]+0x1de08)
+
+  Thread T5 (tid=22171, running) created by main thread at:
+    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xeceb0) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+    #2 main snap_28da5e3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+
+--
+==================
+==================
+WARNING: ThreadSanitizer: data race (pid=22160)
+  Write of size 4 at 0x7ffeba018e98 by main thread:
+    #0 wf_sca::Resource::query(CF::Properties&) rc_28da5e3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:239 (sca_driver2+0xf58d) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #1 MacScheduler_Resource::query_slots(unsigned int&) rc_28da5e3/g_ref_waveform_host_linux/gen/sca/components/MacScheduler/MacScheduler_sca.cpp:59 (sca_driver2+0x12c1f) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #2 wf_main sca_driver/driver2.cpp:195 (sca_driver2+0xd41e) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #3 main snap_28da5e3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+
+  Previous write of size 4 at 0x7ffeba018e98 by thread T5:
+    #0 wf_sca::Resource::configure(CF::Properties&) rc_28da5e3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:211 (sca_driver2+0xf216) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #1 MacScheduler_Resource::configure_slot_budget(unsigned int) rc_28da5e3/g_ref_waveform_host_linux/gen/sca/components/MacScheduler/MacScheduler_sca.cpp:41 (sca_driver2+0x12a50) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #2 operator() sca_driver/driver2.cpp:183 (sca_driver2+0x7202) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #3 __invoke_impl<void, wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:61 (sca_driver2+0x7202)
+    #4 __invoke<wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:96 (sca_driver2+0x7202)
+    #5 _M_invoke<0> /usr/include/c++/13/bits/std_thread.h:292 (sca_driver2+0x7202)
+    #6 operator() /usr/include/c++/13/bits/std_thread.h:299 (sca_driver2+0x7202)
+    #7 _M_run /usr/include/c++/13/bits/std_thread.h:244 (sca_driver2+0x7202)
+    #8 <null> <null> (libstdc++.so.6+0xecdb3) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+
+  Location is stack of main thread.
+
+  Location is global '<null>' at 0x000000000000 ([stack]+0x1de98)
+
+  Thread T5 (tid=22171, running) created by main thread at:
+    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xeceb0) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+    #2 main snap_28da5e3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+
+--
+==================
+==================
+WARNING: ThreadSanitizer: data race (pid=22160)
+  Write of size 4 at 0x7ffeba018e98 by main thread:
+    #0 wf_sca::Resource::start() rc_28da5e3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:183 (sca_driver2+0xede7) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #1 wf_main sca_driver/driver2.cpp:198 (sca_driver2+0xd4dd) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #2 main snap_28da5e3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+
+  Previous write of size 4 at 0x7ffeba018e98 by thread T5:
+    #0 wf_sca::Resource::configure(CF::Properties&) rc_28da5e3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:211 (sca_driver2+0xf216) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #1 MacScheduler_Resource::configure_slot_budget(unsigned int) rc_28da5e3/g_ref_waveform_host_linux/gen/sca/components/MacScheduler/MacScheduler_sca.cpp:41 (sca_driver2+0x12a50) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #2 operator() sca_driver/driver2.cpp:183 (sca_driver2+0x7202) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+    #3 __invoke_impl<void, wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:61 (sca_driver2+0x7202)
+    #4 __invoke<wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:96 (sca_driver2+0x7202)
+    #5 _M_invoke<0> /usr/include/c++/13/bits/std_thread.h:292 (sca_driver2+0x7202)
+    #6 operator() /usr/include/c++/13/bits/std_thread.h:299 (sca_driver2+0x7202)
+    #7 _M_run /usr/include/c++/13/bits/std_thread.h:244 (sca_driver2+0x7202)
+    #8 <null> <null> (libstdc++.so.6+0xecdb3) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+
+  Location is stack of main thread.
+
+  Location is global '<null>' at 0x000000000000 ([stack]+0x1de98)
+
+  Thread T5 (tid=22171, running) created by main thread at:
+    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xeceb0) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+    #2 main snap_28da5e3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 3fc0b234169de311946715a70c0fcbc42647d871)
+
+SUMMARY: ThreadSanitizer: data race rc_28da5e3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:183 in wf_sca::Resource::start()

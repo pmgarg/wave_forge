@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
@@ -235,30 +236,65 @@ static void test_mismatch(void)
     CHECK_ST(T->init(&owner, &bad), WF_INVALID);
 }
 
+/* An owner in its own process: creates the ring, sends frame 1 once its peer is attached,
+ * then waits to be killed. It never releases, like a process that crashed. */
+static int child_doomed_owner(void)
+{
+    wf_transport_state owner;
+    wf_transport_config oc = config("t.stale", true, true, 4);
+    uint8_t frame[MAX_FRAME];
+    if (T->init(&owner, &oc) != WF_OK) {
+        return 10;
+    }
+    if (wf_transport_wait_ready(T, &owner, 10u * 1000000u) != WF_OK) {
+        return 11;
+    }
+    if (T->try_send(&owner, frame, make_frame(frame, 1u)) != WF_OK) {
+        return 12;
+    }
+    for (;;) {
+        (void)pause();
+    }
+}
+
 static void test_stale_epoch(void)
 {
     /* The owner process dies without cleaning up and a new one takes its place: the name
      * now refers to a new object with a new epoch. The peer is still mapped to the old one. */
-    wf_transport_state old_owner, new_owner, peer;
+    wf_transport_state new_owner, peer;
     uint8_t frame[MAX_FRAME], got[MAX_FRAME];
     size_t len = 0;
     wf_transport_config oc = config("t.stale", true, true, 4), pc = config("t.stale", false, false, 4);
-    CHECK_ST(T->init(&old_owner, &oc), WF_OK);
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        _exit(child_doomed_owner());
+    }
     CHECK_ST(T->init(&peer, &pc), WF_OK);
-    CHECK_ST(T->start(&peer), WF_OK);
-    CHECK_ST(T->start(&old_owner), WF_OK);
-    len = make_frame(frame, 1u);
-    CHECK_ST(T->try_send(&old_owner, frame, len), WF_OK);
-    CHECK_ST(T->try_recv(&peer, got, sizeof(got), &len), WF_OK);
+    CHECK_ST(wf_transport_wait_ready(T, &peer, 10u * 1000000u), WF_OK);
+    wf_status st = WF_EMPTY;
+    uint64_t until = wf_now_us() + 10000000u;
+    while ((st = T->try_recv(&peer, got, sizeof(got), &len)) == WF_EMPTY && wf_now_us() < until) {
+        wf_sleep_us(500u);
+    }
+    CHECK_ST(st, WF_OK);
+    CHECK(frame_ok(got, len, 1u));
 
-    CHECK_ST(T->init(&new_owner, &oc), WF_OK); /* "restart": old_owner is simply abandoned */
+    /* while the first owner lives, the endpoint cannot be taken over */
+    CHECK_ST(T->init(&new_owner, &oc), WF_STATE);
+    CHECK_EQ(kill(pid, SIGKILL), 0);
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    CHECK(WIFSIGNALED(status));
+
+    CHECK_ST(T->init(&new_owner, &oc), WF_OK); /* the restarted owner replaces the dead one's object */
     CHECK_ST(T->start(&new_owner), WF_UNAVAILABLE);
     len = make_frame(frame, 2u);
     CHECK_ST(T->try_send(&new_owner, frame, len), WF_UNAVAILABLE);
 
     /* the peer notices within its re-validation interval and re-attaches by itself */
-    wf_status st = WF_EMPTY;
-    uint64_t until = wf_now_us() + 3000000u;
+    st = WF_EMPTY;
+    until = wf_now_us() + 3000000u;
     while (wf_now_us() < until) {
         st = T->try_recv(&peer, got, sizeof(got), &len);
         if (st != WF_EMPTY) {
@@ -278,9 +314,6 @@ static void test_stale_epoch(void)
     CHECK(frame_ok(got, len, 3u));
     CHECK_ST(T->release(&peer), WF_OK);
     CHECK_ST(T->release(&new_owner), WF_OK);
-    /* cleaning up the abandoned state must not remove the new owner's object name... it is
-     * gone already here, so this only checks that a late release is harmless */
-    CHECK_ST(T->release(&old_owner), WF_OK);
 }
 
 /* ---- two processes ------------------------------------------------------------- */

@@ -1,0 +1,41 @@
+ERROR @90: BRESP changed while BVALID waited
+ERROR @105: no BVALID 3 cycles after AW and W were accepted
+ERROR @109: no BVALID 3 cycles after AW and W were accepted
+ERROR @113: no BVALID 3 cycles after AW and W were accepted
+ERROR @117: no BVALID 3 cycles after AW and W were accepted
+ERROR @121: no BVALID 3 cycles after AW and W were accepted
+ERROR @126: no BVALID 3 cycles after AW and W were accepted
+ERROR @149: no BVALID 3 cycles after AW and W were accepted
+ERROR @162: BRESP=2 for write to 0x014, expected 0
+ERROR @166: no BVALID 3 cycles after AW and W were accepted
+ERROR @174: no BVALID 3 cycles after AW and W were accepted
+ERROR @178: no BVALID 3 cycles after AW and W were accepted
+ERROR @182: no BVALID 3 cycles after AW and W were accepted
+ERROR @186: no BVALID 3 cycles after AW and W were accepted
+ERROR @190: no BVALID 3 cycles after AW and W were accepted
+ERROR @194: no BVALID 3 cycles after AW and W were accepted
+ERROR @198: no BVALID 3 cycles after AW and W were accepted
+ERROR @204: no BVALID 3 cycles after AW and W were accepted
+ERROR @208: no BVALID 3 cycles after AW and W were accepted
+ERROR @212: no BVALID 3 cycles after AW and W were accepted
+ERROR @220: no BVALID 3 cycles after AW and W were accepted
+ERROR @225: no BVALID 3 cycles after AW and W were accepted
+ERROR @229: no BVALID 3 cycles after AW and W were accepted
+ERROR @233: no BVALID 3 cycles after AW and W were accepted
+ERROR @237: no BVALID 3 cycles after AW and W were accepted
+ERROR @241: no BVALID 3 cycles after AW and W were accepted
+ERROR @250: BRESP=2 for write to 0x00C, expected 0
+ERROR @259: no BVALID 3 cycles after AW and W were accepted
+ERROR @269: no BVALID 3 cycles after AW and W were accepted
+ERROR @273: no BVALID 3 cycles after AW and W were accepted
+ERROR @278: no BVALID 3 cycles after AW and W were accepted
+ERROR @282: no BVALID 3 cycles after AW and W were accepted
+ERROR @289: no BVALID 3 cycles after AW and W were accepted
+ERROR @293: no BVALID 3 cycles after AW and W were accepted
+ERROR @297: no BVALID 3 cycles after AW and W were accepted
+ERROR @301: no BVALID 3 cycles after AW and W were accepted
+ERROR @305: no BVALID 3 cycles after AW and W were accepted
+ERROR @309: no BVALID 3 cycles after AW and W were accepted
+ERROR @313: no BVALID 3 cycles after AW and W were accepted
+ERROR @317: no BVALID 3 cycles after AW and W were accepted
+RESULT comp=PhyLoopback data_w=32 seed=11 cycles=318 resets=0 errors=40 | axil: writes=31 (slverr 4) reads=0 (slverr 0) aw_first=11 w_first=10 same_cycle=14 aw_while_b_pending=12 read_during_write=0 enable_toggles=5 loop_count_reads=0 | comb_probes=23 | s0: pkts_in=6 beats_in=20 pkts_out=0 beats_out=0 stalled_cycles=310 | FAIL

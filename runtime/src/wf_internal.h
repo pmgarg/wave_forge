@@ -52,13 +52,15 @@ typedef struct {
     wf_pool pool;
     wf_osal_lock lock;
     uint32_t head, tail, count;   /* FIFO of block indices (guarded by lock) */
-    uint32_t tokens;              /* service tokens posted and not yet run */
+    uint32_t tokens;              /* service tokens in dst_ctx's queue or running; under the lock
+                                     tokens >= count, so no queued message is without a token */
     wf_overflow overflow;
     uint64_t deadline_us;
     wf_context *dst_ctx;
     wf_handler_fn dst_handler;
     void *dst_instance;
     _Atomic uint64_t delivered, dropped, deadline_miss;
+    _Atomic uint64_t dropped_at_stop;  /* part of `dropped`: abandoned when dst_ctx stopped */
 } wf_mq;
 
 wf_status wf_mq_init_(wf_mq *mq, void *storage, size_t storage_bytes, uint32_t msg_bytes, uint32_t depth,
@@ -68,8 +70,15 @@ wf_status wf_mq_init_(wf_mq *mq, void *storage, size_t storage_bytes, uint32_t m
  * evictable) or WF_DROPPED (drop_new). */
 wf_status wf_mq_acquire_(wf_mq *mq, void **block);
 /* Queue a COMMITTED block for the destination context. Always consumes the block.
- * WF_OK, WF_FULL / WF_DROPPED (the context refused the token), WF_UNAVAILABLE. */
+ * WF_OK, WF_FULL / WF_DROPPED (the context refused the token), WF_UNAVAILABLE. When it does
+ * not return WF_OK, the block that was discarded is this one and no other message is affected. */
 wf_status wf_mq_enqueue_(wf_mq *mq, void *block, uint64_t ref_time_us);
+/* The event function of a service token (instance = the wf_mq). */
+void wf_mq_service_(void *instance, void *msg, uint64_t arg);
+/* Called by the destination context for every service token it discards when it stops:
+ * the message the token stood for goes back to the pool and is counted in `dropped` and
+ * `dropped_at_stop`. Afterwards the queue is empty and usable again. */
+void wf_mq_abandon_token_(wf_mq *mq);
 /* FIFO primitives for callers that already hold mq->lock. */
 void wf_mq_push_locked_(wf_mq *mq, void *block, uint64_t ref_time_us);
 void *wf_mq_peek_locked_(wf_mq *mq);
@@ -77,6 +86,11 @@ void *wf_mq_pop_locked_(wf_mq *mq);
 
 /* ---- context internals -------------------------------------------------- */
 struct wf_conn_impl;
+/* wf_context_post without the wake-up: *wake tells whether the caller must call
+ * wf_context_wake_ once it has released its own locks. Takes only the context's short
+ * lock, so it may be called with another short lock held. */
+wf_status wf_context_post_nowake_(wf_context *ctx, const wf_event *event, bool *wake);
+void wf_context_wake_(wf_context *ctx);
 /* The flush list of the context the caller runs in, or NULL when the caller is
  * not a context thread. Only that thread may touch the list. */
 struct wf_conn_impl **wf_context_current_flush_list_(void);

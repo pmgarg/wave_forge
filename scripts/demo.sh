@@ -6,7 +6,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODEL="$ROOT/examples/ref_waveform/model.json"
 DEPLOYMENT="${1:-host_linux}"
-OUT="${2:-$(mktemp -d)/$DEPLOYMENT}"
+if [ -n "${2:-}" ]; then
+  OUT="$2"                                  # an output directory you asked for is kept
+else
+  DEMO_TMP="$(mktemp -d)"                   # otherwise everything goes to a temporary directory
+  trap 'rm -rf "$DEMO_TMP"' EXIT            # that is removed when the script ends, however it ends
+  OUT="$DEMO_TMP/$DEPLOYMENT"
+fi
 
 step() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
 
@@ -39,4 +45,9 @@ step "8. Component tests and system run"
 wf test "$OUT" --strict
 
 step "Done"
-echo "Generated tree: $OUT"
+if [ -n "${DEMO_TMP:-}" ]; then
+  echo "Generated tree was in a temporary directory and is removed now."
+  echo "To keep it: scripts/demo.sh $DEPLOYMENT <out-dir>"
+else
+  echo "Generated tree: $OUT"
+fi

@@ -856,7 +856,10 @@ void wf_app_request_stop(wf_app *app)
 
 bool wf_app_stop_requested(const wf_app *app)
 {
-    return app != NULL && stop_flag_get(app) != 0;
+    /* A termination signal counts from the moment it arrives, not only once wf_app_wait
+     * has seen it: start-up loops that poll this function (waiting for the links of a
+     * process) must end on SIGINT / SIGTERM too. */
+    return app != NULL && (stop_flag_get(app) != 0 || wf_osal_termination_requested());
 }
 
 wf_wait_reason wf_app_wait_reason(void)

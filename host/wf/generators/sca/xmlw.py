@@ -63,8 +63,11 @@ class Element:
         return [f"{pad}<{head}/>"]
 
 
-def document(root: Element, header_comments: list[str]) -> str:
+def document(root: Element, header_comments: list[str], doctype: str | None = None) -> str:
+    """The XML text. `doctype` is the complete DOCTYPE declaration, written before the comments."""
     lines = ['<?xml version="1.0" encoding="UTF-8"?>']
+    if doctype:
+        lines.append(doctype)
     for text in header_comments:
         lines.extend(Comment(text).render(0))
     lines.extend(root.render(0))

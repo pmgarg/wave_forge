@@ -108,7 +108,7 @@ export function TemplateGallery({ mode, modelPath, dirty, onInsert, onClose, sug
         ))}
       </div>
       {problems.map((problem) => <div key={problem} className="empty warn">Skipped {problem}</div>)}
-      <p className="muted gallery-foot">User code skeletons are produced by Generate. Boards labelled illustrative describe structure only; code generated for them has not run on hardware.</p>
+      <p className="muted gallery-foot">Each template comes with working example logic: it is copied into the project's user/ directory when the model is created (existing files are never overwritten), so Generate, Build and Run show real traffic. Boards labelled illustrative describe structure only; code generated for them has not run on hardware.</p>
     </div>
   );
   if (mode === "start") return body;

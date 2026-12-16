@@ -1,0 +1,41 @@
+ERROR @112092: m0 packet 4566 differs: got 4 bytes, expected 4
+ERROR @112095: m0 packet 4567 differs: got 4 bytes, expected 199
+ERROR @112111: loop_count=1 outside [2,1]
+ERROR @112161: loop_count=1 outside [2,4]
+ERROR @112179: m0 packet 4568 differs: got 199 bytes, expected 1
+ERROR @112182: m0 packet 4569 differs: got 1 bytes, expected 4
+ERROR @112183: m0 packet 4570 differs: got 4 bytes, expected 26
+ERROR @112192: m0 packet 4571 differs: got 26 bytes, expected 1
+ERROR @112193: m0 packet 4572 differs: got 1 bytes, expected 5
+ERROR @112197: m0 packet 4573 differs: got 5 bytes, expected 8
+ERROR @112203: m0 packet 4574 differs: got 8 bytes, expected 1
+ERROR @112204: m0 packet 4575 differs: got 1 bytes, expected 3
+ERROR @112210: m0 packet 4576 differs: got 3 bytes, expected 131
+ERROR @112217: loop_count=10 outside [11,10]
+ERROR @112227: loop_count=10 outside [11,10]
+ERROR @112259: loop_count=10 outside [11,13]
+ERROR @112265: loop_count=10 outside [11,13]
+ERROR @112272: loop_count=10 outside [11,13]
+ERROR @112278: m0 packet 4577 differs: got 131 bytes, expected 28
+ERROR @112293: m0 packet 4578 differs: got 28 bytes, expected 1
+ERROR @112294: m0 packet 4579 differs: got 1 bytes, expected 65
+ERROR @112327: m0 packet 4580 differs: got 65 bytes, expected 12
+ERROR @112335: m0 packet 4581 differs: got 12 bytes, expected 1
+ERROR @112337: m0 packet 4582 differs: got 1 bytes, expected 5
+ERROR @112342: m0 packet 4583 differs: got 5 bytes, expected 217
+ERROR @112343: loop_count=17 outside [18,17]
+ERROR @112345: loop_count=17 outside [18,17]
+ERROR @112375: loop_count=17 outside [18,17]
+ERROR @112447: m0 packet 4584 differs: got 217 bytes, expected 2
+ERROR @112448: m0 packet 4585 differs: got 2 bytes, expected 8
+ERROR @112450: loop_count=19 outside [20,29]
+ERROR @112454: m0 packet 4586 differs: got 8 bytes, expected 5
+ERROR @112456: m0 packet 4587 differs: got 5 bytes, expected 3
+ERROR @112458: m0 packet 4588 differs: got 3 bytes, expected 5
+ERROR @112462: m0 packet 4589 differs: got 5 bytes, expected 8
+ERROR @112464: m0 packet 4590 differs: got 8 bytes, expected 1
+ERROR @112465: m0 packet 4591 differs: got 1 bytes, expected 5
+ERROR @112469: m0 packet 4592 differs: got 5 bytes, expected 1
+ERROR @112470: m0 packet 4593 differs: got 1 bytes, expected 3
+ERROR @112472: m0 packet 4594 differs: got 3 bytes, expected 8
+RESULT comp=PhyLoopback data_w=32 seed=1055 cycles=112473 resets=2 errors=40 | axil: writes=14738 (slverr 3883) reads=12690 (slverr 3230) aw_first=441 w_first=458 same_cycle=13840 aw_while_b_pending=11370 read_during_write=7563 enable_toggles=413 loop_count_reads=1586 | comb_probes=7025 | s0: pkts_in=4602 beats_in=28614 pkts_out=4594 beats_out=28577 stalled_cycles=19126 | FAIL

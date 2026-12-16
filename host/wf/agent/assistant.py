@@ -8,6 +8,7 @@ file or reach the network. What it reads back from tools is passed as delimited 
 from __future__ import annotations
 
 import copy
+import datetime
 import json
 import os
 import re
@@ -20,7 +21,7 @@ from ..diagnostics import Diagnostics
 from ..model import load_pack
 from . import checks
 from .catalogue import Catalogue, default_library_dirs
-from .project import pretty_json, validate_model_obj
+from .project import PathRejected, append_audit, pretty_json, validate_model_obj
 from .proposals import Editor, OpError
 from .providers import Provider, ProviderError, provider_from_env, share_source_from_env
 from .tools import SAFE_EFFECTS, ToolKernel
@@ -365,6 +366,13 @@ def _source_refusal(kernel: ToolKernel, name, args) -> str | None:
 # ---------------------------------------------------------------------------
 
 class _Meter:
+    """Budgets and token accounting of one run.
+
+    Token counts come from the provider response when it reports them. When it does not, the input is
+    estimated from the size of the request and the output from the size of the reply, and the run says so
+    (``token_source``): an estimate is good enough to stop a run, not to compute a bill.
+    """
+
     def __init__(self, budgets: Budgets) -> None:
         self.budgets = budgets
         self.started = time.monotonic()
@@ -373,6 +381,11 @@ class _Meter:
         self.last_input = 0
         self.output_tokens = 0
         self.cache_read_input_tokens = 0
+        self.cache_creation_input_tokens = 0
+        self.reported_steps = 0
+        self.cost: float | None = None
+        self.served_models: list[str] = []
+        self.per_step: list[dict] = []
 
     def remaining_time(self) -> float:
         return self.budgets.wall_time_s - (time.monotonic() - self.started)
@@ -398,17 +411,92 @@ class _Meter:
         self.steps += 1
         response = provider.complete(system, tools, messages, max_tokens, json_schema=json_schema,
                                      timeout_s=max(1.0, self.remaining_time()))
-        usage = response.usage or {}
-        self.last_input = int(usage.get("input_tokens") or estimate)
+        usage = response.usage if isinstance(response.usage, dict) else {}
+
+        def count(key: str) -> int:
+            value = usage.get(key)
+            return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else 0
+
+        reported = count("input_tokens") > 0
+        self.last_input = count("input_tokens") or estimate
+        step_output = count("output_tokens") or (len(response.text) // 3 + 1)
         self.input_tokens += self.last_input
-        self.output_tokens += int(usage.get("output_tokens") or (len(response.text) // 3 + 1))
-        self.cache_read_input_tokens += int(usage.get("cache_read_input_tokens") or 0)
+        self.output_tokens += step_output
+        self.cache_read_input_tokens += count("cache_read_input_tokens")
+        self.cache_creation_input_tokens += count("cache_creation_input_tokens")
+        self.reported_steps += reported
+        cost = usage.get("cost")
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
+            self.cost = (self.cost or 0.0) + float(cost)
+        served = usage.get("served_model")
+        if isinstance(served, str) and served and served not in self.served_models and len(self.served_models) < 4:
+            self.served_models.append(served[:120])
+        if len(self.per_step) < 64:
+            self.per_step.append({"step": self.steps, "input_tokens": self.last_input, "output_tokens": step_output,
+                                  "cache_read_input_tokens": count("cache_read_input_tokens"),
+                                  "source": "provider" if reported else "estimate"})
         return response
 
     def usage(self) -> dict:
-        return {"steps": self.steps, "input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
-                "cache_read_input_tokens": self.cache_read_input_tokens,
-                "wall_time_s": round(time.monotonic() - self.started, 3)}
+        if self.steps == 0:
+            source = "none"
+        elif self.reported_steps == self.steps:
+            source = "provider"
+        else:
+            source = "estimate" if self.reported_steps == 0 else "mixed"
+        out = {"steps": self.steps, "input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
+               "cache_read_input_tokens": self.cache_read_input_tokens,
+               "cache_creation_input_tokens": self.cache_creation_input_tokens,
+               "token_source": source, "provider_reported_steps": self.reported_steps,
+               "per_step": [dict(row) for row in self.per_step],
+               "wall_time_s": round(time.monotonic() - self.started, 3)}
+        if self.cost is not None:
+            out["provider_reported_cost"] = round(self.cost, 8)
+        if self.served_models:
+            out["served_models"] = list(self.served_models)
+        return out
+
+
+_SOURCE_TEXT = {"provider": "as reported by the provider",
+                "estimate": "estimated locally, the provider reported no usage",
+                "mixed": "partly reported by the provider, partly estimated locally",
+                "none": "no request was sent"}
+
+
+def format_usage(provider_name: str, model: str, usage: dict, host: str | None = None) -> str:
+    """One line for a person: what a run used. No price is computed here."""
+    where = f"{provider_name}/{model}" + (f" at {host}" if host else "")
+    cached = usage.get("cache_read_input_tokens") or 0
+    line = (f"{where}: {usage.get('steps', 0)} step(s), {usage.get('input_tokens', 0)} input tokens"
+            + (f" ({cached} read from cache)" if cached else "")
+            + f", {usage.get('output_tokens', 0)} output tokens, {_SOURCE_TEXT.get(usage.get('token_source'), 'unknown')}")
+    if "provider_reported_cost" in usage:
+        line += f"; cost as reported by the provider: {usage['provider_reported_cost']:.6f} (its unit, not checked)"
+    return line
+
+
+def record_usage(root: Path, kind: str, provider: Provider, usage: dict, ok: bool, stopped: str) -> bool:
+    """Write the usage of one provider run to the project's audit log. Returns False if it could not.
+
+    The record holds counts and names only: no question, no description, no reply text.
+    """
+    if not usage.get("steps"):
+        return False
+    record = {
+        "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds"),
+        "tool": f"assistant.{kind}", "effect": "provider", "caller": "assistant", "ok": bool(ok),
+        "provider": str(provider.name)[:40], "model": str(provider.model)[:120],
+        "provider_host": getattr(provider, "host", None), "hosted": bool(getattr(provider, "hosted", False)),
+        "stopped_reason": str(stopped)[:80], "duration_ms": int(float(usage.get("wall_time_s", 0)) * 1000),
+        **{key: usage[key] for key in ("steps", "input_tokens", "output_tokens", "cache_read_input_tokens",
+                                       "cache_creation_input_tokens", "token_source", "provider_reported_steps",
+                                       "provider_reported_cost", "served_models") if key in usage},
+    }
+    try:
+        append_audit(Path(root), record)
+    except (OSError, PathRejected):
+        return False
+    return True
 
 
 _STOP_TEXT = {
@@ -510,10 +598,13 @@ def run_loop(kernel: ToolKernel, provider: Provider, question: str, budgets: Bud
         note = f"[stopped: {_STOP_TEXT.get(stopped, stopped)}" + (f": {error}" if error else "") + "]"
         answer = f"{answer}\n\n{note}" if answer else note
     answer = answer.encode("utf-8")[:MAX_ANSWER_BYTES].decode("utf-8", errors="ignore")
+    usage = meter.usage()
+    usage["recorded"] = record_usage(kernel.project.root, "ask", provider, usage,
+                                     stopped not in ("provider_error", "refusal"), stopped)
     return {"mode": "assistant", "provider": provider.name, "model": provider.model, "answer": answer,
             "provider_host": provider.host, "hosted": provider.hosted, "share_source": share_source,
             "stopped_reason": stopped, "tool_calls": tool_calls, "refused_calls": refused,
-            "pending_proposals": proposals, "usage": meter.usage(), "budgets": budgets.to_dict(),
+            "pending_proposals": proposals, "usage": usage, "budgets": budgets.to_dict(),
             **({"error": error} if error else {})}
 
 
@@ -536,7 +627,7 @@ def ask(model_path: str | Path, question: str, deployment: str | None = None, *,
         out = run_intent(kernel, intent, deployment)
         return {"mode": "deterministic", "intent": intent["intent"], "answer": out["answer"], "ok": out["ok"],
                 "tool_calls": [{"tool": out["tool"], "ok": out["ok"]}], "refused_calls": [],
-                "pending_proposals": [], "usage": {"steps": 0, "input_tokens": 0, "output_tokens": 0}}
+                "pending_proposals": [], "usage": {"steps": 0, "input_tokens": 0, "output_tokens": 0, "token_source": "none"}}
     if provider is None:
         provider = provider_from_env(env)
     if provider is None:
@@ -550,7 +641,7 @@ def ask(model_path: str | Path, question: str, deployment: str | None = None, *,
                 "tool_calls": [{"tool": summary["tool"], "ok": summary["ok"]},
                                {"tool": validation["tool"], "ok": validation["ok"]}],
                 "refused_calls": [], "pending_proposals": [],
-                "usage": {"steps": 0, "input_tokens": 0, "output_tokens": 0}}
+                "usage": {"steps": 0, "input_tokens": 0, "output_tokens": 0, "token_source": "none"}}
     return run_loop(kernel, provider, question, budgets or Budgets.from_env(env), deployment,
                     share_source=source_allowed(provider, env))
 
@@ -560,7 +651,13 @@ def ask(model_path: str | Path, question: str, deployment: str | None = None, *,
 # ---------------------------------------------------------------------------
 
 class DraftError(Exception):
-    """The draft could not be produced (no provider, unusable reply, output exists)."""
+    """The draft could not be produced (no provider, unusable reply, output exists).
+
+    ``usage`` holds what the run used up to the failure (None when no request was sent), with the
+    provider's name, model and host, so that a failed draft is not a hidden cost.
+    """
+
+    usage: dict | None = None
 
 
 def _extract_json(text: str):
@@ -748,6 +845,22 @@ def draft(description: str, out_path: str | Path, *, provider: Provider | None =
     budgets = budgets or Budgets.from_env(env)
     meter = _Meter(budgets)
     announce_egress(provider, False, drafting=True)
+    try:
+        result = _draft(description, out, provider, budgets, meter, catalogue_paths, pack_dirs, include_library)
+    except DraftError as exc:
+        usage = meter.usage()
+        if usage["steps"]:
+            usage["recorded"] = record_usage(out.parent, "draft", provider, usage, False, "failed")
+            exc.usage = {**usage, "provider": provider.name, "model": provider.model,
+                         "provider_host": getattr(provider, "host", None)}
+        raise
+    usage = result["usage"]
+    usage["recorded"] = record_usage(out.parent, "draft", provider, usage, result["ok"], result["stopped"])
+    return result
+
+
+def _draft(description: str, out: Path, provider: Provider, budgets: Budgets, meter: _Meter,
+           catalogue_paths: list[str | Path] | None, pack_dirs: list[Path] | None, include_library: bool) -> dict:
     description = description.encode("utf-8")[:MAX_DESCRIPTION_BYTES].decode("utf-8", errors="ignore")
     cat = build_catalogue(catalogue_paths, pack_dirs, include_library)
     listing = catalogue_listing(cat)
@@ -840,6 +953,7 @@ def draft(description: str, out_path: str | Path, *, provider: Provider | None =
             "repair_rounds": rounds, "stopped": stopped,
             "counts": {s: sum(d["severity"] == s for d in diagnostics) for s in ("error", "warning", "info")},
             "diagnostics": diagnostics, "notes": notes, "provider": provider.name, "model": provider.model,
+            "provider_host": getattr(provider, "host", None), "hosted": bool(getattr(provider, "hosted", False)),
             "usage": meter.usage(), "budgets": budgets.to_dict()}
 
 

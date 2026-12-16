@@ -1,0 +1,41 @@
+ERROR @1183: m0 packet 2 differs: got 1 bytes, expected 3
+ERROR @1202: m0 packet 7 differs: got 52 bytes, expected 60
+ERROR @1203: m0 packet 8 differs: got 4 bytes, expected 5
+ERROR @1204: m0 packet 9 differs: got 4 bytes, expected 18
+ERROR @1212: m0 packet 10 differs: got 26 bytes, expected 4
+ERROR @1214: m0 packet 12 differs: got 1 bytes, expected 12
+ERROR @1217: m0 packet 13 differs: got 12 bytes, expected 3
+ERROR @1218: m0 packet 14 differs: got 3 bytes, expected 1
+ERROR @1219: m0 packet 15 differs: got 1 bytes, expected 12
+ERROR @1221: m0 packet 16 differs: got 8 bytes, expected 4
+ERROR @1222: m0 packet 17 differs: got 4 bytes, expected 3
+ERROR @1224: m0 packet 18 differs: got 4 bytes, expected 132
+ERROR @1265: m0 packet 19 differs: got 132 bytes, expected 1
+ERROR @1266: m0 packet 20 differs: got 4 bytes, expected 5
+ERROR @1267: m0 packet 21 differs: got 1 bytes, expected 231
+ERROR @1270: m0 packet with no expected packet (duplicate or spurious), 5 bytes
+ERROR @1337: m0 packet 23 differs: got 231 bytes, expected 3
+ERROR @1338: m0 packet 24 differs: got 3 bytes, expected 4
+ERROR @1341: m0 packet 25 differs: got 9 bytes, expected 5
+ERROR @1410: m0 packet 26 differs: got 225 bytes, expected 219
+ERROR @1412: m0 packet 27 differs: got 5 bytes, expected 5
+ERROR @1413: m0 packet 28 differs: got 1 bytes, expected 9
+ERROR @1434: m0 packet 29 differs: got 76 bytes, expected 76
+ERROR @1472: m0 packet 30 differs: got 129 bytes, expected 129
+ERROR @1473: m0 packet 31 differs: got 1 bytes, expected 5
+ERROR @1474: m0 packet 32 differs: got 1 bytes, expected 4
+ERROR @1476: m0 packet 33 differs: got 4 bytes, expected 8
+ERROR @1477: m0 packet 34 differs: got 4 bytes, expected 266
+ERROR @1478: m0 packet with no expected packet (duplicate or spurious), 4 bytes
+ERROR @1550: m0 packet 36 differs: got 266 bytes, expected 5
+ERROR @1552: m0 packet 37 differs: got 5 bytes, expected 4
+ERROR @1555: m0 packet 38 differs: got 12 bytes, expected 8
+ERROR @1568: m0 packet 42 differs: got 30 bytes, expected 30
+ERROR @1585: m0 packet 48 differs: got 33 bytes, expected 37
+ERROR @1587: m0 packet 49 differs: got 1 bytes, expected 5
+ERROR @1588: m0 packet 50 differs: got 1 bytes, expected 3
+ERROR @1589: m0 packet 51 differs: got 1 bytes, expected 1
+ERROR @1590: m0 packet 52 differs: got 3 bytes, expected 8
+ERROR @1591: m0 packet 53 differs: got 1 bytes, expected 5
+ERROR @1593: m0 packet 54 differs: got 8 bytes, expected 1
+RESULT comp=PhyLoopback data_w=32 seed=11 cycles=1594 resets=0 errors=40 | axil: writes=139 (slverr 36) reads=0 (slverr 0) aw_first=39 w_first=40 same_cycle=60 aw_while_b_pending=50 read_during_write=0 enable_toggles=5 loop_count_reads=0 | comb_probes=131 | s0: pkts_in=54 beats_in=378 pkts_out=54 beats_out=361 stalled_cycles=1226 | FAIL

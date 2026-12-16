@@ -1,0 +1,238 @@
+{
+ "pack_version": "0.1.0",
+ "id": "host_sim_w128",
+ "name": "Host simulation board (Linux + FreeRTOS POSIX simulator + Verilated FPGA)",
+ "description": "Runs every domain as a process on the development host. Linux components run natively, RTOS components run on the FreeRTOS POSIX simulator port, FPGA components run as a Verilated model. Functional evidence only: no timing claim transfers to hardware.",
+ "soc_family": "host",
+ "qualification": "experimental",
+ "provenance": "First-party pack; no hardware facts.",
+ "domains": [
+  {
+   "id": "apu",
+   "kind": "linux",
+   "os": "linux",
+   "cluster": "host",
+   "arch": "host",
+   "cores": 4,
+   "execution": "native_process",
+   "toolchain": {
+    "cc": "gcc",
+    "cxx": "g++",
+    "cflags": [],
+    "runner": []
+   }
+  },
+  {
+   "id": "rpu",
+   "kind": "rtos",
+   "os": "freertos",
+   "cluster": "host",
+   "arch": "host",
+   "cores": 1,
+   "execution": "freertos_posix_sim",
+   "toolchain": {
+    "cc": "gcc",
+    "cxx": "g++",
+    "cflags": [],
+    "runner": []
+   }
+  },
+  {
+   "id": "pl",
+   "kind": "fpga",
+   "os": "none",
+   "cluster": "host",
+   "arch": "verilator",
+   "cores": 0,
+   "execution": "verilated_process",
+   "toolchain": {
+    "cc": "gcc",
+    "cxx": "g++",
+    "cflags": [],
+    "runner": []
+   }
+  }
+ ],
+ "memory_regions": [
+  {
+   "id": "ipc_shm",
+   "size_bytes": 4194304,
+   "base": null,
+   "cache_policy": "host",
+   "shared_by": [
+    "apu",
+    "rpu",
+    "pl"
+   ]
+  }
+ ],
+ "links": [
+  {
+   "a": "apu",
+   "b": "apu",
+   "transports": [
+    {
+     "id": "direct",
+     "classes": [
+      "control",
+      "data",
+      "event"
+     ],
+     "qualification": "experimental",
+     "scope": "same_process"
+    },
+    {
+     "id": "local_queue",
+     "classes": [
+      "control",
+      "data",
+      "event"
+     ],
+     "qualification": "experimental",
+     "scope": "same_process"
+    },
+    {
+     "id": "shm_ring",
+     "classes": [
+      "control",
+      "data",
+      "event"
+     ],
+     "qualification": "experimental",
+     "max_payload_bytes": 65536,
+     "scope": "any"
+    },
+    {
+     "id": "unix_socket",
+     "classes": [
+      "control",
+      "event"
+     ],
+     "qualification": "experimental",
+     "max_payload_bytes": 65536,
+     "scope": "any"
+    }
+   ]
+  },
+  {
+   "a": "rpu",
+   "b": "rpu",
+   "transports": [
+    {
+     "id": "direct",
+     "classes": [
+      "control",
+      "data",
+      "event"
+     ],
+     "qualification": "experimental",
+     "scope": "same_process"
+    },
+    {
+     "id": "local_queue",
+     "classes": [
+      "control",
+      "data",
+      "event"
+     ],
+     "qualification": "experimental",
+     "scope": "same_process"
+    }
+   ]
+  },
+  {
+   "a": "apu",
+   "b": "rpu",
+   "transports": [
+    {
+     "id": "shm_ring",
+     "classes": [
+      "control",
+      "data",
+      "event"
+     ],
+     "qualification": "experimental",
+     "max_payload_bytes": 4096,
+     "implementation": "posix_shm",
+     "scope": "any"
+    }
+   ]
+  },
+  {
+   "a": "apu",
+   "b": "pl",
+   "transports": [
+    {
+     "id": "axi_lite",
+     "classes": [
+      "control"
+     ],
+     "qualification": "experimental",
+     "max_payload_bytes": 4096,
+     "implementation": "verilated_bridge",
+     "scope": "any"
+    },
+    {
+     "id": "axi_stream",
+     "classes": [
+      "data",
+      "event"
+     ],
+     "qualification": "experimental",
+     "max_payload_bytes": 4096,
+     "implementation": "verilated_bridge",
+     "scope": "any"
+    }
+   ]
+  },
+  {
+   "a": "rpu",
+   "b": "pl",
+   "transports": [
+    {
+     "id": "axi_lite",
+     "classes": [
+      "control"
+     ],
+     "qualification": "experimental",
+     "max_payload_bytes": 4096,
+     "implementation": "verilated_bridge",
+     "scope": "any"
+    },
+    {
+     "id": "axi_stream",
+     "classes": [
+      "data",
+      "event"
+     ],
+     "qualification": "experimental",
+     "max_payload_bytes": 4096,
+     "implementation": "verilated_bridge",
+     "scope": "any"
+    }
+   ]
+  },
+  {
+   "a": "pl",
+   "b": "pl",
+   "transports": [
+    {
+     "id": "axi_stream",
+     "classes": [
+      "data",
+      "event"
+     ],
+     "qualification": "experimental",
+     "max_payload_bytes": 4096,
+     "scope": "any"
+    }
+   ]
+  }
+ ],
+ "fpga": {
+  "part": "verilator",
+  "clock_hz": 100000000,
+  "axi_lite_addr_bits": 12,
+  "axi_stream_data_bits": 128
+ }
+}

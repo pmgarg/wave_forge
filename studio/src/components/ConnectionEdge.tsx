@@ -1,7 +1,7 @@
 import { memo } from "react";
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, useInternalNode } from "@xyflow/react";
 import type { Edge, EdgeProps } from "@xyflow/react";
-import type { ConnectionCounters, LinkClass } from "../types";
+import type { ConnectionCounters, InterfaceStyle, LinkClass } from "../types";
 
 /** How a link is carried in the selected deployment: inside one process, between processes or domains, or over AXI to the FPGA. */
 export type LinkKind = "local" | "ipc" | "axi" | "unbound";
@@ -10,6 +10,10 @@ export interface ConnectionEdgeData extends Record<string, unknown> {
   linkClass: LinkClass;
   linkKind: LinkKind;
   message: string;
+  /** Interface style of the link; `twoWay` when at least one operation has a reply. */
+  style: InterfaceStyle;
+  twoWay: boolean;
+  detail: string;
   transport: string | null;
   transportProblem: string | null;
   scope: string | null;
@@ -44,7 +48,7 @@ function loopPath(sx: number, sy: number, tx: number, ty: number, floor: number)
 }
 
 function ConnectionEdgeView(props: EdgeProps<ConnectionFlowEdge>) {
-  const { id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data, selected, markerEnd } = props;
+  const { id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data, selected, markerEnd, markerStart } = props;
   const sourceNode = useInternalNode(source);
   const targetNode = useInternalNode(target);
   const linkClass = data?.linkClass ?? "data";
@@ -70,6 +74,7 @@ function ConnectionEdgeView(props: EdgeProps<ConnectionFlowEdge>) {
         id={id}
         path={path}
         markerEnd={markerEnd}
+        markerStart={markerStart}
         interactionWidth={18}
         style={{ stroke: colour, strokeWidth: width, strokeDasharray: CLASS_DASH[linkClass] }}
       />
@@ -79,9 +84,11 @@ function ConnectionEdgeView(props: EdgeProps<ConnectionFlowEdge>) {
           style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
           data-testid={`edge-label-${id}`}
           data-link-kind={linkKind}
-          title={`${id}: ${KIND_TEXT[linkKind]}${data?.scope ? ` (${data.scope.replace(/_/g, " ")})` : ""}`}
+          data-style={data?.style ?? "push"}
+          title={`${id}: ${KIND_TEXT[linkKind]}${data?.scope ? ` (${data.scope.replace(/_/g, " ")})` : ""}${data?.style && data.style !== "push" ? `. ${data.style === "request_reply" ? "Request/reply" : "Operations"}: ${data.detail}` : ""}`}
         >
           <span className="edge-line">
+            {data?.style && data.style !== "push" ? <span className="edge-style" title={data.detail}>{data.twoWay ? "\u21c4" : "\u2192"} {data.style === "request_reply" ? "request/reply" : "operations"}</span> : null}
             <span className="edge-msg">{data?.message || "?"}</span>
             <span className="edge-class">{linkClass}</span>
           </span>

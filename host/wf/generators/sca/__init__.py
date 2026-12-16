@@ -27,6 +27,7 @@ def plan(ir: dict) -> list[Artifact]:
     if ir.get("standard", {}).get("name") != "sca":
         return []
     view = View(ir)
+    view.framework_files = True   # the framework facade (owner D) is hooked in below
     artifacts = descriptors.plan(view) + code.plan(view)
     artifacts += reports.plan(view, artifacts)
     from wf.generators.sca import framework   # owner D: gen/sca/framework/** and DPD/DMD/PDD/ADD

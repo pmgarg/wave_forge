@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { useStudio } from "../studio";
-import { checkScalar, uniqueId, upsertComponent } from "../modelOps";
+import { checkScalar, handlerIdsOfPort, handlerPorts, interfaceLabel, uniqueId, upsertComponent } from "../modelOps";
 import type { ComponentRenames } from "../modelOps";
 import { Button, NumberField, RemoveButton, Select, TextField, idCheck } from "../widgets";
 import { SCALARS } from "../types";
-import type { Component, ComponentKind, Diagnostic, Implementation, Model, Port, Property, Scalar, TargetKind } from "../types";
+import { KindsEditor, ValueEditor, checkPropertyText } from "./PropertyEditors";
+import type { Component, ComponentKind, Diagnostic, Implementation, Interface, Model, Port, Property, PropertyType, Scalar, StructField, TargetKind } from "../types";
 
 interface Draft { comp: Component; portOrigin: (string | null)[]; implOrigin: (string | null)[] }
 
@@ -13,7 +14,7 @@ const softwareDefaults = (kind: TargetKind) => (kind === "rtos"
   ? { priority: 5, stack_bytes: 8192, memory_profile: "NO_HEAP" as const }
   : { priority: 20, stack_bytes: 65536, memory_profile: "NO_HEAP" as const });
 
-function newImplementation(kind: TargetKind, comp: Component): Implementation {
+function newImplementation(kind: TargetKind, comp: Component, interfaces: Interface[]): Implementation {
   const taken = comp.implementations.map((i) => i.id);
   if (kind === "fpga") return { id: uniqueId("fpga_sv", taken), target_kind: "fpga", language: "sv", memory_profile: "STATIC_ONLY" };
   const defaults = softwareDefaults(kind);
@@ -21,7 +22,7 @@ function newImplementation(kind: TargetKind, comp: Component): Implementation {
     id: uniqueId(`${kind}_c`, taken), target_kind: kind, language: "c", memory_profile: defaults.memory_profile,
     contexts: [{ id: "main", priority: defaults.priority, stack_bytes: defaults.stack_bytes }],
     timers: [],
-    handlers: comp.ports.filter((p) => p.direction === "provides").map((p) => ({ port: p.id, context: "main" })),
+    handlers: handlerPorts(interfaces, comp).map((h) => ({ port: h.id, context: "main" })),
   };
 }
 
@@ -32,7 +33,7 @@ function initialDraft(model: Model, id: string | null): Draft {
     return { comp, portOrigin: comp.ports.map((p) => p.id), implOrigin: comp.implementations.map((i) => i.id) };
   }
   const comp: Component = { id: uniqueId("NewComponent", model.components.map((c) => c.id)), kind: "application", ports: [], properties: [], implementations: [] };
-  comp.implementations.push(newImplementation("linux", comp));
+  comp.implementations.push(newImplementation("linux", comp, model.interfaces));
   return { comp, portOrigin: [], implOrigin: [null] };
 }
 
@@ -68,13 +69,88 @@ function renamesOf(draft: Draft): ComponentRenames {
   return { ports, implementations };
 }
 
-function ImplementationCard({ impl, comp, onChange, onRemove, canRemove }: {
-  impl: Implementation; comp: Component; onChange: (fn: (impl: Implementation) => void) => void; onRemove: () => void; canRemove: boolean;
+const PROPERTY_TYPES: PropertyType[] = [...SCALARS, "string", "struct", "sequence"];
+const FIELD_TYPES: StructField["type"][] = [...SCALARS, "string"];
+
+const anyNumber = (text: string): { ok: true; value: number } | { ok: false; error: string } => {
+  const value = Number(text);
+  return text.trim() !== "" && Number.isFinite(value) ? { ok: true, value } : { ok: false, error: "a number" };
+};
+
+function setRange(property: Property, key: "min" | "max", value: number | undefined): void {
+  const range = { ...(property.range ?? {}) };
+  if (value === undefined) delete range[key]; else range[key] = value;
+  if (Object.keys(range).length > 0) property.range = range; else delete property.range;
+}
+
+/** Change the type of a property and drop the keys that belong to another shape. */
+function retype(property: Property, type: PropertyType): void {
+  property.type = type;
+  if (type !== "string") delete property.max_length;
+  if (type !== "struct") delete property.fields;
+  if (type !== "sequence") { delete property.elem; delete property.max_count; }
+  if (type === "bool" || type === "string" || type === "struct") delete property.range;
+  if (type === "string") {
+    property.max_length = 31;
+    property.default = typeof property.default === "string" ? property.default : "";
+  } else if (type === "struct") {
+    delete property.default;
+    property.fields = [{ id: "field", type: "u32", default: 0 }];
+  } else if (type === "sequence") {
+    property.elem = "u32";
+    property.max_count = 8;
+    property.default = [];
+  } else if (type === "bool") {
+    property.default = property.default === true;
+  } else if (typeof property.default !== "number" || !checkScalar(type, String(property.default)).ok) {
+    property.default = 0;
+  }
+}
+
+function StructFieldsEditor({ fields, onChange }: { fields: StructField[]; onChange: (fn: (fields: StructField[]) => void) => void }) {
+  return (
+    <div className="struct-fields" data-testid="struct-fields">
+      {fields.map((field, index) => (
+        <div className="struct-field-line" key={index}>
+          <TextField value={field.id} mono ariaLabel="field id" check={idCheck(fields.filter((f) => f !== field).map((f) => f.id), "field")}
+            onCommit={(next) => onChange((list) => { list[index].id = next; })} />
+          <Select value={field.type} options={FIELD_TYPES.map((t) => ({ value: t }))}
+            onChange={(next) => onChange((list) => {
+              const target = list[index];
+              target.type = next as StructField["type"];
+              delete target.max_length;
+              if (next === "string") { target.default = typeof target.default === "string" ? target.default : ""; target.max_length = 15; }
+              else if (next === "bool") target.default = target.default === true;
+              else if (typeof target.default !== "number" || !checkScalar(next as Scalar, String(target.default)).ok) target.default = 0;
+            })} />
+          {field.type === "bool" ? (
+            <input type="checkbox" checked={field.default === true} aria-label={`default of ${field.id}`} onChange={(e) => onChange((list) => { list[index].default = e.target.checked; })} />
+          ) : field.type === "string" ? (
+            <TextField value={typeof field.default === "string" ? field.default : ""} mono placeholder="default" ariaLabel={`default of ${field.id}`}
+              check={(text) => checkPropertyText(text, field.max_length)} onCommit={(next) => onChange((list) => { list[index].default = next; })} />
+          ) : (
+            <NumberField value={typeof field.default === "number" ? field.default : 0} parse={(text) => checkScalar(field.type as Scalar, text)} ariaLabel={`default of ${field.id}`}
+              onCommit={(next) => onChange((list) => { if (next !== undefined) list[index].default = next; })} />
+          )}
+          {field.type === "string" ? (
+            <NumberField value={field.max_length} min={1} max={255} ariaLabel="max length" placeholder="max length"
+              onCommit={(next) => onChange((list) => { if (next !== undefined) list[index].max_length = next; })} />
+          ) : <span />}
+          <RemoveButton title="remove field" disabled={fields.length <= 1} onClick={() => onChange((list) => { list.splice(index, 1); })} />
+        </div>
+      ))}
+      <button type="button" className="link-btn" onClick={() => onChange((list) => { list.push({ id: uniqueId("field", list.map((f) => f.id)), type: "u32", default: 0 }); })}>Add field</button>
+    </div>
+  );
+}
+
+function ImplementationCard({ impl, comp, interfaces, onChange, onRemove, canRemove }: {
+  impl: Implementation; comp: Component; interfaces: Interface[]; onChange: (fn: (impl: Implementation) => void) => void; onRemove: () => void; canRemove: boolean;
 }) {
   const software = impl.target_kind !== "fpga";
   const contexts = impl.contexts ?? [];
   const timers = impl.timers ?? [];
-  const provides = comp.ports.filter((p) => p.direction === "provides");
+  const provides = handlerPorts(interfaces, comp);
   const contextOptions = contexts.map((c) => ({ value: c.id }));
   return (
     <div className="impl-card" data-testid={`impl-${impl.id}`}>
@@ -95,7 +171,7 @@ function ImplementationCard({ impl, comp, onChange, onRemove, canRemove }: {
                 delete i.timers;
                 delete i.handlers;
               } else if (wasFpga) {
-                const fresh = newImplementation(kind, { ...comp, implementations: [] });
+                const fresh = newImplementation(kind, { ...comp, implementations: [] }, interfaces);
                 i.language = "c";
                 i.memory_profile = fresh.memory_profile;
                 i.contexts = fresh.contexts;
@@ -148,15 +224,15 @@ function ImplementationCard({ impl, comp, onChange, onRemove, canRemove }: {
                 {contexts.length === 0 ? <tr><td colSpan={4} className="muted">A software implementation needs at least one context.</td></tr> : null}
               </tbody>
             </table>
-            <div className="sub-head"><span>Port handlers (which context runs each provides port)</span></div>
+            <div className="sub-head"><span title="A push port has one handler. A request/reply or operations port has one per operation: <port>_<operation> where the component serves it, <port>_<operation>_reply where it calls.">Port handlers (which context runs each receiving port)</span></div>
             <table className="table edit-table">
-              <thead><tr><th>provides port</th><th>runs in context</th></tr></thead>
+              <thead><tr><th>handler</th><th>runs in context</th></tr></thead>
               <tbody>
                 {provides.map((port) => {
                   const handler = (impl.handlers ?? []).find((h) => h.port === port.id);
                   return (
                     <tr key={port.id}>
-                      <td className="mono">{port.id}</td>
+                      <td><span className="mono">{port.id}</span>{port.note ? <span className="muted small"> {port.note}</span> : null}</td>
                       <td><Select value={handler?.context ?? ""} placeholder="choose…" options={contextOptions} testId={`handler-${port.id}`}
                         onChange={(next) => onChange((i) => {
                           const list = (i.handlers ??= []);
@@ -166,7 +242,7 @@ function ImplementationCard({ impl, comp, onChange, onRemove, canRemove }: {
                     </tr>
                   );
                 })}
-                {provides.length === 0 ? <tr><td colSpan={2} className="muted">No provides ports.</td></tr> : null}
+                {provides.length === 0 ? <tr><td colSpan={2} className="muted">No port receives messages.</td></tr> : null}
               </tbody>
             </table>
           </div>
@@ -256,17 +332,22 @@ export function ComponentDialog({ componentId }: { componentId: string | null })
   const instances = componentId ? model.assembly.instances.filter((i) => i.component === componentId).length : 0;
 
   const setPort = (index: number, fn: (port: Port) => void) => change((d) => {
-    const before = d.comp.ports[index].id;
+    const before = handlerIdsOfPort(model.interfaces, d.comp.ports[index]).map((h) => h.id);
     fn(d.comp.ports[index]);
-    const after = d.comp.ports[index];
+    const after = handlerIdsOfPort(model.interfaces, d.comp.ports[index]).map((h) => h.id);
     for (const impl of d.comp.implementations) {
       if (impl.target_kind === "fpga") continue;
-      impl.handlers = (impl.handlers ?? []).flatMap((h) => {
-        if (h.port !== before) return [h];
-        return after.direction === "provides" ? [{ ...h, port: after.id }] : [];
+      // Handlers follow the port: same position in the list keeps its context, the rest get the first context.
+      const kept = new Map<string, string>();
+      impl.handlers = (impl.handlers ?? []).filter((h) => {
+        const at = before.indexOf(h.port);
+        if (at < 0) return true;
+        if (after[at] !== undefined) kept.set(after[at], h.context);
+        return false;
       });
-      if (after.direction === "provides" && !impl.handlers.some((h) => h.port === after.id) && impl.contexts?.[0]) {
-        impl.handlers.push({ port: after.id, context: impl.contexts[0].id });
+      for (const id of after) {
+        const context = kept.get(id) ?? impl.contexts?.[0]?.id;
+        if (context !== undefined && !impl.handlers.some((h) => h.port === id)) impl.handlers.push({ port: id, context });
       }
     }
   });
@@ -310,15 +391,15 @@ export function ComponentDialog({ componentId }: { componentId: string | null })
                         onCommit={(next) => setPort(index, (p) => { p.id = next; })} /></td>
                       <td><Select value={port.direction} options={[{ value: "uses", label: "uses (sends)" }, { value: "provides", label: "provides (receives)" }]}
                         onChange={(next) => setPort(index, (p) => { p.direction = next as Port["direction"]; })} /></td>
-                      <td><Select value={port.interface} options={model.interfaces.map((i) => ({ value: i.id, label: `${i.id} (${i.message})` }))}
+                      <td><Select value={port.interface} options={model.interfaces.map((i) => ({ value: i.id, label: `${i.id} (${interfaceLabel(i)})` }))}
                         onChange={(next) => setPort(index, (p) => { p.interface = next; })} /></td>
                       <td className="center"><input type="checkbox" checked={!!port.optional} aria-label="optional"
                         onChange={(e) => setPort(index, (p) => { p.optional = e.target.checked; })} /></td>
                       <td><RemoveButton title="remove port" onClick={() => change((d) => {
-                        const gone = d.comp.ports[index].id;
+                        const gone = handlerIdsOfPort(model.interfaces, d.comp.ports[index]).map((h) => h.id);
                         d.comp.ports.splice(index, 1);
                         d.portOrigin.splice(index, 1);
-                        for (const impl of d.comp.implementations) if (impl.handlers) impl.handlers = impl.handlers.filter((h) => h.port !== gone);
+                        for (const impl of d.comp.implementations) if (impl.handlers) impl.handlers = impl.handlers.filter((h) => !gone.includes(h.port));
                       })} /></td>
                     </tr>
                   ))}
@@ -331,32 +412,63 @@ export function ComponentDialog({ componentId }: { componentId: string | null })
                 <button type="button" className="link-btn" data-testid="add-property" onClick={() => change((d) => {
                   d.comp.properties.push({ id: uniqueId("property", d.comp.properties.map((p) => p.id)), type: "u32", default: 0, access: "readwrite" });
                 })}>Add property</button></div>
-              <table className="table edit-table">
+              <table className="table edit-table prop-edit-table">
                 <thead><tr><th>id</th><th>type</th><th>default</th><th>access</th><th /></tr></thead>
-                <tbody>
-                  {comp.properties.map((property, index) => (
-                    <tr key={index} title={property.description}>
+                {comp.properties.map((property, index) => (
+                  <tbody key={index} data-testid={`property-row-${property.id}`}>
+                    <tr title={property.description}>
                       <td><TextField value={property.id} mono check={idCheck(comp.properties.filter((p) => p !== property).map((p) => p.id), "property")}
                         onCommit={(next) => setProperty(index, (p) => { p.id = next; })} /></td>
-                      <td><Select value={property.type} options={SCALARS.map((t) => ({ value: t }))}
-                        onChange={(next) => setProperty(index, (p) => {
-                          p.type = next as Scalar;
-                          if (next === "bool") p.default = Boolean(p.default);
-                          else if (typeof p.default === "boolean" || !checkScalar(p.type, String(p.default)).ok) p.default = 0;
-                        })} /></td>
-                      <td>{property.type === "bool" ? (
-                        <input type="checkbox" checked={Boolean(property.default)} aria-label="default" onChange={(e) => setProperty(index, (p) => { p.default = e.target.checked; })} />
-                      ) : (
-                        <NumberField value={typeof property.default === "number" ? property.default : 0} parse={(text) => checkScalar(property.type, text)}
-                          onCommit={(next) => setProperty(index, (p) => { if (next !== undefined) p.default = next; })} />
-                      )}</td>
+                      <td><Select value={property.type} options={PROPERTY_TYPES.map((t) => ({ value: t }))} testId={`property-type-${property.id}`}
+                        onChange={(next) => setProperty(index, (p) => retype(p, next as PropertyType))} /></td>
+                      <td>{property.type === "struct" ? <span className="muted small">per field, below</span>
+                        : <ValueEditor property={{ ...property, default: undefined }} value={property.default} testId={`property-default-${property.id}`}
+                          onChange={(next) => setProperty(index, (p) => {
+                            if (next !== undefined) p.default = next;
+                            else if (p.type === "string") p.default = "";
+                            else if (p.type === "sequence") p.default = [];
+                          })} />}</td>
                       <td><Select value={property.access} options={[{ value: "readwrite", label: "configure" }, { value: "readonly", label: "status" }]}
                         onChange={(next) => setProperty(index, (p) => { p.access = next as Property["access"]; })} /></td>
                       <td><RemoveButton title="remove property" onClick={() => change((d) => { d.comp.properties.splice(index, 1); })} /></td>
                     </tr>
-                  ))}
-                  {comp.properties.length === 0 ? <tr><td colSpan={5} className="muted">No properties yet.</td></tr> : null}
-                </tbody>
+                    <tr className="prop-extra">
+                      <td colSpan={5}>
+                        <div className="prop-extra-line">
+                          <KindsEditor property={property} onChange={(kinds) => setProperty(index, (p) => { if (kinds) p.kinds = kinds; else delete p.kinds; })} />
+                          <label className="inline"><span className="cap">units</span>
+                            <TextField value={property.units ?? ""} placeholder="none" check={(text) => (text.length > 32 ? "at most 32 characters" : checkPropertyText(text, 32))}
+                              onCommit={(next) => setProperty(index, (p) => { if (next) p.units = next; else delete p.units; })} /></label>
+                          {property.type === "string" ? (
+                            <label className="inline"><span className="cap">max length</span>
+                              <NumberField value={property.max_length} min={1} max={255} onCommit={(next) => setProperty(index, (p) => { if (next !== undefined) p.max_length = next; })} /></label>
+                          ) : null}
+                          {property.type === "sequence" ? (
+                            <>
+                              <label className="inline"><span className="cap">of</span>
+                                <Select value={property.elem ?? "u32"} options={SCALARS.map((t) => ({ value: t }))}
+                                  onChange={(next) => setProperty(index, (p) => { p.elem = next as Scalar; p.default = []; })} /></label>
+                              <label className="inline"><span className="cap">max count</span>
+                                <NumberField value={property.max_count} min={1} max={256} onCommit={(next) => setProperty(index, (p) => { if (next !== undefined) p.max_count = next; })} /></label>
+                            </>
+                          ) : null}
+                          {property.type !== "bool" && property.type !== "string" && property.type !== "struct" ? (
+                            <>
+                              <label className="inline"><span className="cap">min</span>
+                                <NumberField value={property.range?.min} optional placeholder="none" parse={anyNumber} onCommit={(next) => setProperty(index, (p) => setRange(p, "min", next))} /></label>
+                              <label className="inline"><span className="cap">max</span>
+                                <NumberField value={property.range?.max} optional placeholder="none" parse={anyNumber} onCommit={(next) => setProperty(index, (p) => setRange(p, "max", next))} /></label>
+                            </>
+                          ) : null}
+                        </div>
+                        {property.type === "struct" ? (
+                          <StructFieldsEditor fields={property.fields ?? []} onChange={(fn) => setProperty(index, (p) => { p.fields ??= []; fn(p.fields); })} />
+                        ) : null}
+                      </td>
+                    </tr>
+                  </tbody>
+                ))}
+                {comp.properties.length === 0 ? <tbody><tr><td colSpan={5} className="muted">No properties yet.</td></tr></tbody> : null}
               </table>
             </div>
           </div>
@@ -365,13 +477,13 @@ export function ComponentDialog({ componentId }: { componentId: string | null })
             <span className="inline">
               {(["linux", "rtos", "fpga"] as TargetKind[]).map((kind) => (
                 <button type="button" className="link-btn" key={kind} data-testid={`add-impl-${kind}`} onClick={() => change((d) => {
-                  d.comp.implementations.push(newImplementation(kind, d.comp));
+                  d.comp.implementations.push(newImplementation(kind, d.comp, model.interfaces));
                   d.implOrigin.push(null);
                 })}>Add {kind}</button>
               ))}
             </span></div>
           {comp.implementations.map((impl, index) => (
-            <ImplementationCard
+            <ImplementationCard interfaces={model.interfaces}
               key={index}
               impl={impl}
               comp={comp}

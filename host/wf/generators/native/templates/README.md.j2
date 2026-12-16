@@ -61,6 +61,21 @@ simulation) and `gen/docs/` when they are enabled. Next to `gen/`, in the output
 Hooks must not block, must not allocate, and must not keep a message pointer after the handler
 returns. State is static: no `malloc`, on Linux and on the RTOS alike.
 
+### Sharing logic between implementations
+
+A component with two implementations (a Linux one and an RTOS one, say) has one hook file per
+implementation, `<Component>_<implementation>.c`. Do not copy the logic into both. Either
+
+- put it into a header next to them, for example `<Component>_logic.h` with `static inline`
+  functions that take the instance, and let the hooks of each implementation call it; or
+- put it into more `.c` files in `<user directory>/<Component>/`. The build compiles every `.c`
+  file of that directory into the component, except `test_*.c` (linked into the test only) and
+  files that define `<Component>_on_initialize` themselves (those are the other implementations).
+
+Shared code sees the same API as the hooks (`#include "<Component>.h"`) and the same rules: no
+blocking, no heap. Keep what really differs (a driver call, a section attribute) in the
+implementation files.
+
 ## Processes
 
 | Process | Domain | Runs as | Instances | Executable |

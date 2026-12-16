@@ -40,7 +40,7 @@ def test_facade_plans_without_the_adapter_layer(label, model, deployment):
     if "framework/src/framework_tables.cpp" in files:
         tables = files["framework/src/framework_tables.cpp"]
         for instance in ir["instances"]:
-            assert f'{{"{instance["id"]}", "DCE:' in tables
+            assert f'{{"{instance["id"]}", "' in tables
     idl = files["framework/idl/CF_framework.idl"]
     assert '#include "CF_base.idl"' in idl and "interface ApplicationManager" in idl
 
@@ -334,7 +334,7 @@ def test_tables_follow_the_model(case):
         return
     tables = files["framework/src/framework_tables.cpp"]
     for instance in ir["instances"]:
-        assert f'{{"{instance["id"]}", "DCE:' in tables, f"instance {instance['id']} is not in the component table"
+        assert f'{{"{instance["id"]}", "' in tables, f"instance {instance['id']} is not in the component table"
     for connection in ir["connections"]:
         assert f'{{"{connection["id"]}", ' in tables, f"connection {connection['id']} is not in the connection table"
     order = [tables.index(f'{{"{c["id"]}", ') for c in ir["connections"]]

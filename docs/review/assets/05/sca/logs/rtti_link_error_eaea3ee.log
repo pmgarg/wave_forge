@@ -1,0 +1,8 @@
+ninja: Entering directory `build2'
+[1/1] Linking CXX executable sca_driver2
+FAILED: sca_driver2 
+: && /usr/bin/c++   gen/wf_runtime/CMakeFiles/wf_main_posix_obj.dir/platform/posix/wf_main_posix.c.o gen/wf_runtime/CMakeFiles/wf_osal_posix_obj.dir/platform/posix/wf_osal_posix.c.o CMakeFiles/sca_driver2.dirsca_driver/driver2.cpp.o CMakeFiles/sca_driver2.dirrc_eaea3ee/g_ref_waveform_host_linux/gen/processes/apu_main/assembly.c.o -o sca_driver2  gen/sca/libwf_sca_adapters.a  gen/libwf_component_AppSource_linux_c.a  gen/libwf_component_MacScheduler_linux_c.a  gen/libwf_component_PhyLoopback_linux_c.a  gen/libwf_gen_common.a  gen/wf_runtime/libwf_runtime.a  gen/wf_runtime/libwf_runtime.a  -lrt &
+/usr/bin/ld: CMakeFiles/sca_driver2.dirsca_driver/driver2.cpp.o:(.data.rel.ro._ZTI18PhyLoopback_Device[_ZTI18PhyLoopback_Device]+0x28): undefined reference to `typeinfo for wf_sca::Device'
+/usr/bin/ld: CMakeFiles/sca_driver2.dirsca_driver/driver2.cpp.o:(.data.rel.ro._ZTI20PhyLoopback_Resource[_ZTI20PhyLoopback_Resource]+0x10): undefined reference to `typeinfo for wf_sca::Resource'
+collect2: error: ld returned 1 exit status
+ninja: build stopped: subcommand failed.

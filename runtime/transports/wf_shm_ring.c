@@ -580,12 +580,22 @@ static wf_status shm_try_send(void *state, const uint8_t *frame, size_t len)
     }
     uint32_t tail = atomic_load_explicit(&h->tail, memory_order_acquire);
     uint32_t used = head - tail;
-    if (used >= s->depth) {
-        if (used > s->depth) {
-            /* The receiver cannot have taken more than was sent, nor can more than depth
-             * frames be waiting. Do not write on the strength of this value. */
-            header_fault(s, SHM_FAULT_OTHER_INDEX, tail);
+    if (used > s->depth) {
+        /* The receiver cannot have taken more than was sent, nor can more than depth
+         * frames be waiting: this is not a tail that fits what this end has sent. */
+        header_fault(s, SHM_FAULT_OTHER_INDEX, tail);
+        if ((int32_t)(tail - head) > 0) {
+            /* The receiver is ahead (it skipped forward after it saw a head that was not
+             * ours). Follow it: indices only ever move forward, so nothing that was
+             * delivered can be delivered again. The positions in between stay unwritten. */
+            head = tail;
+            s->index = head;
+            atomic_store_explicit(&h->head, head, memory_order_release);
+            used = 0u;
         }
+        /* otherwise the receiver is too far behind: it skips forward when it looks */
+    }
+    if (used >= s->depth) {
         atomic_fetch_add_explicit(&s->full, 1u, memory_order_relaxed);
         if (peer_lost_object(s)) {
             peer_detach(s);
@@ -632,17 +642,29 @@ static wf_status shm_try_recv(void *state, uint8_t *frame, size_t cap, size_t *l
     }
     uint32_t head = atomic_load_explicit(&h->head, memory_order_acquire);
     uint32_t used = head - tail;
-    if (used == 0u || used > s->depth) {
+    bool behind = false;
+    if (used > s->depth) {
+        /* More than depth frames cannot be waiting, and head cannot be behind tail: this
+         * is not a head that fits what this end has received. Nothing is read on the
+         * strength of it. Indices only ever move forward, so that a frame that was
+         * delivered can never be delivered again. */
+        if ((int32_t)used > 0) {
+            /* Far ahead: whatever lies between is given up (counted), the sender follows. */
+            atomic_fetch_add_explicit(&s->malformed, 1u, memory_order_relaxed);
+            s->index = head;
+            atomic_store_explicit(&h->tail, head, memory_order_release);
+            return WF_INVALID;
+        }
+        header_fault(s, SHM_FAULT_OTHER_INDEX, head);
+        behind = true; /* wait: the sender republishes its count, or follows our tail */
+    }
+    if (used == 0u || behind) {
         wf_status st = link_state(s);
         bool lost = (st == WF_OK) && peer_lost_object(s);
         if (st == WF_OK && !lost) {
-            if (used == 0u) {
+            if (!behind) {
                 return WF_EMPTY;
             }
-            /* More than depth frames cannot be waiting, and head cannot be behind tail:
-             * this head is not one the sender published for us. Nothing is read on the
-             * strength of it; the sender republishes its own count with its next frame. */
-            header_fault(s, SHM_FAULT_OTHER_INDEX, head);
             atomic_fetch_add_explicit(&s->unavailable, 1u, memory_order_relaxed);
             return WF_UNAVAILABLE;
         }
@@ -674,8 +696,18 @@ static wf_status shm_try_recv(void *state, uint8_t *frame, size_t cap, size_t *l
         st = WF_TOO_SMALL;
     } else {
         memcpy(frame, slot + SHM_SLOT_HEADER_BYTES, len32);
-        *len = len32;
-        atomic_fetch_add_explicit(&s->received, 1u, memory_order_relaxed);
+        /* A sender that respects the ring never touches an unread slot. Check that this
+         * one was not rewritten under the copy before the frame is handed out. */
+        uint32_t len_after, written_after;
+        memcpy(&len_after, slot, sizeof(len_after));
+        memcpy(&written_after, slot + 4, sizeof(written_after));
+        if (len_after != len32 || written_after != tail) {
+            atomic_fetch_add_explicit(&s->malformed, 1u, memory_order_relaxed);
+            st = WF_INVALID;
+        } else {
+            *len = len32;
+            atomic_fetch_add_explicit(&s->received, 1u, memory_order_relaxed);
+        }
     }
     if (used > atomic_load_explicit(&s->high_water, memory_order_relaxed)) {
         atomic_store_explicit(&s->high_water, used, memory_order_relaxed);

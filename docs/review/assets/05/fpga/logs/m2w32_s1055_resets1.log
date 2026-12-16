@@ -1,0 +1,9 @@
+ERROR @50215: m0 packet 4015 differs: got 8 bytes, expected 4
+ERROR @50215: m1 packet 2213 differs: got 8 bytes, expected 4
+ERROR @122144: m0 packet 10989 differs: got 8 bytes, expected 4
+ERROR @122617: m1 packet 5334 differs: got 5 bytes, expected 1
+ERROR @177197: m1 packet 9118 differs: got 7 bytes, expected 3
+ERROR @203528: m1 packet 9999 differs: got 8 bytes, expected 4
+ERROR @222605: m0 packet 13989 differs: got 37 bytes, expected 33
+ERROR @298589: m0 packet 17312 differs: got 287 bytes, expected 283
+RESULT comp=Dut data_w=32 seed=1055 cycles=300091 resets=6 errors=8 | axil: writes=27349 (slverr 5372) reads=27448 (slverr 5351) aw_first=3241 w_first=3389 same_cycle=20721 aw_while_b_pending=22734 read_during_write=10057 enable_toggles=300 loop_count_reads=0 | comb_probes=18840 | s0: pkts_in=17410 beats_in=107221 pkts_out=17405 beats_out=107207 stalled_cycles=69611 | s1: pkts_in=18417 beats_in=112445 pkts_out=18410 beats_out=112419 stalled_cycles=80004 | FAIL

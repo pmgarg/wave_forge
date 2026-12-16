@@ -211,8 +211,8 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
         w(f"`sca_demo` links the same generated assembly and component libraries as `wf_{fw.process_id}` and runs "
           "the SCA sequence: DeviceManager registers the devices, DomainManager installs the application, "
           "`ApplicationFactory::create`, configure, start, traffic (counters read through `query`), disconnect and "
-          "reconnect of one connection, stop, `releaseObject`, uninstall, device manager shutdown. It prints one line "
-          "per step and exits with 1 when a step failed.")
+          "reconnect of one connection, stop, `releaseObject`, uninstall, `unregisterDevice`, device manager "
+          "shutdown. It prints one line per step and exits with 1 when a step failed.")
         w("")
         w("```sh")
         w("# from the WaveForge repository, OUT being this output directory")
@@ -274,9 +274,14 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
       "fetched from JTNC and have not been compared with the official files.")
     w("- Meaning: the reading of `channel`, `deploymentoption`, the `domainmanagerconfiguration` attributes and the "
       "hardware registration is WaveForge's and has not been reviewed against the specification text.")
-    w("- No `DOCTYPE` is declared, as in the other descriptors of this directory.")
-    w("- The software assembly and device configuration descriptors of the adapter layer do not yet point at these "
-      "files (`deploymentprefs`, `devicepkgfile`).")
+    w("- Each file declares a `DOCTYPE` that names its DTD file (`<name>.4.1.dtd`, not shipped with this output), "
+      "like the other descriptors of this directory. The DPD, DMD and SPD carry the public identifier "
+      "`-//JTRS//DTD SCA V4.1 <kind>//EN` as that copy's catalog lists it; the PDD and ADD name the DTD by system "
+      "identifier only, because the catalog of the copy states no identifier of their own for them.")
+    w("- The other descriptors of this directory point at these files where the DTDs have a place for it: the "
+      "software assembly descriptor through `deploymentprefs` (the ADD), the device configuration descriptors "
+      "through `devicemanagersoftpkg` (`framework/DeviceManager.spd.xml`), `devicepkgfile` (the DPD) and "
+      "`domainmanager` (the name of the DMD's domain).")
     w("")
     w("`idl/CF_framework.idl` holds the framework control interfaces in IDL, written for WaveForge and compared "
       f"with the Appendix C IDL of the same third-party copy; it is also {DRAFT}."

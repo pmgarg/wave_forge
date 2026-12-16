@@ -8,7 +8,7 @@ import { useStudio } from "../studio";
 import type { Studio } from "../studio";
 import {
   LANE_EMPTY, LANE_GAP, LANE_PAD, addConnection, addImplementation, addInstance, autoLayout, canConnect, compatibleComponents, componentOf,
-  connectProblem, copyInstances, endpoint, estimateNodeHeight, laneLayout, layeredLayout, mergeLibrary, messageOfConnection, pasteInstances, placeOnDomain,
+  connectProblem, copyInstances, endpoint, estimateNodeHeight, laneLayout, layeredLayout, interfaceDetail, interfaceLabel, interfaceOfConnection, mergeLibrary, messageOfConnection, operationsOf, pasteInstances, placeOnDomain,
   portOf, removeConnection, removeInstance,
 } from "../modelOps";
 import type { Clip, PortChoice } from "../modelOps";
@@ -17,7 +17,7 @@ import type { ConnectionFlowEdge, LinkKind } from "./ConnectionEdge";
 import { InstanceNode, KIND_LABEL, LaneNode } from "./InstanceNode";
 import type { InstanceFlowNode, LaneFlowNode, StudioNode } from "./InstanceNode";
 import { resolvePath } from "../paths";
-import type { LinkClass, PackDomain, Port, Positions, TargetKind } from "../types";
+import type { ConnectionCounters, LinkClass, PackDomain, Port, Positions, TargetKind } from "../types";
 
 export const DRAG_MIME = "application/x-waveforge-component";
 const nodeTypes = { instance: InstanceNode, lane: LaneNode };
@@ -30,6 +30,24 @@ interface Lane { id: string; kind: TargetKind | "none"; os: string }
 interface MenuItem { label: string; hint?: string; danger?: boolean; disabled?: boolean; action: () => void }
 interface MenuState { x: number; y: number; title?: string; items: MenuItem[] }
 interface QuickState { x: number; y: number; flow: { x: number; y: number }; instance: string; port: Port; choices: PortChoice[] }
+
+/**
+ * Counters of one connection of the model. A request/reply or operations link is carried by one lowered
+ * connection per direction (`<id>__<operation>`, `<id>__<operation>_reply`); their counters are added up.
+ */
+function countersOf(all: Record<string, ConnectionCounters> | undefined, id: string): ConnectionCounters | null {
+  if (!all) return null;
+  if (all[id]) return all[id];
+  const parts = Object.entries(all).filter(([key]) => key.startsWith(id + "__"));
+  if (parts.length === 0) return null;
+  const total: ConnectionCounters = {};
+  for (const [, part] of parts) {
+    for (const key of ["sent", "delivered", "full", "dropped", "deadline_miss", "errors"] as const) {
+      if (typeof part[key] === "number") total[key] = (total[key] ?? 0) + (part[key] as number);
+    }
+  }
+  return total;
+}
 
 const isInstance = (node: StudioNode): node is InstanceFlowNode => node.type === "instance";
 const isText = (target: EventTarget | null) => target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
@@ -123,7 +141,7 @@ export function Canvas() {
           [c.from, c.to].filter((ref) => endpoint(ref)[0] === instance.id).map((ref) => endpoint(ref)[1]));
         const portMessages: Record<string, string> = {};
         for (const port of component?.ports ?? []) {
-          const message = model.interfaces.find((i) => i.id === port.interface)?.message;
+          const message = interfaceLabel(model.interfaces.find((i) => i.id === port.interface));
           if (message) portMessages[port.id] = message;
         }
         const node: InstanceFlowNode = {
@@ -185,6 +203,8 @@ export function Canvas() {
           else if (scope ? scope === "intra_process" : ["local_queue", "direct"].includes(binding.transport)) linkKind = "local";
           else linkKind = "ipc";
         }
+        const iface = interfaceOfConnection(model, conn);
+        const twoWay = operationsOf(iface).some((op) => !!op.reply);
         result.push({
           ...(old.get(conn.id) ?? {}),
           id: conn.id,
@@ -192,13 +212,16 @@ export function Canvas() {
           source, sourceHandle, target, targetHandle,
           zIndex: 1,
           markerEnd: { type: MarkerType.ArrowClosed, color: KIND_COLOURS[linkKind], width: 16, height: 16 },
+          // A link with replies is drawn with an arrow at both ends.
+          markerStart: twoWay ? { type: MarkerType.ArrowClosed, color: KIND_COLOURS[linkKind], width: 16, height: 16 } : undefined,
           data: {
             linkClass, linkKind, scope,
+            style: iface?.style ?? "push", twoWay, detail: interfaceDetail(iface),
             message: messageOfConnection(model, conn) ?? "",
             transport: binding?.transport ?? null,
             transportProblem: problem,
             order,
-            counters: results?.connections[conn.id] ?? null,
+            counters: countersOf(results?.connections, conn.id),
           },
         });
       });
@@ -261,7 +284,7 @@ export function Canvas() {
           const done = studio.edit((draft) => {
             const comp = draft.components.find((c) => c.id === gap.component);
             if (!comp) return;
-            if (!comp.implementations.some((i) => i.target_kind === gap.kind)) addImplementation(comp, gap.kind);
+            if (!comp.implementations.some((i) => i.target_kind === gap.kind)) addImplementation(comp, gap.kind, draft.interfaces);
             for (const id of gap.instances) placeOnDomain(draft, deploymentId, id, domainId, packs);
           });
           if (done) void studio.autoBind([deploymentId], touching(gap.instances), true);

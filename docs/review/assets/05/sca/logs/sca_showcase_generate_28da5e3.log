@@ -1,0 +1,12 @@
+  File "/tmp/claude-0/s/343991668916/scratchpad/review5/snap_28da5e3/host/wf/generators/__init__.py", line 35, in plan
+    for art in mod.plan(ir):
+               ~~~~~~~~^^^^
+  File "/tmp/claude-0/s/343991668916/scratchpad/review5/snap_28da5e3/host/wf/generators/sca/__init__.py", line 30, in plan
+    artifacts = descriptors.plan(view) + code.plan(view)
+                ~~~~~~~~~~~~~~~~^^^^^^
+  File "/tmp/claude-0/s/343991668916/scratchpad/review5/snap_28da5e3/host/wf/generators/sca/descriptors.py", line 285, in plan
+    p = prf(view, comp)
+  File "/tmp/claude-0/s/343991668916/scratchpad/review5/snap_28da5e3/host/wf/generators/sca/descriptors.py", line 44, in prf
+    sca_type = SCALARS[prop["type"]][0]
+               ~~~~~~~^^^^^^^^^^^^^^
+KeyError: 'string'

@@ -1,0 +1,39 @@
+##### host_linux
+AppSource.prf.xml AppSource.scd.xml AppSource.spd.xml MacScheduler.prf.xml MacScheduler.scd.xml MacScheduler.spd.xml PhyLoopback.prf.xml PhyLoopback.scd.xml PhyLoopback.spd.xml RefWaveform.sad.xml host_sim_apu.dcd.xml 
+  [properties] AppSource.prf.xml rc=0
+  [softwarecomponent] AppSource.scd.xml rc=0
+  [softpkg] AppSource.spd.xml rc=0
+  [properties] MacScheduler.prf.xml rc=0
+  [softwarecomponent] MacScheduler.scd.xml rc=0
+  [softpkg] MacScheduler.spd.xml rc=0
+  [properties] PhyLoopback.prf.xml rc=0
+  [softwarecomponent] PhyLoopback.scd.xml rc=0
+  [softpkg] PhyLoopback.spd.xml rc=0
+  [softwareassembly] RefWaveform.sad.xml rc=0
+  [deviceconfiguration] host_sim_apu.dcd.xml rc=0
+##### host_split
+AppSource.prf.xml AppSource.scd.xml AppSource.spd.xml MacScheduler.prf.xml MacScheduler.scd.xml MacScheduler.spd.xml PhyLoopback.prf.xml PhyLoopback.scd.xml PhyLoopback.spd.xml RefWaveform.sad.xml host_sim_apu.dcd.xml 
+  [properties] AppSource.prf.xml rc=0
+  [softwarecomponent] AppSource.scd.xml rc=0
+  [softpkg] AppSource.spd.xml rc=0
+  [properties] MacScheduler.prf.xml rc=0
+  [softwarecomponent] MacScheduler.scd.xml rc=0
+  [softpkg] MacScheduler.spd.xml rc=0
+  [properties] PhyLoopback.prf.xml rc=0
+  [softwarecomponent] PhyLoopback.scd.xml rc=0
+  [softpkg] PhyLoopback.spd.xml rc=0
+  [softwareassembly] RefWaveform.sad.xml rc=0
+  [deviceconfiguration] host_sim_apu.dcd.xml rc=0
+##### zcu102
+AppSource.prf.xml AppSource.scd.xml AppSource.spd.xml MacScheduler.prf.xml MacScheduler.scd.xml MacScheduler.spd.xml PhyLoopback.prf.xml PhyLoopback.scd.xml PhyLoopback.spd.xml RefWaveform.sad.xml zcu102_rpu.dcd.xml 
+  [properties] AppSource.prf.xml rc=0
+  [softwarecomponent] AppSource.scd.xml rc=0
+  [softpkg] AppSource.spd.xml rc=0
+  [properties] MacScheduler.prf.xml rc=0
+  [softwarecomponent] MacScheduler.scd.xml rc=0
+  [softpkg] MacScheduler.spd.xml rc=0
+  [properties] PhyLoopback.prf.xml rc=0
+  [softwarecomponent] PhyLoopback.scd.xml rc=0
+  [softpkg] PhyLoopback.spd.xml rc=0
+  [softwareassembly] RefWaveform.sad.xml rc=0
+  [deviceconfiguration] zcu102_rpu.dcd.xml rc=0

@@ -74,8 +74,10 @@ static void quoted(wfgen_json *j, const char *text)
         if (*c == '"' || *c == '\\') {
             put(j, "\\", 1);
             put(j, c, 1);
-        } else if ((unsigned char)*c < 0x20u) {
-            put(j, "?", 1);   /* identifiers never contain control characters */
+        } else if ((unsigned char)*c < 0x20u || (unsigned char)*c >= 0x7fu) {
+            /* Identifiers and property text are printable ASCII; anything else (a WF_RUN_ID from
+             * the environment can hold any byte) is replaced so the line is always valid JSON. */
+            put(j, "?", 1);
         } else {
             put(j, c, 1);
         }
@@ -411,16 +413,23 @@ void wfgen_report_context(wfgen_json *j, const char *name, const wf_context *ctx
 
 /* ---- property values --------------------------------------------------- */
 
+/* Numbers are decimal, or hexadecimal with an explicit 0x. A leading 0 is not octal:
+ * "010" is ten. */
+static int number_base(const char *digits)
+{
+    return (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) ? 16 : 10;
+}
+
 static bool parse_unsigned(const char *text, uint64_t max, uint64_t *out)
 {
     char *end = NULL;
     unsigned long long v;
 
-    if (text[0] == '-' || text[0] == '+' || text[0] == '\0' || text[0] == ' ') {
+    if (text[0] < '0' || text[0] > '9') {   /* no sign, no blank, not empty */
         return false;
     }
     errno = 0;
-    v = strtoull(text, &end, 0);
+    v = strtoull(text, &end, number_base(text));
     if (errno != 0 || end == text || *end != '\0' || v > max) {
         return false;
     }
@@ -433,11 +442,13 @@ static bool parse_signed(const char *text, int64_t min, int64_t max, int64_t *ou
     char *end = NULL;
     long long v;
 
-    if (text[0] == '\0' || text[0] == ' ') {
+    const char *digits = (text[0] == '-' || text[0] == '+') ? text + 1 : text;
+
+    if (digits[0] < '0' || digits[0] > '9') {   /* one optional sign, no blank, not empty */
         return false;
     }
     errno = 0;
-    v = strtoll(text, &end, 0);
+    v = strtoll(text, &end, number_base(digits));
     if (errno != 0 || end == text || *end != '\0' || v < min || v > max) {
         return false;
     }

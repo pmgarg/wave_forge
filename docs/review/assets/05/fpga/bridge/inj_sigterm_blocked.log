@@ -1,0 +1,2 @@
+sigterm_blocked: 200 frames offered, FPGA->CPU ring never read, then SIGTERM
+injector: valid frames sent 67, frames received back 0, compared 0, differing 0, missing 0

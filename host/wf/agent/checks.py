@@ -354,9 +354,7 @@ def build_view(model: dict, dep: dict, pack: dict | None) -> dict:
         t_inst, t_port_id = _split_endpoint(conn.get("to", ""))
         fp, tp = placed.get(f_inst), placed.get(t_inst)
         f_comp = comps.get(insts.get(f_inst, {}).get("component"))
-        t_comp = comps.get(insts.get(t_inst, {}).get("component"))
         f_port = next((p for p in (f_comp or {}).get("ports", []) if p["id"] == f_port_id), None)
-        t_port = next((p for p in (t_comp or {}).get("ports", []) if p["id"] == t_port_id), None)
         iface = ifaces.get((f_port or {}).get("interface"))
         msg = msgs.get((iface or {}).get("message"))
         layout = message_layout(msg) if msg else None

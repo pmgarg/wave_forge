@@ -1,13 +1,15 @@
-"""Human-readable SCA output: README, mapping, platform note and the traceability starter."""
+"""Human-readable SCA output: README, mapping with the coverage checklist, platform note
+and the traceability starter."""
 from __future__ import annotations
 
 import csv
 import io
 
 from wf.artifacts import Artifact
-from wf.generators.sca.common import (CF_SUPPORTED, COMPONENT_TYPE, EXTERNAL_DEVICE_MANAGER_SPD,
-                                      EXTERNAL_DOMAIN_MANAGER_NAME, PORT_TYPES, SCALARS, STATUS_LINE, View,
-                                      format_value, md_table)
+from wf.generators.sca.common import (CF_DEVICE_DECLARED, CF_DEVICE_SUPPORTED, CF_SUPPORTED, COMPONENT_TYPE,
+                                      DRAFT_LABEL, EXTERNAL_DEVICE_MANAGER_SPD, EXTERNAL_DOMAIN_MANAGER_NAME,
+                                      PORT_TYPES, PRF_SIMPLE_TYPES, SCALARS, STATUS_LINE, View, format_value,
+                                      is_allocation, is_configurable, md_table, property_kinds)
 
 BACKEND = "sca"
 
@@ -17,28 +19,49 @@ NOT_CLAIMED = "Nothing in this directory is SCA compliant, conformant or certifi
 TRACE_COLUMNS = ["family", "capability", "sca_interface_or_descriptor", "applies_to", "realised_by",
                  "responsibility", "official_tag", "applicability", "status", "evidence"]
 
+COVERAGE_STATES = ("Supported", "Partial", "Draft", "Not supported")
+
 
 def _art(name: str, lines: list[str] | str, origin: str) -> Artifact:
     content = lines if isinstance(lines, str) else "\n".join(lines) + "\n"
     return Artifact(path=f"gen/sca/{name}", content=content, backend=BACKEND, origin=origin)
 
 
+def has_framework(view: View) -> bool:
+    return bool(getattr(view, "framework_files", False))
+
+
+def type_text(prop: dict) -> str:
+    """The SCA-side type of a property, in words."""
+    ptype = prop["type"]
+    if ptype == "string":
+        return f"string, at most {prop['max_length']} characters"
+    if ptype == "struct":
+        return "struct of " + ", ".join(f"{f['id']}: {PRF_SIMPLE_TYPES[f['type']]}" for f in prop["fields"])
+    if ptype == "sequence":
+        return f"sequence of {PRF_SIMPLE_TYPES[prop['elem']]}, at most {prop['max_count']}"
+    return PRF_SIMPLE_TYPES[ptype]
+
+
 def _status_block(view: View) -> list[str]:
     lines = [
         "## Status and limits",
         "",
-        f"{NOT_CLAIMED} The output is SCA-targeting: it is shaped after SCA 4.1 so that an "
+        f"{NOT_CLAIMED} The output is SCA 4.1-aligned: it is shaped after SCA 4.1 so that an "
         "assessment can start from it, and no assessment has taken place.",
         "",
-        "- The official SCA 4.1 specification, its Appendix D domain-profile DTDs, its Appendix C IDL and "
-        "the JTEL application requirements list could not be obtained when this generator was written. "
-        "Descriptors and IDL are written from knowledge of the specification and are not yet validated "
-        "against the official files.",
+        "- The official SCA 4.1 distribution (specification, Appendix D-1 DTDs, Appendix C IDL) and the "
+        "application requirements list were not available when this generator was written. Descriptors and "
+        f"IDL were compared with a third-party copy of the DTDs and IDL; they are {DRAFT_LABEL}.",
         "- The transports between components are WaveForge native transports. They are not a "
-        "standardised SCA transfer mechanism.",
-        "- There is no core framework here. The runtime's application manager (`wf_app`) drives the "
-        "lifecycle in-house; registration, installation, naming, logging and events need an external "
-        "core framework.",
+        "standardised SCA transfer mechanism. The SCA interfaces are C++ classes that are called in-process; "
+        "no ORB is involved in this directory.",
+        "- The base application and base device interfaces are implemented by generated adapters over the "
+        "runtime's application manager (`wf_app`). The core framework interfaces (device manager, domain "
+        "manager, application factory, registries, file system) exist only as the in-process facade under "
+        "`framework/`, when that directory is present; it is not a core framework product.",
+        "- No Application Environment Profile check of the component code has been done. Log service, "
+        "event service and naming service are not provided.",
         "- A statement about SCA can only follow an independent assessment against the official "
         "requirements, on a real operating environment.",
     ]
@@ -46,7 +69,7 @@ def _status_block(view: View) -> list[str]:
         lines.append(f"- Board pack `{view.board}` is illustrative. Nothing generated for it has run on hardware.")
     if view.standard.get("version") not in (None, "4.1"):
         lines.append(f"- The model asks for SCA version {view.standard.get('version')}. This backend only "
-                     "knows the 4.1-era domain profile and writes that.")
+                     "knows the 4.1 domain profile and writes that.")
     return lines
 
 
@@ -54,23 +77,34 @@ def _status_block(view: View) -> list[str]:
 def _describe(path: str, view: View) -> str:
     name = path[len("gen/sca/"):]
     if name.endswith(".spd.xml"):
-        return "Software Package Descriptor: identity, implementations, references to the SCD and PRF"
+        return "Software Package Descriptor: identity, implementations, references to the SCD and PRF, devices used"
     if name.endswith(".scd.xml"):
         return "Software Component Descriptor: component type, supported interfaces, ports"
     if name.endswith(".prf.xml"):
-        return "Properties Descriptor: one simple property per model property"
+        return "Properties Descriptor: simple, simplesequence and struct properties with kinds, units and ranges"
     if name.endswith(".sad.xml"):
         return "Software Assembly Descriptor: application instances, assembly controller, connections"
     if name.endswith(".dcd.xml"):
         return "Device Configuration Descriptor: device and service instances and FPGA proxies of one CPU domain"
     fixed = {
-        "idl/CF_base.idl": "SCA base application interfaces in IDL (module CF), transcribed, not the official file",
-        f"idl/{view.model}.components.idl": "One IDL interface per component, inheriting the realised CF interfaces",
-        "include/CF/CF.hpp": "The same CF interfaces as heap-free, exception-free C++ abstract classes",
-        "include/wf_sca/Resource.hpp": "Adapter class from the CF interfaces to the runtime's `wf_component`",
-        "src/Resource.cpp": "Adapter implementation: each CF operation delegated to `wf_component_ops`",
+        "idl/CF_base.idl": "Base application interfaces in IDL (module CF); transcribed, not the official file",
+        "idl/CF_device.idl": "Base device interfaces in IDL (module CF); transcribed, not the official file",
+        "idl/CF_application.idl": "`CF::ApplicationManager` in IDL; transcribed, not the official file",
+        f"idl/{view.model}.components.idl": "One IDL interface per component, inheriting the six base application interfaces",
+        f"idl/{view.model}.devices.idl": "One IDL interface per device component, adding the base device interfaces",
+        "include/CF/CF.hpp": "The base application interfaces as heap-free, exception-free C++ abstract classes, "
+                             "and the SCA exception types",
+        "include/CF/CFDevice.hpp": "The base device interfaces as C++ abstract classes",
+        "include/CF/CFApplication.hpp": "`CF::ApplicationManager` as a C++ abstract class",
+        "include/wf_sca/Resource.hpp": "`wf_sca::Resource`: the base application interfaces over `wf_app`",
+        "include/wf_sca/Device.hpp": "`wf_sca::Device`: the base device interfaces over `wf_app`",
+        "include/wf_sca/ApplicationManager.hpp": "`wf_sca::ApplicationManager`: the whole assembly as one SCA object",
+        "include/wf_sca/Raising.hpp": "Header-only wrappers that raise the SCA exceptions as C++ exceptions",
+        "src/Resource.cpp": "Implementation of `wf_sca::Resource`",
+        "src/Device.cpp": "Implementation of `wf_sca::Device`",
+        "src/ApplicationManager.cpp": "Implementation of `wf_sca::ApplicationManager`",
         "CMakeLists.txt": "Static library target `wf_sca_adapters` (needs target `wf_runtime`)",
-        "sca_mapping.md": "How the model maps to SCA, per-instance table, status and limits",
+        "sca_mapping.md": "How the model maps to SCA, the coverage checklist, per-instance tables, status and limits",
         "platform.md": "How RTOS and FPGA parts are represented",
         "traceability.csv": "Requirements-traceability starter, keyed by capability family",
         "traceability.md": "How to fill the traceability matrix",
@@ -79,65 +113,179 @@ def _describe(path: str, view: View) -> str:
     if name in fixed:
         return fixed[name]
     if name.startswith("idl/"):
-        return "IDL of one model interface: the message struct and a one-operation interface"
+        base = name[len("idl/"):-len(".idl")]
+        if base in view.source_interfaces:
+            return "IDL of one request/reply or operations interface: one IDL interface with its operations"
+        return "IDL of one push interface: the message struct and a one-operation interface"
+    if name.startswith("processes/") and name.endswith("_sca.hpp"):
+        return f"`{name.split('/')[1]}_ScaAssembly`: the adapters of every component of this process and its application manager"
+    if name.startswith("processes/"):
+        return f"Implementation of `{name.split('/')[1]}_ScaAssembly`"
     if name.endswith("_sca.hpp"):
-        return f"`{name.split('/')[1]}_Resource`: SCA-facing adapter class of this software component"
+        comp = view.components[name.split("/")[1]]
+        extra = {"device": f" and `{comp['id']}_Device`", "service": f" and `{comp['id']}_Service`"}.get(comp["kind"], "")
+        return f"`{comp['id']}_Resource`{extra}: SCA-facing adapter of this software component"
     if name.endswith("_sca.cpp"):
-        return f"Port, connection and property tables of `{name.split('/')[1]}_Resource`"
+        return f"Port, connection and typed-property code of `{name.split('/')[1]}_Resource`"
     return ""
 
 
+def _cpp_scalar(ptype: str, value) -> str:
+    text = format_value(ptype, value)
+    if ptype == "f32":
+        return (text if any(c in text for c in ".e") else text + ".0") + "f"
+    if ptype in ("u32", "u64"):
+        return text + "u"
+    return text
+
+
+def _cpp_string(text) -> str:
+    return '"' + str(text).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def _usage(view: View) -> list[str]:
-    """A short, model-specific example of driving one real component through its adapter."""
-    for comp in view.software_components():
-        inst = next(i for i in view.instances_of(comp["id"]) if not view.is_fpga(i))
-        cid, iid = comp["id"], inst["id"]
-        rw = next((p for p in comp["properties"] if p["access"] == "readwrite"), None)
-        ro = next((p for p in comp["properties"] if p["access"] == "readonly"), None)
-        code = [
-            "```cpp",
-            f'#include "{cid}_sca.hpp"',
-            'extern "C" {',
-            f'#include "assembly.h"   // gen/processes/{inst["process"]}/assembly.h: declares wf_assembly_app',
-            "}",
-            "",
-            f'wf_component *object = wf_app_find(&wf_assembly_app, "{iid}");   // the runtime object of instance {iid}',
-            f"{cid}_Resource {iid}(*object);",
-            "",
-            f"CF::LifeCycle &life_cycle = {iid};            // usable through each SCA interface",
-            f"CF::ControllableInterface &control = {iid};",
-            "CF::Status status = life_cycle.initialize();   // LifeCycle::initialize",
-        ]
-        if rw:
-            code.append(f"status = {iid}.configure_{rw['id']}({format_value(rw['type'], inst_value(inst, rw['id']))});"
-                        "   // PropertySet::configure")
-        if ro:
-            code += [f"{SCALARS[ro['type']][4]} {ro['id']} = {{}};",
-                     f"status = {iid}.query_{ro['id']}({ro['id']});   // PropertySet::query"]
+    """A short, model-specific example of driving the components of one process through the adapters."""
+    sw = view.software_components()
+    if not sw:
+        return []
+    process = next((view.host_process[i["id"]] for i in view.ir["instances"]
+                    if not view.is_fpga(i) and view.host_process[i["id"]]), None)
+    if process is None:
+        return []
+    members = [i for i in view.ir["instances"] if not view.is_fpga(i) and view.host_process[i["id"]] == process]
+    code = [
+        "```cpp",
+        f'#include "{process}_sca.hpp"   // gen/sca/processes/{process}',
+        'extern "C" {',
+        f'#include "assembly.h"          // gen/processes/{process}: declares wf_assembly_app and wf_assembly_wire()',
+        "}",
+        "",
+        f"static {process}_ScaAssembly sca(wf_assembly_app);   // static storage; no dynamic memory",
+        "",
+        "void drive() {",
+        "    CF::Status status = CF::Status::OK;",
+        "    CF::ApplicationManager &application = sca.manager();",
+        "    status = application.initialize();               // LifeCycle::initialize of every component",
+    ]
+    shown = set()
+    for inst in members:
+        comp = view.components[inst["component"]]
+        for prop in comp["properties"]:
+            if not is_configurable(prop) or prop["type"] in shown:
+                continue
+            value = next(p["value"] for p in inst["properties"] if p["id"] == prop["id"])
+            call = f"sca.get_{inst['id']}().configure_{prop['id']}"
+            if prop["type"] == "string":
+                code.append(f"    status = {call}({_cpp_string(value)});   // PropertySet::configure, string")
+                shown.add("string")
+            elif prop["type"] == "struct":
+                code.append(f"    {comp['id']}_Resource::{prop['id']}_t {prop['id']} = {{}};")
+                for f in prop["fields"]:
+                    if f["type"] != "string":
+                        code.append(f"    {prop['id']}.{f['id']} = {_cpp_scalar(f['type'], value[f['id']])};")
+                        break
+                code.append(f"    status = {call}({prop['id']});   // PropertySet::configure, struct")
+                shown.add("struct")
+            elif prop["type"] == "sequence":
+                items = ", ".join(_cpp_scalar(prop["elem"], v) for v in value) or "0"
+                code.append(f"    const {SCALARS[prop['elem']][4]} {prop['id']}[] = {{{items}}};")
+                code.append(f"    status = {call}({prop['id']}, {len(value)});   // PropertySet::configure, sequence")
+                shown.add("sequence")
+            elif "scalar" not in shown:
+                code.append(f"    status = {call}({_cpp_scalar(prop['type'], value)});   // PropertySet::configure")
+                shown.add("scalar")
+                shown.add(prop["type"])
+    conn = next((c for c in view.sca_connections()
+                 if view.host_process.get(c["from"]["instance"]) == process and not view.is_fpga(view.instances[c["from"]["instance"]])), None)
+    code.append("    status = application.start();                    // ControllableInterface::start")
+    if conn:
+        user = conn["from"]["instance"]
         code += [
-            "status = control.start();                      // ControllableInterface::start",
-            "status = control.stop();                       // ControllableInterface::stop",
-            "status = life_cycle.releaseObject();           // LifeCycle::releaseObject",
-            "```",
+            "",
+            f"    // PortAccessor of {user}: disconnect and connect the model's connection {conn['id']}.",
+            f'    const CF::PortAccessor::ConnectionIdType link = {{"{conn["id"]}", "{conn["from"]["port"]}"}};   // connection, port',
+            "    const CF::PortAccessor::Disconnections off = {&link, 1};",
+            f"    status = sca.get_{user}().disconnectPorts(off);   // sends on it are now refused and counted",
+            "    CF::PortAccessor::ConnectionType entry = {link, {nullptr, nullptr, nullptr}};",
+            "    const CF::PortAccessor::Connections on = {&entry, 1, 1};",
+            f"    status = sca.get_{user}().connectUsesPorts(on);",
         ]
-        return [
-            "",
-            "### Using an adapter",
-            "",
-            f"Instance `{iid}` of component `{cid}`, in a C++ file linked into the process that owns it "
-            f"(`{view.executable(inst['process'])}`) or into a test program built from the same generated assembly:",
-            "",
-            *code,
-            "",
-            "`wf_assembly_app` and `assembly.h` come from the native backend's output; `wf_app_find` is a "
-            "runtime function. Every call returns a `CF::Status`; `CF::to_string(status)` gives its name. "
-            "`tests/sca/cpp/sca_real_components.cpp` in the WaveForge repository is a complete program of this kind.",
-        ]
-    return []
+    dev = next((i for i in members if i["kind"] == "device"), None)
+    if dev:
+        comp = view.components[dev["component"]]
+        alloc = next((p for p in comp["properties"] if is_allocation(p)), None)
+        code += ["", f"    // Base device interfaces of {dev['id']}."]
+        if alloc:
+            code += ["    bool allocated = false;",
+                     f"    status = sca.get_{dev['id']}().allocate_{alloc['id']}(1, allocated);   // CapacityManagement::allocateCapacity",
+                     f"    CF::UsageType usage = sca.get_{dev['id']}().usageState();   // ACTIVE or BUSY now",
+                     f"    status = sca.get_{dev['id']}().deallocate_{alloc['id']}(1);",
+                     "    (void)usage;"]
+        else:
+            code.append(f"    CF::UsageType usage = sca.get_{dev['id']}().usageState(); (void)usage;")
+    code += [
+        "",
+        "    status = application.stop();                     // ControllableInterface::stop",
+        "    status = application.releaseObject();            // LifeCycle::releaseObject",
+        "    (void)status;",
+        "}",
+        "```",
+    ]
+    return [
+        "",
+        "### Using the adapters",
+        "",
+        f"Process `{process}` (`{view.executable(process)}`), in a C++ file linked into that executable or into a "
+        "test program built from the same generated assembly. Call `wf_assembly_wire()` (or let the generated "
+        "`wf_main` do it) before the first operation:",
+        "",
+        *code,
+        "",
+        "`wf_assembly_app` and `assembly.h` come from the native backend's output. Every operation returns a "
+        "`CF::Status`; `CF::to_string(status)` gives its name. "
+        "`tests/sca/cpp/sca_adapter_walk.cpp` in the WaveForge repository is a complete program of this kind.",
+    ]
 
 
-def inst_value(inst: dict, prop_id: str):
-    return next(p["value"] for p in inst["properties"] if p["id"] == prop_id)
+OPERATION_ROWS = [
+    ["`ComponentIdentifier::identifier`", "`identifier()`", "`wf_component.identifier`", "-"],
+    ["`LifeCycle::initialize`", "`initialize()`", "`wf_app_component_initialize`", "`InitializeError`"],
+    ["`LifeCycle::releaseObject`", "`releaseObject()`", "`wf_app_component_stop` when started, then `wf_app_component_release`",
+     "`ReleaseError`"],
+    ["`ControllableInterface::start`", "`start()`", "`wf_app_component_start`", "`StartError`"],
+    ["`ControllableInterface::stop`", "`stop()`", "`wf_app_component_stop`", "`StopError`"],
+    ["`ControllableInterface::started`", "`started()`", "the state kept by the application manager", "-"],
+    ["`PropertySet::configure`", "`configure(CF::Properties &)`",
+     "`wf_app_configure` per property; an entry with an unknown id, a wrong type or size, or a property that "
+     "is not of kind configure is rejected and flagged",
+     "`InvalidConfiguration`, `PartialConfiguration`"],
+    ["`PropertySet::query`", "`query(CF::Properties &)`", "`wf_app_query` per property; zero length returns all",
+     "`UnknownProperties`"],
+    ["`TestableInterface::runTest`", "`runTest(testid, CF::Properties &)`", "`wf_app_component_run_test`",
+     "`UnknownTest`, `UnknownProperties`"],
+    ["`PortAccessor::connectUsesPorts`", "`connectUsesPorts(...)`", "`wf_app_connect` for each named connection of the model",
+     "`InvalidPort`"],
+    ["`PortAccessor::disconnectPorts`", "`disconnectPorts(...)`", "`wf_app_disconnect`; zero length disconnects all of the component",
+     "`InvalidPort`"],
+    ["`PortAccessor::getProvidesPorts`", "`getProvidesPorts(...)`", "the generated port table (name, repository id)",
+     "`InvalidPort`"],
+]
+
+DEVICE_ROWS = [
+    ["`DeviceAttributes::operationalState`", "`operationalState()`", "`wf_app_operational_state`", "-"],
+    ["`AdministratableInterface::adminState`", "`adminState()`, `adminState(AdminType)`",
+     "`wf_app_admin_state`, `wf_app_set_admin_state`", "-"],
+    ["`CapacityManagement::usageState`", "`usageState()`", "`wf_app_usage_state`", "-"],
+    ["`CapacityManagement::allocateCapacity`", "`allocateCapacity(CF::Properties &, bool &allocated)`",
+     "`wf_app_allocate_capacity` per allocation property; rolled back when one fails",
+     "`InvalidCapacity`, `InvalidState`"],
+    ["`CapacityManagement::deallocateCapacity`", "`deallocateCapacity(CF::Properties &)`", "`wf_app_deallocate_capacity`",
+     "`InvalidCapacity`, `InvalidState`"],
+    ["`LoadableInterface::load`, `unload`", "`load(...)`, `unload(...)`", "none: not supported on this static target",
+     "`LoadFail` (`CF_ENOTSUP`), `InvalidFileName`"],
+    ["`ExecutableInterface::execute`, `terminate`", "`execute(...)`, `terminate(...)`",
+     "none: not supported on this static target", "`ExecuteFail` (`CF_ENOTSUP`), `InvalidProcess`"],
+]
 
 
 def readme(view: View, artifacts: list[Artifact]) -> Artifact:
@@ -147,8 +295,9 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
     paths = sorted([a.path for a in artifacts] + own)
     sw = [c["id"] for c in view.software_components()]
     no_adapter = [c["id"] for c in ir["components"] if c["id"] not in sw]
+    fw = has_framework(view)
     lines = [
-        f"# SCA-targeting output for {view.model} (deployment {view.deployment})",
+        f"# SCA 4.1-aligned output for {view.model} (deployment {view.deployment})",
         "",
         STATUS_LINE,
         "",
@@ -160,40 +309,72 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
         "## Files",
         "",
     ]
-    lines += md_table(["File", "Content"], [[f"`{p[len('gen/sca/'):]}`", _describe(p, view)] for p in paths])
+    rows = [[f"`{p[len('gen/sca/'):]}`", _describe(p, view)] for p in paths]
+    if fw:
+        rows.append([f"`framework/`, `{view.board}.dpd.xml`, `{view.model}.dmd.xml`, `{view.board}_{view.deployment}.pdd.xml`, "
+                     f"`{view.model}.add.xml`",
+                     "Core framework facade (device manager, domain manager, application factory, registries) and the "
+                     "platform descriptors, from the framework generator; see `framework/README.md`"])
+    lines += md_table(["File", "Content"], rows)
     lines += [
         "",
         "## The SCA interfaces as code",
         "",
-        "- `idl/CF_base.idl` holds `CF::ComponentIdentifier`, `CF::LifeCycle`, `CF::ControllableInterface`, "
-        "`CF::PropertySet`, `CF::TestableInterface` and `CF::PortAccessor`.",
-        "- `include/CF/CF.hpp` holds the same interfaces as C++ pure abstract classes. This is a lightweight "
+        "- `idl/CF_base.idl`: `CF::ComponentIdentifier`, `CF::LifeCycle`, `CF::ControllableInterface`, "
+        "`CF::PropertySet`, `CF::TestableInterface`, `CF::PortAccessor` and `CF::ResourceComponent`.",
+        "- `idl/CF_device.idl`: `CF::DeviceAttributes`, `CF::AdministratableInterface`, `CF::CapacityManagement`, "
+        "`CF::LoadableInterface`, `CF::ExecutableInterface`, `CF::DeviceComponent`.",
+        "- `idl/CF_application.idl`: `CF::ApplicationManager`.",
+        "- `include/CF/*.hpp` hold the same interfaces as C++ pure abstract classes. This is a lightweight "
         "mapping chosen by WaveForge for zero dynamic memory: operations return `CF::Status` instead of "
-        "throwing, sequences are fixed-capacity spans, strings are `const char *`. It is not the standard "
-        "CORBA C++ mapping.",
-        "- `components/<Component>/<Component>_sca.hpp` declares `<Component>_Resource`, a final class that "
-        "implements all six interfaces on top of one runtime component object (`wf_component`).",
+        "throwing, sequences are fixed-capacity spans over caller storage, strings are `const char *`. It is "
+        "not the standard CORBA C++ mapping.",
+        "- `components/<Component>/<Component>_sca.hpp` declares `<Component>_Resource`, which implements the "
+        "six base application interfaces for one component instance, named by its identifier: "
+        "`<Component>_Resource(wf_app &app, const char *identifier)`. A device component also gets "
+        "`<Component>_Device` (the resource adapter plus the base device interfaces) and a service component "
+        "`<Component>_Service`.",
+        "- `processes/<process>/<process>_sca.hpp` declares `<process>_ScaAssembly`: one adapter per component "
+        "instance of the process, and a `wf_sca::ApplicationManager` for the whole assembly.",
+        "- Every operation goes through the runtime's application manager (`wf_app_*`), so the life-cycle "
+        "state it keeps is the only one; the adapters hold no state of their own besides the last status.",
+        "",
+        "### Base application interfaces (`wf_sca::Resource`)",
         "",
     ]
-    lines += md_table(
-        ["SCA operation", "C++ (`wf_sca::Resource`)", "Runtime operation it calls"],
-        [["`ComponentIdentifier::identifier`", "`identifier()`", "`wf_component.identifier`"],
-         ["`LifeCycle::initialize`", "`initialize()`", "`wf_component_ops.initialize`"],
-         ["`LifeCycle::releaseObject`", "`releaseObject()`", "`wf_component_ops.release_object` (after `stop` when running)"],
-         ["`ControllableInterface::start`", "`start()`", "`wf_component_ops.start`"],
-         ["`ControllableInterface::stop`", "`stop()`", "`wf_component_ops.stop`"],
-         ["`ControllableInterface::started`", "`started()`", "`wf_component.state == WF_STATE_RUNNING`"],
-         ["`PropertySet::configure`", "`configure(CF::Properties &)`",
-          "`wf_component_ops.configure` per property; unknown, read-only and wrongly typed entries are rejected first"],
-         ["`PropertySet::query`", "`query(CF::Properties &)`", "`wf_component_ops.query` per property"],
-         ["`TestableInterface::runTest`", "`runTest(testid, CF::Properties &)`", "`wf_component_ops.run_test`"],
-         ["`PortAccessor::connectUsesPorts`", "`connectUsesPorts(...)`",
-          "none: validates against the static tables, returns `STATICALLY_CONNECTED`"],
-         ["`PortAccessor::disconnectPorts`", "`disconnectPorts(...)`",
-          "none: validates against the static tables, returns `STATICALLY_CONNECTED`"],
-         ["`PortAccessor::getProvidesPorts`", "`getProvidesPorts(...)`",
-          "none: returns the interface repository id of each provides port, with a null handle"]])
+    lines += md_table(["SCA operation", "C++", "Runtime call", "SCA exception (see below)"], OPERATION_ROWS)
     lines += [
+        "",
+        "`connectUsesPorts` and `disconnectPorts` are real: a disconnected connection refuses the sender's "
+        "loan, commit and send, and counts each refusal (`wf_conn_stats.refused`); a connected one carries "
+        "traffic again. The set of connections that can be made is the model's (static storage); a connection "
+        "to an object that the model does not name cannot be made. Ports and connections are named as written "
+        "in the model, or by their runtime ids.",
+        "",
+        "### Base device interfaces (`wf_sca::Device`, device components only)",
+        "",
+    ]
+    lines += md_table(["SCA operation", "C++", "Runtime call", "SCA exception"], DEVICE_ROWS)
+    lines += [
+        "",
+        "### Application manager (`wf_sca::ApplicationManager`)",
+        "",
+        "`initialize`, `start`, `stop` and `releaseObject` act on every component in start order (reverse order "
+        "for stop and release). `configure` and `query` are routed by component: a property id of the form "
+        "`<instance>.<property>` goes to that instance, an id without a dot to the assembly controller. "
+        "`connectUsesPorts` and `disconnectPorts` take connection ids of the model; `getProvidesPorts` lists "
+        "the provides end of each connection. `getComponents` returns identifier, type and SPD name of each "
+        "component; `runTest(identifier, testid)` runs one component's test.",
+        "",
+        "### SCA exceptions",
+        "",
+        "The adapters never throw and never allocate: each operation returns a `CF::Status`, so they can be "
+        "used in builds without exceptions and after the point where dynamic memory is frozen. The exception "
+        "types of the IDL are declared in `CF/CF.hpp` and `CF/CFDevice.hpp` with the IDL's member names. "
+        "`wf_sca/Raising.hpp` (header only, for code compiled with exceptions) wraps an adapter so that the "
+        "operations have the IDL shape: `wf_sca::Raising<T>` and `wf_sca::RaisingDevice<T>` return `void` and "
+        "raise the exception the IDL names, for example `CF::PropertySet::InvalidConfiguration` with "
+        "`invalidProperties`, or `CF::PortAccessor::InvalidPort` with `invalidConnections`.",
         "",
         "Software components with an adapter in this deployment: " + (", ".join(f"`{c}`" for c in sw) or "none") + ".",
     ]
@@ -203,21 +384,44 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
     lines += _usage(view)
     lines += [
         "",
+        "## Launch model: one static image per process",
+        "",
+        "An SCA core framework usually loads and executes one file per component. This output does not: all "
+        "components of one process are linked into one executable (`wf_<process>`), which is started once "
+        "(its entry point is `wf_main`). Inside it every component is a separate object with its own "
+        "identifier, reached through `<process>_ScaAssembly::find(identifier)` or the application manager"
+        + (", and registered with the facade's component registry under `framework/`" if fw else "") + ". "
+        "This is why every SPD of a process names the same `code` file with the entry point `wf_main`, and "
+        "why `CF::LoadableInterface` and `CF::ExecutableInterface` operations report that they are not "
+        "supported. A component has no entry point of its own; `componentinstantiation` ids in the SAD and "
+        "DCD are the identifiers.",
+        "",
+        "## Why the SPDs say `sca_non_compliant` and `aep_non_compliant`",
+        "",
+        "The SPD attributes `softpkg/@type` and `implementation/@aepcompliance` default to the positive value "
+        "when they are left out. No component here has been assessed against the SCA requirements, and no "
+        "check of its operating-system calls against an Application Environment Profile has been run, so the "
+        "generator writes the negative values for every component. They are statements of fact about the "
+        "evidence, not about the design; they change only when such evidence exists.",
+        "",
+        "## Building and checking",
+        "",
         "Syntax check of every generated C++ file, from the output directory, with the path of the "
         "WaveForge runtime headers in `WF_RUNTIME_INCLUDE`:",
         "",
         "```sh",
-        "for f in gen/sca/src/*.cpp gen/sca/components/*/*.cpp; do",
+        "for f in gen/sca/src/*.cpp gen/sca/components/*/*.cpp gen/sca/processes/*/*.cpp; do",
         "  g++ -std=c++17 -fno-exceptions -fno-rtti -Wall -Wextra -fsyntax-only \\",
-        '      -I "$WF_RUNTIME_INCLUDE" -I gen/sca/include -I "$(dirname "$f")" "$f"',
+        '      -I "$WF_RUNTIME_INCLUDE" -I gen/sca/include $(printf -- "-I %s " gen/sca/components/*/) \\',
+        '      -I "$(dirname "$f")" "$f"',
         "done",
         "```",
         "",
         "`CMakeLists.txt` builds the same files as the static library `wf_sca_adapters` when it is added to "
-        "a build that already defines the target `wf_runtime`.",
+        "a build that already defines the target `wf_runtime`. The IDL files parse with an IDL compiler, for "
+        "example `omniidl -Igen/sca/idl -nf <file>`.",
         "",
-        "Use one lifecycle driver per component at a time: either the application manager (`wf_app_*`) or "
-        "the adapter. The adapter does no locking and writes `wf_component.state` when it drives the lifecycle.",
+        "The adapters do no locking: call them from the thread that drives the application manager.",
         "",
     ]
     lines += _status_block(view)
@@ -227,39 +431,37 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
         "",
         "Each item is a place where the official DTD or IDL may differ from what is written here.",
         "",
-        "1. No `DOCTYPE` is declared. The official public identifiers and DTD file names are not known here.",
-        "2. SPD: the `type` attribute of `softpkg` and the `aepcompliance` attribute of `implementation` are "
-        "written as known from earlier SCA versions, with the values `sca_non_compliant` and "
-        "`aep_non_compliant`. They are set on purpose: nothing has been assessed, and an omitted attribute "
-        "would default to the positive value. The `softpkg` `version` attribute is omitted because the model "
-        "records no component version; `author` is a generator note because the model records no author.",
-        "3. SPD: several components are statically linked into one executable per process, so several SPDs "
-        "name the same `code` file. The entry point is the executable on Linux and `wf_main` on an RTOS.",
-        "4. SCD: `corbaversion` may no longer exist in 4.1; it is written with the value `none`. The "
-        "`componenttype` values `resource`, `device` and `service` may be a different enumeration in 4.1. "
-        "`componentrepid` is a WaveForge-defined repository id (see `idl/" + view.model + ".components.idl`).",
+        "1. Every descriptor declares a `DOCTYPE` with the public identifier `-//JTRS//DTD SCA V4.1 <kind>//EN` "
+        "and the DTD file name of a third-party copy of the SCA 4.1 DTDs. Identifier, file name and structure "
+        f"are {DRAFT_LABEL}. The DTD files are not shipped here.",
+        "2. SPD: `author` is a generator note and `softpkg/@version` is the model version unless the model "
+        "records an author or a version for the component.",
+        "3. SPD: `usesdevice` with the descriptor-only matching property `wf.instance` is how an application "
+        "component names a device instance it is connected to; a core framework may expect real allocation "
+        "properties there.",
+        "4. SCD: `componenttype` uses `resource`, `device` and `service`; `componentrepid` is a "
+        f"WaveForge-defined repository id (see `idl/{view.model}.components.idl`).",
         "5. SCD: the model's `event` connection class has no `porttype`; it is written as `control`.",
-        "6. PRF: a read-only property is written as `mode=\"readonly\"` with `kindtype=\"configure\"`, the "
-        "query-only form of earlier versions; 4.1 may name this differently. `ulonglong` and `longlong` are "
-        "assumed to be valid simple types. A model `i8` is written as `short` with a range of -128 to 127.",
-        "7. SAD: `findcomponent/namingservice` is used for registration information although 4.1 registers "
-        "components through a component registry and treats the naming service as optional. Endpoints on "
-        "platform components are written as `findby/namingservice`; 4.1 may expect a domain finder or a "
-        "device reference instead. `hostcollocation` groups instances per CPU domain; the 4.1 attributes for "
-        "process collocation and core affinity are not written.",
-        f"8. DCD: `devicemanagersoftpkg` (`{EXTERNAL_DEVICE_MANAGER_SPD}`) and `domainmanager` "
-        f"(`{EXTERNAL_DOMAIN_MANAGER_NAME}`) are placeholders for an external core framework, not references "
-        "to generated files.",
-        "9. The descriptors introduced for deployment in SCA 4.x (platform deployment and application "
-        "deployment descriptors) and the domain manager configuration descriptor are not generated. Their "
-        "structure is not known well enough here to write them honestly; `platform.md` and `sca_mapping.md` "
-        "carry the deployment information instead.",
-        "10. `componentinstantiation` ids are derived UUIDs. The identifier the runtime reports is the model "
-        "instance id, which is written as `usagename`.",
-        "11. `idl/CF_base.idl` is transcribed from knowledge of SCA 4.1 Appendix C: type names, exception "
-        "members and operation signatures need checking against the official IDL.",
+        "6. PRF: a query-only property is written as `mode=\"readonly\"` with `kindtype=\"configure\"`. The "
+        "simple types have no 64-bit integer: a model `u64` / `i64` is declared `ulong` / `long`. A model "
+        "`i8` is written as `short` with a range of -128 to 127. A struct has only a configuration kind in "
+        "the DTD. The model's `event` kind has no PRF kind.",
+        "7. SAD: an end on a device is written as `deviceusedbythiscomponentref`, an end on another platform "
+        "component as `domainfinder` with type `servicename`. `hostcollocation` groups instances per CPU "
+        "domain and `processcollocation` names the process.",
+        "8. DCD: " + ("`devicemanagersoftpkg` names `framework/DeviceManager.spd.xml`, the package of the "
+                      "generated in-process facade; `domainmanager/@type` is written as `in_process`, which is "
+                      "not a value a core framework knows."
+                      if fw else
+                      f"`devicemanagersoftpkg` (`{EXTERNAL_DEVICE_MANAGER_SPD}`) and `domainmanager` "
+                      f"(`{EXTERNAL_DOMAIN_MANAGER_NAME}`) are placeholders for an external core framework."),
+        "9. `idl/CF_*.idl` are transcribed from a third-party copy of SCA 4.1 Appendix C and reduced to what "
+        "is implemented here: type names, exception members and operation signatures need checking against "
+        "the official IDL.",
+        "10. The C++ classes are a WaveForge mapping of the IDL (status results, fixed-capacity sequences), "
+        "not the CORBA C++ language mapping.",
         "",
-        "To validate once the official DTDs are available, set `WF_SCA_DTD_DIR` to their directory and run "
+        "To validate the descriptors against a DTD directory, set `WF_SCA_DTD_DIR` to it and run "
         "`python3 -m pytest tests/sca -q` in the WaveForge repository.",
     ]
     return _art("README.md", lines, f"model:{view.model}")
@@ -275,6 +477,125 @@ def _reached(view: View, inst: dict) -> str:
     return f"`wf_component` in executable {view.executable(inst['process'])}; links over {how}"
 
 
+def coverage_rows(view: View) -> list[list[str]]:
+    """The coverage checklist: area, SCA 4.1 item, state, implemented by, note."""
+    fw = has_framework(view)
+    has_device = any(c["kind"] == "device" for c in view.software_components())
+    has_service = any(c["kind"] == "service" for c in view.software_components())
+    has_source = bool(view.source_interfaces)
+    res = "`include/wf_sca/Resource.hpp`, `src/Resource.cpp`"
+    dev = "`include/wf_sca/Device.hpp`, `src/Device.cpp`"
+    app = "`include/wf_sca/ApplicationManager.hpp`, `src/ApplicationManager.cpp`"
+    fwk = "`framework/` (see `framework/README.md`)" if fw else "none"
+    rows = [
+        ["Base application", "`CF::ComponentIdentifier`", "Supported", f"`idl/CF_base.idl`, `include/CF/CF.hpp`, {res}",
+         "identifier is the instance id, equal to the `componentinstantiation` id"],
+        ["Base application", "`CF::LifeCycle` (`initialize`, `releaseObject`)", "Supported", res,
+         "through `wf_app_component_initialize` / `_release`; errors as `InitializeError` / `ReleaseError`"],
+        ["Base application", "`CF::ControllableInterface` (`start`, `stop`, `started`)", "Supported", res,
+         "through `wf_app_component_start` / `_stop`"],
+        ["Base application", "`CF::PropertySet` (`configure`, `query`)", "Supported", f"{res}, `components/*/*_sca.*`",
+         "simple, string, struct and sequence properties; values are typed scalars or the runtime's fixed-size "
+         "storage, not a CORBA `any`"],
+        ["Base application", "`CF::TestableInterface` (`runTest`)", "Partial", res,
+         "runs the component's `run_test`; test input and output properties are not carried"],
+        ["Base application", "`CF::PortAccessor` (`connectUsesPorts`, `disconnectPorts`)", "Partial", res,
+         "connects and disconnects the model's connections through `wf_app_connect` / `_disconnect`; a "
+         "connection to an object reference outside the model cannot be made"],
+        ["Base application", "`CF::PortAccessor::getProvidesPorts`", "Partial", res,
+         "returns port name and repository id; the handle is a pointer to the port record, not an object reference"],
+        ["Base application", "`CF::ResourceComponent` per component", "Supported",
+         f"`idl/{view.model}.components.idl`, `components/*/*_sca.hpp` (`<Component>_Resource`)", ""],
+        ["Base device", "`CF::DeviceAttributes` (`operationalState`)", "Supported" if has_device else "Draft",
+         f"`idl/CF_device.idl`, `include/CF/CFDevice.hpp`, {dev}", "" if has_device else "this deployment has no software device component"],
+        ["Base device", "`CF::AdministratableInterface` (`adminState`)", "Supported" if has_device else "Draft", dev,
+         "LOCKED, SHUTTING_DOWN, UNLOCKED kept by the runtime"],
+        ["Base device", "`CF::CapacityManagement` (`usageState`, `allocateCapacity`, `deallocateCapacity`)",
+         "Supported" if has_device else "Draft", f"{dev}, `components/*/*_sca.hpp` (`<Component>_Device`)",
+         "allocation-kind numeric properties; usage state IDLE / ACTIVE / BUSY follows the allocations"],
+        ["Base device", "`CF::LoadableInterface` (`load`, `unload`)", "Not supported", dev,
+         "declared; always fails with `LoadFail` / `InvalidFileName` on this static target"],
+        ["Base device", "`CF::ExecutableInterface` (`execute`, `terminate`)", "Not supported", dev,
+         "declared; always fails with `ExecuteFail` / `InvalidProcess` on this static target"],
+        ["Base device", "`CF::AggregateDeviceAttributes`, aggregate devices", "Not supported", "none",
+         "the model has no composite devices"],
+        ["Base device", "Service component", "Partial" if has_service else "Draft",
+         "`components/*/*_sca.hpp` (`<Component>_Service`)",
+         "the base application interfaces plus `serviceName()`; no service registration outside the facade"],
+        ["Application", "`CF::ApplicationManager`", "Partial", f"`idl/CF_application.idl`, `include/CF/CFApplication.hpp`, {app}",
+         "whole-assembly life cycle, property routing, connections, `runTest`, `name`; `getComponents` is a C++ "
+         "helper; deployment attributes are in the facade when present"],
+        ["Core framework", "`ApplicationFactory`, `DomainManager`, `DeviceManager`, registries, file system",
+         "Draft" if fw else "Not supported", fwk,
+         "in-process facade, not a core framework product" if fw else "needs an external core framework"],
+        ["Descriptors", "SPD", "Draft", "`<Component>.spd.xml`", "DTD structure checked against a third-party copy only"],
+        ["Descriptors", "SCD", "Draft", "`<Component>.scd.xml`", "every supported interface is listed; `maxconnections` from the model"],
+        ["Descriptors", "PRF: `simple` (incl. string), units, range, kinds, action", "Draft", "`<Component>.prf.xml`", ""],
+        ["Descriptors", "PRF: `simplesequence`", "Draft", "`<Component>.prf.xml`", "sequence properties of scalar elements"],
+        ["Descriptors", "PRF: `struct`", "Draft", "`<Component>.prf.xml`", "member ids are `<property>.<field>`"],
+        ["Descriptors", "PRF: `structsequence`", "Not supported", "none", "the model has no sequence of structs"],
+        ["Descriptors", "PRF: `enumerations`, `test`", "Not supported", "none", "the model has neither"],
+        ["Descriptors", "SAD", "Draft" if view.has_sad else "Not supported",
+         f"`{view.sad_name()}`" if view.has_sad else "none", "" if view.has_sad else "the model has no application instance"],
+        ["Descriptors", "DCD", "Draft" if view.dcd_domains else "Not supported",
+         ", ".join(f"`{view.dcd_name(d)}`" for d in view.dcd_domains) or "none",
+         "" if view.dcd_domains else "this deployment has no device or service instance"],
+        ["Descriptors", "DPD, DMD, PDD, ADD", "Draft" if fw else "Not supported",
+         "framework generator output in this directory" if fw else "none", ""],
+        ["IDL", "Base interfaces (Appendix C)", "Draft", "`idl/CF_base.idl`, `idl/CF_device.idl`, `idl/CF_application.idl`",
+         "transcribed and reduced; parses with omniidl"],
+        ["IDL", "Port interfaces of the model", "Supported", "`idl/<Interface>.idl`",
+         "WaveForge-defined; push interfaces have one operation"
+         + (", request/reply and operations interfaces one operation per model operation" if has_source else "")],
+        ["Transfer", "Standardised transfer mechanism (for example CORBA)", "Not supported", "none",
+         "WaveForge native transports; the separate `sca_corba` backend, when selected, adds a CORBA binding"],
+        ["Environment", "Check of component code against an Application Environment Profile", "Not supported", "none",
+         "not checked; SPDs say `aep_non_compliant`"],
+        ["Services", "Log, event and naming services", "Not supported", "none", ""],
+        ["Requirements", "Official requirement tags", "Not supported", "`traceability.csv`",
+         "the tag column is empty on purpose; no tag was invented"],
+    ]
+    return rows
+
+
+def _lowering(view: View) -> list[str]:
+    lines = [
+        "",
+        "## Request/reply and operations interfaces",
+        "",
+        "A model interface of style `request_reply` or `operations` is one IDL interface with one operation "
+        "per model operation (`idl/<Interface>.idl`). The runtime does not call across components; before "
+        "code generation each operation is lowered to one-way message connections: a request connection from "
+        "the client to the server and, when the operation has a reply, a reply connection back. A reply is "
+        "matched to its request by the application. The SCD, SAD and DCD show the port and the connection as "
+        "written in the model; the adapters accept both the model names and the runtime names.",
+        "",
+    ]
+    if not view.source_interfaces:
+        lines.append("This model has no such interface.")
+        return lines
+    rows = []
+    for src in view.source_interfaces.values():
+        for op in src["operations"]:
+            sig = (f"`{op['reply']} {op['id']}(in {op['request']})`" if op.get("reply")
+                   else f"`oneway void {op['id']}(in {op['request']})`")
+            rows.append([f"`{src['id']}`", src.get("style", ""), sig, f"`{op['request_interface']}`",
+                         f"`{op['reply_interface']}`" if op.get("reply_interface") else "-"])
+    lines += md_table(["Interface", "Style", "IDL operation", "Runtime request interface", "Runtime reply interface"], rows)
+    rows = []
+    for conn in view.sca_connections():
+        if conn["lowered"]:
+            rows.append([f"`{conn['id']}`", f"`{conn['from']['instance']}.{conn['from']['port']}`",
+                         f"`{conn['to']['instance']}.{conn['to']['port']}`",
+                         ", ".join(f"`{c['id']}` ({c['from']['instance']}.{c['from']['port']} to "
+                                   f"{c['to']['instance']}.{c['to']['port']})" for c in conn["runtime"])])
+    if rows:
+        lines += ["", "Connections of this kind in this deployment:", ""]
+        lines += md_table(["Connection (model)", "Client (uses)", "Server (provides)", "Runtime connections"], rows)
+    lines += ["", "The runtime request and reply interfaces have no IDL file of their own."]
+    return lines
+
+
 def mapping(view: View) -> Artifact:
     ir = view.ir
     lines = [
@@ -284,59 +605,92 @@ def mapping(view: View) -> Artifact:
         "",
         f"Requested standard: {view.standard_text()}.",
         "",
-        "## Concepts",
+        "## Coverage checklist",
+        "",
+        "State of each SCA 4.1 item in this output. Supported: implemented and exercised by the WaveForge "
+        "tests. Partial: implemented with the stated restriction. Draft: written, " + DRAFT_LABEL + ". "
+        "Not supported: absent, or declared only. None of the states is a statement about an assessment.",
         "",
     ]
+    lines += md_table(["Area", "SCA 4.1 item", "State", "Implemented by", "Note"], coverage_rows(view))
+    lines += ["", "## Concepts", ""]
     lines += md_table(["Model", "SCA 4.1", "Where it is written"], [
         ["component kind `application`", f"component type `{COMPONENT_TYPE['application']}`; placed by the assembly descriptor",
-         "`<Component>.scd.xml`, `<Model>.sad.xml`"],
+         "`<Component>.scd.xml`, `<Model>.sad.xml`; `<Component>_Resource`"],
         ["component kind `device`", f"component type `{COMPONENT_TYPE['device']}`; placed by a device configuration descriptor",
-         "`<Component>.scd.xml`, `<Board>_<domain>.dcd.xml`"],
+         "`<Component>.scd.xml`, `<Board>_<domain>.dcd.xml`; `<Component>_Device`"],
         ["component kind `service`", f"component type `{COMPONENT_TYPE['service']}`; placed by a device configuration descriptor",
-         "`<Component>.scd.xml`, `<Board>_<domain>.dcd.xml`"],
+         "`<Component>.scd.xml`, `<Board>_<domain>.dcd.xml`; `<Component>_Service`"],
         ["implementation in a domain", "`implementation` with `code`, `os`, `processor`, `compiler`", "`<Component>.spd.xml`"],
-        ["push interface carrying one message", "an interface with one operation, `void push(in <Message> msg)`",
+        ["push interface carrying one message", "an interface with one operation, `void push(in <Message> message)`",
          "`idl/<Interface>.idl`; repository id in the SCD"],
-        ["port, uses or provides", "`uses` / `provides` port", "`<Component>.scd.xml`; names in `<Component>_sca.hpp`"],
-        ["property", "`simple` property; `readwrite` is configure and query, `readonly` is query only",
-         "`<Component>.prf.xml`; instance values as `simpleref` in the SAD or DCD"],
-        ["hook `on_initialize`", "`CF::LifeCycle::initialize`", "`wf_component_ops.initialize`; `initialize()` in `CF/CF.hpp`"],
-        ["hook `on_release`", "`CF::LifeCycle::releaseObject`", "`wf_component_ops.release_object`; `releaseObject()`"],
+        ["request/reply or operations interface", "one interface with one operation per model operation",
+         "`idl/<Interface>.idl`; see the section on these interfaces"],
+        ["port, uses or provides", "`uses` / `provides` port with `maxconnections`", "`<Component>.scd.xml`; `PORT_*` in `<Component>_sca.hpp`"],
+        ["property of a scalar type or string", "`simple` property", "`<Component>.prf.xml`"],
+        ["property of type struct", "`struct` property with one `simple` per field", "`<Component>.prf.xml`; `<property>_t` in `<Component>_sca.hpp`"],
+        ["property of type sequence", "`simplesequence` property", "`<Component>.prf.xml`; `<property>_t` in `<Component>_sca.hpp`"],
+        ["property kinds", "`kind` elements; an allocation property also has `action`", "`<Component>.prf.xml`; `wf_property_desc.kinds`"],
+        ["property value of an instance", "`simpleref`, `simplesequenceref`, `structref` in `componentproperties`",
+         "`<Model>.sad.xml` or the DCD"],
+        ["hook `on_initialize`", "`CF::LifeCycle::initialize`", "`wf_app_component_initialize`; `initialize()`"],
+        ["hook `on_release`", "`CF::LifeCycle::releaseObject`", "`wf_app_component_release`; `releaseObject()`"],
         ["hooks `on_start`, `on_stop`", "`CF::ControllableInterface::start`, `stop`, attribute `started`",
-         "`wf_component_ops.start` / `stop`; `start()`, `stop()`, `started()`"],
+         "`wf_app_component_start` / `_stop`; `start()`, `stop()`, `started()`"],
         ["hook `on_configure`, generated getters", "`CF::PropertySet::configure`, `query`",
-         "`wf_component_ops.configure` / `query`; `configure()`, `query()`"],
-        ["generated `run_test` operation", "`CF::TestableInterface::runTest`", "`wf_component_ops.run_test`; `runTest()`"],
-        ["instance id", "`CF::ComponentIdentifier::identifier`", "`wf_component.identifier`; `usagename` in the SAD or DCD"],
-        ["connection", "`connectinterface` with `usesport` and `providesport`", "`<Model>.sad.xml` (or a DCD when both ends are platform components)"],
+         "`wf_app_configure` / `wf_app_query`; `configure()`, `query()`"],
+        ["generated `run_test` operation", "`CF::TestableInterface::runTest`", "`wf_app_component_run_test`; `runTest()`"],
+        ["instance id", "`CF::ComponentIdentifier::identifier`", "`wf_component.identifier`; `componentinstantiation/@id`"],
+        ["connection", "`connectinterface` with `usesport` and `providesport`; `CF::PortAccessor`",
+         "`<Model>.sad.xml` (or a DCD when both ends are platform components); `wf_app_connect` / `_disconnect`"],
+        ["capacity of a device", "allocation property; `CF::CapacityManagement`", "`wf_app_allocate_capacity` / `_deallocate_capacity`"],
         ["transport binding of a connection", "a transfer mechanism. Here it is a WaveForge native transport, explicitly NOT a standardised SCA transfer mechanism",
          "XML comment on each `connectinterface`; `docs/interfaces.md`"],
-        ["assembly and start order", "assembly with an assembly controller: the first application instance in start order",
-         "`<Model>.sad.xml`; driven by `wf_app_*`"],
+        ["assembly and start order", "assembly with an assembly controller: the first application instance in start order; `CF::ApplicationManager`",
+         "`<Model>.sad.xml`; `wf_sca::ApplicationManager` over `wf_app_*`"],
         ["CPU domain of a board", "a node: `hostcollocation` in the SAD, one device configuration descriptor",
          "`<Model>.sad.xml`, `<Board>_<domain>.dcd.xml`"],
+        ["process", "`processcollocation` of each instance; one executable", "`<Model>.sad.xml`, DCD; `<process>_ScaAssembly`"],
         ["FPGA domain", "not an SCA node: reached through a device proxy on a CPU domain", "`platform.md`"],
     ])
     lines += [
         "",
-        "Interfaces every component realises (listed as `supportsinterface` in each SCD):",
+        "Interfaces every component supports (listed as `supportsinterface` in each SCD):",
         "",
     ]
     lines += [f"- `{repid}`" for _name, repid in CF_SUPPORTED]
+    lines += ["", "A device component also supports:", ""]
+    lines += [f"- `{repid}`" for _name, repid in CF_DEVICE_SUPPORTED]
     lines += [
         "",
-        "`CF::PortAccessor` is not listed in the SCDs because ports are wired statically. The generated C++ "
-        "adapter still offers its three operations; they validate against the static tables.",
+        "Declared for the shape, not listed in the SCD, every operation fails on this static target: "
+        + ", ".join(f"`{repid}`" for _name, repid in CF_DEVICE_DECLARED) + ".",
         "",
-        "## Property types",
+        "## Property types and kinds",
         "",
     ]
-    lines += md_table(["Model type", "SCA simple type", "IDL type", "C++ member of `CF::PropertyValue`"],
-                      [[f"`{t}`", f"`{v[0]}`", f"`{v[1]}`", f"`{v[3]}`"] for t, v in SCALARS.items()])
+    lines += md_table(["Model type", "PRF type", "IDL type", "C++ member of `CF::DataType`"],
+                      [[f"`{t}`", f"`{PRF_SIMPLE_TYPES[t]}`", f"`{v[1]}`", f"`{v[3]}`"] for t, v in SCALARS.items()]
+                      + [["`string`", "`string` (`simple`)", "`string`", "`data` / `bytes` (NUL-terminated characters)"],
+                         ["`struct`", "`struct` of `simple`", "`CF::Properties`", "`data` / `bytes` (the runtime's C struct)"],
+                         ["`sequence`", "`simplesequence`", "sequence of the element type", "`data` / `bytes` (count, then items)"]])
     lines += [
         "",
         "`i8` has no direct SCA simple type: `octet` is unsigned and `char` is a character. It is written as "
-        "`short` with a range of -128 to 127.",
+        "`short` with a range of -128 to 127. `u64` and `i64` are declared `ulong` and `long` in the PRF "
+        "because the SCA simple types stop at 32 bits; the runtime and the adapters carry 64 bits.",
+        "",
+    ]
+    lines += md_table(["Model kind", "PRF", "Runtime and adapter"], [
+        ["`configure`", "`kind kindtype=\"configure\"`", "accepted by `configure`"],
+        ["`query`", "with `configure`: nothing more; alone: `mode=\"readonly\"` with kind `configure`", "returned by `query`"],
+        ["`allocation`", "`kind kindtype=\"allocation\"`, `action type=\"external\"`", "`allocateCapacity` / `deallocateCapacity` of a device"],
+        ["`execparam`", "`kind kindtype=\"execparam\"`", "applied by the generated start-up code; no command line exists"],
+        ["`factoryparam`", "`kind kindtype=\"factoryparam\"`", "as `execparam`"],
+        ["`test`", "`kind kindtype=\"test\"`", "not carried by `runTest`"],
+        ["`event`", "not written (no such kind in the DTD)", "kept in `wf_property_desc.kinds`"],
+    ])
+    lines += [
         "",
         "Connection classes map to the SCD `porttype`: "
         + ", ".join(f"`{k}` to `{v}`" for k, v in PORT_TYPES.items()) + ".",
@@ -348,20 +702,29 @@ def mapping(view: View) -> Artifact:
     for comp in ir["components"]:
         rows.append([f"`{comp['id']}`", comp["kind"], COMPONENT_TYPE[comp["kind"]],
                      f"`{view.softpkg_id(comp['id'])}`", f"`{view.component_repid(comp['id'])}`",
-                     ", ".join(f"`{p['id']}` ({p['direction']} `{p['interface']}`)" for p in comp["ports"]),
-                     ", ".join(f"`{p['id']}` ({SCALARS[p['type']][0]}, {p['access']})" for p in comp["properties"])])
+                     ", ".join(f"`{p['id']}` ({p['direction']} `{p['interface']}`)" for p in view.sca_ports(comp)),
+                     "; ".join(f"`{p['id']}` ({type_text(p)}; {p['access']}; {', '.join(property_kinds(p))})"
+                               for p in comp["properties"])])
     lines += md_table(["Component", "Kind", "Component type", "Package id", "Repository id", "Ports", "Properties"], rows)
     lines += ["", "## Interfaces", ""]
-    lines += md_table(["Interface", "Version", "Repository id", "Operation", "IDL file"],
-                      [[f"`{i['id']}`", i["version"], f"`{view.interface_repid(i['id'])}`",
-                        f"`void push(in {i['message']} msg)`", f"`idl/{i['id']}.idl`"] for i in ir["interfaces"]])
+    rows = []
+    for src in view.source_interfaces.values():
+        rows.append([f"`{src['id']}`", src.get("version", ""), f"`{view.interface_repid(src['id'])}`",
+                     ", ".join(f"`{op['id']}`" for op in src["operations"]), f"`idl/{src['id']}.idl`"])
+    for i in ir["interfaces"]:
+        if i.get("lowered_from"):
+            continue
+        rows.append([f"`{i['id']}`", i["version"], f"`{view.interface_repid(i['id'])}`",
+                     f"`push` carrying `{i['message']}`", f"`idl/{i['id']}.idl`"])
+    lines += md_table(["Interface", "Version", "Repository id", "Operations", "IDL file"], rows)
     lines += [
         "",
-        "The repository id carries the major and minor number of the model version; the patch number is dropped.",
-        "",
-        "## Instances",
-        "",
+        "The repository id carries the major and minor number of the model version; the patch number is dropped. "
+        "An IDL name that would clash with another name or an IDL keyword gets a suffix or an escape; the "
+        "IDL file says so.",
     ]
+    lines += _lowering(view)
+    lines += ["", "## Instances", ""]
     rows = []
     for inst in ir["instances"]:
         dom = view.domains[inst["domain"]]
@@ -376,26 +739,29 @@ def mapping(view: View) -> Artifact:
                      f"{inst['domain']} ({dom['kind']})", dom.get("os", "none"), inst["memory_profile"],
                      _reached(view, inst), where, f"`{view.instance_uuid(inst['id'])}`"])
     lines += md_table(["Instance", "Component", "Kind", "Domain", "OS", "Memory profile", "How it is reached",
-                       "Placed by", "Instantiation id"], rows)
+                       "Placed by", "Instantiation id and identifier"], rows)
     lines += ["", "## Connections", ""]
     rows = []
-    for conn in view.connections:
-        doc = view.conn_doc[conn["id"]]
+    for conn in view.sca_connections():
+        doc = conn["doc"]
         where = f"`{view.sad_name()}`" if doc == "sad" else (f"`{view.dcd_name(doc)}`" if doc else "not written")
-        tr = conn["transport"]
+        tr = conn["runtime"][0]["transport"]
         rows.append([f"`{conn['id']}`", f"`{conn['from']['instance']}.{conn['from']['port']}`",
                      f"`{conn['to']['instance']}.{conn['to']['port']}`", f"`{conn['interface']}`", conn["class"],
                      f"{tr['id']} ({tr['qualification']}); WaveForge native, not a standardised SCA transfer mechanism",
                      where])
     lines += md_table(["Connection", "Uses end", "Provides end", "Interface", "Class", "Transfer mechanism", "Written in"], rows)
+    controller = view.assembly_controller()
     lines += [
         "",
         "An end that is placed by the same descriptor as the connection is written as a "
-        "`componentinstantiationref`. An end on a platform component placed by another descriptor is written "
-        f"as `findby/namingservice` with the name `{view.model}/<instance>`.",
+        "`componentinstantiationref`. In the SAD, an end on a device instance is written as "
+        "`deviceusedbythiscomponentref`, which refers to the `usesdevice` element of the other end's SPD; any "
+        "other end on a platform component of another descriptor is written as `domainfinder` with type "
+        "`servicename` and the instance id as name.",
         "",
-        f"Assembly controller: " + (f"`{next(i for i in ir['start_order'] if view.placed_in[i] == 'sad')}`"
-                                     if view.has_sad else "none (the model has no application instance, so no SAD is written)")
+        "Assembly controller: " + (f"`{controller}`" if controller
+                                   else "none (the model has no application instance, so no SAD is written)")
         + f". Start order used by the application manager: {', '.join(f'`{i}`' for i in ir['start_order'])}.",
         "",
     ]
@@ -442,7 +808,9 @@ def platform(view: View) -> Artifact:
         "",
         "An RTOS domain has no core framework of its own in this design. Its components are driven by the "
         "runtime's application manager inside the image. How an external core framework on the Linux side "
-        "would load and control the RTOS image is not defined here.",
+        "would load and control the RTOS image is not defined here. The C++ adapters of this directory need a "
+        "hosted C++17 compiler; for an RTOS process they are generated but are not part of the image unless "
+        "the integrator adds them.",
         "",
         "## FPGA parts",
         "",
@@ -478,21 +846,31 @@ def platform(view: View) -> Artifact:
             if view.placed_in[inst["id"]] == dom_id:
                 rows.append([f"`{view.dcd_name(dom_id)}`", f"`{inst['id']}`", f"`{inst['component']}`", inst["kind"],
                              "FPGA proxy" if view.is_fpga(inst) else "software",
-                             f"`{view.registration_name(inst['id'])}`"])
+                             f"`{view.service_name(inst['id'])}`"])
     if rows:
-        lines += md_table(["Descriptor", "Instance", "Component", "Kind", "Realised as", "Lookup name used by the SAD"], rows)
+        lines += md_table(["Descriptor", "Instance", "Component", "Kind", "Realised as", "Name used by the SAD"], rows)
     else:
         lines.append("This deployment has no device or service instance, so no device configuration descriptor is written.")
     if view.unplaced:
         lines += ["", "Not represented in any descriptor (no CPU domain available): "
                   + ", ".join(f"`{i}`" for i in view.unplaced) + "."]
-    lines += [
-        "",
-        "The device manager and the domain manager named in the device configuration descriptors "
-        f"(`{EXTERNAL_DEVICE_MANAGER_SPD}`, `{EXTERNAL_DOMAIN_MANAGER_NAME}`) are placeholders for an external "
-        "core framework. They are not generated.",
-        "",
-    ]
+    if has_framework(view):
+        lines += [
+            "",
+            "The device configuration descriptors name the device manager package `framework/DeviceManager.spd.xml` "
+            f"and the domain manager `{view.model}_{view.deployment}`: both are the in-process facade generated "
+            "under `framework/`, not a core framework product. The device package descriptor "
+            f"`{view.board}.dpd.xml` describes the board.",
+            "",
+        ]
+    else:
+        lines += [
+            "",
+            "The device manager and the domain manager named in the device configuration descriptors "
+            f"(`{EXTERNAL_DEVICE_MANAGER_SPD}`, `{EXTERNAL_DOMAIN_MANAGER_NAME}`) are placeholders for an external "
+            "core framework. They are not generated.",
+            "",
+        ]
     lines += _status_block(view)
     return _art("platform.md", lines, f"model:{view.model}")
 
@@ -501,11 +879,18 @@ def platform(view: View) -> Artifact:
 def trace_rows(view: View) -> list[list[str]]:
     ir = view.ir
     model = view.model
+    fw = has_framework(view)
     sw = {c["id"] for c in view.software_components()}
     all_ids = ";".join(c["id"] for c in ir["components"])
     sw_ids = ";".join(c["id"] for c in ir["components"] if c["id"] in sw) or "none"
-    assemblies = "; ".join(f"gen/processes/{p['id']}/assembly.c" for p in ir["processes"] if p["kind"] != "fpga")
-    mains = "; ".join(f"gen/processes/{p['id']}/wf_main.c" for p in ir["processes"] if p["kind"] != "fpga")
+    cpu = [p for p in ir["processes"] if p["kind"] != "fpga"]
+    assemblies = "; ".join(f"gen/processes/{p['id']}/assembly.c" for p in cpu)
+    mains = "; ".join(f"gen/processes/{p['id']}/wf_main.c" for p in cpu)
+    sca_assemblies = "; ".join(f"gen/sca/processes/{p['id']}/{p['id']}_sca.hpp" for p in cpu) or "none"
+    res = "gen/sca/src/Resource.cpp (wf_sca::Resource)"
+    dev = "gen/sca/src/Device.cpp (wf_sca::Device)"
+    mgr = "gen/sca/src/ApplicationManager.cpp (wf_sca::ApplicationManager)"
+    facade = "gen/sca/framework (in-process facade; see gen/sca/framework/README.md)"
     rows: list[list[str]] = []
 
     def add(family, capability, ref, applies, realised, responsibility):
@@ -518,12 +903,13 @@ def trace_rows(view: View) -> list[list[str]]:
         impls = sorted({i["implementation"] for i in insts if not view.is_fpga(i)})
         gen_c = f"gen/components/{cid}/{cid}_gen.c"
         user_c = "; ".join(f"user/{cid}/{cid}_{impl}.c" for impl in impls)
-        adapter = f"gen/sca/components/{cid}/{cid}_sca.cpp ({cid}_Resource); gen/sca/src/Resource.cpp"
+        cls = {"device": f"{cid}_Device", "service": f"{cid}_Service"}.get(comp["kind"], f"{cid}_Resource")
+        adapter = f"gen/sca/components/{cid}/{cid}_sca.hpp ({cls}); {res}"
         add("descriptors", "Software package descriptor", "SPD", cid, f"gen/sca/{view.spd_name(cid)}", "generated")
         add("descriptors", "Software component descriptor", "SCD", cid, f"gen/sca/{view.scd_name(cid)}", "generated")
-        if comp["properties"]:
+        if comp["properties"] or comp["kind"] in ("device", "service"):
             add("descriptors", "Properties descriptor", "PRF", cid, f"gen/sca/{view.prf_name(cid)}", "generated")
-        for iface in sorted({p["interface"] for p in comp["ports"]}):
+        for iface in sorted({p["interface"] for p in view.sca_ports(comp)}):
             add("descriptors", f"Port interface {iface} defined in IDL", f"{view.interface_repid(iface)}", cid,
                 f"gen/sca/idl/{iface}.idl", "generated")
         if cid not in sw:
@@ -543,42 +929,64 @@ def trace_rows(view: View) -> list[list[str]]:
             f"{gen_c} (wf_component_ops.release_object)", "generated")
         add("lifecycle_initialize_release", "releaseObject behaviour of the component", "CF::LifeCycle::releaseObject", cid,
             f"{user_c} ({cid}_on_release)", "user")
-        add("lifecycle_initialize_release", "initialize and releaseObject callable through the SCA interface",
-            "CF::LifeCycle", cid, adapter, "generated")
+        add("lifecycle_initialize_release", "initialize and releaseObject callable through the SCA interface, "
+            "state kept by the application manager", "CF::LifeCycle (InitializeError, ReleaseError)", cid,
+            f"{adapter} (wf_app_component_initialize, wf_app_component_release)", "generated")
         add("start_stop_control", "start and stop operations", "CF::ControllableInterface::start; CF::ControllableInterface::stop",
             cid, f"{gen_c} (wf_component_ops.start, wf_component_ops.stop)", "generated")
         add("start_stop_control", "start and stop behaviour of the component", "CF::ControllableInterface::start; CF::ControllableInterface::stop",
             cid, f"{user_c} ({cid}_on_start, {cid}_on_stop)", "user")
         add("start_stop_control", "start, stop and the started attribute callable through the SCA interface",
-            "CF::ControllableInterface", cid, adapter, "generated")
+            "CF::ControllableInterface (StartError, StopError)", cid,
+            f"{adapter} (wf_app_component_start, wf_app_component_stop)", "generated")
         if comp["properties"]:
-            add("property_configure_query", "configure of a read-write property", "CF::PropertySet::configure", cid,
-                f"{gen_c} (wf_component_ops.configure)", "generated")
+            kinds = sorted({p["type"] if p["type"] in ("string", "struct", "sequence") else "simple" for p in comp["properties"]})
+            add("property_configure_query", "configure of a property of kind configure (" + ", ".join(kinds) + ")",
+                "CF::PropertySet::configure", cid, f"{gen_c} (wf_component_ops.configure); wf_app_configure", "generated")
             add("property_configure_query", "Component reaction to a configured property", "CF::PropertySet::configure", cid,
                 f"{user_c} ({cid}_on_configure)", "user")
-            add("property_configure_query", "query of read-write and read-only properties", "CF::PropertySet::query", cid,
-                f"{gen_c} (wf_component_ops.query)", "generated")
-            add("property_configure_query", "configure with an unknown property id or a wrong type is rejected",
+            add("property_configure_query", "query of the properties of kind query", "CF::PropertySet::query", cid,
+                f"{gen_c} (wf_component_ops.query); wf_app_query", "generated")
+            add("property_configure_query", "configure with an unknown property id, a wrong type or a wrong size is rejected",
                 "CF::PropertySet::configure (InvalidConfiguration, PartialConfiguration)", cid,
-                f"{adapter}; {gen_c} (wf_component_ops.configure)", "generated")
-            add("property_configure_query", "configure of a read-only property is rejected",
+                f"{adapter}; wf_app_configure", "generated")
+            add("property_configure_query", "configure of a read-only or non-configure property is rejected",
                 "CF::PropertySet::configure (InvalidConfiguration, PartialConfiguration)", cid,
-                f"{adapter} (wf_property_desc.readonly); {gen_c} (wf_component_ops.configure)", "generated")
+                f"{adapter} (wf_property_desc.kinds); wf_app_configure", "generated")
             add("property_configure_query", "query with an unknown property id is rejected",
                 "CF::PropertySet::query (UnknownProperties)", cid, adapter, "generated")
             add("property_configure_query", "configure and query callable through the SCA interface, with typed helpers",
-                "CF::PropertySet", cid, f"gen/sca/components/{cid}/{cid}_sca.hpp; {adapter}", "generated")
+                "CF::PropertySet", cid, f"gen/sca/components/{cid}/{cid}_sca.cpp; {adapter}", "generated")
         add("testable_interface", "runTest operation", "CF::TestableInterface::runTest", cid,
             f"{gen_c} (wf_component_ops.run_test)", "generated")
         add("testable_interface", "runTest callable through the SCA interface; unknown test id reported",
-            "CF::TestableInterface::runTest (UnknownTest)", cid, adapter, "generated")
+            "CF::TestableInterface::runTest (UnknownTest)", cid, f"{adapter} (wf_app_component_run_test)", "generated")
         add("port_connection", "Ports listed by name with their interface repository id",
             "CF::PortAccessor::getProvidesPorts; SCD ports", cid,
             f"gen/sca/components/{cid}/{cid}_sca.cpp (k_ports); gen/sca/{view.scd_name(cid)}", "generated")
+        add("port_connection", "Connections of the component connected and disconnected at run time",
+            "CF::PortAccessor::connectUsesPorts; CF::PortAccessor::disconnectPorts (InvalidPort)", cid,
+            f"{adapter} (wf_app_connect, wf_app_disconnect)", "generated")
         if comp["kind"] == "device":
-            add("device_management", "Capacity, administrative, operational and usage state of a device",
-                "CF::CapacityManagement; CF::AdministratableInterface; CF::DeviceAttributes", cid,
-                "not realised in this version", "user")
+            dadapter = f"gen/sca/components/{cid}/{cid}_sca.hpp ({cid}_Device); {dev}"
+            add("device_management", "Operational state of the device", "CF::DeviceAttributes::operationalState", cid,
+                f"{dadapter} (wf_app_operational_state)", "generated")
+            add("device_management", "Administrative state of the device read and set",
+                "CF::AdministratableInterface::adminState", cid,
+                f"{dadapter} (wf_app_admin_state, wf_app_set_admin_state)", "generated")
+            add("device_management", "Usage state follows the allocated capacity", "CF::CapacityManagement::usageState", cid,
+                f"{dadapter} (wf_app_usage_state)", "generated")
+            alloc = [p["id"] for p in comp["properties"] if is_allocation(p)]
+            add("device_management", "Capacity allocated and deallocated on the allocation properties"
+                + (f" ({', '.join(alloc)})" if alloc else " (the component has none)"),
+                "CF::CapacityManagement::allocateCapacity; deallocateCapacity (InvalidCapacity, InvalidState)", cid,
+                f"{dadapter} (wf_app_allocate_capacity, wf_app_deallocate_capacity)", "generated")
+            add("device_management", "Load and unload of files on the device",
+                "CF::LoadableInterface (LoadFail, InvalidFileName)", cid,
+                f"{dadapter}: declared, not supported on this static target", "external_core_framework")
+            add("device_management", "Execute and terminate of processes on the device",
+                "CF::ExecutableInterface (ExecuteFail, InvalidProcess)", cid,
+                f"{dadapter}: declared, not supported on this static target", "external_core_framework")
 
     # -- assembly -----------------------------------------------------------
     sad = f"gen/sca/{view.sad_name()}" if view.has_sad else "not generated: the model has no application instance"
@@ -587,48 +995,65 @@ def trace_rows(view: View) -> list[list[str]]:
         add("descriptors", f"Device configuration descriptor of CPU domain {dom}", "DCD", "assembly",
             f"gen/sca/{view.dcd_name(dom)}", "generated")
     add("descriptors", "Component interfaces defined in IDL", "SCD componentrepid", all_ids,
-        f"gen/sca/idl/{model}.components.idl; gen/sca/idl/CF_base.idl", "generated")
+        f"gen/sca/idl/{model}.components.idl; gen/sca/idl/{model}.devices.idl; gen/sca/idl/CF_base.idl; "
+        "gen/sca/idl/CF_device.idl", "generated")
     add("descriptors", "Descriptors validated against the official DTDs", "SPD; SCD; PRF; SAD; DCD", "assembly",
-        "tests/sca with WF_SCA_DTD_DIR set to the official DTD directory", "user")
+        "tests/sca with WF_SCA_DTD_DIR set to the official DTD directory (so far only a third-party copy was used)", "user")
     add("descriptors", "Base interface IDL checked against the official IDL", "SCA 4.1 Appendix C", "assembly",
-        "gen/sca/idl/CF_base.idl is a transcription and must be replaced or compared", "user")
-    add("descriptors", "Deployment descriptors (platform deployment, application deployment, domain manager configuration)",
-        "PDD; ADD; DMD", "assembly", "not generated in this version", "generated")
+        "gen/sca/idl/CF_base.idl, CF_device.idl and CF_application.idl are transcriptions and must be replaced or compared", "user")
+    add("descriptors", "Deployment descriptors (platform deployment, application deployment, domain manager configuration, device package)",
+        "PDD; ADD; DMD; DPD", "assembly",
+        f"gen/sca/{view.board}_{view.deployment}.pdd.xml; gen/sca/{model}.add.xml; gen/sca/{model}.dmd.xml; "
+        f"gen/sca/{view.board}.dpd.xml (framework generator)" if fw else "not generated", "generated")
     add("component_identification", "Identifier assigned from the assembly descriptor", "SAD componentinstantiation",
-        "assembly", f"{sad} (usagename is the identifier the runtime reports; the id attribute is a derived UUID)", "generated")
-    add("port_connection", "Connections between uses and provides ports are made", "SAD connectinterface; CF::PortAccessor::connectUsesPorts",
-        "assembly", f"{assemblies} (static wiring)", "generated")
-    add("port_connection", "Connection request at run time", "CF::PortAccessor::connectUsesPorts", sw_ids,
-        "gen/sca/src/Resource.cpp (validates port and connection id; returns STATICALLY_CONNECTED; no dynamic connection)", "generated")
-    add("port_connection", "Disconnection", "CF::PortAccessor::disconnectPorts", sw_ids,
-        "gen/sca/src/Resource.cpp (validates only); links end at wf_app_release", "runtime")
-    add("port_connection", "Dynamic connection and disconnection by a core framework", "CF::PortAccessor",
-        "assembly", "not realised: wiring is static in this version", "external_core_framework")
+        "assembly", f"{sad} (the id attribute is the identifier the runtime reports)", "generated")
+    add("port_connection", "Connections between uses and provides ports are made at start-up", "SAD connectinterface; CF::PortAccessor::connectUsesPorts",
+        "assembly", f"{assemblies} (connection table; every connection starts connected)", "generated")
+    add("port_connection", "Connection and disconnection of the assembly's connections at run time",
+        "CF::PortAccessor::connectUsesPorts; CF::PortAccessor::disconnectPorts", "assembly",
+        f"{mgr}; {res}; wf_app_connect; wf_app_disconnect", "runtime")
+    add("port_connection", "Sends on a disconnected connection are refused and counted", "CF::PortAccessor::disconnectPorts",
+        "assembly", "wf_conn_set_enabled; wf_conn_stats.refused", "runtime")
+    add("port_connection", "Connection to an object reference that the model does not name", "CF::PortAccessor::connectUsesPorts",
+        "assembly", "not realised: the set of connections is static", "external_core_framework")
     add("lifecycle_initialize_release", "Assembly initialised in start order, with rollback on failure", "CF::LifeCycle::initialize",
-        "assembly", "wf_app_initialize", "runtime")
+        "assembly", f"wf_app_initialize; {mgr}", "runtime")
     add("lifecycle_initialize_release", "Assembly released in reverse order", "CF::LifeCycle::releaseObject",
-        "assembly", "wf_app_release", "runtime")
+        "assembly", f"wf_app_release; {mgr}", "runtime")
     add("start_stop_control", "Assembly started in start order, with rollback on failure", "CF::ControllableInterface::start",
-        "assembly", "wf_app_start", "runtime")
+        "assembly", f"wf_app_start; {mgr}", "runtime")
     add("start_stop_control", "Assembly stopped in reverse order", "CF::ControllableInterface::stop",
-        "assembly", "wf_app_stop", "runtime")
+        "assembly", f"wf_app_stop; {mgr}", "runtime")
     add("start_stop_control", "Started state of each component", "CF::ControllableInterface::started",
         "assembly", "wf_component.state (owned by the application manager)", "runtime")
     add("property_configure_query", "Initial property values applied before start", "SAD componentproperties; CF::PropertySet::configure",
         "assembly", f"{mains} (configure step); {sad}", "generated")
-    add("property_configure_query", "configure by instance and property id", "CF::PropertySet::configure",
-        "assembly", "wf_app_configure", "runtime")
-    add("property_configure_query", "query by instance and property id", "CF::PropertySet::query",
-        "assembly", "wf_app_query", "runtime")
-    add("core_framework_registration", "Component registration with a core framework", "CF::ComponentRegistry::registerComponent",
-        all_ids, "none: needs an external core framework", "external_core_framework")
-    add("core_framework_registration", "Application installation, creation and release by a core framework",
-        "ApplicationFactory; ApplicationManager; DomainManager", "assembly",
-        "none: wf_app is an in-house application manager, not a core framework", "external_core_framework")
-    add("core_framework_registration", "Device and service registration with a device manager", "DeviceManager; DCD",
-        "assembly", f"none: {EXTERNAL_DEVICE_MANAGER_SPD} is a placeholder", "external_core_framework")
-    add("core_framework_registration", "Lookup of platform components named in the assembly descriptor", "SAD findby",
-        "assembly", f"none: names of the form {model}/<instance> are written, nothing resolves them", "external_core_framework")
+    add("property_configure_query", "configure and query routed by instance and property id", "CF::ApplicationManager (CF::PropertySet)",
+        "assembly", f"{mgr}; wf_app_configure; wf_app_query", "runtime")
+    add("application_management", "The assembly as one object: life cycle, properties, connections, test, name",
+        "CF::ApplicationManager", "assembly", f"{mgr}; {sca_assemblies}", "generated")
+    add("application_management", "Components of the application listed with identifier, type and profile",
+        "CF::ApplicationManager; CF::ComponentType", "assembly", f"{mgr} (getComponents)", "generated")
+    if fw:
+        add("core_framework_registration", "Component registration", "CF::ComponentRegistry::registerComponent",
+            all_ids, facade, "generated")
+        add("core_framework_registration", "Application installation, creation and release",
+            "CF::ApplicationFactory; CF::ApplicationManager; CF::DomainManager", "assembly", facade, "generated")
+        add("core_framework_registration", "Device and service registration with a device manager", "CF::DeviceManager; DCD",
+            "assembly", facade, "generated")
+        add("core_framework_registration", "A core framework product loads, executes and manages the components",
+            "SCA core framework", "assembly", "none: the facade is in-process and static", "external_core_framework")
+    else:
+        add("core_framework_registration", "Component registration with a core framework", "CF::ComponentRegistry::registerComponent",
+            all_ids, "none: needs an external core framework", "external_core_framework")
+        add("core_framework_registration", "Application installation, creation and release by a core framework",
+            "CF::ApplicationFactory; CF::DomainManager", "assembly",
+            "none: wf_sca::ApplicationManager manages one static assembly", "external_core_framework")
+        add("core_framework_registration", "Device and service registration with a device manager", "CF::DeviceManager; DCD",
+            "assembly", f"none: {EXTERNAL_DEVICE_MANAGER_SPD} is a placeholder", "external_core_framework")
+    add("core_framework_registration", "Lookup of platform components named in the assembly descriptor",
+        "SAD deviceusedbythiscomponentref; domainfinder", "assembly",
+        "static: the connection table of the generated assembly already joins the ends", "generated")
     add("operating_environment", "Component logic uses only the operating system services permitted for the chosen profile",
         f"SCA application environment profile ({view.standard.get('profile', 'profile not stated')})", sw_ids,
         "user/<Component>/ hook implementations", "user")

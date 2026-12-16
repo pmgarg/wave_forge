@@ -2,6 +2,8 @@
 the per-process assembly of adapters."""
 from __future__ import annotations
 
+import re
+
 from wf.artifacts import Artifact
 from wf.generators.sca import cpp_extra_text, cpp_runtime_text, cpp_text
 from wf.generators.sca.common import (CF_DEVICE_SUPPORTED, CF_PORT_ACCESSOR, CF_SUPPORTED, DRAFT_LABEL, SCALARS,
@@ -32,8 +34,56 @@ def cpp_name(name: str) -> str:
     return name + "_" if name in CPP_KEYWORDS else name
 
 
+_INNER_UNDERSCORES = re.compile(r"(?<=[A-Za-z0-9])__+(?=[A-Za-z0-9])")
+
+
+def cpp_single_underscores(text: str) -> str:
+    """C++ text with every identifier's inner run of underscores reduced to one.
+
+    A model id may contain two adjacent underscores (the lowered interface and connection
+    ids always do); a C++ identifier that contains them is reserved. String literals,
+    #include lines and comments are left as they are, so ids and file names stay exact.
+    """
+    out = []
+    for line in text.split("\n"):
+        if "__" not in line or line.lstrip().startswith("#include"):
+            out.append(line)
+            continue
+        parts, pos, in_string = [], 0, False
+        start = 0
+        while pos < len(line):
+            ch = line[pos]
+            if in_string:
+                if ch == "\\":
+                    pos += 1
+                elif ch == '"':
+                    in_string = False
+                    parts.append(line[start:pos + 1])
+                    start = pos + 1
+            elif ch == '"':
+                parts.append(_INNER_UNDERSCORES.sub("_", line[start:pos]))
+                start = pos
+                in_string = True
+            elif line.startswith("//", pos):
+                parts.append(_INNER_UNDERSCORES.sub("_", line[start:pos]))
+                parts.append(line[pos:])
+                start = len(line)
+                break
+            pos += 1
+        if start < len(line):
+            rest = line[start:]
+            parts.append(rest if in_string else _INNER_UNDERSCORES.sub("_", rest))
+        out.append("".join(parts))
+    return "\n".join(out)
+
+
 def _art(path: str, content: str, origin: str) -> Artifact:
     return Artifact(path=f"gen/sca/{path}", content=content, backend=BACKEND, origin=origin)
+
+
+def _cpp_art(art: Artifact) -> Artifact:
+    return Artifact(path=art.path, content=cpp_single_underscores(art.content), backend=art.backend,
+                    origin=art.origin)
 
 
 def _fixed(text: str, view: View) -> str:
@@ -851,9 +901,9 @@ def plan(view: View) -> list[Artifact]:
     ):
         out.append(_art(path, _fixed(text, view), "standard:sca"))
     for comp in view.software_components():
-        out.extend(adapter(view, comp))
+        out.extend(_cpp_art(a) for a in adapter(view, comp))
     for process in sca_processes(view):
-        out.extend(assembly(view, process))
+        out.extend(_cpp_art(a) for a in assembly(view, process))
     out.append(cmakelists(view))
     return out
 

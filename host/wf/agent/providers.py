@@ -53,7 +53,11 @@ class LLMResponse:
     text: str
     tool_calls: list[dict]            # [{"id", "name", "input"}]
     stop_reason: str                  # end_turn | tool_use | max_tokens | refusal | other
-    usage: dict = field(default_factory=dict)   # input_tokens (cached included), output_tokens, cache_read_input_tokens
+    # What the provider reported for this request; an empty dict when it reported nothing (the caller then
+    # estimates). Keys: input_tokens (cache reads and writes included), output_tokens, cache_read_input_tokens,
+    # cache_creation_input_tokens, and, only when the provider sends them, cost (its own figure, in its own
+    # unit) and served_model (the model that answered, when a router picked it).
+    usage: dict = field(default_factory=dict)
     assistant_message: dict = field(default_factory=dict)   # provider-native, appended to history unchanged
 
 
@@ -261,9 +265,13 @@ class AnthropicProvider(Provider):
         if reason == "refusal":
             # Check the stop reason before reading content: a declined turn has nothing to run.
             calls = []
+        reported = {"input_tokens": total_in, "output_tokens": int(usage.get("output_tokens") or 0),
+                    "cache_read_input_tokens": cached,
+                    "cache_creation_input_tokens": int(usage.get("cache_creation_input_tokens") or 0)}
+        if isinstance(data.get("model"), str):
+            reported["served_model"] = data["model"][:120]
         return LLMResponse(text=text, tool_calls=calls, stop_reason=reason,
-                           usage={"input_tokens": total_in, "output_tokens": int(usage.get("output_tokens") or 0),
-                                  "cache_read_input_tokens": cached},
+                           usage=reported if isinstance(data.get("usage"), dict) else {},
                            # Thinking and fallback blocks are passed back unchanged on the next request.
                            assistant_message={"role": "assistant", "content": content})
 
@@ -291,6 +299,7 @@ class OpenAICompatibleProvider(Provider):
         self.host, loopback = check_base_url(self.base_url)
         self.hosted = not loopback
         self.api_key = api_key
+        self.structured_output = True     # cleared when the endpoint refuses response_format
         self._transport = transport or _post_json
 
     def user_message(self, text: str) -> dict:
@@ -329,18 +338,56 @@ class OpenAICompatibleProvider(Provider):
         finish = choice.get("finish_reason")
         reason = "tool_use" if calls else {"stop": "end_turn", "length": "max_tokens",
                                            "content_filter": "refusal"}.get(finish, "other")
-        usage = data.get("usage") or {}
         assistant = {"role": "assistant", "content": message.get("content")}
         if message.get("tool_calls"):
             assistant["tool_calls"] = message["tool_calls"]
         return LLMResponse(text=message.get("content") or "", tool_calls=calls, stop_reason=reason,
-                           usage={"input_tokens": int(usage.get("prompt_tokens") or 0),
-                                  "output_tokens": int(usage.get("completion_tokens") or 0)},
-                           assistant_message=assistant)
+                           usage=OpenAICompatibleProvider.parse_usage(data), assistant_message=assistant)
+
+    @staticmethod
+    def parse_usage(data: dict) -> dict:
+        """Token counts as the endpoint reports them; an empty dict when it reports none.
+
+        ``prompt_tokens`` and ``completion_tokens`` are the Chat Completions names. Cached prompt tokens
+        (``prompt_tokens_details.cached_tokens``) and a ``cost`` figure are passed on when present; some
+        routers add them. The cost is the endpoint's own number and unit and is not checked here.
+        """
+        usage = data.get("usage")
+        if not isinstance(usage, dict):
+            return {}
+
+        def count(value) -> int:
+            return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else 0
+
+        out = {"input_tokens": count(usage.get("prompt_tokens")), "output_tokens": count(usage.get("completion_tokens"))}
+        details = usage.get("prompt_tokens_details")
+        if isinstance(details, dict):
+            out["cache_read_input_tokens"] = count(details.get("cached_tokens"))
+            if "cache_write_tokens" in details:
+                out["cache_creation_input_tokens"] = count(details.get("cache_write_tokens"))
+        cost = usage.get("cost")
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool) and 0 <= cost < 1e6:
+            out["cost"] = float(cost)
+        if isinstance(data.get("model"), str):
+            out["served_model"] = data["model"][:120]
+        return out
 
     def complete(self, system, tools, messages, max_tokens, json_schema=None, timeout_s=60.0) -> LLMResponse:
+        started = time.monotonic()
+        if not self.structured_output:
+            json_schema = None
         url, headers, body = self.build_request(system, tools, messages, max_tokens, json_schema)
-        return self.parse_response(self._transport(url, headers, body, timeout_s))
+        try:
+            return self.parse_response(self._transport(url, headers, body, timeout_s))
+        except ProviderError as exc:
+            # Not every model behind a compatible endpoint accepts response_format. The reply is checked
+            # against the schema on this side in any case, so ask once more without it and remember.
+            if json_schema is None or not any(f"HTTP {code}" in str(exc) for code in (400, 404, 422)):
+                raise
+            self.structured_output = False
+            url, headers, body = self.build_request(system, tools, messages, max_tokens, None)
+            left = max(1.0, timeout_s - (time.monotonic() - started))
+            return self.parse_response(self._transport(url, headers, body, left))
 
 
 # ---------------------------------------------------------------------------
