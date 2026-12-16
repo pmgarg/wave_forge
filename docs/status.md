@@ -1,6 +1,6 @@
 # WaveForge v0.2 status
 
-Updated 16 December 2026, 18:05 UTC. This page says what exists, what was run and the result.
+Updated 16 December 2026, 18:30 UTC. This page says what exists, what was run and the result.
 Every result below was run on the working tree on that day; the time is given where it matters.
 The tree was still changing while these runs were made. The state that is presented is the tag
 `showcase-final`; its verification on a clean checkout is recorded in
@@ -85,7 +85,7 @@ messages of the waveform itself still travel over the WaveForge transports, not 
 | Item | Evidence | Result |
 |---|---|---|
 | Compiler core: schema, semantic rules, resolution, artifact writer | `python3 -m pytest tests/core -q`, 18:00 UTC | 343 passed |
-| Test packages | `python3 -m pytest tests/<package> -q`, one package at a time, 18:00 to 18:40 UTC | See "Test runs" below |
+| Test packages | `python3 -m pytest tests/<package> -q`, one package at a time, 18:00 to 18:26 UTC | See "Test runs" below |
 | SCA descriptors | Tests in `tests/sca` and `tests/sca_framework` validate every generated descriptor with `xmllint`/`lxml` | Checked against a third-party copy of the SCA 4.1 DTDs (Geontech/sca-jtnc, commit 9059fc29fb333d81d2e39a83995ff13c7460b431, fetched by `third_party/fetch_sca41_reference.sh`), not the official distribution |
 | Generated IDL | omniidl in the tests | Compiles for the reference waveform and the showcase |
 | FPGA backend: AXI4-Lite register block, AXI4-Stream ports, wrapper, top level, register headers, testbenches | `tests/fpga` | Generated RTL is lint-clean in Verilator. The Vivado script has never been run |
@@ -102,8 +102,8 @@ One package at a time on the working tree, `python3 -m pytest tests/<package> -q
 | docs | 48 passed |
 | agent | 286 passed (run 18:19 UTC; the 18:02 run failed while another change was being made) |
 | packs | 184 passed, 1 skipped |
-| studio | STUDIO_RESULT |
-| fpga | FPGA_RESULT |
+| studio | 73 passed, including the browser test (run 18:19 UTC; at 18:02 the browser test failed while the Studio was being changed) |
+| fpga | 80 passed (run 18:24 UTC, after the FPGA fixes of review 05) |
 | sca | 248 passed |
 | sca_framework | 208 passed |
 | sca_corba | 34 passed |
@@ -114,6 +114,12 @@ Many tests skip with a reason when a tool is missing (Verilator, cross compilers
 cppcheck, `lxml`, the FreeRTOS checkout). On a machine without those tools the suite can pass
 while testing less. `lxml` is declared as a test dependency in `pyproject.toml`. There is no CI
 configuration in the repository.
+
+The requirements matrix `baseline/WaveForge-v0.2/verification/rtm.csv` was filled at 18:27 UTC
+from these runs: 121 requirements, 83 PASS, 26 PARTIAL, 5 BLOCKED (they need hardware, an
+external core framework or the official SCA requirement list), 7 FAIL (not implemented and
+deferred to a later gate, for example bare metal, IRSA and the isolated tool runner). A row is
+PASS only when the tests it names passed in these runs. `check_package.py` passes.
 
 ## Limits of what is claimed
 
