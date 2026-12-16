@@ -76,6 +76,7 @@ class Dia:
         self.el: list[str] = []
         self.used: list[str] = []
         self.problems: list[str] = []
+        self._markers: set[str] = set()
         self._text(30, 42, title, 26, bold=True)
         if subtitle:
             self._text(30, 68, subtitle, 15, fill=MUTED)
@@ -166,7 +167,7 @@ class Dia:
               lsize: float = 13, width: float = 1.8, lbold: bool = False) -> None:
         d = " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
         mid = color.replace("#", "")
-        self._markers.add(color) if hasattr(self, "_markers") else setattr(self, "_markers", {color})
+        self._markers.add(color)
         dash = ' stroke-dasharray="6 5"' if dashed else ""
         start = f' marker-start="url(#as{mid})"' if both else ""
         self.el.append(f'<polyline points="{d}" fill="none" stroke="{color}" stroke-width="{width}"{dash} '
@@ -205,7 +206,7 @@ class Dia:
     # -- output -------------------------------------------------------------------------------
     def svg(self) -> str:
         markers = []
-        for color in sorted(getattr(self, "_markers", set())):
+        for color in sorted(self._markers):
             mid = color.replace("#", "")
             markers.append(
                 f'<marker id="ae{mid}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" '

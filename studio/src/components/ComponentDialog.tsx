@@ -272,7 +272,7 @@ export function ComponentDialog({ componentId }: { componentId: string | null })
       <div className="modal" role="dialog" aria-modal="true" aria-label={isNew ? "New component" : `Component ${componentId}`} data-testid="component-dialog">
         <header className="modal-head">
           <h2>{isNew ? "New component" : `Component ${componentId}`}</h2>
-          {instances > 0 ? <span className="muted">{instances} instance{instances === 1 ? "" : "s"} use this definition; renames are carried into them</span> : null}
+          {instances > 0 ? <span className="muted">{instances} instance{instances === 1 ? " uses" : "s use"} this definition; renames are carried into {instances === 1 ? "it" : "them"}</span> : null}
         </header>
         <div className="modal-body">
           <div className="dialog-identity">

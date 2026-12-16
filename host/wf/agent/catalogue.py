@@ -100,17 +100,7 @@ class Catalogue:
             if not directory.is_dir():
                 continue
             for path in sorted(directory.glob("*.json"))[:MAX_LIBRARY_FILES]:
-                packages = _read_library_file(path)
-                for n, pkg in enumerate(packages):
-                    eid = f"library:{path.stem}" if len(packages) == 1 else f"library:{path.stem}.{pkg['component']['id']}"
-                    if eid in self.entries:
-                        continue
-                    self.entries[eid] = {"id": eid, "kind": "component", "source": f"library/{path.name}",
-                                         "name": pkg.get("title") or pkg["component"]["id"],
-                                         "summary": pkg.get("summary", ""), "tags": list(pkg.get("tags", [])),
-                                         **_component_summary(pkg["component"])}
-                    self._packages[eid] = {"component": pkg["component"], "messages": pkg["messages"],
-                                           "interfaces": pkg["interfaces"]}
+                self.add_file(path)
         for board_id in list_packs(pack_dirs):
             pack = load_pack(board_id, Diagnostics(), pack_dirs)
             if pack is None:
@@ -138,6 +128,27 @@ class Catalogue:
                         "implementation": t.get("implementation"),
                         "target_kinds": sorted({kinds.get(link["a"]), kinds.get(link["b"])} - {None}),
                     }
+
+    def add_file(self, path: Path) -> int:
+        """Offer the components of one library or model file; returns how many entries were added."""
+        path = Path(path)
+        try:
+            packages = _read_library_file(path)
+        except OSError:
+            return 0
+        added = 0
+        for pkg in packages:
+            eid = f"library:{path.stem}" if len(packages) == 1 else f"library:{path.stem}.{pkg['component']['id']}"
+            if eid in self.entries:
+                continue
+            self.entries[eid] = {"id": eid, "kind": "component", "source": f"library/{path.name}",
+                                 "name": pkg.get("title") or pkg["component"]["id"],
+                                 "summary": pkg.get("summary", ""), "tags": list(pkg.get("tags", [])),
+                                 **_component_summary(pkg["component"])}
+            self._packages[eid] = {"component": pkg["component"], "messages": pkg["messages"],
+                                   "interfaces": pkg["interfaces"]}
+            added += 1
+        return added
 
     # -- lookup --------------------------------------------------------------
     def get(self, entry_id: str) -> dict | None:

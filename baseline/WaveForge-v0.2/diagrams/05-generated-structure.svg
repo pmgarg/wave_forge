@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 1090" width="1400" height="1090" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" role="img" aria-labelledby="t d"><title id="t">5. Generated code structure (Linux deployment)</title><desc id="d">What wf generate writes. Grey blocks are generated and replaced on every run; yellow blocks are yours and are never overwritten.</desc><defs></defs><rect x="0" y="0" width="1400" height="1090" fill="#FFFFFF"/>
+<text x="30.0" y="42.0" font-size="26" fill="#0F172A" text-anchor="start" font-weight="700">5. Generated code structure (Linux deployment)</text>
+<text x="30.0" y="68.0" font-size="15" fill="#475569" text-anchor="start">What wf generate writes. Grey blocks are generated and replaced on every run; yellow blocks are yours and are never overwritten.</text>
+<rect x="30" y="90" width="920" height="566" rx="14" fill="#F5F7FA" stroke="#475569" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="46.0" y="115.0" font-size="15" fill="#475569" text-anchor="start" font-weight="700">OUT/</text>
+<text x="94.5" y="115.0" font-size="13" fill="#475569" text-anchor="start">generated, disposable, never edited by hand</text>
+<rect x="50" y="130" width="280" height="104" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="190.0" y="167.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf-manifest.json</text>
+<text x="190.0" y="189.5" font-size="13" fill="#0F172A" text-anchor="middle">Every generated file with its hash; detects</text>
+<text x="190.0" y="207.2" font-size="13" fill="#0F172A" text-anchor="middle">hand edits</text>
+<rect x="350" y="130" width="280" height="104" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="490.0" y="158.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">gen/CMakeLists.txt</text>
+<text x="490.0" y="180.7" font-size="13" fill="#0F172A" text-anchor="middle">One executable per process, the tests, the</text>
+<text x="490.0" y="198.4" font-size="13" fill="#0F172A" text-anchor="middle">SCA adapter library. gen/README.md</text>
+<text x="490.0" y="216.0" font-size="13" fill="#0F172A" text-anchor="middle">describes the tree.</text>
+<rect x="650" y="130" width="280" height="104" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="790.0" y="167.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">gen/common/</text>
+<text x="790.0" y="189.5" font-size="13" fill="#0F172A" text-anchor="middle">Message structs and codecs: Pdu.h,</text>
+<text x="790.0" y="207.2" font-size="13" fill="#0F172A" text-anchor="middle">Pdu_codec.c, Burst.h, wf_model.h</text>
+<rect x="50" y="250" width="280" height="124" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="190.0" y="288.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">gen/components/&lt;C&gt;/</text>
+<text x="190.0" y="310.7" font-size="13" fill="#0F172A" text-anchor="middle">&lt;C&gt;.h: the API between the tool and your</text>
+<text x="190.0" y="328.4" font-size="13" fill="#0F172A" text-anchor="middle">code. &lt;C&gt;_gen.c: ports, properties,</text>
+<text x="190.0" y="346.0" font-size="13" fill="#0F172A" text-anchor="middle">lifecycle plumbing.</text>
+<rect x="350" y="250" width="280" height="124" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="490.0" y="288.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">gen/processes/&lt;p&gt;/</text>
+<text x="490.0" y="310.7" font-size="13" fill="#0F172A" text-anchor="middle">assembly.c: every thread, queue, pool and</text>
+<text x="490.0" y="328.4" font-size="13" fill="#0F172A" text-anchor="middle">connection, defined statically. wf_main.c:</text>
+<text x="490.0" y="346.0" font-size="13" fill="#0F172A" text-anchor="middle">lifecycle and the result report.</text>
+<rect x="650" y="250" width="280" height="124" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="790.0" y="288.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">gen/tests/&lt;C&gt;/</text>
+<text x="790.0" y="310.7" font-size="13" fill="#0F172A" text-anchor="middle">Generated component test and the</text>
+<text x="790.0" y="328.4" font-size="13" fill="#0F172A" text-anchor="middle">harness: inject a message, fire a timer,</text>
+<text x="790.0" y="346.0" font-size="13" fill="#0F172A" text-anchor="middle">read what was sent.</text>
+<rect x="50" y="390" width="580" height="152" rx="14" fill="#EFFDFA" stroke="#0F766E" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="66.0" y="415.0" font-size="15" fill="#0F766E" text-anchor="start" font-weight="700">gen/sca/</text>
+<text x="139.2" y="415.0" font-size="13" fill="#475569" text-anchor="start">SCA-targeting output</text>
+<rect x="62" y="428" width="132" height="100" rx="10" fill="#CCFBF1" stroke="#0F766E" stroke-width="1.6"/>
+<text x="128.0" y="462.8" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="700">Descriptors</text>
+<text x="128.0" y="484.8" font-size="13" fill="#0F172A" text-anchor="middle">SPD, SCD, PRF,</text>
+<text x="128.0" y="502.5" font-size="13" fill="#0F172A" text-anchor="middle">SAD, DCD</text>
+<rect x="202" y="428" width="132" height="100" rx="10" fill="#CCFBF1" stroke="#0F766E" stroke-width="1.6"/>
+<text x="268.0" y="462.8" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="700">idl/</text>
+<text x="268.0" y="484.8" font-size="13" fill="#0F172A" text-anchor="middle">Base and port</text>
+<text x="268.0" y="502.5" font-size="13" fill="#0F172A" text-anchor="middle">interfaces</text>
+<rect x="342" y="428" width="132" height="100" rx="10" fill="#CCFBF1" stroke="#0F766E" stroke-width="1.6"/>
+<text x="408.0" y="462.8" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="700">include/CF/</text>
+<text x="408.0" y="484.8" font-size="13" fill="#0F172A" text-anchor="middle">C++ abstract</text>
+<text x="408.0" y="502.5" font-size="13" fill="#0F172A" text-anchor="middle">interfaces</text>
+<rect x="482" y="428" width="132" height="100" rx="10" fill="#CCFBF1" stroke="#0F766E" stroke-width="1.6"/>
+<text x="548.0" y="462.8" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="700">components/</text>
+<text x="548.0" y="484.8" font-size="13" fill="#0F172A" text-anchor="middle">Adapter class per</text>
+<text x="548.0" y="502.5" font-size="13" fill="#0F172A" text-anchor="middle">component</text>
+<rect x="650" y="390" width="280" height="152" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="790.0" y="442.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">gen/docs/</text>
+<text x="790.0" y="464.7" font-size="13" fill="#0F172A" text-anchor="middle">architecture.md with a diagram,</text>
+<text x="790.0" y="482.4" font-size="13" fill="#0F172A" text-anchor="middle">interfaces.md with byte-level layouts,</text>
+<text x="790.0" y="500.0" font-size="13" fill="#0F172A" text-anchor="middle">memory.md with the ledger</text>
+<rect x="50" y="558" width="880" height="82" rx="10" fill="#D5F5DF" stroke="#15803D" stroke-width="1.6"/>
+<text x="490.0" y="593.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">gen/fpga/   only when the deployment has FPGA parts</text>
+<text x="490.0" y="615.4" font-size="13" fill="#0F172A" text-anchor="middle">AXI4-Lite register block, AXI4-Stream wrapper, top level, C register header, register map, Verilator testbench, Vivado script (untested)</text>
+<rect x="970" y="90" width="400" height="566" rx="14" fill="#FFFBE6" stroke="#A16207" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="986.0" y="115.0" font-size="15" fill="#A16207" text-anchor="start" font-weight="700">user/</text>
+<text x="1034.6" y="115.0" font-size="13" fill="#475569" text-anchor="start">yours, kept next to the model</text>
+<rect x="990" y="130" width="360" height="96" rx="10" fill="#FEF3B4" stroke="#A16207" stroke-width="1.6"/>
+<text x="1170.0" y="171.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">&lt;C&gt;/&lt;C&gt;_state.h</text>
+<text x="1170.0" y="194.7" font-size="14" fill="#0F172A" text-anchor="middle">Your state struct, fixed size</text>
+<rect x="990" y="242" width="360" height="132" rx="10" fill="#FEF3B4" stroke="#A16207" stroke-width="1.6"/>
+<text x="1170.0" y="291.8" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">&lt;C&gt;/&lt;C&gt;_&lt;impl&gt;.c</text>
+<text x="1170.0" y="315.2" font-size="14" fill="#0F172A" text-anchor="middle">Your logic: one file per implementation, for example</text>
+<text x="1170.0" y="334.2" font-size="14" fill="#0F172A" text-anchor="middle">MacScheduler_linux_c.c</text>
+<rect x="990" y="390" width="360" height="112" rx="10" fill="#FEF3B4" stroke="#A16207" stroke-width="1.6"/>
+<text x="1170.0" y="439.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">&lt;C&gt;/test_&lt;C&gt;.c</text>
+<text x="1170.0" y="462.7" font-size="14" fill="#0F172A" text-anchor="middle">Your behavioural tests on the generated harness</text>
+<rect x="990" y="518" width="360" height="112" rx="10" fill="#FEF3B4" stroke="#A16207" stroke-width="1.6"/>
+<text x="1170.0" y="567.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">&lt;C&gt;/&lt;C&gt;_core.sv</text>
+<text x="1170.0" y="590.7" font-size="14" fill="#0F172A" text-anchor="middle">Your FPGA core inside the generated shell</text>
+<text x="30.0" y="690.0" font-size="17" fill="#0F172A" text-anchor="start" font-weight="700">The contract between generated code and user code, for a component MacScheduler</text>
+<rect x="30" y="708" width="660" height="316" rx="14" fill="#FFFBE6" stroke="#A16207" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="46.0" y="733.0" font-size="15" fill="#A16207" text-anchor="start" font-weight="700">Hooks you implement</text>
+<text x="217.0" y="733.0" font-size="13" fill="#475569" text-anchor="start">one per port, timer and lifecycle step</text>
+<text x="52.0" y="766.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_status MacScheduler_on_initialize(MacScheduler *self);</text>
+<text x="52.0" y="789.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_status MacScheduler_on_start(MacScheduler *self);</text>
+<text x="52.0" y="812.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_status MacScheduler_on_stop(MacScheduler *self);</text>
+<text x="52.0" y="835.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_status MacScheduler_on_release(MacScheduler *self);</text>
+<text x="52.0" y="858.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_status MacScheduler_on_configure(MacScheduler *self,</text>
+<text x="52.0" y="881.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">                                    uint32_t prop_index);</text>
+<text x="52.0" y="904.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">void MacScheduler_on_from_app(MacScheduler *self,</text>
+<text x="52.0" y="927.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">                              const Pdu *msg);</text>
+<text x="52.0" y="950.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">void MacScheduler_on_timer_slot(MacScheduler *self,</text>
+<text x="52.0" y="973.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">                                uint64_t now_us);</text>
+<rect x="710" y="708" width="660" height="316" rx="14" fill="#F5F7FA" stroke="#475569" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="726.0" y="733.0" font-size="15" fill="#475569" text-anchor="start" font-weight="700">API the tool gives you</text>
+<text x="897.8" y="733.0" font-size="13" fill="#475569" text-anchor="start">one set per output port and property</text>
+<text x="728.0" y="766.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_status MacScheduler_to_phy_loan(MacScheduler *self, Burst **msg);</text>
+<text x="728.0" y="789.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_status MacScheduler_to_phy_commit(MacScheduler *self, Burst *msg);</text>
+<text x="728.0" y="812.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_status MacScheduler_to_phy_cancel(MacScheduler *self, Burst *msg);</text>
+<text x="728.0" y="835.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_status MacScheduler_to_phy_send(MacScheduler *self,</text>
+<text x="728.0" y="858.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">                                   const Burst *msg);</text>
+<text x="728.0" y="881.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">uint32_t  MacScheduler_get_slot_budget(const MacScheduler *self);</text>
+<text x="728.0" y="904.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">void      MacScheduler_set_slots(MacScheduler *self, uint32_t v);</text>
+<text x="728.0" y="927.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">void      MacScheduler_request_stop(MacScheduler *self);</text>
+<text x="728.0" y="950.0" font-size="13" fill="#0F172A" text-anchor="start" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">MacScheduler_state *MacScheduler_state_of(MacScheduler *self);</text>
+<text x="728.0" y="985.0" font-size="13" fill="#475569" text-anchor="start">Where a message goes after commit is decided by the generated wiring, so the same user file builds for</text>
+<text x="728.0" y="1002.9" font-size="13" fill="#475569" text-anchor="start">every deployment.</text>
+<text x="30.0" y="1066.0" font-size="13" fill="#475569" text-anchor="start" font-weight="700">Legend</text>
+<rect x="92" y="1052" width="20" height="18" rx="4" fill="#E2E8F0" stroke="#475569" stroke-width="1.5"/>
+<text x="119.0" y="1066.0" font-size="13" fill="#0F172A" text-anchor="start">Generated code</text>
+<rect x="238.13093750000002" y="1052" width="20" height="18" rx="4" fill="#FEF3B4" stroke="#A16207" stroke-width="1.5"/>
+<text x="265.1" y="1066.0" font-size="13" fill="#0F172A" text-anchor="start">User-owned code</text>
+<rect x="393.09125" y="1052" width="20" height="18" rx="4" fill="#CCFBF1" stroke="#0F766E" stroke-width="1.5"/>
+<text x="420.1" y="1066.0" font-size="13" fill="#0F172A" text-anchor="start">SCA</text>
+<rect x="471.3603125" y="1052" width="20" height="18" rx="4" fill="#D5F5DF" stroke="#15803D" stroke-width="1.5"/>
+<text x="498.4" y="1066.0" font-size="13" fill="#0F172A" text-anchor="start">FPGA domain</text>
+</svg>

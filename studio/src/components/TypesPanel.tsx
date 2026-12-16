@@ -43,6 +43,7 @@ function MessageCard({ message, index }: { message: Message; index: number }) {
         />
       </div>
       <div className="field-grid">
+        <div className="field-line field-head muted"><span>field</span><span>type</span><span>size</span><span /></div>
         {message.fields.map((field, fieldIndex) => (
           <div className="field-line" key={fieldIndex}>
             <TextField
@@ -62,17 +63,20 @@ function MessageCard({ message, index }: { message: Message; index: number }) {
               <NumberField value={field.max_bytes} min={1} max={65535} ariaLabel="max bytes" placeholder="max"
                 onCommit={(next) => withField(fieldIndex, (f) => { f.max_bytes = next ?? 1; })} />
             ) : field.type === "array" ? (
-              <span className="array-size">
-                <Select value={field.elem ?? "u8"} ariaLabel="element type" options={SCALARS.map((t) => ({ value: t }))}
-                  onChange={(next) => withField(fieldIndex, (f) => { f.elem = next as Scalar; })} />
-                <NumberField value={field.count} min={1} max={65535} ariaLabel="element count" placeholder="n"
-                  onCommit={(next) => withField(fieldIndex, (f) => { f.count = next ?? 1; })} />
-              </span>
+              <NumberField value={field.count} min={1} max={65535} ariaLabel="element count" placeholder="count"
+                onCommit={(next) => withField(fieldIndex, (f) => { f.count = next ?? 1; })} />
             ) : (
-              <span className="field-size muted">scalar</span>
+              <span className="field-size muted">{field.type === "bool" ? "1 byte" : `${parseInt(field.type.slice(1), 10) / 8} B`}</span>
             )}
             <RemoveButton title="remove field" disabled={message.fields.length <= 1}
               onClick={() => edit((draft) => { draft.messages[index].fields.splice(fieldIndex, 1); })} />
+            {field.type === "array" ? (
+              <label className="field-elem">
+                <span className="muted">elements of</span>
+                <Select value={field.elem ?? "u8"} ariaLabel="element type" options={SCALARS.map((t) => ({ value: t }))}
+                  onChange={(next) => withField(fieldIndex, (f) => { f.elem = next as Scalar; })} />
+              </label>
+            ) : null}
           </div>
         ))}
       </div>
@@ -81,7 +85,7 @@ function MessageCard({ message, index }: { message: Message; index: number }) {
           const fields = draft.messages[index].fields;
           fields.push({ id: uniqueId("field", fields.map((f) => f.id)), type: "u32" });
         })}>Add field</button>
-        <span className="muted">bytes: max length · array: element × count</span>
+        <span className="muted" title="bytes: maximum length in bytes; array: number of elements">size column: max bytes or count</span>
       </div>
     </div>
   );

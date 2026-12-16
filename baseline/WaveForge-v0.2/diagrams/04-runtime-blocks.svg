@@ -1,0 +1,166 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 1260" width="1400" height="1260" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" role="img" aria-labelledby="t d"><title id="t">4. Runtime library</title><desc id="d">A small C11 library with one public header. Every object lives in storage the generated code defines statically; no runtime function calls the allocator.</desc><defs><marker id="ae334155" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#334155"/></marker><marker id="as334155" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M10,0 L0,5 L10,10 z" fill="#334155"/></marker></defs><rect x="0" y="0" width="1400" height="1260" fill="#FFFFFF"/>
+<text x="30.0" y="42.0" font-size="26" fill="#0F172A" text-anchor="start" font-weight="700">4. Runtime library</text>
+<text x="30.0" y="68.0" font-size="15" fill="#475569" text-anchor="start">A small C11 library with one public header. Every object lives in storage the generated code defines statically; no runtime function calls the allocator.</text>
+<rect x="30" y="90" width="1340" height="396" rx="14" fill="#F5F7FA" stroke="#475569" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="46.0" y="115.0" font-size="15" fill="#475569" text-anchor="start" font-weight="700">Runtime objects</text>
+<text x="177.0" y="115.0" font-size="13" fill="#475569" text-anchor="start">runtime/include/wf/wf.h</text>
+<rect x="52" y="130" width="1296" height="62" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="700.0" y="155.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_app  application manager</text>
+<text x="700.0" y="177.4" font-size="13" fill="#0F172A" text-anchor="middle">Drives every component through initialize, configure, start, stop and release in start order, with rollback on failure. SCA-shaped lifecycle.</text>
+<rect x="52" y="206" width="243" height="132" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="173.5" y="248.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_context</text>
+<text x="173.5" y="270.7" font-size="13" fill="#0F172A" text-anchor="middle">One thread or task with a bounded</text>
+<text x="173.5" y="288.4" font-size="13" fill="#0F172A" text-anchor="middle">event queue. Everything in a context</text>
+<text x="173.5" y="306.0" font-size="13" fill="#0F172A" text-anchor="middle">is serialised.</text>
+<rect x="315" y="206" width="243" height="132" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="436.5" y="248.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_timer</text>
+<text x="436.5" y="270.7" font-size="13" fill="#0F172A" text-anchor="middle">Periodic, delivered in a context.</text>
+<text x="436.5" y="288.4" font-size="13" fill="#0F172A" text-anchor="middle">Overrun policy skip or coalesce;</text>
+<text x="436.5" y="306.0" font-size="13" fill="#0F172A" text-anchor="middle">missed periods counted.</text>
+<rect x="578" y="206" width="243" height="132" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="699.5" y="239.4" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_conn</text>
+<text x="699.5" y="261.8" font-size="13" fill="#0F172A" text-anchor="middle">Sending side of a connection: loan a</text>
+<text x="699.5" y="279.5" font-size="13" fill="#0F172A" text-anchor="middle">block, fill it in place, commit.</text>
+<text x="699.5" y="297.2" font-size="13" fill="#0F172A" text-anchor="middle">Bounded, with an overflow policy and</text>
+<text x="699.5" y="314.9" font-size="13" fill="#0F172A" text-anchor="middle">an optional deadline.</text>
+<rect x="841" y="206" width="243" height="132" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="962.5" y="248.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_ingress</text>
+<text x="962.5" y="270.7" font-size="13" fill="#0F172A" text-anchor="middle">Receiving side across a process</text>
+<text x="962.5" y="288.4" font-size="13" fill="#0F172A" text-anchor="middle">boundary: receive, check, decode,</text>
+<text x="962.5" y="306.0" font-size="13" fill="#0F172A" text-anchor="middle">post.</text>
+<rect x="1104" y="206" width="243" height="132" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="1225.5" y="248.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_pool</text>
+<text x="1225.5" y="270.7" font-size="13" fill="#0F172A" text-anchor="middle">Fixed-block pool sized by the model.</text>
+<text x="1225.5" y="288.4" font-size="13" fill="#0F172A" text-anchor="middle">All message storage comes from</text>
+<text x="1225.5" y="306.0" font-size="13" fill="#0F172A" text-anchor="middle">pools.</text>
+<rect x="52" y="352" width="640" height="58" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="372.0" y="375.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_transport_v1  transport plug-ins</text>
+<text x="372.0" y="397.4" font-size="13" fill="#0F172A" text-anchor="middle">shm_ring, unix_socket, and board transports supplied by a board support package</text>
+<rect x="708" y="352" width="640" height="58" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="1028.0" y="375.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">Heap guard</text>
+<text x="1028.0" y="397.4" font-size="13" fill="#0F172A" text-anchor="middle">Link-time wrappers around malloc and friends; counts calls from strict contexts after the freeze point</text>
+<rect x="52" y="424" width="1296" height="48" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="700.0" y="452.5" font-size="14" fill="#0F172A" text-anchor="middle">OS abstraction: thread or task, mutex, semaphore, clock, sleep</text>
+<rect x="880.0" y="437" width="106.9" height="22" rx="11" fill="#1D4ED8"/>
+<text x="933.5" y="452.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">POSIX / Linux</text>
+<rect x="1010.0" y="437" width="84.6" height="22" rx="11" fill="#C2410C"/>
+<text x="1052.3" y="452.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">FreeRTOS</text>
+<rect x="1108.0" y="437" width="123.1" height="22" rx="11" fill="#64748B"/>
+<text x="1169.6" y="452.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">Zephyr: planned</text>
+<text x="30.0" y="520.0" font-size="17" fill="#0F172A" text-anchor="start" font-weight="700">One message across a process boundary</text>
+<text x="30.0" y="542.0" font-size="13" fill="#475569" text-anchor="start">Inside one process the block is handed over without a copy; the path below is used between processes and domains.</text>
+<rect x="30" y="564" width="1340" height="132" rx="14" fill="#F1F6FF" stroke="#1D4ED8" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="46.0" y="589.0" font-size="15" fill="#1D4ED8" text-anchor="start" font-weight="700">Sender process</text>
+<text x="172.8" y="589.0" font-size="13" fill="#475569" text-anchor="start">for example the application on Linux</text>
+<rect x="30" y="820" width="1340" height="132" rx="14" fill="#FFF5EB" stroke="#C2410C" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="46.0" y="845.0" font-size="15" fill="#C2410C" text-anchor="start" font-weight="700">Receiver process</text>
+<text x="184.8" y="845.0" font-size="13" fill="#475569" text-anchor="start">for example the MAC on the RTOS</text>
+<rect x="52" y="600" width="196" height="84" rx="10" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.6"/>
+<text x="150.0" y="627.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">1 loan</text>
+<text x="150.0" y="649.5" font-size="13" fill="#0F172A" text-anchor="middle">Take a block from the</text>
+<text x="150.0" y="667.2" font-size="13" fill="#0F172A" text-anchor="middle">connection&#x27;s pool</text>
+<rect x="276" y="600" width="196" height="84" rx="10" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.6"/>
+<text x="374.0" y="627.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">2 fill in place</text>
+<text x="374.0" y="649.5" font-size="13" fill="#0F172A" text-anchor="middle">The component writes the</text>
+<text x="374.0" y="667.2" font-size="13" fill="#0F172A" text-anchor="middle">message into the block</text>
+<polyline points="249.0,642.0 275.0,642.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="500" y="600" width="196" height="84" rx="10" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.6"/>
+<text x="598.0" y="627.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">3 commit</text>
+<text x="598.0" y="649.5" font-size="13" fill="#0F172A" text-anchor="middle">Hand the block to the</text>
+<text x="598.0" y="667.2" font-size="13" fill="#0F172A" text-anchor="middle">connection</text>
+<polyline points="473.0,642.0 499.0,642.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="724" y="600" width="196" height="84" rx="10" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.6"/>
+<text x="822.0" y="627.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">4 encode</text>
+<text x="822.0" y="649.5" font-size="13" fill="#0F172A" text-anchor="middle">Little endian, no padding,</text>
+<text x="822.0" y="667.2" font-size="13" fill="#0F172A" text-anchor="middle">bounds checked</text>
+<polyline points="697.0,642.0 723.0,642.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="948" y="600" width="196" height="84" rx="10" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.6"/>
+<text x="1046.0" y="618.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">5 frame header</text>
+<text x="1046.0" y="640.7" font-size="13" fill="#0F172A" text-anchor="middle">24 bytes: type hash,</text>
+<text x="1046.0" y="658.4" font-size="13" fill="#0F172A" text-anchor="middle">sequence, length, flags,</text>
+<text x="1046.0" y="676.0" font-size="13" fill="#0F172A" text-anchor="middle">send time</text>
+<polyline points="921.0,642.0 947.0,642.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="1172" y="600" width="196" height="84" rx="10" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.6"/>
+<text x="1270.0" y="627.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">6 try_send</text>
+<text x="1270.0" y="649.5" font-size="13" fill="#0F172A" text-anchor="middle">Non-blocking; block returned</text>
+<text x="1270.0" y="667.2" font-size="13" fill="#0F172A" text-anchor="middle">to the pool</text>
+<polyline points="1145.0,642.0 1171.0,642.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="52" y="856" width="196" height="84" rx="10" fill="#FFE0C2" stroke="#C2410C" stroke-width="1.6"/>
+<text x="150.0" y="883.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">7 try_recv</text>
+<text x="150.0" y="905.5" font-size="13" fill="#0F172A" text-anchor="middle">Ingress polls the transport</text>
+<text x="150.0" y="923.2" font-size="13" fill="#0F172A" text-anchor="middle">from an I/O context</text>
+<rect x="276" y="856" width="196" height="84" rx="10" fill="#FFE0C2" stroke="#C2410C" stroke-width="1.6"/>
+<text x="374.0" y="883.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">8 validate</text>
+<text x="374.0" y="905.5" font-size="13" fill="#0F172A" text-anchor="middle">Type hash, length, sequence</text>
+<text x="374.0" y="923.2" font-size="13" fill="#0F172A" text-anchor="middle">gap; bad frames counted</text>
+<polyline points="249.0,898.0 275.0,898.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="500" y="856" width="196" height="84" rx="10" fill="#FFE0C2" stroke="#C2410C" stroke-width="1.6"/>
+<text x="598.0" y="883.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">9 decode</text>
+<text x="598.0" y="905.5" font-size="13" fill="#0F172A" text-anchor="middle">Into a block from the</text>
+<text x="598.0" y="923.2" font-size="13" fill="#0F172A" text-anchor="middle">receiver&#x27;s pool</text>
+<polyline points="473.0,898.0 499.0,898.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="724" y="856" width="196" height="84" rx="10" fill="#FFE0C2" stroke="#C2410C" stroke-width="1.6"/>
+<text x="822.0" y="874.3" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">10 post</text>
+<text x="822.0" y="896.7" font-size="13" fill="#0F172A" text-anchor="middle">Event to the handler&#x27;s</text>
+<text x="822.0" y="914.4" font-size="13" fill="#0F172A" text-anchor="middle">context; overflow policy</text>
+<text x="822.0" y="932.0" font-size="13" fill="#0F172A" text-anchor="middle">applies</text>
+<polyline points="697.0,898.0 723.0,898.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="948" y="856" width="196" height="84" rx="10" fill="#FFE0C2" stroke="#C2410C" stroke-width="1.6"/>
+<text x="1046.0" y="883.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">11 handler</text>
+<text x="1046.0" y="905.5" font-size="13" fill="#0F172A" text-anchor="middle">on_&lt;port&gt;(self, msg) runs in</text>
+<text x="1046.0" y="923.2" font-size="13" fill="#0F172A" text-anchor="middle">its context</text>
+<polyline points="921.0,898.0 947.0,898.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="1172" y="856" width="196" height="84" rx="10" fill="#FFE0C2" stroke="#C2410C" stroke-width="1.6"/>
+<text x="1270.0" y="883.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">12 release</text>
+<text x="1270.0" y="905.5" font-size="13" fill="#0F172A" text-anchor="middle">Block goes back to the pool</text>
+<text x="1270.0" y="923.2" font-size="13" fill="#0F172A" text-anchor="middle">after the call</text>
+<polyline points="1145.0,898.0 1171.0,898.0" fill="none" stroke="#334155" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<rect x="250" y="720" width="900" height="64" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="700.0" y="746.0" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700">shm_ring: single-producer single-consumer ring of fixed slots in shared memory</text>
+<text x="700.0" y="768.4" font-size="13" fill="#0F172A" text-anchor="middle">Header with magic, version and epoch, so a stale region or a restarted peer is detected</text>
+<polyline points="1270.0,684.0 1270.0,752.0 1152.0,752.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<polyline points="248.0,752.0 150.0,752.0 150.0,854.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
+<text x="30.0" y="980.0" font-size="17" fill="#0F172A" text-anchor="start" font-weight="700">Memory profiles and the freeze point</text>
+<rect x="30" y="1002" width="190" height="40" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="125.0" y="1026.2" font-size="13" fill="#0F172A" text-anchor="middle" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_runtime_init</text>
+<rect x="228" y="1002" width="170" height="40" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="313.0" y="1026.2" font-size="13" fill="#0F172A" text-anchor="middle" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">static wiring</text>
+<rect x="406" y="1002" width="200" height="40" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="506.0" y="1026.2" font-size="13" fill="#0F172A" text-anchor="middle" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_app_initialize</text>
+<rect x="614" y="1002" width="150" height="40" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="689.0" y="1026.2" font-size="13" fill="#0F172A" text-anchor="middle" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">configure</text>
+<rect x="772" y="996" width="190" height="52" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="867.0" y="1026.8" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_heap_freeze</text>
+<rect x="970" y="1002" width="160" height="40" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="1050.0" y="1026.2" font-size="13" fill="#0F172A" text-anchor="middle" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">wf_app_start</text>
+<rect x="1138" y="1002" width="150" height="40" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="1213.0" y="1026.2" font-size="13" fill="#0F172A" text-anchor="middle" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">running</text>
+<rect x="1296" y="1002" width="230" height="40" rx="10" fill="#E2E8F0" stroke="#475569" stroke-width="1.6"/>
+<text x="1411.0" y="1026.2" font-size="13" fill="#0F172A" text-anchor="middle" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">stop, release, report</text>
+<rect x="30" y="1064" width="320" height="84" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="190.0" y="1091.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">STATIC_ONLY</text>
+<text x="190.0" y="1113.5" font-size="13" fill="#0F172A" text-anchor="middle">No allocator call at any time. Counted by the heap</text>
+<text x="190.0" y="1131.2" font-size="13" fill="#0F172A" text-anchor="middle">guard.</text>
+<rect x="370" y="1064" width="320" height="84" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="530.0" y="1091.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">NO_HEAP</text>
+<text x="530.0" y="1113.5" font-size="13" fill="#0F172A" text-anchor="middle">The same for RTOS targets built with dynamic</text>
+<text x="530.0" y="1131.2" font-size="13" fill="#0F172A" text-anchor="middle">allocation off.</text>
+<rect x="710" y="1064" width="320" height="84" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="870.0" y="1091.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">INIT_ONLY</text>
+<text x="870.0" y="1113.5" font-size="13" fill="#0F172A" text-anchor="middle">Allocation allowed before the freeze point, none</text>
+<text x="870.0" y="1131.2" font-size="13" fill="#0F172A" text-anchor="middle">after it.</text>
+<rect x="1050" y="1064" width="320" height="84" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
+<text x="1210.0" y="1091.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">MANAGED</text>
+<text x="1210.0" y="1113.5" font-size="13" fill="#0F172A" text-anchor="middle">Ordinary code for non-real-time parts. Not</text>
+<text x="1210.0" y="1131.2" font-size="13" fill="#0F172A" text-anchor="middle">checked.</text>
+<text x="30.0" y="1174.0" font-size="13" fill="#475569" text-anchor="start">On Linux the C library and the kernel allocate on their own behalf (thread creation, for example). The claim covers generated code, the runtime and checked user contexts, not the whole process.</text>
+<text x="30.0" y="1242.0" font-size="13" fill="#475569" text-anchor="start" font-weight="700">Legend</text>
+<rect x="92" y="1228" width="20" height="18" rx="4" fill="#E2E8F0" stroke="#475569" stroke-width="1.5"/>
+<text x="119.0" y="1242.0" font-size="13" fill="#0F172A" text-anchor="start">Generated code</text>
+<rect x="238.13093750000002" y="1228" width="20" height="18" rx="4" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.5"/>
+<text x="265.1" y="1242.0" font-size="13" fill="#0F172A" text-anchor="start">Linux domain</text>
+<rect x="368.0375" y="1228" width="20" height="18" rx="4" fill="#FFE0C2" stroke="#C2410C" stroke-width="1.5"/>
+<text x="395.0" y="1242.0" font-size="13" fill="#0F172A" text-anchor="start">RTOS domain</text>
+<rect x="502.581875" y="1228" width="20" height="18" rx="4" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
+<text x="529.6" y="1242.0" font-size="13" fill="#0F172A" text-anchor="start">Limit or warning</text>
+</svg>

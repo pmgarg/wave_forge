@@ -204,60 +204,60 @@ export function Canvas() {
   const unplaced = deployment ? model.assembly.instances.filter((i) => !deployment.placements.some((p) => p.instance === i.id)).length : 0;
 
   return (
-    <div className="canvas" ref={wrapper} onDragOver={onDragOver} onDrop={onDrop} data-testid="canvas">
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        nodeTypes={nodeTypes}
-        edgeTypes={edgeTypes}
-        onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
-        onSelectionChange={onSelectionChange}
-        onNodeDragStop={onNodeDragStop}
-        onConnect={onConnect}
-        onDelete={onDelete}
-        isValidConnection={isValidConnection}
-        deleteKeyCode={DELETE_KEYS}
-        minZoom={0.3}
-        maxZoom={1.5}
-        connectionRadius={24}
-        proOptions={{ hideAttribution: false }}
-        nodesFocusable
-        edgesFocusable
-      >
-        <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#cbd5e1" />
-        <Controls showInteractive={false} position="bottom-right" />
-        <Panel position="top-left">
-          <div className="legend" data-testid="legend">
-            <div className="legend-title">
-              {deployment ? <>Domains on <span className="mono">{deployment.board}</span></> : "No deployment"}
-            </div>
-            {(pack?.domains ?? []).map((domain) => (
-              <div className="legend-row" key={domain.id} data-testid={`legend-domain-${domain.id}`}>
-                <span className={`swatch domain-${domain.kind}`} />
-                <span className="mono">{domain.id}</span>
-                <span className="legend-note">{domain.kind}{domain.os && domain.os !== "none" && domain.os !== domain.kind ? ` · ${domain.os}` : ""}</span>
-              </div>
-            ))}
-            {unplaced > 0 ? (
-              <div className="legend-row"><span className="swatch domain-none" /><span className="legend-note">{unplaced} not placed</span></div>
-            ) : null}
-            {deployment && !pack ? <div className="legend-note">board pack '{deployment.board}' is not available</div> : null}
-            <div className="legend-title legend-gap">Links</div>
-            {(["data", "control", "event"] as LinkClass[]).filter((c) => classesInUse.has(c) || c === "data").map((linkClass) => (
-              <div className="legend-row" key={linkClass}>
-                <svg width="26" height="8" aria-hidden="true">
-                  <line x1="0" y1="4" x2="26" y2="4" stroke={CLASS_COLOURS[linkClass]} strokeWidth="2" strokeDasharray={linkClass === "event" ? "6 4" : undefined} />
-                </svg>
-                <span className="legend-note">{linkClass}</span>
-              </div>
-            ))}
-          </div>
-        </Panel>
-        {model.assembly.instances.length === 0 ? (
-          <Panel position="top-center"><div className="canvas-hint">Drag a component from the palette to create an instance.</div></Panel>
+    <div className="canvas-wrap">
+      <div className="legend" data-testid="legend">
+        <span className="legend-title">
+          {deployment ? <>Domains on <span className="mono">{deployment.board}</span></> : "No deployment"}
+        </span>
+        {(pack?.domains ?? []).map((domain) => (
+          <span className="legend-row" key={domain.id} data-testid={`legend-domain-${domain.id}`}>
+            <span className={`swatch domain-${domain.kind}`} />
+            <span className="mono">{domain.id}</span>
+            <span className="legend-note">{domain.kind}{domain.os && domain.os !== "none" && domain.os !== domain.kind ? ` · ${domain.os}` : ""}</span>
+          </span>
+        ))}
+        {unplaced > 0 ? (
+          <span className="legend-row"><span className="swatch domain-none" /><span className="legend-note">{unplaced} not placed</span></span>
         ) : null}
-      </ReactFlow>
+        {deployment && !pack ? <span className="legend-note">board pack '{deployment.board}' is not available</span> : null}
+        <span className="legend-sep" />
+        <span className="legend-title">Links</span>
+        {(["data", "control", "event"] as LinkClass[]).map((linkClass) => (
+          <span className={"legend-row" + (classesInUse.has(linkClass) ? "" : " unused")} key={linkClass}>
+            <svg width="24" height="8" aria-hidden="true">
+              <line x1="0" y1="4" x2="24" y2="4" stroke={CLASS_COLOURS[linkClass]} strokeWidth="2" strokeDasharray={linkClass === "event" ? "6 4" : undefined} />
+            </svg>
+            <span className="legend-note">{linkClass}</span>
+          </span>
+        ))}
+      </div>
+      <div className="canvas" ref={wrapper} onDragOver={onDragOver} onDrop={onDrop} data-testid="canvas">
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
+          onNodesChange={onNodesChange}
+          onEdgesChange={onEdgesChange}
+          onSelectionChange={onSelectionChange}
+          onNodeDragStop={onNodeDragStop}
+          onConnect={onConnect}
+          onDelete={onDelete}
+          isValidConnection={isValidConnection}
+          deleteKeyCode={DELETE_KEYS}
+          minZoom={0.3}
+          maxZoom={1.5}
+          connectionRadius={24}
+          nodesFocusable
+          edgesFocusable
+        >
+          <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#cbd5e1" />
+          <Controls showInteractive={false} position="bottom-right" />
+          {model.assembly.instances.length === 0 ? (
+            <Panel position="top-center"><div className="canvas-hint">Drag a component from the palette to create an instance.</div></Panel>
+          ) : null}
+        </ReactFlow>
+      </div>
     </div>
   );
 }
