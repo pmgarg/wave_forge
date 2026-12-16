@@ -163,6 +163,62 @@ def test_code05_negative_copy_and_local_alias(ref) -> None:
     """))
 
 
+def test_code05_message_pointer_kept_in_a_function_static_variable(ref) -> None:
+    # Audit finding m10: a static declared inside the handler outlives the call like a global.
+    findings = by_rule(scan(ref, """
+        void MacScheduler_on_from_app(MacScheduler *self, const Pdu *msg) {
+            static const Pdu *s_last;
+            static const uint8_t *s_data, *s_other;
+            static const Pdu *s_first = msg;
+            static _Thread_local const Pdu *s_tls;
+            static int s_count = 0;
+            s_last = msg;
+            s_data = msg->payload;
+            s_other = (const uint8_t *)&msg->seq;
+            s_tls = msg;
+            s_count = msg->seq;
+            (void)self;
+        }
+    """), "A-CODE-05")
+    assert sorted((f.evidence["target"], f.evidence["line"]) for f in findings) == [
+        ("s_data", 9), ("s_first", 5), ("s_last", 8), ("s_other", 10), ("s_tls", 11)]
+    assert all(f.evidence["storage"] == "function_static" for f in findings)
+    assert "function-static variable 's_last'" in next(f.message for f in findings if f.evidence["target"] == "s_last")
+
+
+def test_code05_local_alias_is_followed_into_longer_lived_storage(ref) -> None:
+    findings = by_rule(scan(ref, """
+        static const uint8_t *g_bytes;
+        void MacScheduler_on_from_app(MacScheduler *self, const Pdu *msg) {
+            static const Pdu *s_keep;
+            const Pdu *p = msg;
+            const uint8_t *q = p->payload;
+            const Pdu *other = self->scratch;
+            s_keep = p;
+            g_bytes = q;
+            self->last = other;
+            p = self->scratch;
+            self->prev = p;
+        }
+    """), "A-CODE-05")
+    assert sorted((f.evidence["target"], f.evidence["line"]) for f in findings) == [("g_bytes", 9), ("s_keep", 8)]
+
+
+def test_code05_negative_statics_that_hold_copies(ref) -> None:
+    assert "A-CODE-05" not in rule_ids(scan(ref, """
+        void MacScheduler_on_from_app(MacScheduler *self, const Pdu *msg) {
+            static Pdu s_copy;
+            static uint32_t s_seq;
+            static uint8_t s_buf[64];
+            const Pdu *p = msg;
+            s_copy = *msg;
+            s_seq = p->seq;
+            memcpy(s_buf, msg->payload, sizeof s_buf);
+            (void)self;
+        }
+    """))
+
+
 # -- A-CODE-06 ------------------------------------------------------------------
 def test_code06_unchecked_send_commit_loan(ref) -> None:
     findings = scan(ref, """

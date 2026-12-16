@@ -887,6 +887,34 @@ def _local_names(fn: cscan.Function) -> set[str]:
     return names
 
 
+_STATIC_STORAGE = frozenset({"static", "_Thread_local", "thread_local", "__thread"})
+
+
+def _static_local_names(fn: cscan.Function) -> set[str]:
+    """Names declared in the body with static or thread storage: they outlive the call like a global."""
+    names: set[str] = set()
+    for stmt in _statements(fn.body):
+        if not stmt or stmt[0].text not in _STATIC_STORAGE:
+            continue
+        depth, in_init = 0, False
+        for k, tok in enumerate(stmt):
+            if tok.kind == "punct" and tok.text in "([{":
+                depth += 1
+            elif tok.kind == "punct" and tok.text in ")]}":
+                depth = max(0, depth - 1)
+            if depth:
+                continue
+            if tok.text == ",":
+                in_init = False
+            elif tok.text == "=":
+                in_init = True
+            elif tok.is_id and not in_init:
+                nxt = stmt[k + 1].text if k + 1 < len(stmt) else ";"
+                if nxt in (",", "=", "[", ";"):
+                    names.add(tok.text)
+    return names
+
+
 _ASSIGN_OPS = frozenset({"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="})
 
 
@@ -1071,6 +1099,9 @@ def scan_source(text: str, label: str, ctx: FileContext) -> tuple[list[Finding],
         # A-CODE-05 retaining msg beyond the handler
         if "msg" in fn.param_names and (hooks.get(fn.name) == "rt" or "_on_" in fn.name):
             locals_ = _local_names(fn)
+            statics = _static_local_names(fn)       # outlive the call although declared in the body
+            whole: set[str] = {"msg"}               # msg and local aliases of the message pointer
+            inner: dict[str, str] = {}              # local pointers into the message -> what they point to
             for stmt in _statements(body):
                 depth, eq = 0, -1
                 for k, tok in enumerate(stmt):
@@ -1086,23 +1117,36 @@ def scan_source(text: str, label: str, ctx: FileContext) -> tuple[list[Finding],
                 lhs, rhs = stmt[:eq], _strip_casts(stmt[eq + 1:])
                 texts = [t.text for t in rhs]
                 kind = None
-                if texts == ["msg"]:
+                if len(texts) == 1 and texts[0] in whole:
                     kind = "the message pointer"
-                elif texts[:1] == ["&"] and "msg" in texts[1:3]:
+                elif len(texts) == 1 and texts[0] in inner:
+                    kind = inner[texts[0]]
+                elif texts[:1] == ["&"] and whole & set(texts[1:3]):
                     kind = "a pointer into the message"
-                elif len(texts) == 3 and texts[0] == "msg" and texts[1] == "->" and texts[2] in ctx.pointer_fields:
+                elif len(texts) == 3 and texts[0] in whole and texts[1] == "->" and texts[2] in ctx.pointer_fields:
                     kind = f"a pointer to the message's '{texts[2]}' buffer"
+                plain = not any(t.text in ("->", ".", "[") for t in lhs)
+                name = next((t.text for t in reversed(lhs) if t.is_id), "") if plain else ""
+                if plain and name in locals_ and name not in statics and name != "msg":
+                    # A local of this call: not kept, but from here on it stands for what it was given.
+                    whole.discard(name)
+                    inner.pop(name, None)
+                    if kind == "the message pointer":
+                        whole.add(name)
+                    elif kind is not None:
+                        inner[name] = kind
+                    continue
                 if kind is None or _is_declaration(lhs):
                     continue
-                target = " ".join(t.text for t in lhs)
-                if not any(t.text in ("->", ".", "[") for t in lhs):
-                    name = next((t.text for t in reversed(lhs) if t.is_id), "")
-                    if name in locals_:
-                        continue
+                static_local = plain and name in statics
+                target = name if static_local else " ".join(t.text for t in lhs)
                 out.append(_finding(
                     "A-CODE-05", subject(stmt[eq].line),
-                    f"'{fn.name}' stores {kind} in '{target}', which outlives the call",
-                    {"file": label, "line": stmt[eq].line, "function": fn.name, "target": target}))
+                    f"'{fn.name}' stores {kind} in "
+                    + (f"the function-static variable '{name}'" if static_local else f"'{target}'")
+                    + ", which outlives the call",
+                    {"file": label, "line": stmt[eq].line, "function": fn.name, "target": target,
+                     **({"storage": "function_static"} if static_local else {})}))
 
         # A-CODE-06 unchecked send / commit / loan
         for name, idx in calls:

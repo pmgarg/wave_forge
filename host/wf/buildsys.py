@@ -4,24 +4,36 @@ Shared by `wf build`, `wf run` and `wf test`. Everything here works from what
 `wf generate` left in OUT: `wf-manifest.json` (user directory, model, deployment) and
 `gen/wf-ir.json` (the resolved IR the native backend saved), so no model file is needed.
 
-Exit codes follow the CLI: 0 ok, 1 a build product ran and failed, 2 a request that does
-not fit the model (a --set for a property that does not exist), 3 a capability is missing
-(tool chain, simulator, generated FPGA model), 5 a tool failed.
+Exit codes (one table for every wf command, see EXIT_CODES):
+  0  ok
+  1  the run or a test failed (a functional failure of the waveform)
+  2  the model, a pack, an argument or the output directory is not usable
+  3  incomplete: a tool, tool chain or capability is missing, or nothing could be judged
+  4  a generated file was edited by hand
+  5  internal error of WaveForge
+  6  the build failed in user or generated code (compile or link error)
+  130 / 143  interrupted by SIGINT (Ctrl+C) / SIGTERM, after the processes were stopped
 """
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import json
+import math
 import os
 import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from wf import artifacts
 from wf.artifacts import MANIFEST_NAME
 from wf.paths import runtime_dir
 
@@ -29,20 +41,40 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
 EXIT_MISSING = 3
-EXIT_TOOL = 5
+EXIT_CONFLICT = 4
+EXIT_INTERNAL = 5
+EXIT_BUILD = 6
+EXIT_TOOL = EXIT_INTERNAL      # the older name
+EXIT_CODES = {
+    EXIT_OK: "ok",
+    EXIT_FAILED: "the run or a test failed",
+    EXIT_USAGE: "the model, a pack, an argument or the output directory is not usable",
+    EXIT_MISSING: "incomplete: a tool, tool chain or capability is missing, or nothing could be judged",
+    EXIT_CONFLICT: "a generated file was edited by hand",
+    EXIT_INTERNAL: "internal error",
+    EXIT_BUILD: "the build failed in user or generated code",
+}
 
 HOST_EXECUTIONS = ("native_process", "freertos_posix_sim", "verilated_process")
 GEN_FLAGS = ["-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
 USER_FLAGS = ["-std=c11", "-Wall", "-Wextra"]
 RESULT_PREFIX = "WF_RESULT "
 TEST_RESULT_PREFIX = "WF_TEST_RESULT "
+STOP_MARKER = "WF_STOP_REQUESTED"       # printed by a process that decided to stop (see wf_main.c)
+LINGER_OPTION = "--linger-ms"
+LINGER_MS = 20000
 TERMINATE_GRACE_S = 5.0
+LOSSY_POLICIES = ("drop_new", "drop_oldest", "keep_latest")
+REPORT_LOG_BYTES = 256 * 1024           # per process and stream, in report.json
+READ_LOG_BYTES = 64 * 1024 * 1024       # how much of a process log is looked at for the result line
+MAX_DURATION_MS = 10 ** 12
+MAX_TIMEOUT_S = 10 ** 7
 
 
 class BuildsysError(Exception):
     """A problem the user can fix; `code` is the exit code to use."""
 
-    def __init__(self, message: str, code: int = EXIT_TOOL):
+    def __init__(self, message: str, code: int = EXIT_INTERNAL):
         super().__init__(message)
         self.code = code
 
@@ -56,6 +88,129 @@ def emit(write) -> None:
         try:
             sys.stdout = open(os.devnull, "w")   # keep the interpreter from complaining again at exit
         except OSError:
+            pass
+
+
+# --------------------------------------------------------------------------- signals and child processes
+
+class Interrupted(BaseException):
+    """SIGINT, SIGTERM or SIGHUP arrived; raised once, in the main thread."""
+
+    def __init__(self, signum: int):
+        super().__init__(signal.Signals(signum).name)
+        self.signum = int(signum)
+
+    @property
+    def name(self) -> str:
+        return signal.Signals(self.signum).name
+
+    @property
+    def exit_code(self) -> int:
+        return 128 + self.signum
+
+
+class _SignalState:
+    def __init__(self) -> None:
+        self.pending: int | None = None     # first signal seen
+        self.count = 0
+        self.deferred = 0                   # > 0: code polls `pending` instead of being interrupted
+
+
+_SIGNALS = _SignalState()
+
+
+def _on_signal(signum, _frame) -> None:
+    _SIGNALS.count += 1
+    if _SIGNALS.pending is None:
+        _SIGNALS.pending = int(signum)
+        if not _SIGNALS.deferred:
+            raise Interrupted(signum)
+    # Later signals do not interrupt the clean-up; a second one makes it skip the grace period.
+
+
+@contextlib.contextmanager
+def interruptible():
+    """Turn SIGINT, SIGTERM and SIGHUP into one `Interrupted` (or a polled flag inside `run`).
+
+    Used by the commands so that an interrupted `wf run`, `wf test` or `wf build` stops its
+    child processes, removes what the run created and exits 130/143 without a traceback.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    _SIGNALS.pending, _SIGNALS.count = None, 0
+    previous = {}
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        try:
+            previous[sig] = signal.signal(sig, _on_signal)
+        except (ValueError, OSError):
+            pass
+    try:
+        yield
+    finally:
+        for sig, old in previous.items():
+            try:
+                signal.signal(sig, old)
+            except (ValueError, OSError, TypeError):
+                pass
+
+
+@contextlib.contextmanager
+def _deferred_signals():
+    _SIGNALS.deferred += 1
+    try:
+        yield
+    finally:
+        _SIGNALS.deferred -= 1
+
+
+_PR_SET_PDEATHSIG = 1
+_LIBC: object = None
+
+
+def _libc():
+    global _LIBC
+    if _LIBC is None:
+        try:
+            _LIBC = ctypes.CDLL(None, use_errno=True)
+        except OSError:
+            _LIBC = False
+    return _LIBC
+
+
+def _child_setup(death_signal: int = signal.SIGTERM):
+    """A preexec function: own process group, and `death_signal` when wf itself dies.
+
+    The process group keeps a Ctrl+C on the terminal away from the children, so wf stops
+    them in order; PR_SET_PDEATHSIG (Linux) covers the case that wf is killed and can stop
+    nothing: the kernel then delivers the signal and the children shut down on their own.
+    """
+    libc = _libc() if sys.platform.startswith("linux") else False
+    parent = os.getpid()
+
+    def setup() -> None:
+        try:
+            os.setpgid(0, 0)
+        except OSError:
+            pass
+        if libc:
+            try:
+                libc.prctl(_PR_SET_PDEATHSIG, int(death_signal), 0, 0, 0)
+            except Exception:   # noqa: BLE001 - never fail the launch for this
+                pass
+            if os.getppid() != parent:      # the parent died before prctl took effect
+                os.kill(os.getpid(), death_signal)
+    return setup
+
+
+def _signal_group(proc: subprocess.Popen, sig: int) -> None:
+    """Signal a child and whatever it started (it leads its own process group)."""
+    try:
+        os.killpg(proc.pid, sig)
+    except (ProcessLookupError, PermissionError):
+        try:
+            proc.send_signal(sig)
+        except (ProcessLookupError, OSError):
             pass
 
 
@@ -84,26 +239,30 @@ class Output:
 def load_output(out_dir: str | Path, user_dir: str | Path | None = None) -> Output:
     out = Path(out_dir).resolve()
     manifest_path = out / MANIFEST_NAME
+    if out.exists() and not out.is_dir():
+        raise BuildsysError(f"{out} is not a directory; give the output directory of `wf generate`", EXIT_USAGE)
     if not manifest_path.is_file():
         raise BuildsysError(f"{out}: no {MANIFEST_NAME}; run `wf generate MODEL --deployment D --out {out_dir}` first",
                             EXIT_MISSING)
     try:
-        manifest = json.loads(manifest_path.read_text())
-    except (OSError, ValueError) as exc:
-        raise BuildsysError(f"{manifest_path}: cannot read manifest: {exc}") from exc
+        manifest = artifacts.read_manifest(out)
+    except artifacts.ManifestError as exc:
+        raise BuildsysError(f"cannot read manifest: {exc}", EXIT_USAGE) from exc
     ir_path = out / "gen" / "wf-ir.json"
     if not ir_path.is_file():
         raise BuildsysError(f"{out}: no gen/wf-ir.json; generate with the native backend "
                             "(`wf generate` without --backends, or --backends native,...)", EXIT_MISSING)
     try:
         ir = json.loads(ir_path.read_text())
-    except (OSError, ValueError) as exc:
-        raise BuildsysError(f"{ir_path}: cannot read the saved IR: {exc}") from exc
-    if ir.get("ir_digest") != manifest.get("ir_digest"):
-        raise BuildsysError(f"{out}: gen/wf-ir.json does not match the manifest; run `wf generate` again")
-    user = Path(user_dir).resolve() if user_dir else Path(manifest.get("user_dir") or out / "user")
-    if not user.is_absolute():
-        user = (Path.cwd() / user).resolve()
+    except (OSError, ValueError, RecursionError) as exc:
+        raise BuildsysError(f"{ir_path}: cannot read the saved IR: {exc}; run `wf generate` again", EXIT_USAGE) from exc
+    native = (manifest.get("backends") or {}).get("native") or {}
+    if not isinstance(ir, dict) or ir.get("ir_digest") != native.get("ir_digest", manifest.get("ir_digest")):
+        raise BuildsysError(f"{out}: gen/wf-ir.json does not match the manifest; run `wf generate` again", EXIT_USAGE)
+    if user_dir:
+        user = Path(user_dir).resolve()
+    else:
+        user = artifacts.manifest_user_dir(out, manifest)   # relative record first: the tree may have moved
     if not user.is_dir():
         raise BuildsysError(f"user code directory {user} does not exist; pass --user-dir", EXIT_MISSING)
     return Output(out=out, manifest=manifest, ir=ir, user_dir=user)
