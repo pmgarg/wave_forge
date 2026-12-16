@@ -82,6 +82,60 @@ static void test_codec_{{ msg.name }}(void)
 {% endfor %}
     WF_TEST_STATUS({{ msg.name }}_decode(NULL, 0u, &received), WF_INVALID);
 }
+{% if msg.golden %}
+
+/* The wire layout itself. These bytes were computed by the generator from the wire format
+ * rules, not by {{ msg.name }}_encode: a change of field order, width, byte order or length
+ * prefix in the generated codec shows up here. */
+static const uint8_t golden_{{ msg.name }}[{{ msg.golden.bytes }}] = {
+{% for row in msg.golden.rows %}
+    {{ row }},
+{% endfor %}
+};
+
+static void test_wire_{{ msg.name }}(void)
+{
+    static {{ msg.name }} m;
+    static uint8_t wire[{{ msg.upper }}_MAX_WIRE_BYTES + 2u];
+    size_t len = 0;
+
+    memset(&m, 0, sizeof m);
+{% for line in msg.golden.assigns %}
+    {{ line }}
+{% endfor %}
+    WF_TEST_STATUS({{ msg.name }}_encode(&m, wire, sizeof wire, &len), WF_OK);
+    WF_TEST_CHECK(len == sizeof golden_{{ msg.name }});
+    WF_TEST_CHECK(len == sizeof golden_{{ msg.name }} && memcmp(wire, golden_{{ msg.name }}, sizeof golden_{{ msg.name }}) == 0);
+
+    memset(&m, 0xA5, sizeof m);
+    WF_TEST_STATUS({{ msg.name }}_decode(golden_{{ msg.name }}, sizeof golden_{{ msg.name }}, &m), WF_OK);
+{% for check in msg.golden.checks %}
+    WF_TEST_CHECK({{ check }});
+{% endfor %}
+{% for b in msg.golden.bounds %}
+
+    {   /* `{{ b.id }}` one byte longer than its bound, in a frame that is long enough to hold it:
+         * only the bound check of the decoder can refuse it. */
+        size_t n = {{ b.offset }}u;
+
+        memcpy(wire, golden_{{ msg.name }}, n);
+        wire[n++] = (uint8_t)(({{ b.max_bytes }}u + 1u) & 0xffu);
+        wire[n++] = (uint8_t)(({{ b.max_bytes }}u + 1u) >> 8);
+        memset(wire + n, 0x5a, {{ b.max_bytes }}u + 1u);
+        n += {{ b.max_bytes }}u + 1u;
+        memcpy(wire + n, golden_{{ msg.name }} + {{ b.offset + 2 + b.used }}u, sizeof golden_{{ msg.name }} - {{ b.offset + 2 + b.used }}u);
+        n += sizeof golden_{{ msg.name }} - {{ b.offset + 2 + b.used }}u;
+        WF_TEST_STATUS({{ msg.name }}_decode(wire, n, &m), WF_INVALID);
+    }
+{% endfor %}
+{% for b in msg.golden.bools %}
+
+    memcpy(wire, golden_{{ msg.name }}, sizeof golden_{{ msg.name }});
+    wire[{{ b.offset }}u] = 2u;   /* `{{ b.id }}`: a bool on the wire is 0 or 1 */
+    WF_TEST_STATUS({{ msg.name }}_decode(wire, sizeof golden_{{ msg.name }}, &m), WF_INVALID);
+{% endfor %}
+}
+{% endif %}
 {% endfor %}
 
 /* ---- lifecycle ------------------------------------------------------------------ */
@@ -152,6 +206,19 @@ static bool same_{{ p.id }}(const {{ p.c_type }} *a, const {{ p.c_type }} *b)
 {% endif %}
 {% endfor %}
 
+{% if c.properties %}
+/* One row of the property table against the model: its position, type, access mode, the size
+ * of its value in bytes, its kinds and (sequence) its capacity. The numbers come from the model. */
+static bool descriptor_is(uint32_t macro_index, uint32_t model_index, wf_prop_type type, bool readonly,
+                          uint32_t bytes, uint32_t kinds, uint32_t max_count)
+{
+    const wf_property_desc *d = &{{ c.id }}_harness_component()->properties[macro_index];
+
+    return macro_index == model_index && d->type == type && d->readonly == readonly && d->bytes == bytes
+           && d->kinds == (kinds) && d->max_count == max_count;
+}
+
+{% endif %}
 /* configure/query round trip, access mode and size checks, through the operations table. */
 static void test_properties(void)
 {
@@ -179,6 +246,7 @@ static void test_properties(void)
         memcpy(&got, &other, sizeof got);
         WF_TEST_CHECK(strcmp({{ c.id }}_harness_component()->properties[{{ p.macro }}].id, "{{ p.id }}") == 0);
         WF_TEST_CHECK({{ c.id }}_harness_component()->properties[{{ p.macro }}].bytes == sizeof got);
+        WF_TEST_CHECK(descriptor_is({{ p.macro }}, {{ p.index }}u, {{ p.wf_type }}, {{ "true" if p.readonly else "false" }}, {{ p.storage_bytes }}u, {{ p.kinds }}, {{ p.max_count }}u));
         WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got, &bytes), WF_OK);
         WF_TEST_CHECK(bytes == sizeof got && same_{{ p.id }}({{ ref }}got, {{ ref }}initial));   /* the model default */
         WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got - 1u, &bytes), WF_TOO_SMALL);
@@ -239,6 +307,7 @@ static void test_properties(void)
         {{ p.c_type }} got = other;
 
         WF_TEST_CHECK(strcmp({{ c.id }}_harness_component()->properties[{{ p.macro }}].id, "{{ p.id }}") == 0);
+        WF_TEST_CHECK(descriptor_is({{ p.macro }}, {{ p.index }}u, {{ p.wf_type }}, {{ "true" if p.readonly else "false" }}, {{ p.storage_bytes }}u, {{ p.kinds }}, 0u));
         WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got, &bytes), WF_OK);
         WF_TEST_CHECK(bytes == sizeof got && got == initial);                     /* the model default */
         WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got - 1u, &bytes), WF_TOO_SMALL);
@@ -435,6 +504,16 @@ static void test_connections(void)
         WF_TEST_STATUS({{ c.id }}_harness_{{ p.id }}_set_connected(true), WF_OK);
         WF_TEST_STATUS({{ c.id }}_{{ p.id }}_send(self, &zero), WF_OK);
         WF_TEST_CHECK({{ c.id }}_harness_{{ p.id }}_count() == sent + 2u);        /* traffic resumes */
+        if (WF_TEST_STATUS({{ c.id }}_{{ p.id }}_loan(self, &loan), WF_OK) && WF_TEST_CHECK(loan != NULL)) {
+            memset(loan, 0, sizeof *loan);
+            WF_TEST_STATUS({{ c.id }}_{{ p.id }}_commit(self, loan), WF_OK);       /* loan + commit sends as well */
+            WF_TEST_CHECK({{ c.id }}_harness_{{ p.id }}_count() == sent + 3u);
+            loan = NULL;
+            if (WF_TEST_STATUS({{ c.id }}_{{ p.id }}_loan(self, &loan), WF_OK)) {
+                WF_TEST_STATUS({{ c.id }}_{{ p.id }}_cancel(self, loan), WF_OK);   /* cancel sends nothing */
+                WF_TEST_CHECK({{ c.id }}_harness_{{ p.id }}_count() == sent + 3u);
+            }
+        }
     }
 {% endfor %}
 }
@@ -470,6 +549,11 @@ int wf_main(int argc, char **argv)
     wf_test_begin(SUITE, "codec_{{ msg.name }}");
     test_codec_{{ msg.name }}();
     (void)wf_test_end();
+{% if msg.golden %}
+    wf_test_begin(SUITE, "wire_{{ msg.name }}");
+    test_wire_{{ msg.name }}();
+    (void)wf_test_end();
+{% endif %}
 {% endfor %}
     {{ c.id }}_harness_run("lifecycle", test_lifecycle);
     {{ c.id }}_harness_run("properties", test_properties);

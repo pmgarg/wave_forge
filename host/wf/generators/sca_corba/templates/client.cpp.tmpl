@@ -37,9 +37,13 @@
 #include <omniORB4/CORBA.h>
 #include <omniORB4/Naming.hh>
 
-#include "CF_base.hh"
-#include "WFRemote.hh"
 #include "wf_corba/idl_features.hpp"
+
+#include "CF_base.hh"
+#if WF_CORBA_HAS_DEVICE_IDL
+#include "CF_device.hh"
+#endif
+#include "WFRemote.hh"
 
 namespace {
 
@@ -52,6 +56,12 @@ struct ReadOnly {
 };
 const ReadOnly k_readonly[] = {
 @READONLY_ROWS@
+    {nullptr, nullptr}   // terminator
+};
+
+// Properties of kind allocation of the device components: {component definition, property}.
+const ReadOnly k_allocation[] = {
+@ALLOCATION_ROWS@
     {nullptr, nullptr}   // terminator
 };
 
@@ -77,6 +87,12 @@ struct Component {
     CF::PropertySet_var property_set;
     CF::TestableInterface_var testable;
     CF::PortAccessor_var port_accessor;
+#if WF_CORBA_HAS_DEVICE_IDL
+    // Nil unless the component is a device.
+    CF::DeviceAttributes_var device_attributes;
+    CF::AdministratableInterface_var administratable;
+    CF::CapacityManagement_var capacity;
+#endif
 };
 
 // ---------------------------------------------------------------------------- step log
@@ -319,6 +335,15 @@ std::string describe(const CORBA::Exception &e)
     if (CF::TestableInterface::UnknownTest::_downcast(&e) != nullptr) {
         return "CF::TestableInterface::UnknownTest";
     }
+#if WF_CORBA_HAS_DEVICE_IDL
+    if (const CF::CapacityManagement::InvalidCapacity *x = CF::CapacityManagement::InvalidCapacity::_downcast(&e)) {
+        return "CF::CapacityManagement::InvalidCapacity: " + std::string(x->msg) + " [capacities: "
+               + showProperties(x->capacities) + "]";
+    }
+    if (const CF::InvalidState *x = CF::InvalidState::_downcast(&e)) {
+        return "CF::InvalidState: " + std::string(x->msg);
+    }
+#endif
     if (const CF::PortAccessor::InvalidPort *x = CF::PortAccessor::InvalidPort::_downcast(&e)) {
 #if WF_CORBA_INVALID_PORT_HAS_CONNECTION
         return "CF::PortAccessor::InvalidPort: port '" + std::string(x->invalidConnections.portConnectionId.portName)
@@ -529,7 +554,139 @@ bool queryCounters(WFRemote::WaveformApplication_ptr app, std::vector<Component>
     return ok;
 }
 
+// ---------------------------------------------------------------------------- devices, connections
+
+#if WF_CORBA_HAS_DEVICE_IDL
+std::string deviceState(Component &c)
+{
+    const CF::DeviceAttributes::OperationalType operational = c.device_attributes->operationalState();
+    const CF::AdministratableInterface::AdminType admin = c.administratable->adminState();
+    const CF::CapacityManagement::UsageType usage = c.capacity->usageState();
+    return std::string("operational=") + (operational == CF::DeviceAttributes::ENABLED ? "ENABLED" : "DISABLED")
+           + " admin=" + (admin == CF::AdministratableInterface::LOCKED ? "LOCKED"
+                          : admin == CF::AdministratableInterface::SHUTTING_DOWN ? "SHUTTING_DOWN" : "UNLOCKED")
+           + " usage=" + (usage == CF::CapacityManagement::IDLE ? "IDLE"
+                          : usage == CF::CapacityManagement::ACTIVE ? "ACTIVE" : "BUSY");
+}
+
+// The value 1 in the type of `like`.
+bool amountOne(const CORBA::Any &like, CORBA::Any &out);
+#endif
+
+// The base device interfaces of every device component: the three states, and one unit of
+// each capacity (property of kind allocation) allocated and given back.
+void deviceSteps(std::vector<Component> &components)
+{
+#if WF_CORBA_HAS_DEVICE_IDL
+    for (Component &c : components) {
+        if (CORBA::is_nil(c.device_attributes)) {
+            continue;
+        }
+        step("device " + c.id, [&]() { return deviceState(c); });
+        for (const ReadOnly *row = k_allocation; row->component_type != nullptr; ++row) {
+            if (c.type != row->component_type) {
+                continue;
+            }
+            const std::string property(row->property);
+            step("allocate " + c.id + "." + property, [&]() -> std::string {
+                CORBA::Any amount;
+                if (!amountOne(queryOne(c.property_set, property), amount)) {
+                    throw Failure("the capacity is not an integer amount");
+                }
+                if (!c.capacity->allocateCapacity(one(property, amount))) {
+                    throw Failure("allocateCapacity returned false: the capacity is not available");
+                }
+                const std::string during = deviceState(c);
+                c.capacity->deallocateCapacity(one(property, amount));
+                return "1 allocated (" + during + "), given back (" + deviceState(c) + ")";
+            });
+        }
+    }
+#else
+    (void)components;
+#endif
+}
+
+#if WF_CORBA_HAS_DEVICE_IDL
+bool amountOne(const CORBA::Any &like, CORBA::Any &out)
+{
+    CORBA::TypeCode_var type = like.type();
+    switch (type->kind()) {
+    case CORBA::tk_octet: out <<= CORBA::Any::from_octet(1); return true;
+    case CORBA::tk_ushort: out <<= static_cast<CORBA::UShort>(1); return true;
+    case CORBA::tk_ulong: out <<= static_cast<CORBA::ULong>(1); return true;
+    case CORBA::tk_ulonglong: out <<= static_cast<CORBA::ULongLong>(1); return true;
+    case CORBA::tk_short: out <<= static_cast<CORBA::Short>(1); return true;
+    case CORBA::tk_long: out <<= static_cast<CORBA::Long>(1); return true;
+    case CORBA::tk_longlong: out <<= static_cast<CORBA::LongLong>(1); return true;
+    default: return false;
+    }
+}
+#endif
+
+// The connection table of the process through the application object.
+void connectionSteps(WFRemote::WaveformApplication_ptr app, bool reconnect)
+{
+#if WF_CORBA_HAS_APPLICATION_MANAGER
+    CF::PortAccessor::Connections table;
+    step("connections of the application", [&]() {
+        app->getProvidesPorts(table);
+        std::string text;
+        for (CORBA::ULong n = 0; n < table.length(); ++n) {
+            text += std::string(n ? " " : "") + table[n].portConnectionId.connectionId.in() + "->"
+                    + table[n].portConnectionId.portName.in();
+        }
+        return table.length() ? text : std::string("none");
+    });
+    if (reconnect && table.length() > 0) {
+        const std::string id(table[0].portConnectionId.connectionId.in());
+        step("disconnect and connect " + id, [&]() {
+            CF::PortAccessor::Disconnections off;
+            off.length(1);
+            off[0].connectionId = id.c_str();
+            off[0].portName = "";
+            app->disconnectPorts(off);
+            CF::PortAccessor::Connections on;
+            on.length(1);
+            on[0].portConnectionId.connectionId = id.c_str();
+            on[0].portConnectionId.portName = "";
+            on[0].portReference = CORBA::Object::_nil();
+            app->connectUsesPorts(on);
+            return std::string("disconnected, connected again");
+        });
+    }
+#else
+    (void)app;
+    (void)reconnect;
+#endif
+}
+
 // ---------------------------------------------------------------------------- scenarios
+
+// The values given with --set, through the component objects; each one is read back.
+void applySets(std::vector<Component> &components, const Options &opt)
+{
+    for (const std::string &spec : opt.sets) {
+        step("configure " + spec, [&]() -> std::string {
+            std::string instance, property, value;
+            split(spec, instance, property, value);
+            Component *c = find(components, instance);
+            if (c == nullptr) {
+                throw Failure("no instance '" + instance + "' in this server");
+            }
+            CORBA::Any wanted;
+            if (!parse(value, queryOne(c->property_set, property), wanted)) {
+                throw Failure("'" + value + "' is not a value of the type of " + instance + "." + property);
+            }
+            c->property_set->configure(one(property, wanted));
+            const std::string now = show(queryOne(c->property_set, property));
+            if (now != show(wanted)) {
+                throw Failure("query returns " + now + " after configure");
+            }
+            return "query returns " + now;
+        });
+    }
+}
 
 void scenarioFull(WFRemote::WaveformApplication_ptr app, std::vector<Component> &components, const Options &opt)
 {
@@ -556,26 +713,7 @@ void scenarioFull(WFRemote::WaveformApplication_ptr app, std::vector<Component> 
             });
         }
     }
-    for (const std::string &spec : opt.sets) {
-        step("configure " + spec, [&]() -> std::string {
-            std::string instance, property, value;
-            split(spec, instance, property, value);
-            Component *c = find(components, instance);
-            if (c == nullptr) {
-                throw Failure("no instance '" + instance + "' in this server");
-            }
-            CORBA::Any wanted;
-            if (!parse(value, queryOne(c->property_set, property), wanted)) {
-                throw Failure("'" + value + "' is not a value of the type of " + instance + "." + property);
-            }
-            c->property_set->configure(one(property, wanted));
-            const std::string now = show(queryOne(c->property_set, property));
-            if (now != show(wanted)) {
-                throw Failure("query returns " + now + " after configure");
-            }
-            return "query returns " + now;
-        });
-    }
+    applySets(components, opt);
     // One refused request in every run: a read-only property cannot be configured.
     for (Component &c : components) {
         const ReadOnly *row = k_readonly;
@@ -601,6 +739,8 @@ void scenarioFull(WFRemote::WaveformApplication_ptr app, std::vector<Component> 
             return ports.length() ? text : std::string("no provides port");
         });
     }
+    deviceSteps(components);
+    connectionSteps(app, false);
     if (!step("application.start", [&]() {
             app->start();
             std::string text = "started:";
@@ -636,6 +776,9 @@ void scenarioPerComponent(WFRemote::WaveformApplication_ptr app, std::vector<Com
     for (Component &c : components) {
         step("query " + c.id, [&]() { return showProperties(queryAll(c)); });
     }
+    applySets(components, opt);
+    deviceSteps(components);
+    connectionSteps(app, true);   // one connection is disconnected and connected again before the start
     for (Component &c : components) {
         ok = ok && step(c.id + ".start", [&]() {
             c.controllable->start();
@@ -764,6 +907,27 @@ void scenarioNegative(WFRemote::WaveformApplication_ptr app, std::vector<Compone
             c.port_accessor->getProvidesPorts(list);
         });
     }
+#if WF_CORBA_HAS_DEVICE_IDL
+    for (Component &c : components) {
+        if (!CORBA::is_nil(c.device_attributes)) {
+            refused("allocateCapacity of an unknown capacity on " + c.id, "CF::CapacityManagement::InvalidCapacity", [&]() {
+                CORBA::Any amount;
+                amount <<= static_cast<CORBA::ULong>(1);
+                (void)c.capacity->allocateCapacity(one("wf_no_such_capacity", amount));
+            });
+            break;
+        }
+    }
+#endif
+#if WF_CORBA_HAS_APPLICATION_MANAGER
+    refused("application.disconnectPorts with an unknown connection", "CF::PortAccessor::InvalidPort", [&]() {
+        CF::PortAccessor::Disconnections off;
+        off.length(1);
+        off[0].connectionId = "wf_no_such_connection";
+        off[0].portName = "";
+        app->disconnectPorts(off);
+    });
+#endif
     {
         CORBA::Any value;
         value <<= static_cast<CORBA::ULong>(1);
@@ -847,11 +1011,11 @@ int main(int argc, char **argv)
         }
         CORBA::String_var id = app->identifier();
         CORBA::String_var name = app->name();
-        if (std::string(name.in()) != k_model) {
-            throw Failure(std::string("the server hosts model '") + name.in() + "', this client was generated for '"
-                          + k_model + "'");
+        const std::string model = show(queryOne(app, "wf.model"));
+        if (model != k_model) {
+            throw Failure("the server hosts model '" + model + "', this client was generated for '" + k_model + "'");
         }
-        return std::string(id.in()) + " (model " + name.in() + ")";
+        return std::string(name.in()) + " (identifier " + id.in() + ", model " + model + ")";
     }) && step("resolve components", [&]() {
         WFRemote::ComponentEntries_var entries = app->components();
         std::string text;
@@ -871,6 +1035,16 @@ int main(int argc, char **argv)
                 || CORBA::is_nil(c.property_set) || CORBA::is_nil(c.testable) || CORBA::is_nil(c.port_accessor)) {
                 throw Failure("component '" + c.id + "' does not offer every CF base interface");
             }
+#if WF_CORBA_HAS_DEVICE_IDL
+            if (c.kind == "device") {
+                c.device_attributes = CF::DeviceAttributes::_narrow(c.object);
+                c.administratable = CF::AdministratableInterface::_narrow(c.object);
+                c.capacity = CF::CapacityManagement::_narrow(c.object);
+                if (CORBA::is_nil(c.device_attributes) || CORBA::is_nil(c.administratable) || CORBA::is_nil(c.capacity)) {
+                    c.device_attributes = CF::DeviceAttributes::_nil();   // served without the device interfaces
+                }
+            }
+#endif
             CORBA::String_var reported = c.identifier->identifier();
             if (c.id != reported.in()) {
                 throw Failure("component '" + c.id + "' reports identifier '" + reported.in() + "'");

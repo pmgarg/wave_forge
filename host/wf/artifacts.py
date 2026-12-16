@@ -153,11 +153,13 @@ def _close_paren(text: str, start: int, opener: str = "(", closer: str = ")") ->
     return -1
 
 
-def c_function_definitions(text: str) -> dict[str, tuple[int, int]]:
+def c_function_definitions(text: str, external_only: bool = False) -> dict[str, tuple[int, int]]:
     """Functions defined in a C or C++ text: name -> (offset of the name, offset after the body).
 
     A definition is `name ( ... ) {` outside comments and strings. That is what a hook looks
     like however it is formatted; a hook built by a macro is not seen (use --no-hook-check).
+    With external_only, functions declared `static` are left out: nothing outside the file
+    can call them, so they are helpers, not hooks.
     """
     clean = blank_c_noise(text)
     found: dict[str, tuple[int, int]] = {}
@@ -173,6 +175,11 @@ def c_function_definitions(text: str) -> dict[str, tuple[int, int]]:
         if brace >= len(clean) or clean[brace] != "{":
             continue
         end = _close_paren(clean, brace, "{", "}")
+        if external_only:
+            head = max(clean.rfind(";", 0, m.start(1)), clean.rfind("}", 0, m.start(1)),
+                       clean.rfind("{", 0, m.start(1)))
+            if re.search(r"\bstatic\b", clean[head + 1:m.start(1)]):
+                continue
         found[name] = (m.start(1), end if end > 0 else len(clean))
     return found
 
@@ -227,21 +234,23 @@ def user_code_report(rel: str, template: str, user_file: Path, user_root: Path,
     if len(parts) < 3 or not rel.endswith(C_SUFFIXES):
         return None
     component = parts[1]
-    required = c_function_definitions(template)
+    required = c_function_definitions(template, external_only=True)
     sources = _with_local_includes(user_file, user_root)
     if not sources:
         return None
     defined: set[str] = set()
+    exported: set[str] = set()
     macros: set[str] = set()
     called: set[str] = set()
     for _path, text in sources:
         clean = blank_c_noise(text)
         defined |= set(c_function_definitions(text))
+        exported |= set(c_function_definitions(text, external_only=True))
         macros |= set(_C_DEFINE.findall(clean))
         called |= {m.group(1) for m in _C_CALL.finditer(clean)}
     missing = [name for name in required if name not in defined and name not in macros]
     hook = re.compile(rf"^{re.escape(component)}_on_\w+$")
-    unused = sorted(name for name in defined if hook.match(name) and name not in required)
+    unused = sorted(name for name in exported if hook.match(name) and name not in required)
     stale: list[str] = []
     if generated_text:
         provided = set(re.findall(rf"\b{re.escape(component)}_\w+", generated_text))

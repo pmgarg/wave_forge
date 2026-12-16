@@ -20,9 +20,13 @@
 
 #include <omniORB4/CORBA.h>
 
-#include "CF_base.hh"
-#include "WFRemote.hh"
 #include "wf_corba/idl_features.hpp"
+
+#include "CF_base.hh"
+#if WF_CORBA_HAS_DEVICE_IDL
+#include "CF_device.hh"
+#endif
+#include "WFRemote.hh"
 #include "wf_corba/lightweight.hpp"
 
 namespace wf_corba {
@@ -99,7 +103,7 @@ public:
 
     const char *instanceId() const;
     const char *componentType() const { return component_type_; }
-    wf_component &component() { return resource_.component(); }
+    wf_component &component() { return *resource_.component(); }   // the server binds every adapter first
     Host &host() { return host_; }
 
     // CF::ComponentIdentifier
@@ -125,8 +129,9 @@ public:
     // is unknown to this component or failed.
     bool runTestQuiet(CORBA::ULong testid, std::string &reason, bool &unknown);
 
-private:
     const wf_property_desc *findProperty(const char *id, std::uint32_t &index) const;
+
+private:
     std::string describe(const char *operation) const;
     bool queryRaw(const wf_property_desc &desc, unsigned char *value);
 
@@ -168,6 +173,57 @@ private:
     ComponentCore core_;
 };
 
+#if WF_CORBA_HAS_DEVICE_IDL
+// The base device interfaces of one device component (CF_device.idl), over the device part of
+// its adapter (wf_sca::Device): DeviceAttributes, AdministratableInterface, CapacityManagement.
+// LoadableInterface and ExecutableInterface are not in the component's IDL interface and are
+// not served.
+class DeviceCore {
+public:
+    DeviceCore(wf_sca::Device &device, ComponentCore &core) : device_(device), core_(core) {}
+
+    CF::DeviceAttributes::OperationalType operationalState();
+    CF::AdministratableInterface::AdminType adminState();
+    // The IDL attribute has no exception: a request the runtime refuses (anything but LOCKED
+    // and UNLOCKED) raises the system exception CORBA::BAD_PARAM.
+    void adminState(CF::AdministratableInterface::AdminType state);
+    CF::CapacityManagement::UsageType usageState();
+    // Each entry names a property of kind allocation; the amount has the property's type.
+    CORBA::Boolean allocateCapacity(const CF::Properties &capacities);
+    void deallocateCapacity(const CF::Properties &capacities);
+
+private:
+    // The entries as the adapter wants them; entries that cannot be converted go to `invalid`.
+    void convert(const CF::Properties &capacities, std::vector<WFCF::DataType> &items, CF::Properties &invalid,
+                 std::string &reasons);
+    [[noreturn]] void refuse(const char *operation, WFCF::Status status, const CF::Properties &capacities,
+                             const std::vector<WFCF::DataType> &items);
+
+    wf_sca::Device &device_;
+    ComponentCore &core_;
+};
+
+// The servant of one device component. `Skeleton` is POA_<Model>::Devices::<Component>.
+template <class Skeleton>
+class DeviceServant : public ComponentServant<Skeleton> {
+public:
+    DeviceServant(wf_sca::Resource &resource, wf_sca::Device &device, Host &host, const char *component_type)
+        : ComponentServant<Skeleton>(resource, host, component_type), device_(device, this->core()) {}
+
+    CF::DeviceAttributes::OperationalType operationalState() override { return device_.operationalState(); }
+    CF::AdministratableInterface::AdminType adminState() override { return device_.adminState(); }
+    void adminState(CF::AdministratableInterface::AdminType state) override { device_.adminState(state); }
+    CF::CapacityManagement::UsageType usageState() override { return device_.usageState(); }
+    CORBA::Boolean allocateCapacity(const CF::Properties &capacities) override {
+        return device_.allocateCapacity(capacities);
+    }
+    void deallocateCapacity(const CF::Properties &capacities) override { device_.deallocateCapacity(capacities); }
+
+private:
+    DeviceCore device_;
+};
+#endif  // WF_CORBA_HAS_DEVICE_IDL
+
 // What the application-level servant needs from the process, on top of Host.
 class ApplicationHost : public Host {
 public:
@@ -183,6 +239,10 @@ public:
     virtual std::size_t statusPropertyCount() = 0;
     virtual const char *statusPropertyName(std::size_t index) = 0;
     virtual bool statusProperty(const char *name, CORBA::Any &value) = 0;
+#if WF_CORBA_HAS_APPLICATION_MANAGER
+    // The SCA backend's CF::ApplicationManager adapter for the wf_app of this process.
+    virtual wf_sca::ApplicationManager &manager() = 0;
+#endif
 
 protected:
     ~ApplicationHost() = default;

@@ -189,6 +189,40 @@ static void test_initialize_rollback(void)
     CHECK_ST(wf_app_initialize(&g_app), WF_INVALID);
     CHECK_TRACE("Id ");
     CHECK_STATES(WF_STATE_FAILED, WF_STATE_NEW, WF_STATE_NEW);
+    /* FAILED is not NEW: the application is not initialised a second time (review R19) */
+    g_state[0].fail_initialize = WF_OK;
+    CHECK_ST(wf_app_initialize(&g_app), WF_STATE);
+    CHECK_TRACE(""); /* no operation was called */
+    CHECK_EQ(wf_component_state(g_app.components[0]), WF_STATE_FAILED);
+    CHECK(!wf_component_running(g_app.components[0]));
+    CHECK_EQ(wf_component_state(NULL), WF_STATE_NEW);
+    CHECK(!wf_component_running(NULL));
+}
+
+/* A table with a missing entry is refused by every whole-application call, before any
+ * operation of any component runs (review R19). */
+static void test_table_with_a_hole(void)
+{
+    reset();
+    wf_component *saved = g_app.components[1];
+    g_app.components[1] = NULL;
+    CHECK_ST(wf_app_initialize(&g_app), WF_INVALID);
+    CHECK_ST(wf_app_start(&g_app), WF_INVALID);
+    CHECK_ST(wf_app_stop(&g_app), WF_INVALID);
+    CHECK_ST(wf_app_release(&g_app), WF_INVALID);
+    CHECK_TRACE("");
+    g_app.components[1] = saved;
+    CHECK_ST(wf_app_initialize(&g_app), WF_OK);
+    CHECK_ST(wf_app_start(&g_app), WF_OK);
+    CHECK(wf_component_running(saved));
+    g_app.components[1] = NULL; /* the table is damaged while the application runs */
+    CHECK_ST(wf_app_stop(&g_app), WF_INVALID);
+    CHECK_ST(wf_app_release(&g_app), WF_INVALID);
+    g_app.components[1] = saved;
+    CHECK_ST(wf_app_stop(&g_app), WF_OK);
+    CHECK(!wf_component_running(saved));
+    CHECK_EQ(wf_component_state(saved), WF_STATE_STOPPED);
+    CHECK_ST(wf_app_release(&g_app), WF_OK);
 }
 
 static void test_start_rollback(void)
@@ -337,6 +371,8 @@ static void test_log(void)
     CHECK(!wf_heap_guard_active());
     CHECK_EQ(wf_heap_alloc_count(), 0);
     CHECK_EQ(wf_heap_violations(), 0);
+    CHECK_EQ(wf_heap_guard_calls(), 0);      /* the names that say what is counted */
+    CHECK_EQ(wf_heap_guard_violations(), 0);
 }
 
 /* The verdict of a run while nobody reports a failure (test_verdict covers the failing side:
@@ -374,6 +410,7 @@ int wf_main(int argc, char **argv)
     RUN(test_lifecycle_order);
     RUN(test_invalid_transitions);
     RUN(test_initialize_rollback);
+    RUN(test_table_with_a_hole);
     RUN(test_start_rollback);
     RUN(test_properties);
     RUN(test_wait);

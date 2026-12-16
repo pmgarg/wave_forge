@@ -56,6 +56,9 @@ void usage()
 // ---------------------------------------------------------------------------- start-up
 
 Server::Server(int argc, char **argv)
+#if WF_CORBA_HAS_APPLICATION_MANAGER
+    : manager_(wf_assembly_app, nullptr)
+#endif
 {
     ior_file_ = "sca_corba.ior";
     if (!step("runtime_init", wf_runtime_init())) {
@@ -186,6 +189,28 @@ void Server::addServant(PortableServer::ServantBase *servant, ComponentCore &cor
 
 // ---------------------------------------------------------------------------- life cycle
 
+#if WF_CORBA_HAS_APPLICATION_MANAGER
+namespace {
+wf_status managed(const wf_sca::ApplicationManager &manager, WFCF::Status status)
+{
+    if (WFCF::succeeded(status)) {
+        return WF_OK;
+    }
+    return manager.lastRuntimeStatus() != WF_OK ? manager.lastRuntimeStatus() : WF_INVALID;
+}
+}  // namespace
+
+wf_status Server::appInitialize() { return managed(manager_, manager_.initialize()); }
+wf_status Server::appStart() { return managed(manager_, manager_.start()); }
+wf_status Server::appStop() { return managed(manager_, manager_.stop()); }
+wf_status Server::appRelease() { return managed(manager_, manager_.releaseObject()); }
+#else
+wf_status Server::appInitialize() { return wf_app_initialize(&wf_assembly_app); }
+wf_status Server::appStart() { return wf_app_start(&wf_assembly_app); }
+wf_status Server::appStop() { return wf_app_stop(&wf_assembly_app); }
+wf_status Server::appRelease() { return wf_app_release(&wf_assembly_app); }
+#endif
+
 wf_status Server::beforeStart()
 {
     if (!contexts_started_) {
@@ -234,7 +259,7 @@ bool Server::allRunning()
 
 wf_status Server::initializeAll()
 {
-    wf_status st = wf_app_initialize(&wf_assembly_app);
+    wf_status st = appInitialize();
     last_step_ = "initialize";
     if (st == WF_STATE) {
         return st;   // refused: nothing was called, the result of the process is not affected
@@ -268,7 +293,7 @@ wf_status Server::startAll()
     if (!step("contexts", st)) {
         return st;
     }
-    st = wf_app_start(&wf_assembly_app);
+    st = appStart();
     if (!step("start", st)) {
         beforeStop();
         return st;
@@ -289,7 +314,7 @@ wf_status Server::stopAll()
     }
     // Timers and contexts stop first, so no handler runs during on_stop.
     beforeStop();
-    const wf_status st = wf_app_stop(&wf_assembly_app);
+    const wf_status st = appStop();
     (void)step("stop", st);
     return st;
 }
@@ -308,7 +333,7 @@ wf_status Server::releaseAll()
         releasable = releasable || s == WF_STATE_INITIALIZED || s == WF_STATE_STOPPED || s == WF_STATE_FAILED;
     }
     if (releasable) {
-        const wf_status st = wf_app_release(&wf_assembly_app);
+        const wf_status st = appRelease();
         (void)step("release", st);
         if (result == WF_OK) {
             result = st;

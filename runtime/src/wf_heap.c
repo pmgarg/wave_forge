@@ -19,8 +19,11 @@ void wf_heap_thread_strict(bool strict)
     wf_osal_tls_set(WF_OSAL_TLS_STRICT, strict ? (void *)&g_frozen : NULL);
 }
 
-uint64_t wf_heap_alloc_count(void) { return atomic_load_explicit(&g_calls, memory_order_relaxed); }
-uint64_t wf_heap_violations(void) { return atomic_load_explicit(&g_violations, memory_order_relaxed); }
+/* What these count is defined in wf.h: calls made by code linked into the executable. */
+uint64_t wf_heap_guard_calls(void) { return atomic_load_explicit(&g_calls, memory_order_relaxed); }
+uint64_t wf_heap_guard_violations(void) { return atomic_load_explicit(&g_violations, memory_order_relaxed); }
+uint64_t wf_heap_alloc_count(void) { return wf_heap_guard_calls(); }
+uint64_t wf_heap_violations(void) { return wf_heap_guard_violations(); }
 
 bool wf_heap_guard_active(void)
 {

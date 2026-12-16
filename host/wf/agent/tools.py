@@ -248,7 +248,7 @@ def fit_result(result: dict, cap: int, page_field: str | None = None, offset: in
 # Manifest (tool-definition tampering guard)
 # ---------------------------------------------------------------------------
 
-PINNED_MODULES = ("tools.py", "proposals.py", "project.py", "catalogue.py")
+PINNED_MODULES = ("tools.py", "proposals.py", "project.py", "catalogue.py", "jsonfmt.py")
 
 
 def module_digests() -> dict[str, str]:
@@ -811,11 +811,30 @@ def _interface_diff(k: ToolKernel, args: dict, caller: str) -> dict:
         return {"wire_breaking": wire, "max_wire_bytes": sizes, "version": [a.get("version"), b.get("version")],
                 "fields": fields}
 
+    def iface_ops(i: dict) -> dict[str, dict]:
+        """Operations by id: one ``call`` for request_reply, none for a push interface."""
+        if i.get("style") == "request_reply":
+            return {"call": {"request": i.get("request"), "reply": i.get("reply")}}
+        ops = i.get("operations")
+        return {str(o.get("id")): {"request": o.get("request"), "reply": o.get("reply")}
+                for o in (ops if isinstance(ops, list) else []) if isinstance(o, dict)}
+
     def iface_change(a: dict, b: dict) -> dict:
+        ops_a, ops_b = iface_ops(a), iface_ops(b)
+        ops = {"added": sorted(set(ops_b) - set(ops_a)), "removed": sorted(set(ops_a) - set(ops_b)),
+               "changed": [{"id": o, "request": [ops_a[o]["request"], ops_b[o]["request"]],
+                            "reply": [ops_a[o]["reply"], ops_b[o]["reply"]]}
+                           for o in sorted(set(ops_a) & set(ops_b)) if ops_a[o] != ops_b[o]]}
         if a.get("message") != b.get("message") or a.get("style") != b.get("style"):
             breaking.append(f"interface {a['id']}: message or style differs")
-        return {"message": [a.get("message"), b.get("message")], "style": [a.get("style"), b.get("style")],
-                "version": [a.get("version"), b.get("version")]}
+        elif ops["removed"] or ops["changed"]:
+            breaking.append(f"interface {a['id']}: operations removed or their messages changed")
+        out = {"style": [a.get("style"), b.get("style")], "version": [a.get("version"), b.get("version")]}
+        if a.get("message") is not None or b.get("message") is not None:
+            out["message"] = [a.get("message"), b.get("message")]
+        if ops_a or ops_b:
+            out["operations"] = ops
+        return out
 
     def comp_change(a: dict, b: dict) -> dict:
         ports = _diff_section(_by_id(a.get("ports")), _by_id(b.get("ports")), port_delta)
@@ -997,7 +1016,10 @@ def _propose_user_patch(k: ToolKernel, args: dict, caller: str) -> dict:
           ("id", "approved_by")),
       _out({"id": PROPOSAL_ID, "status": {"const": "applied"}, "approved_by": {"type": "string"},
             "approval_source": {"enum": list(APPROVAL_SOURCES)},
-            "target": {"type": "string"}, "backup": {"type": ["string", "null"]}, "new_errors": DIAG_LIST},
+            "target": {"type": "string"}, "backup": {"type": ["string", "null"]}, "new_errors": DIAG_LIST,
+            "layout_kept": {"type": "boolean",
+                            "description": "True when the model file kept its layout and only the changed places were rewritten."},
+            "lines_changed": {"type": "object", "properties": {"removed": {"type": "integer"}, "added": {"type": "integer"}}}},
            ("id", "status", "approved_by", "target")))
 def _apply_proposal(k: ToolKernel, args: dict, caller: str) -> dict:
     if k.approval_source not in APPROVAL_SOURCES:

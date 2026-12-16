@@ -27,6 +27,24 @@ def default_library_dirs() -> list[Path]:
     return [repo_root() / "library" / "components"]
 
 
+def interface_messages(interface: dict) -> list[str]:
+    """Ids of the messages an interface carries, whatever its style.
+
+    A push interface names one ``message``; a request_reply interface a ``request`` and a ``reply``;
+    an operations interface a request and an optional reply per operation.
+    """
+    names = [interface.get("message"), interface.get("request"), interface.get("reply")]
+    ops = interface.get("operations")
+    for op in ops if isinstance(ops, list) else []:
+        if isinstance(op, dict):
+            names += [op.get("request"), op.get("reply")]
+    seen: list[str] = []
+    for name in names:
+        if isinstance(name, str) and name not in seen:
+            seen.append(name)
+    return seen
+
+
 def _component_summary(comp: dict) -> dict:
     impls = comp.get("implementations", [])
     return {
@@ -172,10 +190,10 @@ class Catalogue:
         if pkg is None:
             return None
         comp = pkg["component"]
-        iface_ids = {p["interface"] for p in comp.get("ports", [])}
-        interfaces = [i for i in pkg["interfaces"] if i.get("id") in iface_ids]
-        msg_ids = {i.get("message") for i in interfaces}
-        messages = [m for m in pkg["messages"] if m.get("id") in msg_ids]
+        iface_ids = {p.get("interface") for p in comp.get("ports", []) if isinstance(p, dict)}
+        interfaces = [i for i in pkg["interfaces"] if isinstance(i, dict) and i.get("id") in iface_ids]
+        msg_ids = {name for i in interfaces for name in interface_messages(i)}
+        messages = [m for m in pkg["messages"] if isinstance(m, dict) and m.get("id") in msg_ids]
         return {"component": comp, "interfaces": interfaces, "messages": messages}
 
     def component_ids(self) -> list[str]:

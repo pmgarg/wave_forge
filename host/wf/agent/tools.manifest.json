@@ -1,10 +1,11 @@
 {
   "manifest_version": 2,
   "modules": {
-    "catalogue.py": "7fc3e592aedac6b6faa232c6e67233bf6af510a87f4990f215d1b5acd625754e",
+    "catalogue.py": "e28e22528acbc79b5279cb5180b9e3638fff3cd2b1183942b4f9eea779afbbe0",
+    "jsonfmt.py": "7b9c6e029ca5156963d263844d3261fe8688491983c27cd80515527fa8526050",
     "project.py": "fc69e10473b7de9ded2b2b99ea4009704abdf99f93f6560cf42b6e48e4e9be00",
-    "proposals.py": "3d4b2611bdf1b6a15feddf241c3fc97d840f9dc1acc97a33e36f6f72bbad26b0",
-    "tools.py": "c426cba8ba3c81f3485a8266b4e0e875127954efdc2ab16835edfce0adecdb81"
+    "proposals.py": "1846550882cbe757c4475ea035b3c0a5331d1b5c92e1c6fdf9e07435f24a06c3",
+    "tools.py": "44ea19acb6b400fde17b84f2efcd98f7bbb10558927a0027455493ee2563190f"
   },
   "note": "Pinned sha256 of each tool's definition (name, effect, description, input and output schema) and of the source files that hold the handlers. Regenerate with `wf agent manifest --write` after a reviewed change.",
   "tools": {
@@ -22,7 +23,7 @@
     },
     "apply_proposal": {
       "effect": "apply",
-      "sha256": "22c038844cc73fc236f2b47a8357d4b23f90421c461652af79c80ba2843e84fc"
+      "sha256": "d9810303f438a956c7af9a55d0376f9283053bf0bfb4a12bc5c295e3d1ca68c1"
     },
     "bind_transport": {
       "effect": "propose",

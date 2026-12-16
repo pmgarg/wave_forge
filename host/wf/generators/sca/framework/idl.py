@@ -319,7 +319,10 @@ _DECL = re.compile(r"^\s*(?:interface|struct|exception|enum)\s+(\w+)\b|^\s*typed
 
 
 def declared_names(idl_text: str) -> set[str]:
-    """Names declared directly in module CF of an IDL text (nesting depth 1)."""
+    """Names defined directly in module CF of an IDL text (nesting depth 1).
+
+    A forward declaration (`interface X;`) is not a definition and is not returned.
+    """
     names: set[str] = set()
     depth = 0
     in_cf = False
@@ -327,7 +330,7 @@ def declared_names(idl_text: str) -> set[str]:
         line = raw.split("//", 1)[0]
         if re.match(r"^\s*module\s+CF\b", line):
             in_cf = True
-        if in_cf and depth == 1:
+        if in_cf and depth == 1 and not re.match(r"^\s*interface\s+\w+\s*;", line):
             m = _DECL.match(line)
             if m:
                 names.add(m.group(1) or m.group(2))
@@ -338,10 +341,21 @@ def declared_names(idl_text: str) -> set[str]:
 
 
 def framework_idl(tool_version: str, reference: str, backend_idl: dict[str, str]) -> tuple[str, list[str]]:
-    """Return the IDL text and the names left out because the backend's own IDL declares them."""
+    """Return the IDL text and the names left out because the backend's own IDL defines them.
+
+    `backend_idl` maps artifact paths (gen/sca/idl/<file>.idl) to texts. Every one of those
+    files that defines something in module CF is included, CF_base.idl first.
+    """
     taken: set[str] = set()
-    for text in backend_idl.values():
-        taken |= declared_names(text)
+    includes: list[str] = []
+    for path in sorted(backend_idl):
+        names = declared_names(backend_idl[path])
+        if names:
+            taken |= names
+            includes.append(path.rsplit("/", 1)[-1])
+    includes.sort(key=lambda name: (name != "CF_base.idl", name))
+    if not includes:
+        includes = ["CF_base.idl"]
     skipped = [name for name, _state, _text in BLOCKS if name in taken]
     lines = [
         "// CF_framework.idl - SCA 4.1 framework control interfaces, module CF.",
@@ -358,7 +372,8 @@ def framework_idl(tool_version: str, reference: str, backend_idl: dict[str, str]
         "//",
         "// The base application interfaces and types (CF::DataType, CF::Properties,",
         "// CF::ErrorNumberType, CF::ComponentIdentifier, CF::LifeCycle, CF::PropertySet, ...) are in",
-        "// ../../idl/CF_base.idl. A definition that file already holds is not repeated here.",
+        "// ../../idl/CF_base.idl; that directory holds the device and application manager interfaces",
+        "// too. A definition one of those files already holds is not repeated here.",
     ]
     if skipped:
         lines.append("// Not repeated: " + ", ".join(skipped) + ".")
@@ -367,7 +382,7 @@ def framework_idl(tool_version: str, reference: str, backend_idl: dict[str, str]
         "#ifndef WF_SCA_CF_FRAMEWORK_IDL",
         "#define WF_SCA_CF_FRAMEWORK_IDL",
         "",
-        '#include "CF_base.idl"',
+        *[f'#include "{name}"' for name in includes],
         "",
         "module CF {",
     ]

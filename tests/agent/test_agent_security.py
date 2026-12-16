@@ -272,7 +272,7 @@ def test_manifest_pins_definitions_and_handler_module_sources(project: Path, tmp
     import hashlib
     manifest = tools.load_manifest()
     assert manifest["manifest_version"] == 2
-    assert set(manifest["modules"]) == {"tools.py", "proposals.py", "project.py", "catalogue.py"}
+    assert set(manifest["modules"]) == {"tools.py", "proposals.py", "project.py", "catalogue.py", "jsonfmt.py"}
     agent_dir = Path(tools.__file__).resolve().parent
     for name, pinned in manifest["modules"].items():
         assert pinned == hashlib.sha256((agent_dir / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest(), \

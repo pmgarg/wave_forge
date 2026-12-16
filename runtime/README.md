@@ -333,6 +333,19 @@ NEW --initialize--> INITIALIZED --start--> RUNNING --stop--> STOPPED --release--
 - `wf_app_release`: reverse order. `WF_STATE` while any component is running, and when there
   is nothing to release. `FAILED` components are released too.
 - An operation that is NULL in `wf_component_ops` counts as success.
+- `RELEASED` is final and `FAILED` can only be released. A component is not initialised a
+  second time in the same process; that includes the components of an application whose
+  `wf_app_initialize` failed. To run it again, start the process again.
+- A component table with a NULL entry is refused with `WF_INVALID` by `wf_app_initialize`,
+  `wf_app_start`, `wf_app_stop` and `wf_app_release`, before any operation is called.
+- `wf_component_state(c)` reads the recorded state from any thread;
+  `wf_component_running(c)` is the same test for `RUNNING`.
+- **Stop does not gate delivery.** Stopping a component calls its `stop` operation and
+  records `STOPPED`; nothing else. Contexts belong to the process, so messages already
+  queued or still arriving reach the handlers of a stopped component, and its timers keep
+  firing, until the contexts are stopped. A component that must be silent while stopped has
+  to do it itself: stop its timers in `stop`, and return early from its handlers when
+  `wf_component_running()` is false. To cut off a sender, disconnect the connection.
 - `wf_app_configure`: allowed in `INITIALIZED`, `RUNNING` and `STOPPED`. `WF_INVALID` for an
   unknown component or property, a read-only property, a property without the configure kind
   or a wrong size. `WF_UNAVAILABLE` when the component has no `configure` operation.
@@ -397,16 +410,28 @@ NEW --initialize--> INITIALIZED --start--> RUNNING --stop--> STOPPED --release--
 
 Linking the `wf_heap_guard` target adds `src/wf_heap_guard.c` and
 `-Wl,--wrap=malloc,calloc,realloc,free,aligned_alloc,posix_memalign` to the executable. Every
-call to those functions **from objects in that link** is then counted
-(`wf_heap_alloc_count`). After `wf_heap_freeze()`, a call made by a thread marked strict
-(`wf_context_config.strict_heap`, or `wf_heap_thread_strict(true)`) also counts as a violation
-(`wf_heap_violations`). `free(NULL)` is not counted. Without the target,
-`wf_heap_guard_active()` is false and the counters stay 0.
+call to those functions **from code linked into the executable** (the runtime, generated
+code, user code, static libraries, the FreeRTOS kernel in a simulator build) is then counted
+by `wf_heap_guard_calls()`. After `wf_heap_freeze()`, such a call made by a thread marked
+strict (`wf_context_config.strict_heap`, or `wf_heap_thread_strict(true)`) also counts in
+`wf_heap_guard_violations()`. `free(NULL)` is not counted. Without the target,
+`wf_heap_guard_active()` is false and the counters stay 0. `wf_heap_alloc_count()` and
+`wf_heap_violations()` are the older names of the same two counters.
 
-What it cannot see: allocations made inside shared libraries (libc, libpthread) on their own
-behalf, because `--wrap` only rewrites references in the objects being linked. On Linux,
-`pthread_create` allocates thread stacks and TLS that way. Start contexts before
-`wf_heap_freeze()`.
+The two numbers are statements about the code in the executable, not about the process.
+Not seen:
+
+- calls made inside shared libraries on their own behalf (`--wrap` only rewrites references
+  in the objects being linked): `pthread_create` allocating thread-local storage, stdio
+  buffers, a C++ runtime;
+- memory that does not come from these functions: `mmap`, `brk`. libc maps the thread stack
+  when a context has no usable static stack (see "POSIX / Linux" below);
+- calls by threads that are not marked strict are counted but are never violations.
+
+A result line should therefore name them as what the guard saw (for example
+`heap_calls_seen_by_guard`), not as the allocations of the process. To measure the whole
+process, use an outside recorder (an `LD_PRELOAD` interposer, or `ltrace`/`strace`); the
+runtime does not ship one. Start contexts before `wf_heap_freeze()`.
 
 ## Transports
 
@@ -471,8 +496,16 @@ on one connection, starting at 0.
   on Linux.
 - Locks are priority-inheritance mutexes. Events are a mutex and a condition variable on
   `CLOCK_MONOTONIC`.
-- SIGINT and SIGTERM are caught by `wf_runtime_init` and only set a flag; `wf_app_wait`
-  and `wf_transport_wait_ready` observe it.
+- SIGINT and SIGTERM are caught by `wf_runtime_init`. The first one only sets a flag;
+  `wf_app_wait` and `wf_transport_wait_ready` observe it, and the program stops in order.
+  If the program is still alive when another SIGINT or SIGTERM arrives one second or more
+  after the first, that signal ends the process at once with its default action: nothing is
+  cleaned up, and a `shm_ring` owner leaves its object in `/dev/shm` (the next owner with the
+  same name replaces it). Signals less than a second apart count as one request, because
+  `timeout` and process supervisors signal the process and its group in the same instant.
+  So a program that is not in `wf_app_wait`, or that hangs, can be stopped with two Ctrl-C
+  or `kill` a second apart, without SIGKILL. `wf_runtime_shutdown` restores the handlers
+  that were installed before.
 
 ### FreeRTOS simulator
 
@@ -502,7 +535,8 @@ on one connection, starting at 0.
   context wakes within about one tick of its deadline on an idle host (0.1 to 0.2 ms), so
   1 ms timers work, with occasional overruns counted in `timer_overruns`. This says nothing
   about a real R5.
-- SIGINT and SIGTERM end `wf_app_wait` as on Linux.
+- SIGINT and SIGTERM end `wf_app_wait` as on Linux, and a later second signal ends the
+  process, by the same rule.
 
 ## Tests
 
@@ -520,6 +554,7 @@ on one connection, starting at 0.
 | `test_sca` | disconnect and reconnect of DIRECT, LOCAL_QUEUE and REMOTE connections, also while a sender runs in another context; the connection table; per-component life cycle mixed with the whole-application calls; property kinds; string, struct and sequence properties; capacity, usage, admin and operational state, including two contexts competing for one unit |
 | `test_sca_remote` | the same disconnect / reconnect under a running sender with real shm_ring and unix_socket sending ends and an ingress on the other side (Linux only) |
 | `test_verdict` | a failure reported from a handler is final, keeps its reason, and the process exits with 1 although `wf_main` returns 0 |
+| `test_signal` | a program that ignores the first SIGINT or SIGTERM survives a second one in the same second and is ended by one that comes later; a program in `wf_app_wait` stops on the first. `test_signal_freertos` runs the same checks against a FreeRTOS-simulator program |
 | `test_freertos_sim` | a FreeRTOS-simulator process and a Linux process exchange 20000 request/response frames over two shm rings; clean exit on a stop request and on SIGTERM |
 
 ## Limits
@@ -543,6 +578,6 @@ on one connection, starting at 0.
   fails.
 - The SCA-shaped operations here are an in-house, SCA 4.1-aligned life cycle. Nothing in this
   directory has been checked against the official specification text, IDL or DTDs.
-- The heap guard sees calls from the executable's own objects, not allocations inside shared
-  libraries.
+- The heap guard counts allocator calls made by code linked into the executable. It does not
+  see allocations inside shared libraries, `mmap` or `brk` (see "Heap guard").
 - Sanitizer runs cover the POSIX platform, not the FreeRTOS simulator.

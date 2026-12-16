@@ -65,6 +65,9 @@ public:
     std::size_t statusPropertyCount() override;
     const char *statusPropertyName(std::size_t index) override;
     bool statusProperty(const char *name, CORBA::Any &value) override;
+#if WF_CORBA_HAS_APPLICATION_MANAGER
+    wf_sca::ApplicationManager &manager() override { return manager_; }
+#endif
 
 private:
     struct Published {
@@ -81,7 +84,16 @@ private:
     void unbindNames();
     void localShutdown();
     bool report();
+    // The four operations on the whole assembly: through the SCA backend's
+    // CF::ApplicationManager adapter when it exists, otherwise wf_app_* directly.
+    wf_status appInitialize();
+    wf_status appStart();
+    wf_status appStop();
+    wf_status appRelease();
 
+#if WF_CORBA_HAS_APPLICATION_MANAGER
+    wf_sca::ApplicationManager manager_;
+#endif
     std::recursive_mutex mutex_;
     bool ok_ = false;
     bool runtime_up_ = false;

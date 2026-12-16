@@ -280,7 +280,7 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
     w("")
     w("`idl/CF_framework.idl` holds the framework control interfaces in IDL, written for WaveForge and compared "
       f"with the Appendix C IDL of the same third-party copy; it is also {DRAFT}."
-      + (f" Left out because `../idl/CF_base.idl` already declares them: {', '.join('`' + s + '`' for s in skipped_idl)}."
+      + (f" Left out because the IDL files in `../idl/` already define them: {', '.join('`' + s + '`' for s in skipped_idl)}."
          if skipped_idl else ""))
     w("")
     return "\n".join(out)

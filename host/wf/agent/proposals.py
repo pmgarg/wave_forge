@@ -15,7 +15,8 @@ from pathlib import Path
 
 from wf.agent import checks
 from wf.agent.catalogue import Catalogue
-from wf.agent.project import (MAX_USER_FILE_BYTES, Project, atomic_write, digest, pretty_json, sha256_bytes,
+from wf.agent import jsonfmt
+from wf.agent.project import (MAX_USER_FILE_BYTES, Project, atomic_write, digest, sha256_bytes,
                               sorted_json_lines, validate_model_obj)
 from wf.diagnostics import Diagnostics
 from wf.lower import operations_of
@@ -597,7 +598,7 @@ class ProposalStore:
         return json.loads(path.read_text(encoding="utf-8"))
 
     def save(self, proposal: dict) -> None:
-        atomic_write(self._path(proposal["id"]), (json.dumps(proposal, indent=1, sort_keys=True) + "\n").encode("utf-8"))
+        atomic_write(self._path(proposal["id"]), (json.dumps(proposal, indent=1, sort_keys=False) + "\n").encode("utf-8"))
 
     def list(self) -> list[dict]:
         directory = self.project.proposals_dir
@@ -751,8 +752,15 @@ class ProposalStore:
                               f"{new_errors[0]['message']}; repair the proposal or pass accept_new_errors")
             backup = self.project.backups_dir / f"{self.project.model_path.stem}.{proposal['base_model_digest'][:12]}.json"
             atomic_write(backup, current_bytes)
-            atomic_write(self.project.model_path, pretty_json(result).encode("utf-8"))
+            # Keep the file as its author laid it out: unchanged values are copied as written, objects keep
+            # their key order, and only what the proposal changed is rewritten (see jsonfmt).
+            new_text, layout_kept = jsonfmt.rewrite(current_bytes, result)
+            if digest(json.loads(new_text.lstrip("\ufeff"))) != digest(result):
+                raise OpError("internal", "the rewritten model does not match the proposal; nothing was written")
+            atomic_write(self.project.model_path, new_text.encode("utf-8"))
             summary = {"target": self.project.model_path.name, "model_digest_before": proposal["base_model_digest"],
+                       "layout_kept": layout_kept,
+                       "lines_changed": jsonfmt.changed_lines(current_bytes.decode("utf-8", "replace"), new_text),
                        "model_digest_after": digest(result), "new_errors": new_errors,
                        "errors_after": sum(d["severity"] == "error" for d in after.to_list())}
         elif proposal["kind"] == "user_patch":

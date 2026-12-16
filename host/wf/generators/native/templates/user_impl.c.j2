@@ -49,7 +49,9 @@ wf_status {{ c.id }}_on_start({{ c.id }} *self)
 }
 
 /* Called when the assembly stops; no handler or timer of this process runs any more.
- * Return an error to make the process report "failed". */
+ * To judge the run (for example "not everything arrived"), call
+ * {{ c.id }}_report_result(self, false, "why") here or in any handler: the process then
+ * reports "failed". Return an error only when stopping itself went wrong. */
 wf_status {{ c.id }}_on_stop({{ c.id }} *self)
 {
     (void)self;

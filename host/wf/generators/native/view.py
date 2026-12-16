@@ -5,6 +5,8 @@ selection and ordering all happen here, so they can be unit tested without rende
 """
 from __future__ import annotations
 
+import struct
+
 SOFTWARE_KINDS = ("linux", "rtos")
 STRICT_PROFILES = ("STATIC_ONLY", "NO_HEAP", "INIT_ONLY")
 HOSTED_EXECUTIONS = ("native_process", "freertos_posix_sim")
@@ -247,6 +249,74 @@ def json_value_bytes(p: dict) -> int:
 
 # --------------------------------------------------------------------------- messages
 
+GOLDEN_MAX_BYTES = 2048        # no golden vector for a message whose example would be longer
+_PACK = {"u8": "<B", "u16": "<H", "u32": "<I", "u64": "<Q", "i8": "<b", "i16": "<h", "i32": "<i", "i64": "<q",
+         "f32": "<f", "f64": "<d"}
+
+
+def _golden_scalar(elem: str, k: int, i: int = 0):
+    """A fixed example value: every wire byte differs and depends on the field (k) and the element (i)."""
+    if elem == "bool":
+        return (k + i) % 2 == 1
+    if elem == "f32":
+        return float(k) + 0.5 * i + 0.25           # exact in binary32
+    if elem == "f64":
+        return -(float(k) + 0.5 * i + 0.125)
+    width = SCALAR_BYTES[elem]
+    raw = bytes(((0x10 * k + 0x07 * i + j + 1) & 0xFF) for j in range(width))
+    if elem.startswith("i"):
+        raw = raw[:-1] + bytes([raw[-1] | 0x80])   # negative: the sign byte is on the wire as well
+    return int.from_bytes(raw, "little", signed=elem.startswith("i"))
+
+
+def _pack_scalar(elem: str, value) -> bytes:
+    if elem == "bool":
+        return b"\x01" if value else b"\x00"
+    return struct.pack(_PACK[elem], value)
+
+
+def golden_vector(msg: dict) -> dict | None:
+    """One example message and its exact wire bytes, computed here from the wire format rules
+    (docs/contracts.md section 4) and not by the generated encoder: the generated codec test
+    compares the two. None when the example would be too long to print."""
+    wire = bytearray()
+    assigns, checks, bounds, bools = [], [], [], []
+    for k, f in enumerate(msg["fields"], start=1):
+        fid, ftype = f["id"], f["type"]
+        if ftype == "bytes":
+            n = min(f["max_bytes"], 3)
+            data = bytes(((0xB0 + 0x10 * k + i) & 0xFF) for i in range(n))
+            if f["max_bytes"] < 65535:
+                bounds.append({"id": fid, "offset": len(wire), "used": n, "max_bytes": f["max_bytes"]})
+            wire += struct.pack("<H", n) + data
+            assigns.append(f"m.{fid}_len = {n}u;")
+            checks.append(f"m.{fid}_len == {n}u")
+            for i, byte in enumerate(data):
+                assigns.append(f"m.{fid}[{i}] = 0x{byte:02x}u;")
+                checks.append(f"m.{fid}[{i}] == 0x{byte:02x}u")
+        elif ftype == "array":
+            if SCALAR_BYTES[f["elem"]] * f["count"] > GOLDEN_MAX_BYTES:
+                return None
+            for i in range(f["count"]):
+                value = _golden_scalar(f["elem"], k, i)
+                wire += _pack_scalar(f["elem"], value)
+                assigns.append(f"m.{fid}[{i}] = {c_literal(f['elem'], value)};")
+                checks.append(f"m.{fid}[{i}] == {c_literal(f['elem'], value)}")
+        else:
+            value = _golden_scalar(ftype, k)
+            if ftype == "bool":
+                bools.append({"id": fid, "offset": len(wire)})
+            wire += _pack_scalar(ftype, value)
+            assigns.append(f"m.{fid} = {c_literal(ftype, value)};")
+            checks.append(f"m.{fid} == {c_literal(ftype, value)}")
+        if len(wire) > GOLDEN_MAX_BYTES:
+            return None
+    if not wire:
+        return None
+    rows = [", ".join(f"0x{b:02x}" for b in wire[i:i + 16]) for i in range(0, len(wire), 16)]
+    return {"bytes": len(wire), "rows": rows, "assigns": assigns, "checks": checks, "bounds": bounds, "bools": bools}
+
+
 def message_view(msg: dict) -> dict:
     name = msg["c_name"]
     _check_c_name(name, "message")
@@ -287,6 +357,7 @@ def message_view(msg: dict) -> dict:
         "has_bool": "bool" in elems,
         "has_loop": any(f["kind"] == "array" and not f["bulk"] for f in fields),
         "has_bytes": any(f["kind"] == "bytes" for f in fields),
+        "golden": golden_vector(msg),
     }
 
 

@@ -1,10 +1,7 @@
 // Pure edit operations on a model draft. Every user action is one transaction built from
 // these. They keep references consistent (rename and delete cascades) and choose defaults;
 // they do not judge whether the result is valid: that is the service's job.
-import type {
-  Component, Connection, Deployment, Implementation, Instance, LibraryEntry, Model, PackSummary, Placement, Port, Positions, Scalar,
-  TargetKind,
-} from "./types";
+import type { Component, Connection, Deployment, Implementation, Instance, Interface, LibraryEntry, Model, Operation, PackSummary, Placement, Port, Positions, Scalar, TargetKind } from "./types";
 
 export const INT_RANGES: Record<string, [number, number]> = {
   u8: [0, 255], u16: [0, 65535], u32: [0, 4294967295], u64: [0, Number.MAX_SAFE_INTEGER],
@@ -59,9 +56,64 @@ export function portOf(model: Model, ref: string): Port | undefined {
   return componentOf(model, inst)?.ports.find((p) => p.id === port);
 }
 
+/** The operations of a request/reply or operations interface (a request/reply interface has one, `call`). */
+export function operationsOf(iface: Interface | undefined): Operation[] {
+  if (!iface) return [];
+  if (iface.style === "request_reply") return [{ id: "call", request: iface.request ?? "", ...(iface.reply ? { reply: iface.reply } : {}) }];
+  if (iface.style === "operations") return iface.operations ?? [];
+  return [];
+}
+
+/** What travels over an interface, in a few words: the message, or request and reply, or the operations. */
+export function interfaceLabel(iface: Interface | undefined): string {
+  if (!iface) return "";
+  if (iface.style === "request_reply") return `${iface.request ?? "?"} \u21c4 ${iface.reply ?? "?"}`;
+  if (iface.style === "operations") {
+    const ops = iface.operations ?? [];
+    return ops.length === 1 ? `${ops[0].id}()` : `${ops.length} operations`;
+  }
+  return iface.message ?? "";
+}
+
+/** Longer form for tooltips: every operation with its request and reply. */
+export function interfaceDetail(iface: Interface | undefined): string {
+  if (!iface) return "";
+  if (iface.style === "push" || !iface.style) return `push of ${iface.message ?? "?"}`;
+  return operationsOf(iface).map((op) => `${op.id}: ${op.request}${op.reply ? ` \u2192 reply ${op.reply}` : " (no reply)"}`).join("; ");
+}
+
+export function interfaceMessages(iface: Interface): string[] {
+  if (iface.style === "push" || !iface.style) return iface.message ? [iface.message] : [];
+  return operationsOf(iface).flatMap((op) => [op.request, ...(op.reply ? [op.reply] : [])]);
+}
+
+/**
+ * The handlers a software implementation needs for one port. Request/reply and operations interfaces are
+ * lowered by the compiler to pushes, and handlers are written for the lowered port ids: `<port>_<op>` on the
+ * serving (provides) side, `<port>_<op>_reply` on the calling (uses) side when the operation has a reply.
+ */
+export function handlerIdsOfPort(interfaces: Interface[], port: Port): { id: string; note: string }[] {
+  const iface = interfaces.find((i) => i.id === port.interface);
+  if (!iface || iface.style === "push" || !iface.style) {
+    return port.direction === "provides" ? [{ id: port.id, note: iface?.message ?? "" }] : [];
+  }
+  return operationsOf(iface).flatMap((op) => (port.direction === "provides"
+    ? [{ id: `${port.id}_${op.id}`, note: `request ${op.request}` }]
+    : op.reply ? [{ id: `${port.id}_${op.id}_reply`, note: `reply ${op.reply}` }] : []));
+}
+
+export function handlerPorts(interfaces: Interface[], comp: Component): { id: string; note: string }[] {
+  return comp.ports.flatMap((port) => handlerIdsOfPort(interfaces, port));
+}
+
 export function messageOfConnection(model: Model, conn: Connection): string | undefined {
   const port = portOf(model, conn.from);
-  return port ? model.interfaces.find((i) => i.id === port.interface)?.message : undefined;
+  return port ? interfaceLabel(model.interfaces.find((i) => i.id === port.interface)) || undefined : undefined;
+}
+
+export function interfaceOfConnection(model: Model, conn: Connection): Interface | undefined {
+  const port = portOf(model, conn.from);
+  return port ? model.interfaces.find((i) => i.id === port.interface) : undefined;
 }
 
 export function packOf(packs: PackSummary[], dep: Deployment | undefined): PackSummary | undefined {
@@ -147,7 +199,15 @@ export function canConnect(model: Model, from: string, to: string): boolean {
 
 export function renameMessage(model: Model, oldId: string, newId: string): void {
   for (const msg of model.messages) if (msg.id === oldId) msg.id = newId;
-  for (const iface of model.interfaces) if (iface.message === oldId) iface.message = newId;
+  for (const iface of model.interfaces) {
+    if (iface.message === oldId) iface.message = newId;
+    if (iface.request === oldId) iface.request = newId;
+    if (iface.reply === oldId) iface.reply = newId;
+    for (const op of iface.operations ?? []) {
+      if (op.request === oldId) op.request = newId;
+      if (op.reply === oldId) op.reply = newId;
+    }
+  }
 }
 
 export function renameInterface(model: Model, oldId: string, newId: string): void {
@@ -215,7 +275,7 @@ export function mergeLibrary(model: Model, entry: LibraryEntry): { componentId: 
   for (const iface of entry.interfaces) {
     const existing = model.interfaces.find((i) => i.id === iface.id);
     if (!existing) model.interfaces.push(structuredClone(iface));
-    else if (existing.message !== iface.message) conflicts.push(`interface '${iface.id}' already exists with message '${existing.message}'; the model's definition is kept`);
+    else if (!same({ ...existing, description: undefined }, { ...iface, description: undefined })) conflicts.push(`interface '${iface.id}' already exists with a different definition (${interfaceLabel(existing)}); the model's definition is kept`);
   }
   const existing = model.components.find((c) => c.id === entry.component.id);
   if (!existing) model.components.push(structuredClone(entry.component));
@@ -310,6 +370,7 @@ export function addImplementation(comp: Component, kind: TargetKind): Implementa
       contexts: [{ id: "main", priority: kind === "rtos" ? 5 : 40, stack_bytes: kind === "rtos" ? 4096 : 65536 }],
       timers: [], handlers: provides.map((p) => ({ port: p.id, context: "main" })),
     };
+  void provides;
   if (donor && donor.target_kind !== kind) {
     // Stack sizes and priorities follow the usual scale of the target (small stacks and 1..7 on the RTOS).
     for (const ctx of impl.contexts ?? []) {
@@ -400,7 +461,7 @@ export function insertModel(model: Model, other: Model, packs: PackSummary[]): {
       file: "", title: comp.id, summary: "", tags: [], component: comp,
       messages: other.messages, interfaces: other.interfaces.filter((i) => comp.ports.some((p) => p.interface === i.id)),
     };
-    entry.messages = other.messages.filter((m) => entry.interfaces.some((i) => i.message === m.id));
+    entry.messages = other.messages.filter((m) => entry.interfaces.some((i) => interfaceMessages(i).includes(m.id)));
     conflicts.push(...mergeLibrary(model, entry).conflicts);
   }
   const clip: Clip = { instances: other.assembly.instances, connections: other.assembly.connections, placements: {}, bindings: {} };

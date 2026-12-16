@@ -254,6 +254,10 @@ def cmd_apply(args) -> int:
         print(f"applied {result['id']} to {result['target']} (approved by {result['approved_by']} "
               f"on the command line); "
               f"backup: {result.get('backup') or 'none'}")
+        lines = result.get("lines_changed")
+        if lines is not None:
+            how = "layout kept" if result.get("layout_kept") else "file rewritten as indented JSON in the original key order"
+            print(f"{result['target']}: {lines['removed']} line(s) removed, {lines['added']} added ({how})")
     return 0
 
 

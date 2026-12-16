@@ -11,10 +11,24 @@ export type Qualification = "illustrative" | "experimental" | "qualified";
 
 export interface Field { id: string; type: FieldType; max_bytes?: number; elem?: Scalar; count?: number }
 export interface Message { id: string; version: string; description?: string; fields: Field[] }
-export interface Interface { id: string; version: string; style: "push"; message: string; description?: string }
+export type InterfaceStyle = "push" | "request_reply" | "operations";
+/** One operation of a request/reply or operations interface; `reply` is absent for a one-way command. */
+export interface Operation { id: string; request: string; reply?: string }
+/** push: one message one way. request_reply: one operation `call`. operations: several named operations. */
+export interface Interface {
+  id: string; version: string; style: InterfaceStyle; message?: string; request?: string; reply?: string;
+  operations?: Operation[]; description?: string;
+}
 export interface Port { id: string; direction: "uses" | "provides"; interface: string; optional?: boolean }
+export type PropertyType = Scalar | "string" | "struct" | "sequence";
+export type PropertyValue = number | boolean | string | PropertyValue[] | { [key: string]: PropertyValue };
+export interface StructField { id: string; type: Scalar | "string"; default?: number | boolean | string; max_length?: number }
+export const PROPERTY_KINDS = ["configure", "query", "allocation", "execparam", "factoryparam", "test", "event"] as const;
+/** Scalars as before; string (max_length), struct (fields) and sequence (elem, max_count) are the SCA-oriented shapes. */
 export interface Property {
-  id: string; type: Scalar; default: number | boolean; access: "readwrite" | "readonly"; description?: string;
+  id: string; type: PropertyType; default?: PropertyValue; access: "readwrite" | "readonly"; description?: string;
+  kinds?: string[]; units?: string; range?: { min?: number; max?: number };
+  max_length?: number; fields?: StructField[]; elem?: Scalar; max_count?: number;
 }
 export interface Context { id: string; priority: number; stack_bytes: number; affinity?: number[] }
 export interface Timer { id: string; period_us: number; overrun: "skip" | "coalesce"; context: string }
@@ -28,7 +42,7 @@ export interface Component {
   id: string; kind: ComponentKind; description?: string;
   ports: Port[]; properties: Property[]; implementations: Implementation[];
 }
-export interface Instance { id: string; component: string; properties?: Record<string, number | boolean> }
+export interface Instance { id: string; component: string; properties?: Record<string, PropertyValue> }
 export interface Connection {
   id: string; from: string; to: string; class: LinkClass; queue_depth: number; overflow: Overflow; deadline_us?: number;
 }
@@ -120,7 +134,7 @@ export interface OutputState {
 export interface ConnectionCounters { sent?: number; delivered?: number; full?: number; dropped?: number; deadline_miss?: number; errors?: number }
 export interface RunSummary {
   ok: boolean;
-  instances: Record<string, { component?: string; state?: string; properties?: Record<string, number | boolean> }>;
+  instances: Record<string, { component?: string; state?: string; properties?: Record<string, PropertyValue> }>;
   connections: Record<string, ConnectionCounters>;
 }
 

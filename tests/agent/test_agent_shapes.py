@@ -11,9 +11,10 @@ import shutil
 from pathlib import Path
 
 import pytest
-from agent_support import SHOWCASE, by_rule, new_shapes, rule_ids
+from agent_support import LOWERING_FIXTURE, SHOWCASE, by_rule, new_shapes, rule_ids
 
 from wf.agent import checks
+from wf.agent.catalogue import interface_messages
 from wf.agent.project import validate_model_obj
 from wf.agent.tools import ToolError, ToolKernel
 
@@ -279,3 +280,114 @@ def test_showcase_works_with_every_read_compute_and_propose_tool(showcase: Path,
     catalogue_ids = [e["id"] for e in results['catalogue_search {"query": ""}']["items"]]
     sweep(k, [("catalogue_get", {"id": cid}) for cid in catalogue_ids[:40]])
     assert showcase.read_text(encoding="utf-8") == SHOWCASE.read_text(encoding="utf-8"), "nothing was applied"
+
+
+# -- source-model walks: interfaces without a ``message`` key ---------------------------------------------
+def test_interface_messages_for_every_style() -> None:
+    assert interface_messages({"id": "P", "style": "push", "message": "Pdu"}) == ["Pdu"]
+    assert interface_messages({"id": "R", "style": "request_reply", "request": "Q", "reply": "A"}) == ["Q", "A"]
+    assert interface_messages({"id": "O", "style": "operations", "operations": [
+        {"id": "a", "request": "Q", "reply": "A"}, {"id": "b", "request": "F"}, {"id": "c", "request": "Q"}]}) == ["Q", "A", "F"]
+    assert interface_messages({"id": "X", "operations": 3, "message": 7}) == []
+
+
+def test_catalogue_package_carries_request_and_reply_messages(shapes_kernel: ToolKernel, shapes: dict) -> None:
+    cat = shapes_kernel.catalogue()
+    pkg = cat.package(cat.resolve_component("MacScheduler"))
+    assert {i["id"] for i in pkg["interfaces"]} == {"PduPush", "BurstPush", "MacMgmt", "RadioControl"}
+    assert {m["id"] for m in pkg["messages"]} == {"Pdu", "Burst", "TuneReq", "TuneAck", "SlotReq", "SlotAck", "FlushCmd"}
+    phy = cat.package(cat.resolve_component("PhyLoopback"))
+    assert {"TuneReq", "TuneAck"} <= {m["id"] for m in phy["messages"]}
+    assert "SlotReq" not in {m["id"] for m in phy["messages"]}
+
+
+def test_component_with_operations_port_is_added_from_a_library(ref: dict, shapes: dict, tmp_path: Path) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    ctl = {"id": "MgmtConsole", "kind": "application", "description": "Sends management requests.",
+           "ports": [{"id": "mgmt", "direction": "uses", "interface": "MacMgmt"}],
+           "properties": [],
+           "implementations": [{"id": "linux_c", "target_kind": "linux", "language": "c", "memory_profile": "STATIC_ONLY",
+                                "contexts": [{"id": "main", "priority": 10, "stack_bytes": 65536}],
+                                "timers": [{"id": "tick", "period_us": 100000, "overrun": "skip", "context": "main"}],
+                                "handlers": [{"port": "mgmt_set_slot_reply", "context": "main"}]}]}
+    (lib / "console.json").write_text(json.dumps({
+        "library_version": "1", "title": "Management console", "summary": "Client of MacMgmt.", "tags": ["mgmt"],
+        "messages": shapes["messages"], "interfaces": shapes["interfaces"], "component": ctl}), encoding="utf-8")
+    root = tmp_path / "plain"
+    root.mkdir()
+    (root / "model.json").write_text(json.dumps(ref, indent=2), encoding="utf-8")
+    k = ToolKernel(root / "model.json", library_dirs=[lib], cppcheck="off")
+    entry = next(e for e in k.call("catalogue_search", {"query": "console"})["items"])
+    p = k.call("add_component_from_library", {"library_id": entry["id"]})
+    after = k.proposals.load(p["id"])["resulting_model"]
+    assert "MacMgmt" in {i["id"] for i in after["interfaces"]} and "RadioControl" not in {i["id"] for i in after["interfaces"]}
+    assert {"SlotReq", "SlotAck", "FlushCmd"} <= {m["id"] for m in after["messages"]}
+    assert "TuneReq" not in {m["id"] for m in after["messages"]}
+    assert p["new_errors"] == [], p["new_errors"]
+
+
+def test_interface_diff_reports_operations_structurally(shapes_kernel: ToolKernel, shapes: dict) -> None:
+    other = json.loads(json.dumps(shapes))
+    mgmt = next(i for i in other["interfaces"] if i["id"] == "MacMgmt")
+    mgmt["operations"][0]["reply"] = "TuneAck"
+    mgmt["operations"].pop()
+    mgmt["operations"].append({"id": "reset", "request": "FlushCmd"})
+    radio = next(i for i in other["interfaces"] if i["id"] == "RadioControl")
+    radio["version"] = "1.1.0"
+    (shapes_kernel.project.root / "other.json").write_text(json.dumps(other), encoding="utf-8")
+    diff = shapes_kernel.call("interface_diff", {"other_model_path": "other.json"})
+    changed = {c["id"]: c for c in diff["interfaces"]["changed"]}
+    assert changed["MacMgmt"]["operations"] == {
+        "added": ["reset"], "removed": ["flush"],
+        "changed": [{"id": "set_slot", "request": ["SlotReq", "SlotReq"], "reply": ["SlotAck", "TuneAck"]}]}
+    assert "message" not in changed["MacMgmt"] and changed["MacMgmt"]["style"] == ["operations", "operations"]
+    assert changed["RadioControl"]["version"] == ["1.0.0", "1.1.0"]
+    assert changed["RadioControl"]["operations"] == {"added": [], "removed": [], "changed": []}
+    assert "interface MacMgmt: operations removed or their messages changed" in diff["breaking"]
+    assert not any("RadioControl" in b for b in diff["breaking"])
+
+
+# -- the lowering fixture of the core tests (owner X) ---------------------------------------------------
+@pytest.fixture()
+def lowering(tmp_path: Path) -> Path:
+    if not (LOWERING_FIXTURE / "model.json").is_file():
+        pytest.skip("tests/core/fixtures/lowering_waveform is not present in this checkout")
+    shutil.copytree(LOWERING_FIXTURE, tmp_path / "lowering")
+    return tmp_path / "lowering" / "model.json"
+
+
+def test_lowering_fixture_passes_the_analysers(lowering: Path) -> None:
+    source = json.loads(lowering.read_text(encoding="utf-8"))
+    assert any("message" not in i for i in source["interfaces"]), "the fixture has interfaces without a message key"
+    report = checks.run_checks(lowering, cppcheck="off")
+    assert report["compiler"]["ok"] is True
+    assert report["summary"]["errors"] == 0 and report["summary"]["warnings"] == 0, [
+        f for f in report["findings"] if f["severity"] != "info"]
+    assert not {"A-ARCH-10", "A-ARCH-15", "A-CODE-08", "A-CODE-10"} & {f["rule_id"] for f in report["findings"]}
+    assert report["code_scan"]["files"] >= 1 and report["code_scan"]["aep"]["status"] == "ran"
+
+
+def test_lowering_fixture_works_with_the_typed_tools(lowering: Path, library: Path) -> None:
+    k = ToolKernel(lowering, library_dirs=[library], cppcheck="off")
+    model = json.loads(lowering.read_text(encoding="utf-8"))
+    dep = model["deployments"][0]["id"]
+    calls = [("project_summary", {}), ("validate", {}), ("run_checks", {}), ("plan_summary", {"deployment": dep}),
+             ("catalogue_search", {"query": ""}), ("list_user_files", {}),
+             ("interface_diff", {"other_model_path": "model.json"})]
+    calls += [("model_slice", {"element": f"interface:{i['id']}"}) for i in model["interfaces"]]
+    calls += [("list_transports", {"deployment": dep, "connection": c["id"]}) for c in model["assembly"]["connections"]]
+    calls += [("set_connection_qos", {"connection_id": c["id"], "queue_depth": 5}) for c in model["assembly"]["connections"]]
+    calls += [("bind_transport", {"deployment": dep, "connection_id": c["id"], "transport": "local_queue"})
+              for c in model["assembly"]["connections"]]
+    results = sweep(k, calls)
+    assert not [key for key, value in results.items() if value.get("error")], results
+    assert results['interface_diff {"other_model_path": "model.json"}']["identical"] is True
+    for entry in results['catalogue_search {"query": ""}']["items"]:
+        if entry["kind"] != "component" or entry.get("source") != "model":
+            continue
+        pkg = k.catalogue().package(entry["id"])
+        declared = {m["id"] for m in model["messages"]}
+        needed = {name for i in pkg["interfaces"] for name in interface_messages(i)}
+        assert needed <= declared and needed == {m["id"] for m in pkg["messages"]}
+    assert lowering.read_text(encoding="utf-8") == (LOWERING_FIXTURE / "model.json").read_text(encoding="utf-8")

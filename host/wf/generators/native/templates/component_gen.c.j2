@@ -22,6 +22,13 @@ void {{ c.id }}_request_stop({{ c.id }} *self)
         wf_app_request_stop(self->app);
     }
 }
+
+void {{ c.id }}_report_result({{ c.id }} *self, bool ok, const char *reason)
+{
+    if (self->app != NULL) {
+        wf_app_report_result(self->app, ok, reason);
+    }
+}
 {% if c.uses %}
 
 /* ---- uses ports --------------------------------------------------------- */

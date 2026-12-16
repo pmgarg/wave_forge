@@ -1,0 +1,226 @@
+"""Build and run `sca_demo`: the complete SCA sequence in one Linux process.
+
+For examples/ref_waveform (deployment host_linux) and, when it exists, examples/sca_showcase:
+`wf generate` (native + sca), `wf build --strict`, then the generated program with and without
+the injected initialise failure. The tests skip, with the reason, when the build tools or the
+runtime are missing.
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+
+import pytest
+
+from fw_support import REF_MODEL, SHOWCASE_MODEL, build_demo, load_ir, plan_files, run_demo, steps
+
+# What the step log must show, in this order (regular expressions on the step titles).
+SEQUENCE = [
+    r"Node\.boot: static assembly wired -> OK",
+    r"DeviceManager\(\w+\)\.registerDevice\(\w+\) -> OK",
+    r"DomainManager\.registerComponent\(DeviceManager \w+\) -> OK",
+    r"DomainManager\.installApplication\([\w.]+\.sad\.xml\) -> OK",
+    r"static deployment: fileMgr NOT_SUPPORTED, event channel NOT_SUPPORTED",
+    r"ApplicationFactory\.create\(\w+\) -> OK",
+    r"freeze point: heap frozen",
+    r"ApplicationManager\.configure\([\w.]+\) -> OK, query -> OK, value read back",
+    r"ApplicationManager\.start -> OK",
+    r"traffic flows: \d+ message\(s\) sent after \d+ ms, counters through query -> OK",
+    r"the application finished its run \(it requested stop\)",
+    r"ApplicationManager\.disconnect\(\w+\) -> OK: a send is refused \(not_connected\)",
+    r"ApplicationManager\.connect\(\w+\) -> OK: a send is accepted again",
+    r"ApplicationManager\.stop -> OK",
+    r"ApplicationManager\.releaseObject -> OK",
+    r"DomainManager\.uninstallApplication\(DCE:[0-9a-f-]+\) -> OK",
+    r"DeviceManager\(\w+\)\.unregisterDevice\(\w+\) -> OK",
+    r"DeviceManager\(\w+\)\.shutdown: \d+ more component\(s\) released and unregistered -> OK",
+    r"DomainManager: managers=0, registered components=0",
+    r"Node\.halt: links released -> OK",
+    r"heap after the freeze point: 0 violation\(s\)",
+]
+
+
+def demo_case(tmp_path_factory, model, label):
+    if not model.is_file():
+        pytest.skip(f"{model.parent.name} does not exist")
+    files = plan_files(model, "host_linux")      # skips when the adapter layer cannot plan this model
+    assert "framework/demo/sca_demo.cpp" in files
+    built = build_demo(tmp_path_factory.mktemp(label), model, "host_linux", strict=True)
+    built["ir"] = load_ir(model, "host_linux")
+    built["files"] = files
+    return built
+
+
+@pytest.fixture(scope="module")
+def ref(tmp_path_factory):
+    return demo_case(tmp_path_factory, REF_MODEL, "fw_ref")
+
+
+@pytest.fixture(scope="module")
+def showcase(tmp_path_factory):
+    return demo_case(tmp_path_factory, SHOWCASE_MODEL, "fw_showcase")
+
+
+def assert_sequence(lines: list[str]) -> list[tuple[int, str, bool]]:
+    found = steps(lines)
+    assert [n for n, _t, _ok in found] == list(range(1, len(found) + 1)), "step numbers must count from 1"
+    failed = [f"[{n}] {title}" for n, title, ok in found if not ok]
+    assert not failed, "failed steps:\n" + "\n".join(failed) + "\n\n" + "\n".join(lines[-60:])
+    position = 0
+    for pattern in SEQUENCE:
+        while position < len(found) and not re.search(pattern, found[position][1]):
+            position += 1
+        assert position < len(found), f"no step matches {pattern!r} after the previous ones:\n" + "\n".join(
+            f"[{n}] {title}" for n, title, _ok in found)
+        position += 1
+    return found
+
+
+def assert_complete_run(built: dict) -> list[str]:
+    code, lines, result = run_demo(built["exe"])
+    found = assert_sequence(lines)
+    assert code == 0, "\n".join(lines[-40:])
+    assert result["status"] == "ok" and result["failed"] == 0 and result["failed_step"] == ""
+    assert result["steps"] == len(found)
+    assert result["connection_switch"] == "ok"
+    assert result["heap_guard"] is True, "the strict build must run with the heap guard"
+    assert result["heap_violations"] == 0
+    # Without --quiet every runtime call the facade made is traced; the order is the SCA order.
+    ir = built["ir"]
+    devices = [i["id"] for i in ir["instances"] if i["kind"] != "application"]
+    applications = [i["id"] for i in ir["instances"] if i["kind"] == "application"]
+    text = "\n".join(lines)
+    first_create = text.index("ApplicationFactory.create(")
+    for device in devices:
+        assert text.index(f"registerDevice({device})") < first_create, f"{device} is registered before create()"
+    for instance in applications:
+        assert re.search(rf"deployed MANAGEABLE_APPLICATION_COMPONENT {instance} \([\w.]+\.spd\.xml\): initialized", text)
+    return lines
+
+
+def assert_failure_path(built: dict, instance: str, before: list[str]) -> None:
+    code, lines, result = run_demo(built["exe"], "--quiet", "--fail-initialize", instance)
+    assert code == 1, "a failed create() must end in exit code 1:\n" + "\n".join(lines[-30:])
+    found = steps(lines)
+    failed = [title for _n, title, ok in found if not ok]
+    assert len(failed) == 1 and "ApplicationFactory.create(" in failed[0] and "CREATE_APPLICATION_ERROR" in failed[0], failed
+    assert result["status"] == "failed" and result["failed"] == 1
+    assert result["failed_step"] == "ApplicationFactory.create"
+    assert result["rollback"] == "verified"
+    assert result["heap_violations"] == 0
+    text = "\n".join(lines)
+    assert re.search(rf"reason: initialize {instance}: LifeCycle::initialize failed", text)
+    assert "released in reverse order" in text
+    # What was initialised before the failing component is released again, and so is the one that failed.
+    for name in before + [instance]:
+        assert re.search(rf"^\s+{name}: released$", text, re.M), f"{name} is not reported as released:\n{text}"
+    titles = [title for _n, title, _ok in found]
+    assert any(t.startswith("create() rollback: no application, components released, capacity returned") for t in titles)
+    # The domain is still taken down in order after the failure.
+    for pattern in (r"DomainManager\.uninstallApplication", r"DeviceManager\(\w+\)\.shutdown", r"Node\.halt"):
+        assert any(re.search(pattern, t) for t in titles), pattern
+    assert not any("ApplicationManager.start" in t for t in titles), "nothing may be started after a failed create()"
+
+
+# --------------------------------------------------------------------------- reference waveform
+
+def test_ref_demo_is_built_by_wf_build(ref):
+    assert ref["exe"] == ref["build"] / "sca" / "framework" / "sca_demo"
+    state = json.loads((ref["build"] / "wf-build.json").read_text())
+    assert state["strict"] is True and state["exit_code"] == 0
+    log = (ref["build"] / "wf-build-host.log").read_text()
+    mine = [line for line in log.splitlines() if "warning:" in line and "/sca/framework/" in line]
+    assert not mine, "the facade must build without warnings:\n" + "\n".join(mine)
+
+
+def test_ref_complete_sequence(ref):
+    lines = assert_complete_run(ref)
+    text = "\n".join(lines)
+    assert "model RefWaveform, deployment host_linux" in text
+    # Traffic was read through query: the counters of the three components moved.
+    for counter in ("phy.loop_count", "app.pdus_ok", "mac.slots"):
+        values = [int(v) for v in re.findall(rf"^\s+{re.escape(counter)}\s+= (\d+)$", text, re.M)]
+        assert len(values) >= 2 and values[-1] > 0, f"{counter}: {values}"
+    assert "ApplicationManager.disconnect(c_app_mac)" in text
+
+
+def test_ref_sequence_is_repeatable(ref):
+    for _ in range(3):
+        code, lines, result = run_demo(ref["exe"], "--quiet")
+        assert code == 0 and result["status"] == "ok", "\n".join(lines[-30:])
+        assert_sequence(lines)
+
+
+def test_ref_other_connection(ref):
+    code, lines, result = run_demo(ref["exe"], "--quiet", "--connection", "c_mac_phy")
+    assert code == 0 and result["connection_switch"] == "ok", "\n".join(lines[-30:])
+    assert any("ApplicationManager.disconnect(c_mac_phy) -> OK" in line for line in lines)
+
+
+def test_ref_unknown_connection_is_a_failed_step(ref):
+    code, lines, result = run_demo(ref["exe"], "--quiet", "--connection", "no_such_connection")
+    assert code == 1 and result["status"] == "failed" and result["connection_switch"] == "failed"
+    assert any("ApplicationManager.disconnect(no_such_connection)" in title and not ok for _n, title, ok in steps(lines))
+    # The run still ends in order.
+    assert any("Node.halt" in title and ok for _n, title, ok in steps(lines))
+
+
+def test_ref_create_failure_releases_what_was_initialised(ref):
+    # Start order of the application components is app, mac: app is initialised when mac fails.
+    assert_failure_path(ref, "mac", before=["app"])
+
+
+def test_ref_create_failure_of_the_first_component(ref):
+    assert_failure_path(ref, "app", before=[])
+
+
+def test_ref_bad_arguments(ref):
+    proc = subprocess.run([str(ref["exe"]), "--no-such-option"], capture_output=True, text=True, timeout=60)
+    assert proc.returncode != 0 and "usage: sca_demo" in proc.stdout + proc.stderr
+    code, lines, result = run_demo(ref["exe"], "--quiet", "--fail-initialize", "no_such_instance")
+    assert code == 1 and result["status"] == "failed"
+
+
+def test_ref_demo_as_ctest(ref):
+    """Opt-in registration: two tests, the sequence and the failure path (which must fail)."""
+    build = ref["build"]
+    proc = subprocess.run(["cmake", "-DWF_SCA_DEMO_CTEST=ON", str(build)], capture_output=True, text=True, timeout=300)
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    try:
+        proc = subprocess.run(["ctest", "--test-dir", str(build), "-R", "sca_demo", "--timeout", "120"],
+                              capture_output=True, text=True, timeout=400)
+        assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-2000:]
+        assert "100% tests passed, 0 tests failed out of 2" in proc.stdout, proc.stdout[-2000:]
+    finally:
+        subprocess.run(["cmake", "-DWF_SCA_DEMO_CTEST=OFF", str(build)], capture_output=True, text=True, timeout=300)
+
+
+# --------------------------------------------------------------------------- SCA showcase
+
+def test_showcase_complete_sequence(showcase):
+    lines = assert_complete_run(showcase)
+    text = "\n".join(lines)
+    ir = showcase["ir"]
+    assert f"model {ir['model_id']}, deployment host_linux" in text
+    # create() allocated device capacity from the allocation-kind properties of the model.
+    tables = showcase["files"]["framework/src/framework_tables.cpp"]
+    capacities = re.findall(r'^\s+\{"(\w+)", "(\w+)", UINT64_C\((\d+)\)', tables, re.M)
+    for device, prop, amount in capacities:
+        assert re.search(rf"capacity {device}\.{prop}: {amount} allocated, usage (ACTIVE|BUSY)", text), \
+            f"no allocation of {device}.{prop} in the log"
+    if capacities:
+        assert "capacity returned" in text
+
+
+def test_showcase_create_failure(showcase):
+    applications = [i["id"] for i in showcase["ir"]["instances"] if i["kind"] == "application"]
+    order = [i for i in showcase["ir"]["start_order"] if i in applications] or applications
+    assert_failure_path(showcase, order[-1], before=order[:-1])
+
+
+def test_showcase_live_switch(showcase):
+    """The showcase tolerates refused sends, so the connection can be switched under traffic."""
+    code, lines, result = run_demo(showcase["exe"], "--quiet", "--live-switch")
+    assert code == 0 and result["status"] == "ok" and result["connection_switch"] == "ok", "\n".join(lines[-40:])
+    assert any(re.search(r"disconnect\(\w+\) -> OK: \d+ sent, \d+ refused in 50 ms", line) for line in lines)

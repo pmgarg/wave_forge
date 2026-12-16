@@ -221,7 +221,9 @@ class _Writer:
         first = node.members[0]
         first_lead = first.lead
         if len(node.members) > 1:
-            rest_lead = node.members[-1].lead
+            # The white space most members after the first are written with (the last one decides a tie).
+            leads = [m.lead for m in node.members[1:]]
+            rest_lead = max(reversed(leads), key=leads.count)
         else:
             rest_lead = first_lead if "\n" in first_lead else " "
         parts = []

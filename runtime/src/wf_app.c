@@ -324,6 +324,16 @@ static wf_status comp_do(wf_app *app, wf_component *c, life_op op, uint32_t test
     return st;
 }
 
+wf_lifecycle_state wf_component_state(const wf_component *component)
+{
+    return (component == NULL) ? WF_STATE_NEW : state_get(component);
+}
+
+bool wf_component_running(const wf_component *component)
+{
+    return component != NULL && state_get(component) == WF_STATE_RUNNING;
+}
+
 static wf_status comp_call(wf_app *app, const char *identifier, life_op op, uint32_t test_id)
 {
     wf_component *c = wf_app_find(app, identifier);

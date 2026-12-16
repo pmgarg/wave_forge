@@ -110,7 +110,9 @@ def local_server() -> _LocalServer:
     return _LocalServer()
 
 
+REF_MODEL = repo_root() / "examples" / "ref_waveform" / "model.json"
 SHOWCASE = repo_root() / "examples" / "sca_showcase" / "model.json"
+LOWERING_FIXTURE = repo_root() / "tests" / "core" / "fixtures" / "lowering_waveform"
 
 
 def new_shapes(ref: dict) -> dict:

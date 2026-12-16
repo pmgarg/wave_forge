@@ -76,6 +76,25 @@ class Plan:
                                 if p.startswith("gen/sca/idl/") and p.endswith(".idl"))
         self.cf_idl = self.sca["gen/sca/idl/CF_base.idl"].content if "gen/sca/idl/CF_base.idl" in self.sca else ""
         self.adapter_sources, self.adapter_includes = self._adapter_library()
+        self.components_idl = self._sca_text(f"gen/sca/idl/{self.model}.components.idl")
+        self.devices_idl = self._sca_text(f"gen/sca/idl/{self.model}.devices.idl")
+        # The device interfaces and the application manager, when the sca backend has them.
+        self.has_device_idl = ("CF_device.idl" in self.idl_files and bool(self.devices_idl)
+                               and "wf_sca/Device.hpp" in self.adapter_headers())
+        self.has_application_manager = ("CF_application.idl" in self.idl_files
+                                        and "wf_sca/ApplicationManager.hpp" in self.adapter_headers())
+        # Interfaces of module CF that gen/sca/idl only declares ("interface X;") and never
+        # defines. Their C++ stubs do not link, so idl/WFPlaceholders.idl defines them empty.
+        idl_text = "\n".join(self.sca[p].content for p in sorted(self.sca)
+                             if p.startswith("gen/sca/idl/") and p.endswith(".idl"))
+        forward = sorted(set(re.findall(r"^\s*interface\s+(\w+)\s*;", idl_text, re.M)))
+        self.placeholders = [n for n in forward
+                             if not re.search(r"^\s*interface\s+" + n + r"\s*[:{]", idl_text, re.M)]
+        self.placeholder_includes = sorted(
+            PurePosixPath(p).name for p in self.sca
+            if p.startswith("gen/sca/idl/") and p.endswith(".idl")
+            and any(re.search(r"^\s*interface\s+" + n + r"\s*;", self.sca[p].content, re.M)
+                    for n in self.placeholders))
 
         self.reason = ""          # why nothing is built, when nothing is
         self.servers: list[dict] = []
@@ -113,6 +132,34 @@ class Plan:
                     names.append(path[len(prefix):])
         order = {"CF/CF.hpp": 0, "wf_sca/Resource.hpp": 1}
         return sorted(dict.fromkeys(names), key=lambda n: (order.get(n, 2 if "/" in n else 3), n))
+
+    def _sca_text(self, path: str) -> str:
+        return self.sca[path].content if path in self.sca else ""
+
+    def served(self, component: str) -> dict:
+        """How one component is served: the IDL interface (and with it the skeleton class), the
+        adapter class of the sca backend, and whether the device interfaces are served."""
+        model = self.idl_name(self.model)
+        name = self.idl_name(component)
+        header = self.adapter_header_text(component)
+        declared = re.compile(r"\binterface\s+" + re.escape(name) + r"\s*:([^{]*)\{")
+        if (self.has_device_idl and declared.search(self.devices_idl)
+                and re.search(r"\bclass\s+" + re.escape(component) + r"_Device\b", header)):
+            return {"module": "Devices", "interface": f"{model}::Devices::{name}", "device": True,
+                    "adapter": f"{component}_Device", "two_args": True,
+                    "header": f"{self.model}.devices.hh"}
+        cls = f"{component}_Resource"
+        two_args = re.search(re.escape(cls) + r"\(\s*wf_app\s*&", header) is not None
+        m = declared.search(self.components_idl)
+        if m and "PortAccessor" in m.group(1):
+            return {"module": "Components", "interface": f"{model}::Components::{name}", "device": False,
+                    "adapter": cls, "two_args": two_args, "header": f"{self.model}.components.hh"}
+        # The component interface has no PortAccessor: idl/<Model>_remote.idl adds it.
+        return {"module": "Remote", "interface": f"{model}::Remote::{name}", "device": False,
+                "adapter": cls, "two_args": two_args, "header": f"{self.model}_remote.hh"}
+
+    def remote_components(self) -> list[str]:
+        return [c for c in _served_components(self) if self.served(c)["module"] == "Remote"]
 
     def adapter_header_text(self, component: str) -> str:
         for path, art in self.sca.items():
@@ -195,7 +242,7 @@ def _remote_idl(plan: Plan) -> str:
         f"module {model} {{",
         "    module Remote {",
     ]
-    for comp in _served_components(plan):
+    for comp in plan.remote_components():
         name = plan.idl_name(comp)
         lines += ["", f"        interface {name} : ::{model}::Components::{name}, CF::PortAccessor {{", "        };"]
     lines += ["", "    };", "};", "", f"#endif // {guard}", ""]
@@ -255,6 +302,14 @@ def _features_hpp(plan: Plan) -> str:
         "//    (as in the SCA 4.1 Appendix C IDL); 0: it carries `errorCode` and `msg`.",
         f"#define WF_CORBA_INVALID_PORT_HAS_CONNECTION {1 if official_invalid_port else 0}",
         "",
+        "// 1: the base device interfaces exist (CF_device.idl, <Model>.devices.idl, wf_sca/Device.hpp)",
+        "//    and the device components are served with them.",
+        f"#define WF_CORBA_HAS_DEVICE_IDL {1 if plan.has_device_idl else 0}",
+        "",
+        "// 1: CF::ApplicationManager exists (CF_application.idl, wf_sca/ApplicationManager.hpp): the",
+        "//    application object inherits it and delegates to the adapter.",
+        f"#define WF_CORBA_HAS_APPLICATION_MANAGER {1 if plan.has_application_manager else 0}",
+        "",
         "#endif  // WF_CORBA_IDL_FEATURES_HPP",
         "",
     ]
@@ -312,12 +367,81 @@ def _property_layouts(plan: Plan) -> str:
     return "\n".join(lines)
 
 
-def _adapter_class(plan: Plan, component: str) -> tuple[str, bool]:
-    """(adapter class of a component, True when its constructor takes (wf_app &, identifier))."""
-    cls = f"{component}_Resource"
-    text = plan.adapter_header_text(component)
-    two_args = re.search(re.escape(cls) + r"\(\s*wf_app\s*&", text) is not None
-    return cls, two_args
+def _placeholders_idl(plan: Plan) -> str:
+    lines = [
+        "// WFPlaceholders.idl - empty definitions of interfaces that gen/sca/idl only declares.",
+        "//",
+        f"// Generated by WaveForge {plan.tool} (sca_corba backend). Do not edit.",
+        "//",
+        "// STATUS: placeholder, NOT the SCA definition. The IDL of the SCA backend declares these",
+        "// interfaces of module CF (\"interface X;\") as parameter types and does not define them.",
+        "// The C++ stubs omniidl generates for a declared-only interface do not link, so each one is",
+        "// defined here, empty, for the CORBA programs of this directory only. No object of these",
+        "// types is served and no operation that takes one is supported. With the official SCA 4.1",
+        "// IDL this file is not needed.",
+        "",
+        "#ifndef WF_SCA_CORBA_PLACEHOLDERS_IDL",
+        "#define WF_SCA_CORBA_PLACEHOLDERS_IDL",
+        "",
+    ]
+    lines += [f'#include "{name}"' for name in plan.placeholder_includes]
+    lines += ["", "module CF {"]
+    lines += [f"    interface {name} {{\n    }};" for name in plan.placeholders]
+    lines += ["};", "", "#endif // WF_SCA_CORBA_PLACEHOLDERS_IDL", ""]
+    return "\n".join(lines)
+
+
+def _wfremote_idl(plan: Plan) -> str:
+    if plan.has_application_manager:
+        status = [
+            "// STATUS: draft, unverified against the official files. WaveformApplication is the",
+            "// CF::ApplicationManager of idl/CF_application.idl (written by the SCA backend; see the",
+            "// status note in that file) for the assembly of one server process, plus",
+            "// CF::ComponentIdentifier and one WaveForge-specific attribute that lists the component",
+            "// objects. The attribute is not part of SCA: in the specification the components of an",
+            "// application are reported through the registration data of a core framework, which is",
+            "// not there. Narrow the object to CF::ApplicationManager to use only the SCA part.",
+        ]
+        include = '#include "CF_application.idl"'
+        ports = [
+            "    //   CF::PortAccessor           the connection table of the process: an entry names a",
+            "    //                              connection by its id (portName is optional).",
+            "    //                              connectUsesPorts / disconnectPorts connect and disconnect",
+            "    //                              at run time; getProvidesPorts with an empty request",
+            "    //                              lists every connection with its provides end.",
+            "    //   name                       CF::ApplicationManager::name: the application name.",
+        ]
+        interface = [
+            "    interface WaveformApplication : CF::ApplicationManager, CF::ComponentIdentifier {",
+            "        readonly attribute ComponentEntries components;    // in start order",
+        ]
+    else:
+        status = [
+            "// STATUS: WaveForge-specific, draft. This is NOT an SCA interface. It plays the role the",
+            "// SCA 4.1 ApplicationManager plays for a running application (one object through which",
+            "// the whole assembly is initialised, configured, started, stopped and released), but it is",
+            "// not CF::ApplicationManager and it has not been compared with the official SCA 4.1 IDL",
+            "// (draft, unverified against the official files).",
+            "//",
+            "// It inherits the SCA 4.1 base application interfaces of idl/CF_base.idl (written by the",
+            "// SCA backend; see the status note in that file).",
+        ]
+        include = ""
+        ports = [
+            "    //   CF::PortAccessor           the assembly has no external ports: empty requests succeed,",
+            "    //                              anything else raises InvalidPort.",
+        ]
+        interface = [
+            "    interface WaveformApplication : CF::ComponentIdentifier, CF::LifeCycle, CF::ControllableInterface,",
+            "                                    CF::PropertySet, CF::TestableInterface, CF::PortAccessor {",
+            "        readonly attribute string name;                    // application name",
+            "        readonly attribute ComponentEntries components;    // in start order",
+        ]
+    return (_template("WFRemote.idl.tmpl").replace("@TOOL@", plan.tool)
+            .replace("@STATUS@", "\n".join(status))
+            .replace("@APP_INCLUDE@\n", include + "\n" if include else "")
+            .replace("@PORTS_COMMENT@", "\n".join(ports))
+            .replace("@INTERFACE@", "\n".join(interface)))
 
 
 def _server_main(plan: Plan, server: dict) -> str:
@@ -335,7 +459,10 @@ def _server_main(plan: Plan, server: dict) -> str:
         "#include <exception>",
         "",
         '#include "wf_corba/server.hpp"',
-        f'#include "{plan.model}_remote.hh"',
+    ]
+    served = {inst["component"]: plan.served(inst["component"]) for inst in server["instances"]}
+    lines += [f'#include "{h}"' for h in sorted({s["header"] for s in served.values()})]
+    lines += [
         "",
         "int main(int argc, char **argv)",
         "{",
@@ -346,18 +473,27 @@ def _server_main(plan: Plan, server: dict) -> str:
     ]
     for inst in server["instances"]:
         comp = inst["component"]
-        cls, two_args = _adapter_class(plan, comp)
+        how = served[comp]
         var = f"adapter_{inst['id']}"
-        ctor = (f"static {cls} {var}(server.application(), {_c_string(inst['id'])});" if two_args
-                else f"static {cls} {var}(server.component({_c_string(inst['id'])}));")
+        ctor = (f"static {how['adapter']} {var}(server.application(), {_c_string(inst['id'])});" if how["two_args"]
+                else f"static {how['adapter']} {var}(server.component({_c_string(inst['id'])}));")
         lines += [
-            f"            // {inst['id']}: {comp} ({inst['kind']})",
+            f"            // {inst['id']}: {comp} ({inst['kind']}), interface {how['interface']}",
             f"            (void)server.component({_c_string(inst['id'])});",
             f"            {ctor}",
-            f"            server.add(new wf_corba::ComponentServant<POA_{model}::Remote::{plan.idl_name(comp)}>(",
-            f"                           {var}, server, {_c_string(comp)}),",
-            f"                       {_c_string(inst['kind'])});",
         ]
+        if how["device"]:
+            lines += [
+                f"            server.add(new wf_corba::DeviceServant<POA_{how['interface']}>(",
+                f"                           {var}, {var}, server, {_c_string(comp)}),",
+                f"                       {_c_string(inst['kind'])});",
+            ]
+        else:
+            lines += [
+                f"            server.add(new wf_corba::ComponentServant<POA_{how['interface']}>(",
+                f"                           {var}, server, {_c_string(comp)}),",
+                f"                       {_c_string(inst['kind'])});",
+            ]
     lines += [
         "        } catch (const std::exception &e) {",
         "            server.fail(e.what());",
@@ -374,21 +510,28 @@ def _server_main(plan: Plan, server: dict) -> str:
 
 def _client(plan: Plan) -> str:
     rows = []
+    allocation = []
     for comp_id in _served_components(plan):
         for prop in plan.components[comp_id]["properties"]:
             if prop["access"] == "readonly":
                 rows.append(f"    {{{_c_string(comp_id)}, {_c_string(prop['id'])}}},")
+            if "allocation" in prop.get("kinds", []) and plan.served(comp_id)["device"]:
+                allocation.append(f"    {{{_c_string(comp_id)}, {_c_string(prop['id'])}}},")
     text = _template("client.cpp.tmpl")
     return (text.replace("@TOOL@", plan.tool).replace("@MODEL@", plan.model)
             .replace("@DEPLOYMENT@", plan.deployment)
             .replace("@SERVER_NAMES@", ", ".join(s["exe"] for s in plan.servers))
-            .replace("@READONLY_ROWS@\n", "".join(r + "\n" for r in rows)))
+            .replace("@READONLY_ROWS@\n", "".join(r + "\n" for r in rows))
+            .replace("@ALLOCATION_ROWS@\n", "".join(r + "\n" for r in allocation)))
 
 
 def _cmakelists(plan: Plan) -> str:
     idl = [f'  "${{WF_CORBA_SCA_DIR}}/idl/{name}"' for name in plan.idl_files]
-    idl += ['  "${CMAKE_CURRENT_SOURCE_DIR}/idl/WFRemote.idl"',
-            f'  "${{CMAKE_CURRENT_SOURCE_DIR}}/idl/{plan.model}_remote.idl"']
+    idl += ['  "${CMAKE_CURRENT_SOURCE_DIR}/idl/WFRemote.idl"']
+    if plan.placeholders:
+        idl += ['  "${CMAKE_CURRENT_SOURCE_DIR}/idl/WFPlaceholders.idl"']
+    if plan.remote_components():
+        idl += [f'  "${{CMAKE_CURRENT_SOURCE_DIR}}/idl/{plan.model}_remote.idl"']
     servers = []
     for s in plan.servers:
         servers += [
@@ -447,8 +590,7 @@ def plan(ir: dict) -> list[Artifact]:
         return out
     out += [
         _art("CMakeLists.txt", _cmakelists(p), origin),
-        _art("idl/WFRemote.idl", _static(p, "WFRemote.idl.tmpl"), "standard:sca"),
-        _art(f"idl/{p.model}_remote.idl", _remote_idl(p), origin),
+        _art("idl/WFRemote.idl", _wfremote_idl(p), "standard:sca"),
         _art("include/wf_corba/lightweight.hpp", _lightweight_hpp(p), origin),
         _art("include/wf_corba/idl_features.hpp", _features_hpp(p), "standard:sca"),
         _art("include/wf_corba/servants.hpp", _static(p, "servants.hpp.tmpl"), "standard:sca"),
@@ -458,6 +600,10 @@ def plan(ir: dict) -> list[Artifact]:
         _art("src/property_layouts.cpp", _property_layouts(p), origin),
         _art("client/sca_corba_client.cpp", _client(p), origin),
     ]
+    if p.placeholders:
+        out.append(_art("idl/WFPlaceholders.idl", _placeholders_idl(p), "standard:sca"))
+    if p.remote_components():
+        out.append(_art(f"idl/{p.model}_remote.idl", _remote_idl(p), origin))
     for server in p.servers:
         out.append(_art(f"processes/{server['process']}/server_main.cpp", _server_main(p, server),
                         f"process:{server['process']}"))

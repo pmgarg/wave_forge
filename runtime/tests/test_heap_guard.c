@@ -187,6 +187,8 @@ int wf_main(int argc, char **argv)
     free(NULL);
     CHECK_EQ(wf_heap_alloc_count() - before, 9); /* malloc realloc free calloc free memalign free aligned free */
     CHECK_EQ(wf_heap_violations(), 0);
+    CHECK_EQ(wf_heap_guard_calls(), wf_heap_alloc_count()); /* two names, one counter */
+    CHECK_EQ(wf_heap_guard_violations(), wf_heap_violations());
 
     /* ---- wiring: everything static ---- */
     wf_context_config ca = { .name = "a", .priority = 20, .queue_storage = g_qa, .queue_capacity = 64,

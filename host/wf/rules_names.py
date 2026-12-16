@@ -11,7 +11,9 @@ generator (E-GEN-01) or to the C compiler.
 The rules only add diagnostics. They never change the model or the IR.
 
 Rules
-  E-NAME-01  two ids that differ only in upper and lower case
+  E-NAME-01  two ids that differ only in upper and lower case, where generated names collide
+  W-NAME-01  two ids that differ only in upper and lower case, where the generated code still
+             builds on a case-sensitive file system (warning)
   E-NAME-02  an id that is a reserved word of C or C++, a name of the C standard headers, or a
              name the generated code uses itself
   E-NAME-03  an id with the prefix reserved for the runtime (wf_) or the generated support code
@@ -94,17 +96,23 @@ def _ids(items) -> list[tuple[int, dict]]:
     return [(i, item) for i, item in enumerate(items or []) if isinstance(item, dict) and isinstance(item.get("id"), str)]
 
 
-def _case_rule(entries: list[tuple[str, str, str]], why: str, diags: Diagnostics, cross_only: bool = False) -> None:
-    """E-NAME-01 over (what, id, path) entries of one namespace. Identical ids are not reported
-    here: inside one list that is E-REF-01, across lists E-NAME-05. With `cross_only`, only pairs
-    of different kinds are reported (the pairs of one kind belong to another call)."""
+def _case_rule(entries: list[tuple[str, str, str]], why: str, diags: Diagnostics, cross_only: bool = False,
+               collides: bool = True) -> None:
+    """Ids of one namespace, as (what, id, path), that differ only in case: E-NAME-01 when names
+    generated from them collide, W-NAME-01 (`collides` False) when the generated code still builds
+    on a case-sensitive file system. Identical ids are not reported here: inside one list that is
+    E-REF-01, across lists E-NAME-05. With `cross_only`, only pairs of different kinds are reported
+    (the pairs of one kind belong to another call)."""
     seen: dict[str, tuple[str, str]] = {}
     for what, ident, path in entries:
         first = seen.setdefault(ident.lower(), (what, ident))
         if first[1] != ident and not (cross_only and first[0] == what):
-            diags.error("E-NAME-01", path,
-                        f"{what} '{ident}' and {first[0]} '{first[1]}' differ only in upper and lower case; {why}",
-                        f"rename one of them so that the ids also differ when written in one case")
+            text = f"{what} '{ident}' and {first[0]} '{first[1]}' differ only in upper and lower case; {why}"
+            hint = "rename one of them so that the ids also differ when written in one case"
+            if collides:
+                diags.error("E-NAME-01", path, text, hint)
+            else:
+                diags.warning("W-NAME-01", path, text, hint)
 
 
 def _reserved_rule(what: str, ident: str, path: str, diags: Diagnostics, type_name: bool = False) -> None:
@@ -238,43 +246,53 @@ def _case_rules(model: dict, diags: Diagnostics) -> None:
     comps = [("component", c["id"], f"/components/{i}") for i, c in _ids(model.get("components"))]
     msgs = [("message", m["id"], f"/messages/{i}") for i, m in _ids(model.get("messages"))]
     ifaces = [("interface", f["id"], f"/interfaces/{i}") for i, f in _ids(model.get("interfaces"))]
-    c_why = ("generated C macros and header guards are written in upper case and generated files are named "
-             "after the id, so the two would collide")
-    _case_rule(msgs + comps, c_why, diags)
-    _case_rule(msgs + ifaces, "the generated IDL declares both in one module and IDL compares names without regard "
-                              "to case", diags, cross_only=True)
-    _case_rule(ifaces, "the generated IDL declares both in one module and IDL compares names without regard to case",
-               diags)
+    macros = ("generated C macros and header guards are written in upper case (for example "
+              "WF_{kind}_<ID>_H), so the two would define the same names")
+    idl = "the generated IDL declares both in one module, and IDL compares names without regard to case"
+    _case_rule(msgs, macros.format(kind="MSG"), diags)
+    _case_rule(comps, macros.format(kind="COMPONENT"), diags)
+    _case_rule(msgs + comps, "their generated headers are found through one include path and differ only in case, "
+               "which fails on a file system that ignores case, and their macros share one upper-case prefix",
+               diags, cross_only=True, collides=False)
+    _case_rule(ifaces, idl, diags)
+    _case_rule(msgs + ifaces, idl, diags, cross_only=True)
     asm = model.get("assembly") or {}
     _case_rule([("instance", x["id"], f"/assembly/instances/{i}") for i, x in _ids(asm.get("instances"))],
-               "the generated macros WF_INSTANCE_<ID> are written in upper case and would collide", diags)
+               "the generated macros WF_INSTANCE_<ID> are written in upper case and would be defined twice", diags)
     _case_rule([("connection", x["id"], f"/assembly/connections/{i}") for i, x in _ids(asm.get("connections"))],
-               "the generated macros WF_CONNECTION_<ID> are written in upper case and would collide", diags)
+               "the generated macros WF_CONNECTION_<ID> are written in upper case and would be defined twice", diags)
     for mi, msg in _ids(model.get("messages")):
         _case_rule([(f"field of message '{msg['id']}'", f["id"], f"/messages/{mi}/fields/{i}")
                     for i, f in _ids(msg.get("fields"))],
-                   "generated names in other languages (IDL, SystemVerilog) compare without regard to case", diags)
+                   "the generated IDL struct would have two members that IDL treats as the same name", diags)
     for ci, comp in _ids(model.get("components")):
         cpath, of = f"/components/{ci}", f"of component '{comp['id']}'"
+        on_fpga = any(impl.get("target_kind") == "fpga" for _, impl in _ids(comp.get("implementations")))
         _case_rule([(f"port {of}", p["id"], f"{cpath}/ports/{i}") for i, p in _ids(comp.get("ports"))],
-                   "generated macros, signal and register names are written in upper case and would collide", diags)
+                   "the FPGA backend writes port names in upper case in generated constants, so the two would "
+                   "collide" if on_fpga else
+                   "the generated code still builds, but the FPGA backend could not tell them apart and readers of "
+                   "the run report easily confuse them", diags, collides=on_fpga)
         _case_rule([(f"property {of}", p["id"], f"{cpath}/properties/{i}") for i, p in _ids(comp.get("properties"))],
-                   f"the generated macros {comp['id'].upper()}_PROP_<ID> are written in upper case and would collide",
-                   diags)
+                   f"the generated macros {comp['id'].upper()}_PROP_<ID> are written in upper case and would be "
+                   "defined twice", diags)
         for pi, prop in _ids(comp.get("properties")):
             _case_rule([(f"field of property '{prop['id']}' {of}", f["id"], f"{cpath}/properties/{pi}/fields/{i}")
                         for i, f in _ids(prop.get("fields"))],
-                       "generated names in other languages compare without regard to case", diags)
+                       "the generated C still builds, but descriptors and tools that ignore case cannot tell them "
+                       "apart", diags, collides=False)
         _case_rule([(f"implementation {of}", x["id"], f"{cpath}/implementations/{i}")
                     for i, x in _ids(comp.get("implementations"))],
                    "the user file and the generated directory of an implementation are named after its id, and "
-                   "file names that differ only in case cannot coexist on every file system", diags)
+                   "file names that differ only in case cannot coexist on a file system that ignores case",
+                   diags, collides=False)
         for ii, impl in _ids(comp.get("implementations")):
             ipath = f"{cpath}/implementations/{ii}"
             for key, what in (("contexts", "context"), ("timers", "timer")):
                 _case_rule([(f"{what} of implementation '{impl['id']}' {of}", x["id"], f"{ipath}/{key}/{i}")
                             for i, x in _ids(impl.get(key))],
-                           "names in the run report and in generated documents would be confused", diags)
+                           "the generated code still builds, but the names are easily confused in the run report "
+                           "and in the generated documents", diags, collides=False)
 
 
 def _reserved_rules(model: dict, diags: Diagnostics) -> None:
@@ -425,7 +443,7 @@ def check_model_names(model: dict, diags: Diagnostics) -> None:
 
 def check_deployment_names(model: dict, dep: dict, dpath: str, placed: dict, connections: list[dict],
                            ppaths: dict, diags: Diagnostics) -> None:
-    """E-NAME-01 for process ids, E-NAME-06 and E-NAME-07. `placed` maps instance id to
+    """W-NAME-01 for process ids, E-NAME-06 and E-NAME-07. `placed` maps instance id to
     {"domain", "impl", "process", "component"}; `connections` are resolved IR connections."""
     process_path: dict[str, str] = {}
     members: dict[str, list[str]] = {}
@@ -433,7 +451,8 @@ def check_deployment_names(model: dict, dep: dict, dpath: str, placed: dict, con
         process_path.setdefault(p["process"], ppaths.get(inst_id, dpath))
         members.setdefault(p["process"], []).append(inst_id)
     _case_rule([("process", pid, path) for pid, path in process_path.items()],
-               "the executables wf_<process> and the generated directories would differ only in case", diags)
+               "the executables wf_<process> and the generated directories gen/processes/<process> would differ "
+               "only in case, which fails on a file system that ignores case", diags, collides=False)
 
     targets = dict(FIXED_BUILD_TARGETS)
     for _, comp in _ids(model.get("components")):

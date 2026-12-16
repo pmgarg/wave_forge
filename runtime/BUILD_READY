@@ -46,6 +46,11 @@ Things generated code needs to know (details in README.md):
   wf_context_get_sched / wf_context_sched_str (requested versus effective scheduling, one
   report line per context), wf_app_report_result / wf_app_result / wf_exit_code (verdict of
   the run; a reported failure makes the process exit 1 even when wf_main returns 0).
+- Review 02 follow-ups: wf_heap_guard_calls / wf_heap_guard_violations are the accurate names
+  of the two heap counters (calls made by code linked into the executable; the old names
+  stay); wf_component_state / wf_component_running read a component's state from any
+  thread (a stopped component still receives messages and timer calls: check it in the
+  handler); a second SIGINT/SIGTERM one second or more after the first ends the process.
 - wf_conn_stats.sent now means "accepted by commit" for every kind of connection (REMOTE
   used to count frames taken by the transport; that number is `delivered`).
 - wf.h turns -Wmissing-field-initializers off for files that include it, so property tables

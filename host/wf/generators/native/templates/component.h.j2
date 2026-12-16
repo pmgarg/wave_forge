@@ -113,6 +113,12 @@ void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, const {{ p.c_type }} *value);
 /* Ask the application manager to stop the whole assembly. Callable from any hook. */
 void {{ c.id }}_request_stop({{ c.id }} *self);
 
+/* Declare the functional verdict of the run, from any hook or handler: ok = false makes
+ * the process report "failed" (and `wf run` / `wf test` fail), whatever the hooks return.
+ * A failure is final; `reason` (may be NULL) is shown in the run report. Use this, not an
+ * error from on_stop, to say "the run did not do what it should". */
+void {{ c.id }}_report_result({{ c.id }} *self, bool ok, const char *reason);
+
 /* Property indices (the prop_index of on_configure). */
 {% for p in c.properties %}
 #define {{ p.macro }} {{ p.index }}u

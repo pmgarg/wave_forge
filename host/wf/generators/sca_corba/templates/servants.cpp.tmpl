@@ -36,9 +36,10 @@ void appendString(CF::Properties &list, const char *id, const std::string &value
     append(list, id, any);
 }
 
-// errorCode values (WaveForge-specific, draft): 1 the port name or the connection id is not one
-// of the component; 2 the port is not a provides port of the component; 3 the assembly has no
-// external ports.
+// errorCode: the SCA 4.1 text leaves the values to the implementation. The servants pass on the
+// code of the SCA backend's adapter (CF::PortAccessor::ERROR_* in gen/sca/include/CF/CF.hpp:
+// 1 unknown port, 2 wrong direction, 3 unknown connection, 4 reference mismatch, 5 refused by
+// the runtime, 6 bad argument) and use `fallback` when the adapter gave none.
 [[noreturn]] void throwInvalidPort(CORBA::UShort code, const char *connection, const char *port, const std::string &message)
 {
 #if WF_CORBA_INVALID_PORT_HAS_CONNECTION
@@ -52,6 +53,18 @@ void appendString(CF::Properties &list, const char *id, const std::string &value
     (void)connection;
     (void)port;
     throw CF::PortAccessor::InvalidPort(code, message.c_str());
+#endif
+}
+
+template <class Adapter>
+CORBA::UShort adapterCode(const Adapter &adapter, CORBA::UShort fallback)
+{
+#if WF_CORBA_INVALID_PORT_HAS_CONNECTION
+    const CORBA::UShort code = adapter.lastInvalidConnection().errorCode;
+    return code != 0 ? code : fallback;
+#else
+    (void)adapter;
+    return fallback;
 #endif
 }
 
@@ -452,7 +465,7 @@ std::string ComponentCore::describe(const char *operation) const
     wf_sca::Resource &r = resource_;
     return std::string(operation) + " of '" + text(r.identifier()) + "' failed: runtime status "
            + text(wf_status_str(r.lastRuntimeStatus())) + ", component state "
-           + text(wf_lifecycle_state_str(r.component().state));
+           + text(wf_lifecycle_state_str(r.state()));
 }
 
 char *ComponentCore::identifier()
@@ -498,7 +511,7 @@ void ComponentCore::start()
     if (resource_.started()) {
         return;
     }
-    const wf_lifecycle_state state = resource_.component().state;
+    const wf_lifecycle_state state = resource_.state();
     if (state != WF_STATE_INITIALIZED && state != WF_STATE_STOPPED) {
         throw CF::ControllableInterface::StartError(
             CF::CF_EPERM, (std::string("start of '") + text(resource_.identifier()) + "' is not allowed in state "
@@ -527,7 +540,7 @@ void ComponentCore::stop()
 {
     Guard guard(host_.mutex());
     if (!resource_.started()) {
-        const wf_lifecycle_state state = resource_.component().state;
+        const wf_lifecycle_state state = resource_.state();
         if (state == WF_STATE_INITIALIZED || state == WF_STATE_STOPPED) {
             return;   // not started: nothing to do
         }
@@ -545,7 +558,7 @@ void ComponentCore::stop()
 
 const wf_property_desc *ComponentCore::findProperty(const char *id, std::uint32_t &index) const
 {
-    const wf_component &c = resource_.component();
+    const wf_component &c = *resource_.component();
     for (std::uint32_t i = 0; c.properties != nullptr && i < c.property_count; ++i) {
         if (c.properties[i].id != nullptr && id != nullptr && std::strcmp(c.properties[i].id, id) == 0) {
             index = i;
@@ -655,7 +668,7 @@ void ComponentCore::configure(const CF::Properties &configProperties)
 void ComponentCore::query(CF::Properties &configProperties)
 {
     Guard guard(host_.mutex());
-    const wf_component &c = resource_.component();
+    const wf_component &c = *resource_.component();
     const bool all = configProperties.length() == 0;
     std::vector<const char *> ids;
     if (all) {
@@ -757,7 +770,7 @@ void ComponentCore::connectUsesPorts(const CF::PortAccessor::Connections &portCo
         const WFCF::PortAccessor::Connections span{&item, 1, 1};
         const WFCF::Status status = resource_.connectUsesPorts(span);
         if (!WFCF::succeeded(status)) {
-            throwInvalidPort(1, item.portConnectionId.connectionId, item.portConnectionId.portName,
+            throwInvalidPort(adapterCode(resource_, 1), item.portConnectionId.connectionId, item.portConnectionId.portName,
                              std::string("connectUsesPorts on '") + text(resource_.identifier()) + "': port '"
                              + text(item.portConnectionId.portName) + "' with connection '"
                              + text(item.portConnectionId.connectionId) + "' is not one of this component ("
@@ -776,7 +789,7 @@ void ComponentCore::disconnectPorts(const CF::PortAccessor::Disconnections &port
         const WFCF::PortAccessor::Disconnections span{&item, 1};
         const WFCF::Status status = resource_.disconnectPorts(span);
         if (!WFCF::succeeded(status)) {
-            throwInvalidPort(1, item.connectionId, item.portName,
+            throwInvalidPort(adapterCode(resource_, 1), item.connectionId, item.portName,
                              std::string("disconnectPorts on '") + text(resource_.identifier()) + "': port '"
                              + text(item.portName) + "' with connection '" + text(item.connectionId)
                              + "' is not one of this component (" + WFCF::to_string(status) + ")");
@@ -806,7 +819,8 @@ void ComponentCore::getProvidesPorts(CF::PortAccessor::Connections &portConnecti
             WFCF::PortAccessor::Connections span{&item, 1, 1};
             const WFCF::Status status = resource_.getProvidesPorts(span);
             if (status != WFCF::Status::OK) {
-                throwInvalidPort(2, item.portConnectionId.connectionId, item.portConnectionId.portName,
+                throwInvalidPort(adapterCode(resource_, 2), item.portConnectionId.connectionId,
+                                 item.portConnectionId.portName,
                                  std::string("getProvidesPorts on '") + text(resource_.identifier()) + "': '"
                                  + text(item.portConnectionId.portName) + "' is not a provides port of this component ("
                                  + WFCF::to_string(status) + ")");
@@ -827,6 +841,143 @@ void ComponentCore::getProvidesPorts(CF::PortAccessor::Connections &portConnecti
     }
     portConnections = result;
 }
+
+#if WF_CORBA_HAS_DEVICE_IDL
+// ---------------------------------------------------------------------------- one device
+
+CF::DeviceAttributes::OperationalType DeviceCore::operationalState()
+{
+    Guard guard(core_.host().mutex());
+    return device_.operationalState() == WFCF::DeviceAttributes::ENABLED ? CF::DeviceAttributes::ENABLED
+                                                                         : CF::DeviceAttributes::DISABLED;
+}
+
+CF::AdministratableInterface::AdminType DeviceCore::adminState()
+{
+    Guard guard(core_.host().mutex());
+    switch (device_.adminState()) {
+    case WFCF::AdministratableInterface::LOCKED: return CF::AdministratableInterface::LOCKED;
+    case WFCF::AdministratableInterface::SHUTTING_DOWN: return CF::AdministratableInterface::SHUTTING_DOWN;
+    default: return CF::AdministratableInterface::UNLOCKED;
+    }
+}
+
+void DeviceCore::adminState(CF::AdministratableInterface::AdminType state)
+{
+    Guard guard(core_.host().mutex());
+    WFCF::AdministratableInterface::AdminType wanted = WFCF::AdministratableInterface::UNLOCKED;
+    switch (state) {
+    case CF::AdministratableInterface::LOCKED: wanted = WFCF::AdministratableInterface::LOCKED; break;
+    case CF::AdministratableInterface::UNLOCKED: wanted = WFCF::AdministratableInterface::UNLOCKED; break;
+    default: throw CORBA::BAD_PARAM(0, CORBA::COMPLETED_NO);   // SHUTTING_DOWN cannot be requested
+    }
+    if (device_.adminState(wanted) != WFCF::Status::OK) {
+        throw CORBA::BAD_PARAM(0, CORBA::COMPLETED_NO);
+    }
+}
+
+CF::CapacityManagement::UsageType DeviceCore::usageState()
+{
+    Guard guard(core_.host().mutex());
+    switch (device_.usageState()) {
+    case WFCF::CapacityManagement::IDLE: return CF::CapacityManagement::IDLE;
+    case WFCF::CapacityManagement::ACTIVE: return CF::CapacityManagement::ACTIVE;
+    default: return CF::CapacityManagement::BUSY;
+    }
+}
+
+void DeviceCore::convert(const CF::Properties &capacities, std::vector<WFCF::DataType> &items, CF::Properties &invalid,
+                         std::string &reasons)
+{
+    for (CORBA::ULong n = 0; n < capacities.length(); ++n) {
+        std::uint32_t index = 0;
+        const wf_property_desc *desc = core_.findProperty(capacities[n].id, index);
+        WFCF::DataType item{};
+        std::string why;
+        if (desc == nullptr) {
+            why = "unknown property";
+        } else if (!isScalar(desc->type)) {
+            why = "not an amount";
+        } else {
+            item.id = desc->id;
+            item.type = static_cast<WFCF::PropertyType>(desc->type);
+            if (!anyToValue(capacities[n].value, desc->type, item.value)) {
+                why = std::string("the amount is not of type ") + idlTypeName(desc->type);
+            }
+        }
+        if (why.empty()) {
+            items.push_back(item);
+        } else {
+            append(invalid, capacities[n].id, capacities[n].value);
+            reasons += (reasons.empty() ? "" : "; ") + std::string("'") + text(capacities[n].id) + "': " + why;
+        }
+    }
+}
+
+void DeviceCore::refuse(const char *operation, WFCF::Status status, const CF::Properties &capacities,
+                        const std::vector<WFCF::DataType> &items)
+{
+    const std::string where = std::string(operation) + " on '" + text(core_.instanceId()) + "'";
+    if (status == WFCF::Status::INVALID_STATE) {
+        throw CF::InvalidState((where + " is not allowed: administrative state "
+                                + WFCF::to_string(device_.adminState()) + ", operational state "
+                                + WFCF::to_string(device_.operationalState())).c_str());
+    }
+    CF::Properties invalid;
+    for (const WFCF::DataType &item : items) {
+        if (item.invalid) {
+            for (CORBA::ULong n = 0; n < capacities.length(); ++n) {
+                if (text(capacities[n].id) == text(item.id)) {
+                    append(invalid, capacities[n].id, capacities[n].value);
+                    break;
+                }
+            }
+        }
+    }
+    throw CF::CapacityManagement::InvalidCapacity(
+        (where + " refused (" + WFCF::to_string(status) + ", runtime status "
+         + wf_status_str(device_.lastDeviceStatus()) + ")").c_str(),
+        invalid.length() > 0 ? invalid : capacities);
+}
+
+CORBA::Boolean DeviceCore::allocateCapacity(const CF::Properties &capacities)
+{
+    Guard guard(core_.host().mutex());
+    std::vector<WFCF::DataType> items;
+    CF::Properties invalid;
+    std::string reasons;
+    convert(capacities, items, invalid, reasons);
+    if (invalid.length() > 0) {
+        throw CF::CapacityManagement::InvalidCapacity(
+            (std::string("allocateCapacity on '") + text(core_.instanceId()) + "': " + reasons).c_str(), invalid);
+    }
+    WFCF::Properties span{items.data(), items.size(), items.size()};
+    bool allocated = false;
+    const WFCF::Status status = device_.allocateCapacity(span, allocated);
+    if (status != WFCF::Status::OK) {
+        refuse("allocateCapacity", status, capacities, items);
+    }
+    return allocated;
+}
+
+void DeviceCore::deallocateCapacity(const CF::Properties &capacities)
+{
+    Guard guard(core_.host().mutex());
+    std::vector<WFCF::DataType> items;
+    CF::Properties invalid;
+    std::string reasons;
+    convert(capacities, items, invalid, reasons);
+    if (invalid.length() > 0) {
+        throw CF::CapacityManagement::InvalidCapacity(
+            (std::string("deallocateCapacity on '") + text(core_.instanceId()) + "': " + reasons).c_str(), invalid);
+    }
+    WFCF::Properties span{items.data(), items.size(), items.size()};
+    const WFCF::Status status = device_.deallocateCapacity(span);
+    if (status != WFCF::Status::OK) {
+        refuse("deallocateCapacity", status, capacities, items);
+    }
+}
+#endif  // WF_CORBA_HAS_DEVICE_IDL
 
 // ---------------------------------------------------------------------------- the application
 
@@ -851,7 +1002,12 @@ ComponentCore *ApplicationServant::findComponent(const std::string &instance)
 
 char *ApplicationServant::name()
 {
+#if WF_CORBA_HAS_APPLICATION_MANAGER
+    Guard guard(host_.mutex());
+    return CORBA::string_dup(host_.manager().name());   // CF::ApplicationManager::name
+#else
     return CORBA::string_dup(host_.modelId());
+#endif
 }
 
 WFRemote::ComponentEntries *ApplicationServant::components()
@@ -1052,6 +1208,100 @@ void ApplicationServant::runTest(CORBA::ULong testid, CF::Properties &testValues
     }
 }
 
+#if WF_CORBA_HAS_APPLICATION_MANAGER
+// CF::PortAccessor of the application: the connection table of the process, through the SCA
+// backend's CF::ApplicationManager adapter. An entry names a connection by its id; portName is
+// optional. One entry at a time, so that the exception names the entry that was refused.
+void ApplicationServant::connectUsesPorts(const CF::PortAccessor::Connections &portConnections)
+{
+    Guard guard(host_.mutex());
+    wf_sca::ApplicationManager &manager = host_.manager();
+    for (CORBA::ULong n = 0; n < portConnections.length(); ++n) {
+        WFCF::PortAccessor::ConnectionType item{};
+        const std::string port = text(portConnections[n].portConnectionId.portName);
+        item.portConnectionId.connectionId = portConnections[n].portConnectionId.connectionId;
+        item.portConnectionId.portName = port.empty() ? nullptr : port.c_str();
+        const WFCF::PortAccessor::Connections span{&item, 1, 1};
+        const WFCF::Status status = manager.connectUsesPorts(span);
+        if (!WFCF::succeeded(status)) {
+            throwInvalidPort(adapterCode(manager, 3), item.portConnectionId.connectionId, port.c_str(),
+                             std::string("connection '") + text(item.portConnectionId.connectionId)
+                             + "' could not be connected (" + WFCF::to_string(status) + ")");
+        }
+    }
+}
+
+void ApplicationServant::disconnectPorts(const CF::PortAccessor::Disconnections &portDisconnections)
+{
+    Guard guard(host_.mutex());
+    wf_sca::ApplicationManager &manager = host_.manager();
+    if (portDisconnections.length() == 0) {
+        const WFCF::PortAccessor::Disconnections all{nullptr, 0};   // every connection of the table
+        (void)manager.disconnectPorts(all);
+        return;
+    }
+    for (CORBA::ULong n = 0; n < portDisconnections.length(); ++n) {
+        WFCF::PortAccessor::ConnectionIdType item{};
+        const std::string port = text(portDisconnections[n].portName);
+        item.connectionId = portDisconnections[n].connectionId;
+        item.portName = port.empty() ? nullptr : port.c_str();
+        const WFCF::PortAccessor::Disconnections span{&item, 1};
+        const WFCF::Status status = manager.disconnectPorts(span);
+        if (!WFCF::succeeded(status)) {
+            throwInvalidPort(adapterCode(manager, 3), item.connectionId, port.c_str(),
+                             std::string("connection '") + text(item.connectionId) + "' could not be disconnected ("
+                             + WFCF::to_string(status) + ")");
+        }
+    }
+}
+
+// An empty request returns one entry per connection of the table, with its provides end.
+void ApplicationServant::getProvidesPorts(CF::PortAccessor::Connections &portConnections)
+{
+    Guard guard(host_.mutex());
+    wf_sca::ApplicationManager &manager = host_.manager();
+    std::vector<WFCF::PortAccessor::ConnectionType> items;
+    std::vector<std::string> ports(portConnections.length());
+    if (portConnections.length() == 0) {
+        items.assign(manager.connectionCount() + 1, WFCF::PortAccessor::ConnectionType{});
+        WFCF::PortAccessor::Connections span{items.data(), 0, items.size()};
+        const WFCF::Status status = manager.getProvidesPorts(span);
+        if (status != WFCF::Status::OK) {
+            throwInvalidPort(adapterCode(manager, 6), "", "", std::string("getProvidesPorts failed (")
+                                                              + WFCF::to_string(status) + ")");
+        }
+        items.resize(span.length);
+    } else {
+        for (CORBA::ULong n = 0; n < portConnections.length(); ++n) {
+            WFCF::PortAccessor::ConnectionType item{};
+            ports[n] = text(portConnections[n].portConnectionId.portName);
+            item.portConnectionId.connectionId = portConnections[n].portConnectionId.connectionId;
+            item.portConnectionId.portName = ports[n].empty() ? nullptr : ports[n].c_str();
+            WFCF::PortAccessor::Connections span{&item, 1, 1};
+            const WFCF::Status status = manager.getProvidesPorts(span);
+            if (status != WFCF::Status::OK) {
+                throwInvalidPort(adapterCode(manager, 3), item.portConnectionId.connectionId, ports[n].c_str(),
+                                 std::string("connection '") + text(item.portConnectionId.connectionId)
+                                 + "' is not in the connection table (" + WFCF::to_string(status) + ")");
+            }
+            items.push_back(item);
+        }
+    }
+    CF::PortAccessor::Connections result;
+    result.length(static_cast<CORBA::ULong>(items.size()));
+    for (std::size_t n = 0; n < items.size(); ++n) {
+        const CORBA::ULong i = static_cast<CORBA::ULong>(n);
+        result[i].portConnectionId.connectionId = text(items[n].portConnectionId.connectionId).c_str();
+        // The provides end, as "<instance>.<port>" when the component is in this process.
+        const wf_component *provider = static_cast<const wf_component *>(items[n].portReference.handle);
+        const std::string end = (provider != nullptr ? text(provider->identifier) + "." : std::string())
+                                + text(items[n].portReference.portName);
+        result[i].portConnectionId.portName = end.c_str();
+        result[i].portReference = CORBA::Object::_nil();   // data ports are not CORBA objects
+    }
+    portConnections = result;
+}
+#else
 void ApplicationServant::connectUsesPorts(const CF::PortAccessor::Connections &portConnections)
 {
     if (portConnections.length() > 0) {
@@ -1075,5 +1325,6 @@ void ApplicationServant::getProvidesPorts(CF::PortAccessor::Connections &portCon
                          "the assembly has no external ports");
     }
 }
+#endif  // WF_CORBA_HAS_APPLICATION_MANAGER
 
 }  // namespace wf_corba

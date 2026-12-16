@@ -1,7 +1,6 @@
 """Bounded assistant: router, budgets, injection handling, draft flow, provider request shapes, no network."""
 from __future__ import annotations
 
-import io
 import json
 import socket
 import time

@@ -1147,7 +1147,11 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
         if result is not None:
             ok = result.get("status") == "ok" and int(result.get("heap_violations", 0) or 0) == 0 and code == 0
             if not ok and problem is None:
-                if result.get("status") != "ok":
+                if result.get("status") != "ok" and result.get("result") == "failed" and "failed_step" not in result:
+                    why = [ln.split("run result failed:", 1)[1].strip() for ln in stdout.splitlines()
+                           if "run result failed:" in ln]
+                    problem = "a component declared the run failed" + (f": {why[-1]}" if why and why[-1] else "")
+                elif result.get("status") != "ok":
                     problem = f"status {result.get('status')}" + (
                         f" at step {result['failed_step']} ({result.get('error')})" if "failed_step" in result else "")
                 elif int(result.get("heap_violations", 0) or 0) != 0:

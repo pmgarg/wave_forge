@@ -40,7 +40,9 @@ extern "C" {
 /* ---- status ----------------------------------------------------------- */
 typedef enum {
     WF_OK = 0,
-    WF_FULL = 1,        /* bounded queue or pool is full; nothing was consumed */
+    WF_FULL = 1,        /* bounded queue or pool is full. From loan and post: nothing was taken.
+                         * From wf_conn_commit and wf_conn_send: the message was discarded and
+                         * counted; the loaned block is gone either way (see wf_conn_commit) */
     WF_EMPTY = 2,
     WF_INVALID = 3,     /* bad argument, malformed message, stale handle */
     WF_UNAVAILABLE = 4, /* peer not ready or lost */
@@ -62,15 +64,30 @@ uint64_t wf_now_us(void);            /* monotonic microseconds */
 void wf_sleep_us(uint64_t us);       /* never call from a handler on a strict path */
 
 /* ---- heap guard ------------------------------------------------------- */
-/* Counts allocator calls when the program is linked with the runtime's
- * allocation wrappers (see runtime/README.md). After wf_heap_freeze(), any
- * allocation made by a thread marked strict is a violation. */
+/* Counts allocator calls when the program is linked with the runtime's allocation
+ * wrappers (the `wf_heap_guard` target, see runtime/README.md).
+ *
+ * Counted: every call to malloc, calloc, realloc, aligned_alloc, posix_memalign and
+ * free (of a non-NULL pointer) made by code that is linked into the executable: the
+ * runtime, generated code, user code, static libraries, the RTOS kernel of a simulator
+ * build. A violation is such a call made after wf_heap_freeze() by a thread that is
+ * marked strict; calls from other threads are counted but are not violations.
+ *
+ * Not counted: calls made inside shared libraries on their own behalf (libc allocating
+ * thread-local storage in pthread_create, stdio buffers, a C++ runtime), memory obtained
+ * without these functions (mmap, brk; libc maps the thread stack when a context has no
+ * static stack), and nothing at all when the wrappers are not linked.
+ *
+ * So a count of 0 says "the code linked into this executable called no allocator",
+ * not "the heap of the process did not change". */
 void wf_heap_freeze(void);
 void wf_heap_thaw(void);
 bool wf_heap_frozen(void);
 void wf_heap_thread_strict(bool strict);   /* marks the calling thread */
-uint64_t wf_heap_alloc_count(void);        /* all allocator calls observed */
-uint64_t wf_heap_violations(void);         /* strict-thread calls after freeze */
+uint64_t wf_heap_guard_calls(void);        /* allocator calls seen by the guard, as defined above */
+uint64_t wf_heap_guard_violations(void);   /* of those: made by a strict thread after the freeze */
+uint64_t wf_heap_alloc_count(void);        /* older name of wf_heap_guard_calls(), same value */
+uint64_t wf_heap_violations(void);         /* older name of wf_heap_guard_violations(), same value */
 bool wf_heap_guard_active(void);           /* false when wrappers are not linked */
 
 /* ---- fixed-block pool ------------------------------------------------- */
@@ -275,7 +292,12 @@ typedef struct {
 wf_status wf_conn_init(wf_conn *conn, const wf_conn_config *cfg);
 /* Loan API: zero-copy inside a process. loan -> fill in place -> commit (or cancel). */
 wf_status wf_conn_loan(wf_conn *conn, void **msg);    /* WF_FULL when queue_depth blocks are outstanding */
-wf_status wf_conn_commit(wf_conn *conn, void *msg);   /* ownership passes to the runtime */
+/* Commit takes the block whatever it returns, as long as `msg` is an outstanding loan of
+ * this connection (otherwise WF_INVALID): do not touch, commit or cancel `msg` again.
+ * WF_OK: accepted. WF_FULL (return_full and the queue is full), WF_DROPPED,
+ * WF_ERR_NOT_CONNECTED and transport errors: this message was discarded and counted in the
+ * statistics; to retry, loan a new block. */
+wf_status wf_conn_commit(wf_conn *conn, void *msg);
 wf_status wf_conn_cancel(wf_conn *conn, void *msg);
 wf_status wf_conn_send(wf_conn *conn, const void *msg);  /* copy convenience: loan + memcpy + commit */
 void wf_conn_get_stats(const wf_conn *conn, wf_conn_stats *out);
@@ -416,7 +438,15 @@ wf_status wf_app_query(wf_app *app, const char *identifier, const char *prop, vo
 void wf_app_request_stop(wf_app *app);     /* callable from any handler */
 bool wf_app_stop_requested(const wf_app *app);
 /* Block the calling (main) thread until stop is requested, a termination signal arrives
- * (Linux) or duration_ms elapses (0 = no limit). */
+ * (Linux) or duration_ms elapses (0 = no limit).
+ *
+ * Termination signals (hosted targets): wf_runtime_init() catches SIGINT and SIGTERM. The
+ * first one only records the request, which wf_app_wait and wf_transport_wait_ready
+ * observe, so that the program stops in order. If the program is still alive when another
+ * SIGINT or SIGTERM arrives one second or more after the first, that signal ends the
+ * process at once with its default action (nothing is cleaned up; signals closer together
+ * count as one request). A program that never calls wf_app_wait can thus still be stopped
+ * without SIGKILL. */
 wf_status wf_app_wait(wf_app *app, uint64_t duration_ms);
 
 /* ---- process entry helpers -------------------------------------------- */
@@ -497,6 +527,17 @@ wf_status wf_app_disconnect(wf_app *app, const char *connection_id);
  * component. WF_INVALID: unknown identifier. WF_STATE: not allowed in the component's
  * state, or another life-cycle operation on this component is in progress. A failing
  * operation leaves the component FAILED and returns the operation's status.
+ *
+ * RELEASED is final, and FAILED can only be released: a component is not initialised a
+ * second time in the same process (also after a failed wf_app_initialize, which leaves the
+ * failing component FAILED and releases the ones it had initialised).
+ *
+ * What stop does and does not do: it calls the component's stop operation and records
+ * STOPPED. It does not stop delivery. Contexts belong to the process, not to a component,
+ * so messages still reach the handlers of a stopped component and its timers still fire
+ * until the contexts are stopped. A component that must be silent while stopped stops its
+ * timers in its stop operation and checks wf_component_running() at the top of its
+ * handlers; a sender is cut off with wf_app_disconnect.
  *   initialize   NEW -> INITIALIZED; then connects the table entries whose local ends are all initialised
  *   start        INITIALIZED or STOPPED -> RUNNING
  *   stop         RUNNING -> STOPPED
@@ -504,6 +545,9 @@ wf_status wf_app_disconnect(wf_app *app, const char *connection_id);
  *   run_test     INITIALIZED, RUNNING or STOPPED; the state does not change.
  *                WF_UNAVAILABLE when the component has no run_test operation. */
 wf_status wf_app_component_initialize(wf_app *app, const char *identifier);
+/* The state as the manager last recorded it; callable from any thread and from handlers. */
+wf_lifecycle_state wf_component_state(const wf_component *component);
+bool wf_component_running(const wf_component *component);   /* state is WF_STATE_RUNNING */
 wf_status wf_app_component_start(wf_app *app, const char *identifier);
 wf_status wf_app_component_stop(wf_app *app, const char *identifier);
 wf_status wf_app_component_release(wf_app *app, const char *identifier);

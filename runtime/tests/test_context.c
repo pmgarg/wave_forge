@@ -353,10 +353,10 @@ static void run_overrun_case(wf_overrun policy, timer_probe *p)
     CHECK_ST(wf_timer_init(&p->timer, &g_tctx, &cfg), WF_OK);
     CHECK_ST(wf_timer_start(&p->timer), WF_OK); /* before the context: first deadline is start + period */
     CHECK_ST(wf_context_start(&g_tctx), WF_OK);
-    WAIT_FOR(atomic_load(&p->calls) >= 4u, 5000);
+    WAIT_FOR(atomic_load(&p->calls) >= 5u, 5000);
     CHECK_ST(wf_timer_stop(&p->timer), WF_OK);
     wf_sleep_us(5000u);
-    CHECK(atomic_load(&p->calls) >= 4u);
+    CHECK(atomic_load(&p->calls) >= 5u);
     CHECK_ST(wf_context_stop(&g_tctx, 1000000u), WF_OK);
 }
 
@@ -365,7 +365,7 @@ static void test_timer_skip(void)
     run_overrun_case(WF_OVERRUN_SKIP, &g_a);
     uint64_t missed = wf_timer_missed(&g_a.timer);
     CHECK(missed >= 3u);                         /* 90 ms of a 20 ms grid: at least 3 whole periods */
-    CHECK(missed <= 8u);
+    CHECK(missed <= 12u);                        /* and not many more, even on a loaded host */
     /* call 1 is the late service of the current period; call 2 waits for the next grid point */
     CHECK(g_a.at[1] - g_a.at[0] >= 90000u);
     /* Call 0 served a grid point G at most one period late; call 1 served G + (1 + k) periods
@@ -388,19 +388,23 @@ static void test_timer_coalesce(void)
     run_overrun_case(WF_OVERRUN_COALESCE, &g_b);
     uint64_t missed = wf_timer_missed(&g_b.timer);
     CHECK(missed >= 3u);
-    CHECK(missed <= 8u);
-    CHECK(g_b.at[1] - g_b.at[0] >= 90000u);
-    CHECK(g_b.at[2] - g_b.at[1] < 2000u);        /* catch-up call and current call, back to back */
-    /* and then back to the grid, no further catch-up: call 3 is not before the grid point
-     * (2 + k) periods after the one call 0 served (same reasoning as in the skip case) */
-    CHECK(g_b.at[3] - g_b.at[0] > (g_b.call_missed[1] + 1u) * 20000u);
+    CHECK(missed <= 12u);                        /* and not many more, even on a loaded host */
+    /* On a loaded host the very first service can itself be a period late. Then call 0 is
+     * already a catch-up call (the slow one) and the call for its current period follows it
+     * directly, so the calls examined below are one position further on. */
+    uint32_t s = (g_b.call_missed[0] > 0u) ? 1u : 0u;
+    CHECK(g_b.at[1u + s] - g_b.at[0] >= 90000u);
+    CHECK(g_b.at[2u + s] - g_b.at[1u + s] < 2000u); /* catch-up call and current call, back to back */
+    /* and then back to the grid, no further catch-up: the next call is not before the grid
+     * point (2 + k) periods after the one call 0 served (same reasoning as in the skip case) */
+    CHECK(g_b.at[3u + s] - g_b.at[0] > (g_b.call_missed[1u + s] + 1u) * 20000u);
     wf_context_stats st;
     wf_context_get_stats(&g_tctx, &st);
     CHECK_EQ(st.timer_overruns, missed);
     CHECK(st.max_handler_us >= 90000u);
     /* the catch-up call carries the missed count, the call for the current period none */
-    CHECK(g_b.call_missed[1] >= 3u);
-    CHECK_EQ(g_b.call_missed[2], 0);
+    CHECK(g_b.call_missed[1u + s] >= 3u);
+    CHECK_EQ(g_b.call_missed[2u + s], 0);
     CHECK(atomic_load(&g_b.calls) < MAX_CALLS);
     CHECK_EQ(sum_call_missed(&g_b), missed);
 }

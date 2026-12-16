@@ -72,6 +72,17 @@ if(WF_PLATFORM STREQUAL "posix")
         endif()
     endforeach()
 
+    # A program that ignores the first termination signal ends on a later one. The checks run
+    # on Linux; the program they signal is this build and, when present, the simulator build.
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/test_signal.c)
+        wf_test_target(test_signal test_signal.c wf_platform_posix)
+        wf_register_test(test_signal test_signal)
+        if(WF_SIM_TESTS)
+            wf_test_target(wf_test_signal_freertos test_signal.c wf_platform_freertos_sim)
+            wf_register_test(test_signal_freertos test_signal $<TARGET_FILE:wf_test_signal_freertos>)
+        endif()
+    endif()
+
     # Linked with the allocator wrappers.
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/test_heap_guard.c)
         wf_test_target(test_heap_guard test_heap_guard.c wf_platform_posix wf_heap_guard)

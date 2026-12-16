@@ -404,6 +404,15 @@ void tear_down(bool installed) {
     step(halted == CF::FrameworkStatus::OK, "Node.halt: links released -> %s", CF::to_string(halted));
 }
 
+// The last line: one JSON object a test or a script can read.
+int finish(const char *connection_switch) {
+    wf_log("SCA_DEMO_RESULT {\"status\": \"%s\", \"steps\": %u, \"failed\": %u, \"failed_step\": \"%s\", "
+           "\"connection_switch\": \"%s\", \"heap_guard\": %s, \"heap_violations\": %llu}",
+           g_failed == 0 ? "ok" : "failed", g_steps, g_failed, g_first_failed, connection_switch,
+           wf_heap_guard_active() ? "true" : "false", static_cast<unsigned long long>(wf_heap_violations()));
+    return g_failed == 0 ? 0 : 1;
+}
+
 int run(const Options &opt) {
     const fw::Deployment &d = fw::deployment();
     bool installed = false;
@@ -424,14 +433,15 @@ int run(const Options &opt) {
         const CF::FrameworkStatus status = g_node.boot(WF_PEER_WAIT_MS);
         if (!step(status == CF::FrameworkStatus::OK, "Node.boot: static assembly wired -> %s", CF::to_string(status))) {
             why(g_node.lastError());
-            return 1;
+            return finish(connection_switch);
         }
     }
     if (opt.fail_initialize != nullptr) {
         if (!step(inject_initialize_failure(opt.fail_initialize),
                   "fault injection: LifeCycle::initialize of '%s' will fail", opt.fail_initialize)) {
+            wf_log("       no application component '%s' in this process", opt.fail_initialize);
             tear_down(false);
-            return 1;
+            return finish(connection_switch);
         }
     }
 
@@ -480,7 +490,7 @@ int run(const Options &opt) {
                   CF::to_string(status))) {
             why(g_domain.lastError());
             tear_down(installed);
-            return 1;
+            return finish(connection_switch);
         }
         wf_log("       application factory %s, name %s", factory_entry.identifier, g_domain.applicationFactory()->name());
     }
@@ -680,11 +690,7 @@ int run(const Options &opt) {
     step(violations == 0, "heap after the freeze point: %llu violation(s), heap guard %s",
          static_cast<unsigned long long>(violations), wf_heap_guard_active() ? "active" : "not linked");
 
-    wf_log("SCA_DEMO_RESULT {\"status\": \"%s\", \"steps\": %u, \"failed\": %u, \"failed_step\": \"%s\", "
-           "\"connection_switch\": \"%s\", \"heap_guard\": %s, \"heap_violations\": %llu}",
-           g_failed == 0 ? "ok" : "failed", g_steps, g_failed, g_first_failed, connection_switch,
-           wf_heap_guard_active() ? "true" : "false", static_cast<unsigned long long>(violations));
-    return g_failed == 0 ? 0 : 1;
+    return finish(connection_switch);
 }
 
 }  // namespace
