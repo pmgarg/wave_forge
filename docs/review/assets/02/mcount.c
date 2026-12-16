@@ -71,9 +71,12 @@ int posix_memalign(void **o, size_t a, size_t n) { init(); note("posix_memalign"
 void *aligned_alloc(size_t a, size_t n) { init(); note("aligned_alloc", n); return real_aligned_alloc(a, n); }
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) { init(); note((flags & MAP_ANONYMOUS) ? "mmap(anonymous)" : "mmap(file/shm)", len); return real_mmap(addr, len, prot, flags, fd, off); }
 
+__attribute__((constructor)) static void boot_init(void) { init(); }
+
 __attribute__((destructor)) static void dump(void)
 {
     busy++;
+    if (!frozen_fn) frozen_fn = (bool (*)(void))dlsym(RTLD_DEFAULT, "wf_heap_frozen");
     const char *path = getenv("MCOUNT_OUT");
     FILE *f = path ? fopen(path, "a") : stderr;
     static const char *ph[] = {"before_freeze", "AFTER_FREEZE ", "?            "};
