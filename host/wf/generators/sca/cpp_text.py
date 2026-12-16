@@ -328,10 +328,10 @@ CF_APPLICATION_IDL = r"""// CF_application.idl - SCA 4.1 application manager int
 // replace this file with the official IDL.
 //
 // The generated wf_sca::ApplicationManager (include/wf_sca/ApplicationManager.hpp) implements
-// both interfaces below over the runtime's wf_app. In the specification the deployed
-// components of an application are reported through the manager's registration data; this
-// output offers them through CF::DeploymentAttributes on the manager object, which is a
-// WaveForge choice.
+// the interface below over the runtime's wf_app. In the specification the deployed
+// components of an application are reported through the manager's registration data
+// (CF::ComponentType with the COMPONENTS specialised info); the C++ manager offers them with
+// getComponents(), which is a WaveForge helper and not an IDL operation.
 
 #ifndef WF_SCA_CF_APPLICATION_IDL
 #define WF_SCA_CF_APPLICATION_IDL
@@ -343,10 +343,6 @@ module CF {
     interface ApplicationManager : LifeCycle, PortAccessor, PropertySet, TestableInterface,
                                    ControllableInterface {
         readonly attribute string name;
-    };
-
-    interface DeploymentAttributes {
-        readonly attribute CF::Components deployedComponents;
     };
 };
 
@@ -363,8 +359,10 @@ CF_HPP = r"""// CF/CF.hpp - SCA 4.1 base application interfaces as C++ pure abst
 // under the product rule of zero dynamic memory:
 //
 //   * no heap: no new/delete, no std::string, no std::vector, no CORBA::Any;
-//   * no exceptions: every operation returns CF::Status, and the SCA exception that the
-//     IDL operation would raise is one of its values;
+//   * no exceptions thrown here: every operation returns CF::Status, and the SCA exception
+//     that the IDL operation would raise is one of its values. The exception types exist
+//     (same names and members as the IDL), and wf_sca/Raising.hpp gives every adapter the
+//     IDL's operation shapes, raising them as C++ exceptions, for code built with exceptions;
 //   * no RTTI;
 //   * sequences are fixed-capacity spans over storage owned by the caller;
 //   * strings are `const char *` to storage that outlives the call (in practice the
@@ -514,6 +512,29 @@ struct Properties {
     std::size_t capacity;  // entries available at `items`
 };
 
+// ---- exception types ----------------------------------------------------------
+// The SCA exceptions as plain value types with the IDL's names and members (nested in
+// their interfaces below, as in the IDL). The operations of this mapping never throw them:
+// they return CF::Status. wf_sca/Raising.hpp offers the same operations in the IDL's
+// shape, and that header throws these types.
+struct StringSequence {
+    const char *items[2];   // fixed capacity
+    std::size_t length;
+};
+struct UnknownProperties {
+    Properties invalidProperties;   // the caller's sequence; rejected entries have `invalid` set
+};
+struct InvalidFileName {
+    ErrorNumberType errorNumber;
+    const char *msg;
+};
+struct InvalidObjectReference {
+    const char *msg;
+};
+struct InvalidState {
+    const char *msg;
+};
+
 // ---- CF::ComponentIdentifier ------------------------------------------------
 class ComponentIdentifier {
 public:
@@ -527,6 +548,12 @@ protected:
 // ---- CF::LifeCycle ----------------------------------------------------------
 class LifeCycle {
 public:
+    struct InitializeError {
+        StringSequence errorMessages;
+    };
+    struct ReleaseError {
+        StringSequence errorMessages;
+    };
     virtual Status initialize() noexcept = 0;       // INITIALIZE_ERROR
     virtual Status releaseObject() noexcept = 0;    // RELEASE_ERROR
 
@@ -537,6 +564,14 @@ protected:
 // ---- CF::ControllableInterface ----------------------------------------------
 class ControllableInterface {
 public:
+    struct StartError {
+        ErrorNumberType errorNumber;
+        const char *msg;
+    };
+    struct StopError {
+        ErrorNumberType errorNumber;
+        const char *msg;
+    };
     // readonly attribute boolean started
     virtual bool started() const noexcept = 0;
     virtual Status start() noexcept = 0;            // START_ERROR
@@ -549,6 +584,13 @@ protected:
 // ---- CF::PropertySet --------------------------------------------------------
 class PropertySet {
 public:
+    struct InvalidConfiguration {
+        const char *msg;
+        Properties invalidProperties;
+    };
+    struct PartialConfiguration {
+        Properties invalidProperties;
+    };
     // IDL: void configure(in Properties configProperties). The span is not const here
     // because, with no exceptions, the callee reports the rejected entries by setting
     // their `invalid` flag. Returns OK, INVALID_CONFIGURATION or PARTIAL_CONFIGURATION.
@@ -566,6 +608,7 @@ protected:
 // ---- CF::TestableInterface --------------------------------------------------
 class TestableInterface {
 public:
+    struct UnknownTest {};
     // IDL: void runTest(in unsigned long testid, inout Properties testValues)
     virtual Status runTest(std::uint32_t testid, Properties &testValues) noexcept = 0;
 
@@ -617,6 +660,9 @@ public:
     struct ConnectionErrorType {
         ConnectionIdType portConnectionId;
         std::uint16_t errorCode;
+    };
+    struct InvalidPort {
+        ConnectionErrorType invalidConnections;
     };
 
     virtual Status connectUsesPorts(const Connections &portConnections) noexcept = 0;   // INVALID_PORT
@@ -683,6 +729,10 @@ protected:
 class CapacityManagement {
 public:
     enum UsageType : std::uint8_t { IDLE, ACTIVE, BUSY };
+    struct InvalidCapacity {
+        const char *msg;
+        Properties capacities;
+    };
     // readonly attribute UsageType usageState
     virtual UsageType usageState() const noexcept = 0;
 
@@ -703,6 +753,11 @@ protected:
 class LoadableInterface {
 public:
     enum LoadType : std::uint8_t { KERNEL_MODULE, DRIVER, SHARED_LIBRARY, EXECUTABLE };
+    struct InvalidLoadKind {};
+    struct LoadFail {
+        ErrorNumberType errorNumber;
+        const char *msg;
+    };
     // `fs` stands for the CF::FileSystem reference of the IDL.
     // Returns OK, INVALID_STATE, INVALID_LOAD_KIND, INVALID_FILE_NAME or LOAD_FAIL.
     virtual Status load(const void *fs, const char *fileName, LoadType loadKind) noexcept = 0;
@@ -722,6 +777,21 @@ public:
         const char *processCollocation;
         const std::uint32_t *cores;    // CF::ULongSeq
         std::size_t coreCount;
+    };
+    struct InvalidProcess {
+        ErrorNumberType errorNumber;
+        const char *msg;
+    };
+    struct InvalidFunction {};
+    struct InvalidParameters {
+        Properties invalidParms;
+    };
+    struct InvalidOptions {
+        Properties invalidOpts;
+    };
+    struct ExecuteFail {
+        ErrorNumberType errorNumber;
+        const char *msg;
     };
     static constexpr const char *STACK_SIZE_ID = "STACK_SIZE";
     static constexpr const char *PRIORITY_ID = "PRIORITY";
@@ -778,49 +848,40 @@ CF_APPLICATION_HPP = r"""// CF/CFApplication.hpp - SCA 4.1 application manager i
 
 namespace CF {
 
-enum ComponentEnumType : std::uint8_t {
-    APPLICATION_COMPONENT,
-    MANAGEABLE_APPLICATION_COMPONENT,
-    DEVICE_COMPONENT,
-    LOADABLE_DEVICE_COMPONENT,
-    EXECUTABLE_DEVICE_COMPONENT,
-    MANAGEABLE_SERVICE_COMPONENT,
-    SERVICE_COMPONENT,
-    DEVICE_MANAGER_COMPONENT,
-    DOMAIN_MANAGER_COMPONENT,
-    APPLICATION_MANAGER_COMPONENT,
-    APPLICATION_FACTORY_COMPONENT,
-    APPLICATION_COMPONENT_FACTORY_COMPONENT,
-    PLATFORM_COMPONENT_FACTORY_COMPONENT
-};
-
-// CF::ComponentType. `componentObject` is an opaque handle (the runtime's wf_component).
-// The IDL members providesPorts and specializedInfo are not carried: ask the component's
-// adapter with CF::PortAccessor::getProvidesPorts.
-struct ComponentType {
+// One deployed component, as CF::ApplicationManager reports it. This is the lightweight
+// form of the IDL struct CF::ComponentType: `type` has the enumerators of the IDL enum
+// CF::ComponentEnumType (in the same order) and `componentObject` is an opaque handle (the
+// runtime's wf_component). The IDL members providesPorts and specializedInfo are not
+// carried: ask the component's adapter with CF::PortAccessor::getProvidesPorts.
+// (The names CF::ComponentType and CF::ComponentEnumType themselves belong to the framework
+// facade header CF/CFFramework.hpp, when that is generated.)
+struct ComponentInfo {
+    enum Type : std::uint8_t {
+        APPLICATION_COMPONENT,
+        MANAGEABLE_APPLICATION_COMPONENT,
+        DEVICE_COMPONENT,
+        LOADABLE_DEVICE_COMPONENT,
+        EXECUTABLE_DEVICE_COMPONENT,
+        MANAGEABLE_SERVICE_COMPONENT,
+        SERVICE_COMPONENT,
+        DEVICE_MANAGER_COMPONENT,
+        DOMAIN_MANAGER_COMPONENT,
+        APPLICATION_MANAGER_COMPONENT,
+        APPLICATION_FACTORY_COMPONENT,
+        APPLICATION_COMPONENT_FACTORY_COMPONENT,
+        PLATFORM_COMPONENT_FACTORY_COMPONENT
+    };
     const char *identifier;        // component instance id
     const char *profile;           // software package descriptor file name, or null when not known
-    ComponentEnumType type;
+    Type type;
     const void *componentObject;
 };
-using ComponentInfo = ComponentType;
 
-// Fixed-capacity sequence of ComponentType over caller-owned storage.
+// Fixed-capacity sequence of ComponentInfo over caller-owned storage (IDL: CF::Components).
 struct Components {
-    ComponentType *items;
+    ComponentInfo *items;
     std::size_t length;
     std::size_t capacity;
-};
-
-// ---- CF::DeploymentAttributes -----------------------------------------------
-class DeploymentAttributes {
-public:
-    // readonly attribute Components deployedComponents. Returns OK or INSUFFICIENT_CAPACITY
-    // (then `length` is the number of components and nothing else was written).
-    virtual Status deployedComponents(Components &components) const noexcept = 0;
-
-protected:
-    ~DeploymentAttributes() = default;
 };
 
 // ---- CF::ApplicationManager -------------------------------------------------

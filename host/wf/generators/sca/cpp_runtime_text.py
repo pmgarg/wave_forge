@@ -69,7 +69,7 @@ wf_status configureProperty(wf_app &app, const wf_component &component, const ch
                             CF::DataType &entry) noexcept;
 wf_status queryProperty(wf_app &app, const wf_component &component, const char *prop,
                         CF::DataType &entry) noexcept;
-CF::ComponentEnumType componentType(wf_component_kind kind) noexcept;
+CF::ComponentInfo::Type componentType(wf_component_kind kind) noexcept;
 
 }  // namespace detail
 
@@ -125,7 +125,7 @@ public:
     wf_app &app() const noexcept { return *app_; }
     wf_component *component() const noexcept { return component_; }  // null when not bound
     wf_lifecycle_state state() const noexcept;                       // WF_STATE_NEW when not bound
-    CF::ComponentEnumType componentType() const noexcept;
+    CF::ComponentInfo::Type componentType() const noexcept;
     const char *profile() const noexcept { return profile_; }        // SPD file name, or null
     std::size_t portCount() const noexcept { return port_count_; }
     const PortInfo &port(std::size_t index) const noexcept { return ports_[index]; }
@@ -299,13 +299,13 @@ wf_status queryProperty(wf_app &app, const wf_component &component, const char *
     return st;
 }
 
-CF::ComponentEnumType componentType(wf_component_kind kind) noexcept {
+CF::ComponentInfo::Type componentType(wf_component_kind kind) noexcept {
     switch (kind) {
-    case WF_KIND_DEVICE: return CF::DEVICE_COMPONENT;
-    case WF_KIND_SERVICE: return CF::MANAGEABLE_SERVICE_COMPONENT;
+    case WF_KIND_DEVICE: return CF::ComponentInfo::DEVICE_COMPONENT;
+    case WF_KIND_SERVICE: return CF::ComponentInfo::MANAGEABLE_SERVICE_COMPONENT;
     case WF_KIND_APPLICATION: break;
     }
-    return CF::MANAGEABLE_APPLICATION_COMPONENT;
+    return CF::ComponentInfo::MANAGEABLE_APPLICATION_COMPONENT;
 }
 
 }  // namespace detail
@@ -333,7 +333,7 @@ wf_lifecycle_state Resource::state() const noexcept {
     return component_ != nullptr ? component_->state : WF_STATE_NEW;
 }
 
-CF::ComponentEnumType Resource::componentType() const noexcept {
+CF::ComponentInfo::Type Resource::componentType() const noexcept {
     return detail::componentType(component_ != nullptr ? component_->kind : WF_KIND_APPLICATION);
 }
 
@@ -1166,7 +1166,7 @@ APPMGR_HPP = r"""// wf_sca/ApplicationManager.hpp - CF::ApplicationManager (CF/C
 //   TestableInterface                 the assembly controller's test; runTest(identifier, testid)
 //                                     for any component
 //   PortAccessor                      the connection table: connect / disconnect by connection id
-//   DeploymentAttributes              the components of the assembly
+//   getComponents (WaveForge helper)   the components of the assembly
 #ifndef WF_SCA_APPLICATION_MANAGER_HPP
 #define WF_SCA_APPLICATION_MANAGER_HPP
 
@@ -1178,7 +1178,7 @@ APPMGR_HPP = r"""// wf_sca/ApplicationManager.hpp - CF::ApplicationManager (CF/C
 
 namespace wf_sca {
 
-class ApplicationManager final : public CF::ApplicationManager, public CF::DeploymentAttributes {
+class ApplicationManager final : public CF::ApplicationManager {
 public:
     // `assembly_controller` is an instance id of `app` (null: the last component in start
     // order). `adapters` are the adapters of the components, when the caller has them: they
@@ -1217,10 +1217,10 @@ public:
     CF::Status disconnectPorts(const CF::PortAccessor::Disconnections &portDisconnections) noexcept override;
     CF::Status getProvidesPorts(CF::PortAccessor::Connections &portConnections) noexcept override;
 
-    // CF::DeploymentAttributes
-    CF::Status deployedComponents(CF::Components &components) const noexcept override;
-
     // ---- not part of the SCA interfaces -------------------------------------
+    // The components of the assembly, in start order. Returns OK or INSUFFICIENT_CAPACITY
+    // (then `length` is the number of components and nothing else was written).
+    CF::Status getComponents(CF::Components &components) const noexcept;
     wf_app &app() const noexcept { return *app_; }
     const char *assemblyController() const noexcept;
     std::size_t componentCount() const noexcept;
@@ -1668,8 +1668,8 @@ CF::Status ApplicationManager::getProvidesPorts(CF::PortAccessor::Connections &p
     return CF::Status::OK;
 }
 
-// ---- CF::DeploymentAttributes -----------------------------------------------
-CF::Status ApplicationManager::deployedComponents(CF::Components &components) const noexcept {
+// ---- the deployed components -------------------------------------------------
+CF::Status ApplicationManager::getComponents(CF::Components &components) const noexcept {
     const std::size_t count = componentCount();
     if (components.capacity < count || (count > 0 && components.items == nullptr)) {
         components.length = count;

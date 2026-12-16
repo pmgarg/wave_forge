@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "wf/wf_osal.h"
+
 #include "assembly.h"
 #include "wf_model.h"
 
@@ -12,6 +14,7 @@
 typedef struct {
     uint64_t duration_ms;                   /* 0 = until a component requests stop or SIGTERM */
     bool quiet;
+    uint64_t linger_ms;                     /* --linger-ms, set by `wf run`: see wf_main() after the wait */
     const char *overrides[MAX_OVERRIDES];   /* point into argv */
     size_t override_count;
     const char *cycle_connection;           /* --cycle-connection <id>, or NULL */
@@ -57,6 +60,15 @@ static wf_status parse_arguments(int argc, char **argv, options *opt)
                 return WF_INVALID;
             }
             opt->duration_ms = value.u64;
+        } else if (strcmp(arg, "--linger-ms") == 0 && i + 1 < argc) {
+            wfgen_value value;
+            size_t bytes = 0;
+
+            if (wfgen_parse_value(WF_T_U64, argv[++i], &value, &bytes) != WF_OK) {
+                wf_log("wf: %s: --linger-ms needs a number of milliseconds", WF_PROCESS_ID);
+                return WF_INVALID;
+            }
+            opt->linger_ms = value.u64;
         } else if (strcmp(arg, "--set") == 0 && i + 1 < argc) {
             if (opt->override_count == MAX_OVERRIDES) {
                 wf_log("wf: %s: more than %d --set options", WF_PROCESS_ID, MAX_OVERRIDES);
@@ -281,6 +293,16 @@ int wf_main(int argc, char **argv)
         const wf_status st = wf_app_wait(&wf_assembly_app, opt.duration_ms);
 
         (void)step("wait", (st == WF_TIMEOUT) ? WF_OK : st);   /* the duration elapsing is a normal end */
+
+        /* Orderly stop under `wf run` (--linger-ms N): a process that decides to stop says so
+         * and keeps receiving until the tool has stopped the other processes of the deployment
+         * (SIGTERM ends the wait), at most N ms. Nothing they still send is lost that way. */
+        if (opt.linger_ms != 0u && wf_app_wait_reason() != WF_WAIT_SIGNAL) {
+            wf_write_line("WF_STOP_REQUESTED", 17u);
+            for (uint64_t waited = 0; waited < opt.linger_ms && !wf_osal_termination_requested(); waited++) {
+                wf_osal_sleep_us(1000u);
+            }
+        }
     }
 
     /* Shut down in reverse. Timers and contexts stop first, so no handler runs during on_stop. */

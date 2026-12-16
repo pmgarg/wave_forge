@@ -19,13 +19,40 @@
 /* ---- process ------------------------------------------------------------ */
 
 static volatile sig_atomic_t g_terminate;
+static volatile sig_atomic_t g_first_ds; /* time of the first signal, tenths of a second */
 static int g_initialised;
 static struct sigaction g_old_int, g_old_term;
 
+/* Tenths of a second on the monotonic clock, truncated; only differences are used. */
+static sig_atomic_t signal_time_ds(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0;
+    }
+    return (sig_atomic_t)(unsigned)(((uint64_t)ts.tv_sec * 10u) + ((uint64_t)ts.tv_nsec / 100000000u));
+}
+
+/* The first SIGINT or SIGTERM only sets the flag, so that the program can stop in order.
+ * A later one that arrives WF_OSAL_FORCE_AFTER_DS or more after the first means the program
+ * did not stop: the default action is restored and the signal is raised again, which ends the
+ * process. Signals that arrive closer together count as one request (`timeout` and process
+ * supervisors often signal the process and its group in the same instant). Only
+ * async-signal-safe calls are used here. */
+#define WF_OSAL_FORCE_AFTER_DS 10u
+
 static void on_terminate(int sig)
 {
-    (void)sig;
-    g_terminate = 1;
+    int saved = errno;
+    sig_atomic_t now = signal_time_ds();
+    if (g_terminate == 0) {
+        g_first_ds = now;
+        g_terminate = 1;
+    } else if ((unsigned)now - (unsigned)g_first_ds >= WF_OSAL_FORCE_AFTER_DS) {
+        (void)signal(sig, SIG_DFL);
+        (void)raise(sig); /* delivered when this handler returns */
+    }
+    errno = saved;
 }
 
 wf_status wf_osal_init(void)
@@ -37,6 +64,8 @@ wf_status wf_osal_init(void)
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_terminate;
     sigemptyset(&sa.sa_mask);
+    sigaddset(&sa.sa_mask, SIGINT);
+    sigaddset(&sa.sa_mask, SIGTERM);
     sa.sa_flags = SA_RESTART;
     if (sigaction(SIGINT, &sa, &g_old_int) != 0 || sigaction(SIGTERM, &sa, &g_old_term) != 0) {
         return WF_IO;

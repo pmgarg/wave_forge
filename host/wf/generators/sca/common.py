@@ -27,17 +27,42 @@ SCALARS = {
     "f64": ("double", "double", "DOUBLE", "double_value", "double"),
 }
 
-# The component interfaces the WaveForge runtime realises through wf_component_ops and
-# wf_component (runtime/include/wf/wf.h). Order is the order used in every output.
+# SCA simple types of the properties descriptor (properties.4.1.dtd, third-party copy): there
+# is no 64-bit integer type. u64 / i64 are declared with the widest integer type there is and
+# the limitation is stated in the descriptor and in sca_mapping.md.
+PRF_SIMPLE_TYPES = {
+    "u8": "octet", "u16": "ushort", "u32": "ulong", "u64": "ulong",
+    "i8": "short", "i16": "short", "i32": "long", "i64": "long",
+    "bool": "boolean", "f32": "float", "f64": "double", "string": "string",
+}
+PRF_TYPE_RANGE = {"octet": (0, 255), "ushort": (0, 65535), "ulong": (0, 4294967295),
+                  "short": (-32768, 32767), "long": (-2147483648, 2147483647)}
+# Property kinds the properties descriptor can express on a simple / simplesequence element.
+PRF_KINDS = ("allocation", "configure", "test", "execparam", "factoryparam")
+
+# The base application interfaces every generated adapter realises through the runtime's
+# application manager (runtime/include/wf/wf.h). Order is the order used in every output.
 CF_SUPPORTED = (
     ("ComponentIdentifier", "IDL:CF/ComponentIdentifier:1.0"),
     ("LifeCycle", "IDL:CF/LifeCycle:1.0"),
     ("ControllableInterface", "IDL:CF/ControllableInterface:1.0"),
     ("PropertySet", "IDL:CF/PropertySet:1.0"),
     ("TestableInterface", "IDL:CF/TestableInterface:1.0"),
+    ("PortAccessor", "IDL:CF/PortAccessor:1.0"),
 )
-# Offered by the generated C++ adapter only; port wiring is static in the runtime.
-CF_PORT_ACCESSOR = ("PortAccessor", "IDL:CF/PortAccessor:1.0")
+CF_PORT_ACCESSOR = CF_SUPPORTED[5]
+# The base device interfaces a component of kind device realises in addition.
+CF_DEVICE_SUPPORTED = (
+    ("DeviceAttributes", "IDL:CF/DeviceAttributes:1.0"),
+    ("AdministratableInterface", "IDL:CF/AdministratableInterface:1.0"),
+    ("CapacityManagement", "IDL:CF/CapacityManagement:1.0"),
+)
+# Declared in IDL and C++ for the shape; every operation fails on this static target.
+CF_DEVICE_DECLARED = (
+    ("LoadableInterface", "IDL:CF/LoadableInterface:1.0"),
+    ("ExecutableInterface", "IDL:CF/ExecutableInterface:1.0"),
+)
+DRAFT_LABEL = "draft, unverified against the official files"
 
 COMPONENT_TYPE = {"application": "resource", "device": "device", "service": "service"}
 OS_NAMES = {"linux": "Linux", "freertos": "FreeRTOS", "zephyr": "Zephyr"}
@@ -49,9 +74,26 @@ PORT_TYPES = {"data": "data", "control": "control", "event": "control"}
 EXTERNAL_DEVICE_MANAGER_SPD = "EXTERNAL_core_framework_DeviceManager.spd.xml"
 EXTERNAL_DOMAIN_MANAGER_NAME = "EXTERNAL_core_framework/DomainManager"
 
-STATUS_LINE = ("SCA-targeting output, written from knowledge of the SCA 4.1 specification. "
-               "NOT validated against the official SCA 4.1 DTDs, IDL or requirement list, "
-               "which could not be obtained when this generator was written.")
+STATUS_LINE = ("SCA 4.1-aligned output: draft, unverified against the official files. The descriptor "
+               "structure and the IDL were compared with a third-party copy of the SCA 4.1 DTDs "
+               "(Appendix D-1) and IDL (Appendix C); they were NOT validated against the official "
+               "distribution or against the requirement list.")
+
+
+IDL_KEYWORDS = {
+    "abstract", "any", "attribute", "boolean", "case", "char", "component", "const", "consumes", "context",
+    "custom", "default", "double", "emits", "enum", "eventtype", "exception", "factory", "false", "finder",
+    "fixed", "float", "getraises", "home", "import", "in", "inout", "interface", "local", "long", "manages",
+    "module", "multiple", "native", "object", "octet", "oneway", "out", "primarykey", "private", "provides",
+    "public", "publishes", "raises", "readonly", "sequence", "setraises", "short", "string", "struct",
+    "supports", "switch", "true", "truncatable", "typedef", "typeid", "typeprefix", "union", "unsigned",
+    "uses", "valuebase", "valuetype", "void", "wchar", "wstring",
+}
+
+
+def idl_escape(name: str) -> str:
+    """IDL identifiers that clash with a keyword (case-insensitively) are escaped with '_'."""
+    return "_" + name if name.lower() in IDL_KEYWORDS else name
 
 
 def dce(*parts: str) -> str:
@@ -65,7 +107,29 @@ def repid_version(version: str | None) -> str:
     return f"{parts[0]}.{parts[1] if len(parts) > 1 else '0'}"
 
 
+def property_kinds(prop: dict) -> list[str]:
+    """The model's property kinds; the default is the behaviour before kinds existed."""
+    kinds = prop.get("kinds")
+    if not kinds:
+        kinds = ["configure", "query"] if prop["access"] == "readwrite" else ["query"]
+    return sorted(kinds)
+
+
+def is_configurable(prop: dict) -> bool:
+    return prop["access"] == "readwrite" and "configure" in property_kinds(prop)
+
+
+def is_queryable(prop: dict) -> bool:
+    return "query" in property_kinds(prop)
+
+
+def is_allocation(prop: dict) -> bool:
+    return "allocation" in property_kinds(prop)
+
+
 def format_value(ptype: str, value) -> str:
+    if ptype == "string":
+        return str(value)
     if ptype == "bool":
         return "true" if value else "false"
     if ptype in ("f32", "f64"):
@@ -102,6 +166,9 @@ class View:
         self.interfaces = {i["id"]: i for i in ir["interfaces"]}
         self.messages = {m["id"]: m for m in ir["messages"]}
         self.connections = list(ir["connections"])
+        # Request/reply and operations interfaces as written in the model (absent for push-only models).
+        self.source_interfaces = {s["id"]: s for s in ir.get("source_interfaces", [])}
+        self._idl_names: dict[tuple[str, str], str] | None = None
 
         self.host_domain: dict[str, str | None] = {}
         self.host_process: dict[str, str | None] = {}
@@ -183,11 +250,159 @@ class View:
         """Name under which a platform (device or service) instance is looked up."""
         return f"{self.model}/{instance}"
 
+    # -- IDL names -------------------------------------------------------------
+    def idl_names(self) -> dict[tuple[str, str], str]:
+        """IDL identifier of every model element declared in `module <Model>`.
+
+        IDL identifiers collide case-insensitively and may not be keywords. Names are given
+        in a fixed order (module, messages, interfaces as written, lowered interfaces,
+        components); a later element whose id collides gets a suffix.
+        """
+        if self._idl_names is None:
+            taken = {"cf"}
+            names: dict[tuple[str, str], str] = {}
+
+            def give(kind: str, ident: str, suffix: str) -> None:
+                name = idl_escape(ident)
+                if name.lower() in taken:
+                    name = f"{ident}_{suffix}"
+                n = 2
+                while name.lower() in taken:
+                    name = f"{ident}_{suffix}{n}"
+                    n += 1
+                taken.add(name.lower())
+                names[(kind, ident)] = name
+
+            give("module", self.model, "Module")
+            for sub in ("Components", "Devices"):
+                taken.add(sub.lower())
+            for msg in self.ir["messages"]:
+                give("message", msg["id"], "Msg")
+            for src in self.ir.get("source_interfaces", []):
+                give("interface", src["id"], "Interface")
+            for iface in self.ir["interfaces"]:
+                give("interface", iface["id"], "Interface")
+            self._idl_names = names
+        return self._idl_names
+
+    def idl_module(self) -> str:
+        return self.idl_names()[("module", self.model)]
+
+    def idl_message(self, message: str) -> str:
+        return self.idl_names()[("message", message)]
+
+    def idl_interface(self, interface: str) -> str:
+        return self.idl_names()[("interface", interface)]
+
     def interface_repid(self, interface: str) -> str:
-        return f"IDL:{self.model}/{interface}:{repid_version(self.interfaces[interface].get('version'))}"
+        """Repository id of a model interface (as written, or a push / lowered one)."""
+        src = self.source_interfaces.get(interface) or self.interfaces[interface]
+        return f"IDL:{self.idl_module()}/{self.idl_interface(interface)}:{repid_version(src.get('version'))}"
+
+    def port_interface(self, port: dict) -> str:
+        """The interface a port has in the SCA view: the one written in the model."""
+        low = port.get("lowered_from")
+        return low["interface"] if low else port["interface"]
+
+    def port_repid(self, port: dict) -> str:
+        return self.interface_repid(self.port_interface(port))
 
     def component_repid(self, component: str) -> str:
-        return f"IDL:{self.model}/Components/{component}:1.0"
+        sub = "Devices" if self.components[component]["kind"] == "device" else "Components"
+        return f"IDL:{self.idl_module()}/{sub}/{idl_escape(component)}:1.0"
+
+    # -- the SCA view of ports and connections ----------------------------------
+    def sca_ports(self, comp: dict) -> list[dict]:
+        """Ports as written in the model: lowered runtime ports are folded back into one port.
+
+        Each entry: id, direction, interface (as written), runtime (the runtime port ids).
+        """
+        out: list[dict] = []
+        index: dict[str, dict] = {}
+        for port in comp["ports"]:
+            low = port.get("lowered_from")
+            if not low:
+                out.append({"id": port["id"], "direction": port["direction"], "interface": port["interface"],
+                            "runtime": [port["id"]], "lowered": False})
+                continue
+            entry = index.get(low["port"])
+            if entry is None:
+                # The client (uses) side sends requests; the server (provides) side receives them.
+                provides = (low["role"] == "request") == (port["direction"] == "provides")
+                entry = {"id": low["port"], "direction": "provides" if provides else "uses",
+                         "interface": low["interface"], "runtime": [], "lowered": True}
+                index[low["port"]] = entry
+                out.append(entry)
+            entry["runtime"].append(port["id"])
+        return out
+
+    def source_port(self, instance: str, port: str) -> str:
+        """The port as written in the model for a runtime port of an instance."""
+        comp = self.components[self.instances[instance]["component"]]
+        for p in comp["ports"]:
+            if p["id"] == port:
+                low = p.get("lowered_from")
+                return low["port"] if low else port
+        return port
+
+    def sca_connections(self) -> list[dict]:
+        """Connections as written in the model.
+
+        A lowered request/reply connection is one entry (client -> server) that lists its
+        runtime connections; a push connection is one entry with itself as the runtime
+        connection. Each entry: id, from, to (instance, port as written), class, messages,
+        transport, runtime (list of IR connections), doc (the descriptor that carries it).
+        """
+        out: list[dict] = []
+        index: dict[str, dict] = {}
+        for conn in self.connections:
+            low = conn.get("lowered_from")
+            if not low:
+                out.append({"id": conn["id"], "from": dict(conn["from"]), "to": dict(conn["to"]),
+                            "class": conn["class"], "messages": [conn["message"]], "runtime": [conn],
+                            "interface": conn["interface"], "lowered": False,
+                            "doc": self.conn_doc[conn["id"]]})
+                continue
+            key = low.get("connection", conn["id"])
+            entry = index.get(key)
+            if entry is None:
+                entry = {"id": key, "from": None, "to": None, "class": conn["class"], "messages": [],
+                         "runtime": [], "interface": low["interface"], "lowered": True,
+                         "doc": self.conn_doc[conn["id"]]}
+                index[key] = entry
+                out.append(entry)
+            entry["runtime"].append(conn)
+            entry["messages"].append(conn["message"])
+            # A request travels from the client to the server; a reply the other way.
+            client, server = (conn["from"], conn["to"]) if low["role"] == "request" else (conn["to"], conn["from"])
+            if entry["from"] is None:
+                entry["from"] = {**client, "port": self.source_port(client["instance"], client["port"])}
+                entry["to"] = {**server, "port": self.source_port(server["instance"], server["port"])}
+        return out
+
+    def xml_ids(self, doc: str) -> dict[tuple[str, str], str]:
+        """XML ID values of one assembly descriptor (they share one name space per document).
+
+        Instance ids are used as they are, so that componentinstantiation ids equal the
+        runtime's component identifiers. A connection id or the assembly name that collides
+        with an earlier id gets a suffix.
+        """
+        taken: set[str] = set()
+        ids: dict[tuple[str, str], str] = {}
+        for inst in self.ir["instances"]:
+            ids[("instance", inst["id"])] = inst["id"]
+            taken.add(inst["id"])
+        for conn in self.sca_connections():
+            name = conn["id"] if conn["id"] not in taken else f"{conn['id']}.connection"
+            ids[("connection", conn["id"])] = name
+            taken.add(name)
+        name = self.model if self.model not in taken else f"{self.model}.assembly"
+        ids[("assembly", self.model)] = name
+        return ids
+
+    def service_name(self, instance: str) -> str:
+        """Name under which a service instance is found (domainfinder type servicename)."""
+        return instance
 
     @staticmethod
     def executable(process: str | None) -> str:
@@ -231,14 +446,20 @@ class View:
             rec["instances"].append(inst["id"])
         return list(seen.values())
 
-    def port_types(self, component: str, port: str) -> list[str]:
+    def port_types(self, component: str, ports: str | list[str]) -> list[str]:
+        """SCD port types of a port, given its runtime port id(s)."""
+        wanted = {ports} if isinstance(ports, str) else set(ports)
         classes = set()
         for conn in self.connections:
             for side in ("from", "to"):
                 end = conn[side]
-                if end["port"] == port and self.instances[end["instance"]]["component"] == component:
+                if end["port"] in wanted and self.instances[end["instance"]]["component"] == component:
                     classes.add(PORT_TYPES.get(conn["class"], "control"))
         return sorted(classes)
+
+    def assembly_controller(self) -> str | None:
+        """The application instance named as assembly controller: the first in start order."""
+        return next((i for i in self.ir["start_order"] if self.placed_in.get(i) == "sad"), None)
 
     def overrides(self, inst: dict) -> list[dict]:
         """Read-write properties whose instance value differs from the component default."""

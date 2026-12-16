@@ -1,0 +1,169 @@
+"""Shared helpers of the tests for the SCA framework facade (host/wf/generators/sca/framework).
+
+Generation tests plan in memory with `wf.generators.sca.plan` (the facade is hooked into that
+function). Build tests go through the command line (`wf generate`, `wf build`) and run the
+generated program `sca_demo`; they skip, with the reason, when a tool or the runtime is missing.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from wf import compiler
+from wf.generators import sca
+from wf.generators.sca import framework
+from wf.paths import repo_root
+
+REPO = repo_root()
+RUNTIME = REPO / "runtime"
+REF_MODEL = REPO / "examples" / "ref_waveform" / "model.json"
+SHOWCASE_MODEL = REPO / "examples" / "sca_showcase" / "model.json"
+NATIVE_MODEL = REPO / "tests" / "sca" / "fixtures" / "native_model.json"
+REF_DEPLOYMENTS = ("host_linux", "host_split", "host_full", "zcu102")
+
+DRAFT_LABEL = "draft, unverified against the official SCA 4.1 files"
+NOT_SUPPORTED_LABEL = "not supported on a static deployment"
+
+# The files of the facade that every SCA deployment gets, and the ones that need a Linux process
+# (the library) or a deployment with exactly one Linux process (the demo program).
+ALWAYS = ("framework/README.md", "framework/DomainManager.spd.xml", "framework/DeviceManager.spd.xml",
+          "framework/idl/CF_framework.idl", "framework/include/CF/CFFramework.hpp")
+LIBRARY = ("framework/CMakeLists.txt", "framework/include/wf_sca/Framework.hpp", "framework/src/Framework.cpp",
+           "framework/src/framework_tables.cpp")
+DEMO = ("framework/demo/sca_demo.cpp",)
+
+_IR: dict[tuple[str, str], dict] = {}
+_PLAN: dict[tuple[str, str], dict[str, str]] = {}
+
+
+def models() -> list[tuple[str, Path, str]]:
+    """(label, model, deployment) of every example deployment the facade is tested with."""
+    cases = [(f"ref_waveform-{d}", REF_MODEL, d) for d in REF_DEPLOYMENTS]
+    if SHOWCASE_MODEL.is_file():
+        doc = json.loads(SHOWCASE_MODEL.read_text(encoding="utf-8"))
+        deployments = doc.get("deployments", [])
+        names = [d.get("id") or d.get("name") for d in deployments] if isinstance(deployments, list) else list(deployments)
+        cases += [(f"sca_showcase-{d}", SHOWCASE_MODEL, d) for d in names if d]
+    return cases
+
+
+CASES = models()
+CASE_IDS = [c[0] for c in CASES]
+
+
+def load_ir(model: Path, deployment: str) -> dict:
+    key = (str(model), deployment)
+    if key not in _IR:
+        ir, diags = compiler.compile_file(model, deployment)
+        assert ir is not None, [d.format() for d in diags.items]
+        _IR[key] = ir
+    return copy.deepcopy(_IR[key])
+
+
+def plan_files(model: Path, deployment: str, fresh: bool = False) -> dict[str, str]:
+    """Every file of the SCA backend for one deployment: path below gen/sca/ -> content."""
+    key = (str(model), deployment)
+    if fresh or key not in _PLAN:
+        files: dict[str, str] = {}
+        for art in sca.plan(load_ir(model, deployment)):
+            assert art.path.startswith("gen/sca/"), art.path
+            assert art.path not in files, f"duplicate artifact {art.path}"
+            assert art.ownership == "generated"
+            files[art.path[len("gen/sca/"):]] = art.content
+        if fresh:
+            return files
+        _PLAN[key] = files
+    return dict(_PLAN[key])
+
+
+def facade_files(files: dict[str, str]) -> dict[str, str]:
+    """The files the framework sub-package owns (framework/** and the DPD, DMD, PDD and ADD)."""
+    return {rel: text for rel, text in files.items() if framework.owns("gen/sca/" + rel)}
+
+
+def by_suffix(files: dict[str, str], suffix: str) -> dict[str, str]:
+    return {rel: text for rel, text in files.items() if rel.endswith(suffix)}
+
+
+def write_tree(files: dict[str, str], root: Path) -> Path:
+    for rel, content in files.items():
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    return root
+
+
+def dtd_dir() -> Path | None:
+    """Directory with the SCA 4.1 DTD files (`*.4.1.dtd`), when one is available on this machine.
+
+    WF_SCA41_DTD_DIR names it; otherwise a clone of https://github.com/Geontech/sca-jtnc next to
+    the repository is used. The files are not part of WaveForge.
+    """
+    env = os.environ.get("WF_SCA41_DTD_DIR")
+    candidates = [Path(env)] if env else []
+    candidates.append(REPO.parent / "geontech" / "sca-jtnc" / "xml" / "dtd")
+    candidates.append(REPO.parent / "sca-jtnc" / "xml" / "dtd")
+    for path in candidates:
+        if (path / "devicepkg.4.1.dtd").is_file():
+            return path
+    return None
+
+
+def need_build_tools() -> None:
+    for tool in ("cmake", "ninja", "cc", "c++"):
+        if shutil.which(tool) is None:
+            pytest.skip(f"'{tool}' is not installed")
+    if not (RUNTIME / "BUILD_READY").is_file():
+        pytest.skip("the runtime is not ready (runtime/BUILD_READY is missing)")
+    if not (RUNTIME / "SCA_API_READY").is_file():
+        pytest.skip("the runtime has no SCA control interface yet (runtime/SCA_API_READY is missing)")
+
+
+def wf(*args, timeout: int = 900) -> subprocess.CompletedProcess:
+    env = dict(os.environ, PYTHONPATH=str(REPO / "host"))
+    return subprocess.run([sys.executable, "-m", "wf", *[str(a) for a in args]], cwd=REPO, env=env,
+                          capture_output=True, text=True, timeout=timeout)
+
+
+def build_demo(tmp: Path, model: Path, deployment: str, strict: bool = True) -> dict:
+    """wf generate (native + sca) with a copy of the example's user code, wf build; locate sca_demo."""
+    need_build_tools()
+    out, user = tmp / "out", tmp / "user"
+    shutil.copytree(model.parent / "user", user)
+    proc = wf("generate", model, "--deployment", deployment, "--out", out, "--user-dir", user,
+              "--backends", "native,sca")
+    assert proc.returncode == 0, f"wf generate failed:\n{proc.stdout[-3000:]}\n{proc.stderr[-3000:]}"
+    proc = wf("build", out, *(["--strict"] if strict else []))
+    assert proc.returncode == 0, f"wf build failed ({proc.returncode}):\n{proc.stdout[-3000:]}\n{proc.stderr[-6000:]}"
+    found = sorted((out / "build").rglob("sca_demo"))
+    found = [p for p in found if p.is_file() and os.access(p, os.X_OK)]
+    assert len(found) == 1, f"expected one sca_demo below {out / 'build'}, found {found}"
+    return {"out": out, "exe": found[0], "strict": strict, "build": out / "build"}
+
+
+def run_demo(exe: Path, *args: str, timeout: int = 120) -> tuple[int, list[str], dict]:
+    """Run sca_demo. Returns (exit code, output lines, the SCA_DEMO_RESULT object)."""
+    proc = subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=timeout, cwd=exe.parent)
+    lines = (proc.stdout + proc.stderr).splitlines()
+    results = [line for line in lines if line.startswith("SCA_DEMO_RESULT ")]
+    assert len(results) == 1, "sca_demo must print exactly one SCA_DEMO_RESULT line:\n" + "\n".join(lines[-40:])
+    return proc.returncode, lines, json.loads(results[0][len("SCA_DEMO_RESULT "):])
+
+
+def steps(lines: list[str]) -> list[tuple[int, str, bool]]:
+    """The step lines `[ n] title ... OK|FAILED` as (number, title, ok)."""
+    found = []
+    for line in lines:
+        if line.startswith("[") and "]" in line[:5] and (line.endswith(" OK") or line.endswith(" FAILED")):
+            number = int(line[1:line.index("]")])
+            ok = line.endswith(" OK")
+            title = line[line.index("]") + 1:line.rindex(" OK" if ok else " FAILED")].strip()
+            found.append((number, title, ok))
+    return found

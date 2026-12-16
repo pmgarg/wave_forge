@@ -115,6 +115,10 @@ def alternate_value(ptype: str, value, rng: dict | None = None):
     lo, hi = INT_RANGES[ptype]
     lo, hi = max(lo, int(rng.get("min", lo))), min(hi, int(rng.get("max", hi)))
     v = int(value)
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
     return v + 1 if v < hi else v - 1 if v > lo else v
 
 

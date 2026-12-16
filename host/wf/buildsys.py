@@ -966,31 +966,39 @@ def _read_log(path: Path) -> tuple[str, int]:
 
 
 def _capped_lines(lines: list[str], path: Path, count: int = 50) -> tuple[list[str], bool]:
-    """The last `count` lines within REPORT_LOG_BYTES; the full text stays in `path`."""
+    """The last `count` lines, at most REPORT_LOG_BYTES of them; the full text stays in `path`.
+
+    Returns (lines, True when the byte limit cut something: a marker line then says so).
+    """
     kept: list[str] = []
     used = 0
-    truncated = len(lines) > count
+    cut = False
     for line in reversed(lines[-count:]):
-        size = len(line.encode("utf-8", "replace")) + 1
-        if used + size > REPORT_LOG_BYTES:
-            room = REPORT_LOG_BYTES - used
-            if room > 256:
-                kept.append(line.encode("utf-8", "replace")[:room - 64].decode("utf-8", "ignore")
-                            + f" ... [line cut: {size - 1} bytes]")
-            truncated = True
+        raw = line.encode("utf-8", "replace")
+        if used + len(raw) + 1 > REPORT_LOG_BYTES:
+            room = REPORT_LOG_BYTES - used - 128
+            if room > 0:
+                kept.append(f"[line cut: {len(raw)} bytes] ... " + raw[-room:].decode("utf-8", "ignore"))
+            cut = True
             break
         kept.append(line)
-        used += size
+        used += len(raw) + 1
     kept.reverse()
-    if truncated and used + 256 > REPORT_LOG_BYTES or (truncated and len(lines) > count and used > REPORT_LOG_BYTES // 2):
-        kept.insert(0, f"[output truncated here: the full log is in {path}]")
-    return kept, truncated
+    if cut:
+        kept.insert(0, f"[output truncated: more than {REPORT_LOG_BYTES // 1024} KiB; the full log is in {path}]")
+    return kept, cut
 
 
-def _supports_linger(o: Output, pid: str) -> bool:
-    """Whether the generated entry point of a process knows the orderly-stop option."""
+def _supports_linger(exe: Path) -> bool:
+    """Whether an executable knows the orderly-stop option.
+
+    Asked of the executable itself, not of its source: an output directory that was
+    generated again and not yet rebuilt, or built by an older WaveForge, must still run.
+    """
     try:
-        return LINGER_OPTION in (o.gen / "processes" / pid / "wf_main.c").read_text(errors="replace")
+        if exe.stat().st_size > 256 * 1024 * 1024:
+            return False
+        return LINGER_OPTION.encode() in exe.read_bytes()
     except OSError:
         return False
 
@@ -1067,7 +1075,7 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
                     out_f = open(run_dir / f"{pid}.stdout", "wb")
                     err_f = open(run_dir / f"{pid}.stderr", "wb")
                     files[pid] = (out_f, err_f)
-                    extra = [LINGER_OPTION, str(LINGER_MS)] if _supports_linger(o, pid) else []
+                    extra = [LINGER_OPTION, str(LINGER_MS)] if _supports_linger(exes[pid]) else []
                     if extra:
                         tails[pid] = _Tail(run_dir / f"{pid}.stdout", STOP_MARKER)
                     children[pid] = subprocess.Popen([str(exes[pid]), *args, *extra], stdout=out_f, stderr=err_f,
@@ -1276,29 +1284,40 @@ def run_ctest(o: Output, timeout_s: float = 300.0) -> dict:
             if tests[name]["status"] != "passed":
                 tests[name]["output"] = [t for t in lines if "FAIL" in t or "check failed" in t][-20:] or lines[-20:]
     failed = sorted(n for n, t in tests.items() if t["status"] != "passed")
+    measured = [t["result"] for t in tests.values() if (t["result"] or {}).get("heap_guard")]
+    for t in tests.values():
+        if t["result"] is not None and not t["result"].get("heap_guard"):
+            t["result"]["heap_violations"] = None       # the heap guard was not linked: not measured
     return {"ran": ran_any, "tests": tests, "passed": len(tests) - len(failed), "failed": len(failed),
             "failed_names": failed, "notes": notes,
-            "heap_violations": sum(int((t["result"] or {}).get("heap_violations", 0)) for t in tests.values())}
+            "heap_guard": bool(measured),
+            "heap_violations": sum(int(r.get("heap_violations", 0) or 0) for r in measured) if measured else None}
 
 
 # --------------------------------------------------------------------------- test = build + ctest + run
 
 def test(o: Output, strict: bool = False, jobs: int | None = None, duration_ms: int = 0, timeout_s: float = 60.0,
-         overrides: list[str] | None = None, say=None) -> tuple[int, dict]:
+         overrides: list[str] | None = None, say=None, hook_check: bool = True) -> tuple[int, dict]:
     say = say or (lambda text: print(text, file=sys.stderr))
-    build_code, results = build(o, strict=strict, jobs=jobs, say=say)
+    check_run_options(duration_ms, timeout_s)
+    check_overrides(o.ir, overrides)        # a bad --set must not cost a whole build first
+    build_code, results = build(o, strict=strict, jobs=jobs, say=say, hook_check=hook_check)
     report: dict = {
         "model": o.ir["model_id"], "deployment": o.ir["deployment"], "strict": strict,
         "build": {"exit_code": build_code, "units": [r.to_dict() for r in results]},
-        "component_tests": None, "system": None, "notes": [],
+        "component_tests": None, "system": None, "notes": [], "interrupted": None,
     }
-    if build_code == EXIT_TOOL:
+    if build_code == EXIT_BUILD:
         report["ok"] = False
-        report["exit_code"] = EXIT_TOOL
+        report["exit_code"] = EXIT_BUILD
         report["executed"] = {"component_tests": 0, "system_run": False}
+        report["heap_violations"] = None
         report["verdict"] = "FAIL"
-        report["build"]["log_tail"] = {r.unit: _tail(r.log, 30) for r in results if r.status == "failed"}
-        return EXIT_TOOL, report
+        report["build"]["log_tail"] = {r.unit: "\n".join((r.diagnosis or {}).get("errors") or []) or _tail(r.log, 30)
+                                       for r in results if r.status == "failed"}
+        report["build"]["hints"] = [h for r in results if r.status == "failed"
+                                    for h in (r.diagnosis or {}).get("hints", [])]
+        return EXIT_BUILD, report
 
     say("running component tests (ctest)")
     ctest = run_ctest(o)
@@ -1316,36 +1335,46 @@ def test(o: Output, strict: bool = False, jobs: int | None = None, duration_ms: 
         else:
             say("running the deployment")
             system_code, run_report = run(o, duration_ms=duration_ms, timeout_s=timeout_s, overrides=overrides)
-            dropped = run_report["summary"]["dropped"]
-            acceptance = {
-                "processes_ok": all(p["ok"] for p in run_report["processes"].values()),
-                "no_drops": dropped == 0,
-                "no_heap_violations": run_report["summary"]["heap_violations"] == 0,
-            }
-            report["system"] = {"ok": run_report["ok"] and acceptance["no_drops"], "acceptance": acceptance,
-                                "run": run_report}
-            if not report["system"]["ok"]:
-                system_code = EXIT_FAILED
+            # One rule for `wf run` and `wf test`: the run report carries the acceptance.
+            report["system"] = {"ok": run_report["ok"], "acceptance": run_report["acceptance"], "run": run_report}
+            report["interrupted"] = run_report.get("interrupted")
+            if not report["interrupted"]:
+                system_code = EXIT_OK if run_report["ok"] else EXIT_FAILED
+                if run_report["ok"] and run_report.get("nothing_moved"):
+                    report["notes"].append("no message crossed any connection in the system run: the processes "
+                                           "started and stopped, nothing was judged")
 
     failed = ctest["failed"] > 0 or system_code == EXIT_FAILED
-    report["heap_violations"] = ctest["heap_violations"] + (
-        report["system"]["run"]["summary"]["heap_violations"] if report["system"] else 0)
-    report["ok"] = not failed and build_code == EXIT_OK and system_code == EXIT_OK and report["heap_violations"] == 0
-    if failed or report["heap_violations"]:
+    measured = [v for v in (ctest["heap_violations"],
+                            report["system"]["run"]["summary"]["heap_violations"] if report["system"] else None)
+                if v is not None]
+    report["heap_violations"] = sum(measured) if measured else None     # None: the heap guard was not linked
+    nothing = bool(report["system"]) and report["system"]["run"].get("nothing_moved") and not failed
+    report["ok"] = (not failed and build_code == EXIT_OK and system_code == EXIT_OK
+                    and not report["heap_violations"] and not nothing and not report["interrupted"])
+    if report["interrupted"]:
+        code = system_code                      # 128 + signal
+    elif failed or report["heap_violations"]:
         code = EXIT_FAILED
-    elif build_code == EXIT_MISSING or system_code == EXIT_MISSING:
+    elif build_code == EXIT_MISSING or system_code == EXIT_MISSING or nothing:
         code = EXIT_MISSING
     else:
         code = EXIT_OK
     report["exit_code"] = code
     # What was really executed: a target deployment is only built, and that is not a pass.
     report["executed"] = {"component_tests": len(ctest["tests"]), "system_run": report["system"] is not None}
+    report["nothing_moved"] = bool(nothing)
     report["verdict"] = _verdict(report)
     return code, report
 
 
 def _verdict(report: dict) -> str:
     code = report.get("exit_code")
+    if report.get("interrupted"):
+        return f"INTERRUPTED ({report['interrupted']}; the processes were stopped, nothing is judged)"
+    if code == EXIT_MISSING and report.get("nothing_moved"):
+        return ("INCOMPLETE (the deployment ran, but no message crossed any connection: "
+                "there is nothing to judge yet)")
     if code == EXIT_MISSING:
         return "INCOMPLETE (a capability is missing; nothing that ran failed)"
     if code != EXIT_OK:
@@ -1372,22 +1401,33 @@ def print_test(report: dict, stream=None) -> None:
                          f"{ctest['passed']} passed, {ctest['failed']} failed"))
         for name, t in sorted(ctest["tests"].items()):
             res = t.get("result") or {}
+            heap = (f"heap violations {res.get('heap_violations', '?')}" if res.get("heap_guard")
+                    else "heap guard off: not measured")
             detail = (f"{res.get('tests', '?')} tests ({res.get('user_tests', 0)} yours), {res.get('checks', '?')} checks, "
-                      f"{res.get('failed', '?')} failed, heap violations {res.get('heap_violations', '?')}"
+                      f"{res.get('failed', '?')} failed, {heap}"
                       if res else t.get("verdict", ""))
             rows.append((f"  {name}", t["status"], detail))
     system = report.get("system")
     if system is not None:
         run_report = system["run"]
         acc = system["acceptance"]
+        summary = run_report["summary"]
         status = ", ".join(f"{iid}.{k}={json.dumps(v)}"
-                           for iid, inst in run_report["summary"]["instances"].items()
+                           for iid, inst in summary["instances"].items()
                            for k, v in (inst.get("properties") or {}).items())
-        rows.append(("system acceptance", "passed" if system["ok"] else "FAILED",
-                     f"processes {'ok' if acc['processes_ok'] else 'FAILED'}, "
-                     f"dropped {run_report['summary']['dropped']}, "
-                     f"deadline misses {run_report['summary']['deadline_miss']} (host timing, informational), "
-                     f"{run_report['elapsed_s']} s"))
+        dropped = f"dropped {summary['dropped_reliable']}"
+        if summary["dropped_lossy"]:
+            dropped += f" (and {summary['dropped_lossy']} on lossy connections: allowed by their overflow policy)"
+        state = "passed" if system["ok"] else "FAILED"
+        if run_report.get("interrupted"):
+            state = "stopped"
+        elif system["ok"] and run_report.get("nothing_moved"):
+            state = "no data"
+        rows.append(("system acceptance", state,
+                     f"processes {'ok' if acc['processes_ok'] else 'FAILED'}, {dropped}, "
+                     f"deadline misses {summary['deadline_miss']} (host timing, informational), "
+                     f"{run_report['elapsed_s']} s"
+                     + (", timed out" if run_report.get("timed_out") else "")))
         rows.append(("  properties", "", status))
         for pid, rep in run_report["processes"].items():
             if not rep["ok"]:
@@ -1395,11 +1435,11 @@ def print_test(report: dict, stream=None) -> None:
     executed = report.get("executed") or {}
     if not executed.get("component_tests") and not executed.get("system_run"):
         rows.append(("heap violations", "n/a", "nothing was executed"))
-    elif report["strict"]:
-        rows.append(("heap violations", str(report.get("heap_violations", "?")),
+    elif report.get("heap_violations") is not None:
+        rows.append(("heap violations", str(report["heap_violations"]),
                      "heap guard armed: allocator calls from strict contexts after start-up are counted"))
     else:
-        rows.append(("heap violations", "n/a", "heap guard not linked (use --strict)"))
+        rows.append(("heap check", "not done", "heap guard off: heap use was not measured (use --strict)"))
     width = max(len(r[0]) for r in rows)
     print(f"WaveForge test summary: {report['model']} / {report['deployment']}"
           f"{' (strict)' if report['strict'] else ''}", file=stream)
@@ -1412,5 +1452,7 @@ def print_test(report: dict, stream=None) -> None:
             for line in ctest["tests"][name].get("output", []):
                 print(f"      {name}: {line}", file=stream)
     for unit, tail in (report["build"].get("log_tail") or {}).items():
-        print(f"---- build log of {unit} (tail) ----\n{tail}", file=stream)
+        print(f"---- first errors of {unit} ----\n{tail}", file=stream)
+    for hint in report["build"].get("hints") or []:
+        print(f"hint: {hint}", file=stream)
     print(f"RESULT: {report.get('verdict', 'FAIL')}", file=stream)

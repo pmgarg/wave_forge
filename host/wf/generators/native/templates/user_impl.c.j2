@@ -63,9 +63,11 @@ wf_status {{ c.id }}_on_release({{ c.id }} *self)
     return WF_OK;
 }
 
-/* Called after a read-write property was set (model value at start-up, --set, or
- * wf_app_configure). The new value is already visible through the getter.
- * Return WF_INVALID to reject it: the previous value is restored. */
+/* Asked before a read-write property changes (model value at start-up, --set, or
+ * wf_app_configure). In this call the getter of that property returns the new value when
+ * called with this `self`; the rest of the component still reads the previous one.
+ * Return WF_OK to accept it (it is published then), WF_INVALID to refuse it (nothing
+ * changes). Do not keep this `self` pointer after the call. */
 wf_status {{ c.id }}_on_configure({{ c.id }} *self, uint32_t prop_index)
 {
     (void)self;

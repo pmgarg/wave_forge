@@ -28,7 +28,11 @@ wf_status {{ c.id }}_on_initialize({{ c.id }} *self);
 wf_status {{ c.id }}_on_start({{ c.id }} *self);
 wf_status {{ c.id }}_on_stop({{ c.id }} *self);
 wf_status {{ c.id }}_on_release({{ c.id }} *self);
-/* Called after read-write property `prop_index` was set; return an error to reject the value. */
+/* Asked before read-write property `prop_index` changes. Inside this call the getter of that
+ * property returns the new value (the candidate) when called with this `self`; every other
+ * context still reads the previous value. Return WF_OK to accept: the value is then published.
+ * Return an error to refuse: nothing changes and nobody ever saw the candidate.
+ * This `self` is valid during the call only: do not store the pointer. */
 wf_status {{ c.id }}_on_configure({{ c.id }} *self, uint32_t prop_index);
 {% for p in c.provides %}
 /* Provides port `{{ p.id }}` ({{ p.message }}), context `{{ p.context }}`. msg is valid during the call only.{% if p.origin %}

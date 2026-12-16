@@ -10,6 +10,9 @@
 #include <string.h>
 
 #include "{{ c.id }}_harness.h"
+{% if c.has_rw %}
+#include "{{ c.id }}_internal.h"   /* the configure probe (test seam) */
+{% endif %}
 
 #define SUITE "{{ c.id }}"
 {% for msg in msgs %}
@@ -198,7 +201,7 @@ static void test_properties(void)
         WF_TEST_CHECK(same_{{ p.id }}({{ ref }}now, {{ ref }}initial));
         st = ops->configure(self, {{ p.macro }}, &other, sizeof other);
         WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got, &bytes), WF_OK);
-        /* Either accepted and visible as a whole, or rejected by on_configure and the old value restored. */
+        /* Either accepted and visible as a whole, or refused by on_configure and never published. */
         WF_TEST_CHECK(same_{{ p.id }}({{ ref }}got, (st == WF_OK) ? {{ ref }}other : {{ ref }}initial));
         WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &initial, sizeof initial + 1u), WF_INVALID);   /* wrong size */
         WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &initial, sizeof initial - 1u), WF_INVALID);
@@ -253,7 +256,7 @@ static void test_properties(void)
         WF_TEST_CHECK({{ c.id }}_get_{{ p.id }}(self) == initial);
         st = ops->configure(self, {{ p.macro }}, &other, sizeof other);
         WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got, &bytes), WF_OK);
-        /* Either accepted and visible, or rejected by on_configure and the old value restored. */
+        /* Either accepted and visible, or refused by on_configure and never published. */
         WF_TEST_CHECK(got == ((st == WF_OK) ? other : initial));
         WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, scratch, sizeof initial + 1u), WF_INVALID);   /* wrong size */
         WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, scratch, 0u), WF_INVALID);
@@ -275,6 +278,87 @@ static void test_properties(void)
 {% endfor %}
 }
 
+{% if c.has_rw %}
+/* ---- configure: nothing is visible before it is accepted ------------------------------ */
+
+/* The probe runs just before on_configure, on the instance as every other context sees it,
+ * and records what a reader would get at that moment. */
+static struct {
+    uint32_t calls;
+    uint32_t index;
+    wf_status status;
+    size_t bytes;
+    WF_ALIGNAS(16) uint8_t seen[{{ ((c.properties | map(attribute="storage_bytes") | max) + 15) // 16 * 16 }}];
+} probe;
+
+static void probe_configure(const {{ c.id }} *self, uint32_t prop_index)
+{
+    probe.calls++;
+    probe.index = prop_index;
+    probe.bytes = 0;
+    memset(probe.seen, 0, sizeof probe.seen);
+    /* The operations table takes a plain pointer; query does not write to the instance. */
+    probe.status = {{ c.id }}_harness_component()->ops->query({{ c.id }}_harness_self(), prop_index, probe.seen,
+                                                               sizeof probe.seen, &probe.bytes);
+    (void)self;
+}
+
+/* While on_configure judges a candidate, readers still get the previous value; the new value
+ * appears only when the hook accepted it. A value that is refused is never visible. */
+static void test_configure_candidate(void)
+{
+    const wf_component_ops *ops = {{ c.id }}_harness_component()->ops;
+    {{ c.id }} *self = {{ c.id }}_harness_self();
+    size_t bytes = 0;
+
+    if (!WF_TEST_STATUS({{ c.id }}_harness_initialize(), WF_OK)) {
+        return;
+    }
+{% for p in c.properties if not p.readonly %}
+
+    {   /* {{ p.id }} */
+{% if p.shape == "scalar" %}
+        const {{ p.c_type }} initial = {{ p.default }};
+        const {{ p.c_type }} other = {{ p.alternate }};
+        {{ p.c_type }} got = other;
+        wf_status st;
+
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &initial, sizeof initial), WF_OK);
+        memset(&probe, 0, sizeof probe);
+        {{ c.id }}_configure_probe = probe_configure;
+        st = ops->configure(self, {{ p.macro }}, &other, sizeof other);
+        {{ c.id }}_configure_probe = NULL;
+        WF_TEST_CHECK(probe.calls == 1u && probe.index == {{ p.macro }});          /* the hook was asked once */
+        WF_TEST_CHECK(probe.status == WF_OK && probe.bytes == sizeof initial);
+        WF_TEST_CHECK(memcmp(probe.seen, &initial, sizeof initial) == 0);         /* and readers still had the old value */
+        WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got, &bytes), WF_OK);
+        WF_TEST_CHECK(got == ((st == WF_OK) ? other : initial));                  /* published only when accepted */
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &initial, sizeof initial), WF_OK);
+{% else %}
+{% set ref = "" if p.shape == "string" else "&" %}
+        static const {{ p.decl_fmt | format("initial") }} = {{ p.default }};
+        static const {{ p.decl_fmt | format("other") }} = {{ p.alternate }};
+        static {{ p.decl_fmt | format("got") }};
+        wf_status st;
+
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &initial, sizeof initial), WF_OK);
+        memset(&probe, 0, sizeof probe);
+        {{ c.id }}_configure_probe = probe_configure;
+        st = ops->configure(self, {{ p.macro }}, &other, sizeof other);
+        {{ c.id }}_configure_probe = NULL;
+        WF_TEST_CHECK(probe.calls == 1u && probe.index == {{ p.macro }});          /* the hook was asked once */
+        WF_TEST_CHECK(probe.status == WF_OK && probe.bytes == sizeof initial);
+        memcpy(&got, probe.seen, sizeof got);
+        WF_TEST_CHECK(same_{{ p.id }}({{ ref }}got, {{ ref }}initial));            /* and readers still had the old value */
+        WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got, &bytes), WF_OK);
+        WF_TEST_CHECK(same_{{ p.id }}({{ ref }}got, (st == WF_OK) ? {{ ref }}other : {{ ref }}initial));   /* published only when accepted */
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &initial, sizeof initial), WF_OK);
+{% endif %}
+    }
+{% endfor %}
+}
+
+{% endif %}
 /* ---- handlers and timers ---------------------------------------------------------- */
 
 /* Every provides port takes an all-zero and a maximum-size message, every timer takes
@@ -389,6 +473,9 @@ int wf_main(int argc, char **argv)
 {% endfor %}
     {{ c.id }}_harness_run("lifecycle", test_lifecycle);
     {{ c.id }}_harness_run("properties", test_properties);
+{% if c.has_rw %}
+    {{ c.id }}_harness_run("configure_candidate", test_configure_candidate);
+{% endif %}
     {{ c.id }}_harness_run("handlers", test_handlers);
 {% if c.uses %}
     {{ c.id }}_harness_run("connections", test_connections);

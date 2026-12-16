@@ -43,11 +43,33 @@ static bool scheduler_running(void)
 
 #ifdef WF_FREERTOS_POSIX_SIM
 static volatile sig_atomic_t g_terminate;
+static volatile sig_atomic_t g_first_ds; /* time of the first signal, tenths of a second */
+
+static sig_atomic_t signal_time_ds(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0;
+    }
+    return (sig_atomic_t)(unsigned)(((uint64_t)ts.tv_sec * 10u) + ((uint64_t)ts.tv_nsec / 100000000u));
+}
+
+/* Same rule as the POSIX layer: the first signal sets the flag; one that arrives a second or
+ * more later restores the default action and ends the process. */
+#define WF_OSAL_FORCE_AFTER_DS 10u
 
 static void on_terminate(int sig)
 {
-    (void)sig;
-    g_terminate = 1;
+    int saved = errno;
+    sig_atomic_t now = signal_time_ds();
+    if (g_terminate == 0) {
+        g_first_ds = now;
+        g_terminate = 1;
+    } else if ((unsigned)now - (unsigned)g_first_ds >= WF_OSAL_FORCE_AFTER_DS) {
+        (void)signal(sig, SIG_DFL);
+        (void)raise(sig); /* delivered when this handler returns */
+    }
+    errno = saved;
 }
 
 /* Called from main() before the scheduler starts, and again (harmlessly) from wf_runtime_init. */
