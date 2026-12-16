@@ -1,0 +1,86 @@
+# WaveForge test suite: runs on every push and on pull requests.
+#
+# It installs the same tool chain the suite is developed with (Ubuntu 24.04: GCC 13, Clang 18,
+# CMake, Ninja, Verilator 5.020, Icarus Verilog, Yosys, omniORB 4.3.2, the ARM and AArch64
+# cross compilers, qemu-user, a JDK with Maven for the JacORB interop test, Node with Playwright
+# and Chromium for the Studio browser tests), fetches the FreeRTOS kernel and the third-party
+# SCA 4.1 reference copy, and runs the whole pytest suite. Skipped tests are listed with their
+# reason at the end of the log (-rs), so a missing tool is visible rather than silent.
+#
+# The official SCA 4.1 release is not used here: it cannot be stored in the repository, so the
+# descriptors are validated against the third-party copy (see docs/user-guide.md, section 6).
+
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the tool chain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld cmake ninja-build pkg-config cppcheck \
+            verilator iverilog yosys \
+            omniidl omniorb omniorb-nameserver libomniorb4-dev libomnithread4-dev \
+            gcc-arm-none-eabi libnewlib-arm-none-eabi gcc-aarch64-linux-gnu qemu-user \
+            libxml2-utils poppler-utils \
+            default-jdk-headless maven
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python packages
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test,agent]" "cocotb==2.1.0"
+
+      - name: Install Playwright and Chromium (Studio browser tests)
+        run: |
+          npm install -g playwright@1.63.0
+          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
+          npx playwright install --with-deps chromium
+
+      - name: Fetch FreeRTOS and the SCA 4.1 reference copy
+        run: |
+          third_party/fetch_freertos.sh
+          third_party/fetch_sca41_reference.sh
+
+      - name: Tool versions
+        run: |
+          gcc --version | head -1; clang --version | head -1; cmake --version | head -1
+          verilator --version; omniidl -V 2>&1 | head -1 || true
+          arm-none-eabi-gcc --version | head -1; java -version 2>&1 | head -1; node --version
+
+      - name: Test suite
+        run: python -m pytest tests -q -rs -p no:cacheprovider
+
+      # Informational: items such as the video or the frozen-tag check stay OPEN between releases,
+      # and the slow checks only run with --full, so this step never fails the workflow.
+      - name: Plan tracker (quick checks, informational)
+        if: always()
+        continue-on-error: true
+        run: python scripts/verify_plan.py --no-write
