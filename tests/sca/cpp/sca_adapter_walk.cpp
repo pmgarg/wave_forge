@@ -309,7 +309,9 @@ int main() {
         CF::PortAccessor::ConnectionType entry = {unknown, {nullptr, nullptr, nullptr}};
         const CF::PortAccessor::Connections request = {&entry, 1, 1};
         CHECK_STATUS(modem.connectUsesPorts(request), CF::Status::INVALID_PORT);
-        CHECK(modem.lastInvalidConnection().errorCode == CF::PortAccessor::ERROR_UNKNOWN_CONNECTION);
+        // FIX-SCA S-08: a new connectionId is a connection made at run time; without the provides
+        // port reference it is errorCode 1 (SCA 4.1 section 3.1.3.2.1.2.3.6)
+        CHECK(modem.lastInvalidConnection().errorCode == CF::PortAccessor::ERROR_INVALID_REFERENCE);
         entry.portConnectionId = {"c_rx", Modem_Resource::PORT_FROM_RADIO};
         CHECK_STATUS(modem.connectUsesPorts(request), CF::Status::INVALID_PORT);
         CHECK(modem.lastInvalidConnection().errorCode == CF::PortAccessor::ERROR_WRONG_DIRECTION);

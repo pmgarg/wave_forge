@@ -11,6 +11,7 @@
 
 static const char *const k_op_names[WF_CTL_OP_END] = {
     "?", "hello", "initialize", "configure", "query", "start", "stop", "release", "run_test", "state", "shutdown",
+    "connect", "disconnect", "connection", "connect_ports", "disconnect_port", "port",
 };
 
 const char *wf_ctl_op_str(uint8_t op)
@@ -122,6 +123,17 @@ wf_status wf_ctl_encode(const wf_ctl_msg *msg, uint8_t *buf, size_t cap, size_t 
     return WF_OK;
 }
 
+/* The check value covers the whole frame with its own field taken as zero. */
+static uint32_t check_value(const uint8_t *buf, size_t len)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (i >= CHECK_OFFSET && i < CHECK_OFFSET + 4u) ? 0u : buf[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
 wf_status wf_ctl_decode(const uint8_t *buf, size_t len, wf_ctl_msg *msg)
 {
     if (msg == NULL) {
@@ -134,18 +146,22 @@ wf_status wf_ctl_decode(const uint8_t *buf, size_t len, wf_ctl_msg *msg)
     const size_t tl = buf[20];
     const size_t pl = buf[21];
     const size_t vl = wf_rd_u16le(buf + 22);
+    if (wf_rd_u32le(buf) == WF_CTL_MAGIC && buf[4] != WF_CTL_VERSION && tl <= WF_CTL_NAME_MAX &&
+        pl <= WF_CTL_NAME_MAX && vl <= WF_CTL_VALUE_MAX && WF_CTL_HEADER_BYTES + tl + pl + vl == len &&
+        check_value(buf, len) == wf_rd_u32le(buf + CHECK_OFFSET)) {
+        /* An intact frame of another version: only the fields every version keeps in place. */
+        msg->op = buf[5];
+        msg->flags = buf[6];
+        msg->seq = wf_rd_u32le(buf + 8);
+        msg->aux = buf[4];
+        return WF_VERSION;
+    }
     if (wf_rd_u32le(buf) != WF_CTL_MAGIC || buf[4] != WF_CTL_VERSION || buf[5] == 0u ||
         buf[5] >= (uint8_t)WF_CTL_OP_END || (buf[6] & ~WF_CTL_FLAG_REPLY) != 0u || tl > WF_CTL_NAME_MAX ||
         pl > WF_CTL_NAME_MAX || vl > WF_CTL_VALUE_MAX || WF_CTL_HEADER_BYTES + tl + pl + vl != len) {
         return WF_INVALID;
     }
-    /* The check value covers the whole frame with its own field taken as zero. */
-    uint32_t h = 2166136261u;
-    for (size_t i = 0; i < len; i++) {
-        h ^= (i >= CHECK_OFFSET && i < CHECK_OFFSET + 4u) ? 0u : buf[i];
-        h *= 16777619u;
-    }
-    if (h != wf_rd_u32le(buf + CHECK_OFFSET)) {
+    if (check_value(buf, len) != wf_rd_u32le(buf + CHECK_OFFSET)) {
         return WF_INVALID;
     }
     const uint8_t *names = buf + WF_CTL_HEADER_BYTES;
@@ -248,6 +264,36 @@ wf_status wf_ctl_link_open(wf_ctl_link *link, const wf_transport_v1 *transport, 
     return WF_OK;
 }
 
+wf_status wf_ctl_link_set_loss_ms(wf_ctl_link *link, uint64_t ms)
+{
+    if (link == NULL || ms == 0u || ms > 86400000u) {
+        return WF_INVALID;
+    }
+    link->watch.timeout_us = ms * 1000u;
+    return WF_OK;
+}
+
+bool wf_ctl_parse_ms(const char *text, uint64_t *ms)
+{
+    uint64_t v = 0;
+    size_t n = 0;
+
+    if (text == NULL || ms == NULL) {
+        return false;
+    }
+    for (; text[n] != '\0'; n++) {
+        if (text[n] < '0' || text[n] > '9' || n >= 9u) {
+            return false;
+        }
+        v = v * 10u + (uint64_t)(text[n] - '0');
+    }
+    if (n == 0u || v == 0u || v > 86400000u) {
+        return false;
+    }
+    *ms = v;
+    return true;
+}
+
 wf_peer_state wf_ctl_link_peer(wf_ctl_link *link)
 {
     if (link == NULL || !link->open) {
@@ -282,7 +328,8 @@ static wf_status link_send(wf_ctl_link *link, const wf_ctl_msg *msg)
     return st;
 }
 
-/* WF_OK: *msg decoded. WF_EMPTY: nothing waiting. WF_INVALID: a malformed frame was dropped. */
+/* WF_OK: *msg decoded. WF_EMPTY: nothing waiting. WF_INVALID: a malformed frame was dropped.
+ * WF_VERSION: a frame of another version (*msg: op, flags, seq, aux = its version). */
 static wf_status link_recv(wf_ctl_link *link, wf_ctl_msg *msg)
 {
     size_t len = 0;
@@ -291,7 +338,12 @@ static wf_status link_recv(wf_ctl_link *link, wf_ctl_msg *msg)
     if (st != WF_OK) {
         return st;
     }
-    if (wf_ctl_decode(link->rx_buf, len, msg) != WF_OK) {
+    st = wf_ctl_decode(link->rx_buf, len, msg);
+    if (st == WF_VERSION) {
+        link->version_mismatch++;
+        return WF_VERSION;
+    }
+    if (st != WF_OK) {
         link->malformed++;
         return WF_INVALID;
     }
@@ -346,6 +398,8 @@ wf_status wf_ctl_agent_init(wf_ctl_agent *agent, wf_app *app, const char *proces
     agent->domain = domain != NULL ? domain : "";
     agent->handled = 0;
     agent->shutdown_requested = false;
+    agent->abandon_ms = WF_CTL_ABANDON_MS;
+    memset(agent->runtime, 0, sizeof agent->runtime);
     return WF_OK;
 }
 
@@ -370,6 +424,141 @@ static void hello(wf_ctl_agent *agent, wf_ctl_msg *reply)
     reply->value_len = (uint16_t)used;
     reply->aux = agent->app->count;
     reply->status = (listed == agent->app->count) ? WF_OK : WF_TOO_SMALL;
+}
+
+/* CONNECT / DISCONNECT / CONNECTION of a model connection (target = its id). */
+static void connection_op(wf_ctl_agent *agent, const wf_ctl_msg *msg, wf_ctl_msg *reply)
+{
+    wf_connection *c = wf_app_find_connection(agent->app, msg->target);
+    wf_status st = WF_INVALID;
+
+    if (c != NULL) {
+        st = msg->op == WF_CTL_CONNECT      ? wf_app_connect(agent->app, msg->target)
+             : msg->op == WF_CTL_DISCONNECT ? wf_app_disconnect(agent->app, msg->target)
+                                            : WF_OK;
+        reply->aux = (c->conn != NULL ? WF_CTL_CONN_SENDS_HERE : 0u) | (c->connected ? WF_CTL_CONN_CONNECTED : 0u);
+    }
+    reply->status = (int32_t)st;
+}
+
+static int runtime_slot(wf_ctl_agent *agent, const char *id)
+{
+    for (int i = 0; i < (int)WF_CTL_RUNTIME_CONNECTIONS; i++) {
+        if (agent->runtime[i].id[0] != '\0' && strcmp(agent->runtime[i].id, id) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* The NUL-terminated strings of a value, in order; false when it is not exactly `n` of them. */
+static bool split_value(const wf_ctl_msg *msg, const char **out, size_t n)
+{
+    size_t at = 0;
+    for (size_t k = 0; k < n; k++) {
+        const void *end = at < msg->value_len ? memchr(msg->value + at, '\0', msg->value_len - at) : NULL;
+        if (end == NULL) {
+            return false;
+        }
+        out[k] = (const char *)msg->value + at;
+        at = (size_t)((const uint8_t *)end - msg->value) + 1u;
+    }
+    return at == msg->value_len;
+}
+
+static wf_status connect_ports(wf_ctl_agent *agent, const wf_ctl_msg *msg)
+{
+    const char *parts[3];
+    if (!split_value(msg, parts, 3u) || parts[0][0] == '\0' || parts[1][0] == '\0' || parts[2][0] == '\0' ||
+        bounded_len(parts[2], WF_CTL_NAME_MAX) > WF_CTL_NAME_MAX) {
+        return WF_INVALID;
+    }
+    const wf_port_entry *from = wf_app_find_port(agent->app, msg->target, msg->prop);
+    const wf_port_entry *to = wf_app_find_port(agent->app, parts[0], parts[1]);
+    if (from == NULL || to == NULL) {
+        return WF_INVALID;
+    }
+    const int known = runtime_slot(agent, parts[2]);
+    if (known >= 0) {   /* the same request again does nothing; the id on another pair is refused */
+        return (agent->runtime[known].from_port == from->port && agent->runtime[known].from_instance == from->instance &&
+                agent->runtime[known].to_port == to->port && agent->runtime[known].to_instance == to->instance)
+                   ? WF_OK : WF_STATE;
+    }
+    if (wf_app_find_connection(agent->app, parts[2]) != NULL) {
+        return WF_STATE;   /* the id of a model connection */
+    }
+    int free_slot = -1;
+    for (int i = 0; i < (int)WF_CTL_RUNTIME_CONNECTIONS && free_slot < 0; i++) {
+        free_slot = agent->runtime[i].id[0] == '\0' ? i : -1;
+    }
+    if (free_slot < 0) {
+        return WF_EXHAUSTED;
+    }
+    const wf_status st = wf_app_connect_ports(agent->app, from->instance, from->port, to->instance, to->port,
+                                              (uint64_t)msg->aux * 1000u);
+    if (st == WF_OK) {
+        memcpy(agent->runtime[free_slot].id, parts[2], strlen(parts[2]) + 1u);
+        agent->runtime[free_slot].from_instance = from->instance;
+        agent->runtime[free_slot].from_port = from->port;
+        agent->runtime[free_slot].to_instance = to->instance;
+        agent->runtime[free_slot].to_port = to->port;
+    }
+    return st;
+}
+
+static wf_status disconnect_port(wf_ctl_agent *agent, const wf_ctl_msg *msg)
+{
+    const int slot = runtime_slot(agent, msg->prop);
+    if (slot < 0 || strcmp(agent->runtime[slot].from_instance, msg->target) != 0) {
+        return WF_INVALID;
+    }
+    const wf_status st = wf_app_disconnect_port(agent->app, agent->runtime[slot].from_instance,
+                                                agent->runtime[slot].from_port, (uint64_t)msg->aux * 1000u);
+    if (st == WF_OK) {
+        memset(&agent->runtime[slot], 0, sizeof agent->runtime[slot]);
+    }
+    return st;
+}
+
+/* WF_CTL_PORT: a port of the component by id, or by index among its ports. */
+static wf_status port_info(const wf_app *app, const wf_component *component, const wf_ctl_msg *msg,
+                           wf_ctl_msg *reply)
+{
+    const wf_port_entry *found = NULL;
+    uint32_t count = 0;
+
+    for (uint32_t i = 0; i < app->port_count; i++) {
+        const wf_port_entry *p = &app->ports[i];
+        if (strcmp(p->instance, component->identifier) != 0) {
+            continue;
+        }
+        if (msg->prop[0] != '\0' ? strcmp(p->port, msg->prop) == 0 : count == msg->aux) {
+            found = p;
+        }
+        count++;
+    }
+    reply->aux = count > 0xFFFFu ? 0xFFFFu : count;
+    if (found == NULL) {
+        return msg->prop[0] != '\0' ? WF_INVALID : WF_UNAVAILABLE;
+    }
+    const size_t n = bounded_len(found->port, WF_CTL_NAME_MAX);
+    if (n > WF_CTL_NAME_MAX) {
+        return WF_TOO_SMALL;
+    }
+    memcpy(reply->prop, found->port, n);
+    reply->prop[n] = '\0';
+    reply->aux |= found->provides ? WF_CTL_PORT_PROVIDES : 0u;
+    reply->aux |= (!found->provides && found->conn != NULL) ? WF_CTL_PORT_SENDS_HERE : 0u;
+    if (!found->provides && found->conn != NULL && wf_conn_external(found->conn)) {
+        reply->aux |= WF_CTL_PORT_RUNTIME;
+    }
+    const char *iface = found->interface_id != NULL ? found->interface_id : "";
+    size_t il = bounded_len(iface, WF_CTL_VALUE_MAX - 1u);
+    il = il > WF_CTL_VALUE_MAX - 1u ? WF_CTL_VALUE_MAX - 1u : il;
+    memcpy(reply->value, iface, il);
+    reply->value[il] = '\0';
+    reply->value_len = (uint16_t)(il + 1u);
+    return WF_OK;
 }
 
 void wf_ctl_agent_dispatch(wf_ctl_agent *agent, const wf_ctl_msg *msg, wf_ctl_msg *reply)
@@ -400,6 +589,10 @@ void wf_ctl_agent_dispatch(wf_ctl_agent *agent, const wf_ctl_msg *msg, wf_ctl_ms
          * decides what follows; under --control the run goes on until SHUTDOWN). */
         reply->aux = wf_app_stop_requested(agent->app) ? 1u : 0u;
         reply->status = WF_OK;
+        return;
+    }
+    if (msg->op == WF_CTL_CONNECT || msg->op == WF_CTL_DISCONNECT || msg->op == WF_CTL_CONNECTION) {
+        connection_op(agent, msg, reply);
         return;
     }
     wf_component *component = wf_app_find(agent->app, msg->target);
@@ -444,6 +637,15 @@ void wf_ctl_agent_dispatch(wf_ctl_agent *agent, const wf_ctl_msg *msg, wf_ctl_ms
     case WF_CTL_STATE:
         st = WF_OK;
         break;
+    case WF_CTL_CONNECT_PORTS:
+        st = connect_ports(agent, msg);
+        break;
+    case WF_CTL_DISCONNECT_PORT:
+        st = disconnect_port(agent, msg);
+        break;
+    case WF_CTL_PORT:
+        st = port_info(agent->app, component, msg, reply);
+        break;
     default:
         st = WF_INVALID;
         break;
@@ -468,6 +670,23 @@ wf_status wf_ctl_agent_poll(wf_ctl_agent *agent, uint32_t max, uint32_t *done)
         wf_status st = link_recv(&agent->link, &agent->request);
         if (st == WF_INVALID) {
             continue;   /* counted, never answered: its seq cannot be trusted */
+        }
+        if (st == WF_VERSION) {
+            if ((agent->request.flags & WF_CTL_FLAG_REPLY) != 0u) {
+                continue;   /* a reply is never answered */
+            }
+            /* Intact, of another version: say so in this version, under the request's seq. */
+            memset(&agent->reply, 0, sizeof agent->reply);
+            agent->reply.op = (agent->request.op > 0u && agent->request.op < (uint8_t)WF_CTL_OP_END)
+                                  ? agent->request.op : (uint8_t)WF_CTL_HELLO;
+            agent->reply.flags = WF_CTL_FLAG_REPLY;
+            agent->reply.seq = agent->request.seq;
+            agent->reply.status = (int32_t)WF_VERSION;
+            agent->reply.aux = WF_CTL_VERSION;
+            st = link_send(&agent->link, &agent->reply);
+            result = st != WF_OK ? st : result;
+            count++;
+            continue;
         }
         if (st != WF_OK) {
             if (st != WF_EMPTY) {
@@ -569,6 +788,13 @@ wf_status wf_ctl_client_call(wf_ctl_client *client, wf_ctl_msg *req, wf_ctl_msg 
             continue;
         }
         if (st == WF_INVALID) {
+            continue;
+        }
+        if (st == WF_VERSION) {
+            if (reply->seq == req->seq) {
+                return WF_VERSION;   /* the agent speaks another version: no point in waiting */
+            }
+            client->link.stale++;
             continue;
         }
         if (peer_gone(&client->link)) {

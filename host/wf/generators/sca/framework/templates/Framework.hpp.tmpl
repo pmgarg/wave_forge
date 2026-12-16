@@ -271,6 +271,9 @@ public:
     // is the SCA 2.2.2 DeviceManager attribute; in SCA 4.1 deployedComponents carries them. The
     // view is valid until the next call or registration change.
     CF::ComponentSequence registeredDevices() noexcept;
+    // SCA-REST hook: the node this manager deploys into (the platform component factory of its DCD
+    // is started on it when the manager deploys the board's child devices).
+    Node &node() noexcept { return *node_; }
 
     // CF::ReleasableManager: unregisters every component in reverse order, then this manager
     // from the domain manager.

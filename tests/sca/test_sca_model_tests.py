@@ -34,21 +34,32 @@ etree = pytest.importorskip("lxml.etree", reason="lxml is needed to parse the ge
 SHOWCASE = repo_root() / "examples" / "sca_showcase"
 TEST = {"id": 7, "label": "tune_check", "description": "Tunes to tune_khz and reports the acknowledgements.",
         "inputs": ["tune_khz"], "results": ["tunes_acked"]}
+# The showcase itself declares Controller test 2 (`tune_in_band`) and defines Controller_test in its user
+# file; the build test renames that function and appends a hook that adds the fixture's test 7.
+SHOWCASE_HOOK = "wf_status Controller_test(Controller *self, uint32_t test_id)\n{"
 HOOK = """
 
-/* FIX-SCA S-09 test fixture: the model-declared test of Controller. */
+/* FIX-SCA S-09 test fixture: the model-declared tests of Controller (the showcase's own and test 7). */
 wf_status Controller_test(Controller *self, uint32_t test_id)
 {
-    (void)self;
-    return test_id == CONTROLLER_TEST_TUNE_CHECK ? WF_OK : WF_INVALID;
+    return test_id == CONTROLLER_TEST_TUNE_CHECK ? WF_OK : showcase_Controller_test(self, test_id);
 }
 """
 
 
-def _model(tests: list[dict]) -> dict:
+def _showcase() -> dict:
     if not (SHOWCASE / "model.json").is_file():
         pytest.skip("examples/sca_showcase is not in this checkout")
-    doc = json.loads((SHOWCASE / "model.json").read_text(encoding="utf-8"))
+    return json.loads((SHOWCASE / "model.json").read_text(encoding="utf-8"))
+
+
+def _showcase_tests() -> list[dict]:
+    """The tests the showcase model itself declares for Controller (kept, so its user test still builds)."""
+    return next(c for c in _showcase()["components"] if c["id"] == "Controller").get("tests", [])
+
+
+def _model(tests: list[dict]) -> dict:
+    doc = _showcase()
     doc = copy.deepcopy(doc)
     comp = next(c for c in doc["components"] if c["id"] == "Controller")
     comp["tests"] = tests
@@ -68,7 +79,7 @@ def _codes(diags) -> set[str]:
 @pytest.fixture(scope="module")
 def planned(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("model_tests")
-    path, (ir, diags) = _compile(tmp, [TEST])
+    path, (ir, diags) = _compile(tmp, _showcase_tests() + [TEST])
     assert ir is not None, [d.format() for d in diags.items]
     files = {a.path: a.content for a in sca.plan(ir)}
     natives = {a.path: a.content for a in native.plan(ir)}
@@ -77,7 +88,7 @@ def planned(tmp_path_factory):
 
 def test_ir_carries_the_tests_only_when_declared(planned):
     comp = next(c for c in planned["ir"]["components"] if c["id"] == "Controller")
-    assert comp["tests"] == [TEST]
+    assert comp["tests"] == _showcase_tests() + [TEST]
     others = [c for c in planned["ir"]["components"] if c["id"] != "Controller"]
     assert all("tests" not in c for c in others)
 
@@ -86,9 +97,10 @@ def test_prf_declares_the_model_tests_after_the_built_in_ones(planned, helpers):
     text = planned["sca"]["gen/sca/Controller.prf.xml"]
     root = etree.fromstring(text.encode())
     tests = root.findall("test")
+    declared = [(str(t["id"]), t["label"]) for t in _showcase_tests()]
     assert [(t.get("id"), t.get("label")) for t in tests] == [("0", "presence"), ("1", "self_check"),
-                                                              ("7", "tune_check")]
-    mine = tests[2]
+                                                              *declared, ("7", "tune_check")]
+    mine = tests[-1]
     assert mine.findtext("description") == TEST["description"]
     # A PRF id is an XML ID: test<id>.<property> (runTest accepts it and the bare property id).
     assert [(s.get("id"), s.get("name"), s.get("type")) for s in mine.findall("inputvalue/simple")] == [
@@ -115,7 +127,9 @@ def test_generated_code_calls_the_user_hook(planned):
     assert "wf_status Controller_test(Controller *self, uint32_t test_id)" in skeleton
     test = next(v for k, v in files.items() if k.endswith("test_Controller_gen.c"))
     assert "run_test(Controller_harness_self(), 7u) != WF_INVALID" in test
-    assert "run_test(Controller_harness_self(), 2u), WF_INVALID" in test   # first undeclared id
+    ids = {t["id"] for t in _showcase_tests() + [TEST]}
+    first_free = next(n for n in range(2, 70000) if n not in ids)
+    assert f"run_test(Controller_harness_self(), {first_free}u), WF_INVALID" in test   # first undeclared id
 
 
 def test_adapter_run_test_carries_test_values(planned):
@@ -151,7 +165,15 @@ def test_component_test_runs_the_declared_test_through_the_hook(planned, tmp_pat
     out, user = tmp_path / "out", tmp_path / "user"
     shutil.copytree(SHOWCASE / "user", user)
     source = user / "Controller" / "Controller_linux_c.c"
-    source.write_text(source.read_text(encoding="utf-8") + HOOK, encoding="utf-8")
+    text = source.read_text(encoding="utf-8")
+    if _showcase_tests():
+        assert text.count(SHOWCASE_HOOK) == 1, "the showcase's Controller_test hook was not found"
+        text = text.replace(SHOWCASE_HOOK, SHOWCASE_HOOK.replace("wf_status Controller_test(",
+                                                                 "static wf_status showcase_Controller_test("))
+    else:
+        text += "\nstatic wf_status showcase_Controller_test(Controller *self, uint32_t test_id)\n" \
+                "{\n    (void)self;\n    (void)test_id;\n    return WF_INVALID;\n}\n"
+    source.write_text(text + HOOK, encoding="utf-8")
     gen = subprocess.run([sys.executable, "-m", "wf", "generate", str(planned["model"]), "--deployment", "host_linux",
                           "--out", str(out), "--user-dir", str(user), "--backends", "native"],
                          capture_output=True, text=True, timeout=300)

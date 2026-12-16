@@ -807,8 +807,10 @@ def test_prf_declares_the_built_in_tests_of_each_software_component(any_ir, any_
         if not software:
             assert tests == [], name
             continue
-        assert [(t.get("id"), t.get("label")) for t in tests] == [("0", "presence"), ("1", "self_check")], name
-        for t in tests:
+        # FIX-SCA S-09: then the tests the model declares (component `tests`), in model order
+        declared = [(str(t["id"]), t["label"]) for t in comp.get("tests") or []]
+        assert [(t.get("id"), t.get("label")) for t in tests] == [("0", "presence"), ("1", "self_check")] + declared, name
+        for t in tests[:2]:
             assert t.findtext("description")
             assert [s.get("id") for s in t.findall("resultvalue/simple")] == [f"wf.test{t.get('id')}.status"]
     validate_against_dtds(any_files, helpers)

@@ -28,7 +28,7 @@ extern "C" {
 #endif
 
 #define WF_CTL_MAGIC 0x31434657u          /* "WFC1" */
-#define WF_CTL_VERSION 1u
+#define WF_CTL_VERSION 2u               /* 2: the connection ops; 1 had HELLO .. SHUTDOWN only */
 #define WF_CTL_HEADER_BYTES 28u
 #define WF_CTL_NAME_MAX 31u               /* bytes of a component or property id, without NUL */
 #define WF_CTL_VALUE_MAX 192u             /* bytes of a property value (wf_app_configure / query) */
@@ -36,6 +36,21 @@ extern "C" {
 #define WF_CTL_FLAG_REPLY 1u
 #define WF_CTL_QUERY_COUNT(aux) ((aux) & 0xFFFFu)          /* reply aux of a query by index */
 #define WF_CTL_QUERY_TYPE(aux) (((aux) >> 16) & 0xFFu)
+/* Reply aux of the connection ops: the sending end of the connection is in the agent's
+ * process (the traffic is switched there), and it is connected after the operation. */
+#define WF_CTL_CONN_SENDS_HERE 1u
+#define WF_CTL_CONN_CONNECTED 2u
+/* Reply aux of WF_CTL_PORT: the port count in the low 16 bits, plus these flags. */
+#define WF_CTL_PORT_COUNT(aux) ((aux) & 0xFFFFu)
+#define WF_CTL_PORT_PROVIDES 0x10000u
+#define WF_CTL_PORT_SENDS_HERE 0x20000u   /* a uses port with a sending connection in this process */
+#define WF_CTL_PORT_RUNTIME 0x40000u      /* a uses port that carries a connection made by CONNECT_PORTS */
+/* Connections made at run time that one agent records (CONNECT_PORTS), static storage. */
+#define WF_CTL_RUNTIME_CONNECTIONS 8u
+/* The defaults of the two liveness times; a process can set others at run time
+ * (wf_ctl_link_set_loss_ms, the agent's abandon_ms). */
+#define WF_CTL_LOSS_MS_DEFAULT WF_PEER_TIMEOUT_MS_DEFAULT
+
 /* The agent ends its run when the framework's heartbeat on the link has stopped this long
  * (the framework's process died or hangs); the framework's side refuses calls as soon as the
  * agent's heartbeat is lost (WF_PEER_TIMEOUT_MS_DEFAULT). */
@@ -58,6 +73,19 @@ typedef enum {
     WF_CTL_STATE,          /* the component's life-cycle state (reply `state`); with no target:
                             * reply aux = 1 when a component of the process asked to stop */
     WF_CTL_SHUTDOWN,       /* orderly end of the remote process (wf_app_request_stop) */
+    /* version 2: connections (see "Connections" below) */
+    WF_CTL_CONNECT,        /* target = model connection id: wf_app_connect */
+    WF_CTL_DISCONNECT,     /* target = model connection id: wf_app_disconnect */
+    WF_CTL_CONNECTION,     /* target = model connection id: its state only */
+    WF_CTL_CONNECT_PORTS,  /* target, prop = uses component and port; value = "<provides component>\0
+                            * <provides port>\0<connection id>\0"; aux = drain timeout in ms:
+                            * wf_app_connect_ports, recorded under the connection id */
+    WF_CTL_DISCONNECT_PORT,/* target = uses component, prop = connection id made by CONNECT_PORTS;
+                            * aux = drain timeout in ms: wf_app_disconnect_port */
+    WF_CTL_PORT,           /* target = component, prop = port id, or no prop and aux = index:
+                            * reply prop = port id, aux = port count | WF_CTL_PORT_* flags,
+                            * value = interface id with its NUL (cut at WF_CTL_VALUE_MAX - 1);
+                            * WF_UNAVAILABLE past the last port */
     WF_CTL_OP_END
 } wf_ctl_op;
 
@@ -86,8 +114,13 @@ wf_status wf_ctl_request(wf_ctl_msg *msg, wf_ctl_op op, const char *target, cons
 
 /* Encode: WF_OK and *len, WF_INVALID for a message that breaks a bound, WF_TOO_SMALL when
  * cap is too small. Decode: WF_OK, or WF_INVALID for any malformed frame (short, long,
- * wrong magic / version / op / flags, a length beyond its bound or not adding up, a NUL
- * inside an id, a wrong check value); *msg is then all zero. */
+ * wrong magic / op / flags, a length beyond its bound or not adding up, a NUL inside an id,
+ * a wrong check value); *msg is then all zero. WF_VERSION: an intact frame (magic, lengths
+ * and check value right) of another protocol version; *msg then holds only the fields every
+ * version keeps in place: op (raw), flags, seq, and aux = the frame's version. A link counts
+ * such frames (version_mismatch); an agent answers a request of another version with a
+ * reply of its own version, status WF_VERSION and aux = WF_CTL_VERSION, and a client call
+ * that gets such a reply returns WF_VERSION at once. */
 wf_status wf_ctl_encode(const wf_ctl_msg *msg, uint8_t *buf, size_t cap, size_t *len);
 wf_status wf_ctl_decode(const uint8_t *buf, size_t len, wf_ctl_msg *msg);
 
@@ -106,6 +139,7 @@ typedef struct {
     bool open;
     uint64_t sent, received, malformed, stale, timeouts;
     uint64_t refused;   /* calls refused without sending: the peer was lost or had closed the link */
+    uint64_t version_mismatch;   /* frames of another protocol version (answered WF_VERSION by an agent) */
     /* Peer liveness (R20 heartbeat) on the request transport, ticked by the link's own calls
      * and polls (not registered with wf_app_wait). */
     wf_link_watch watch;
@@ -120,6 +154,20 @@ void wf_ctl_link_close(wf_ctl_link *link);
  * transport without heartbeat, WF_PEER_LOST for a peer that died or hangs, WF_PEER_CLOSED for
  * one that closed its end. */
 wf_peer_state wf_ctl_link_peer(wf_ctl_link *link);
+/* The time without the peer's heartbeat after which it counts as lost (default
+ * WF_CTL_LOSS_MS_DEFAULT). WF_INVALID for 0. */
+wf_status wf_ctl_link_set_loss_ms(wf_ctl_link *link, uint64_t ms);
+/* A number of milliseconds from text (decimal digits only, 1 .. 86400000); false otherwise.
+ * For the run-time settings WF_CTL_LOSS_MS and WF_CTL_ABANDON_MS of the processes. */
+bool wf_ctl_parse_ms(const char *text, uint64_t *ms);
+
+/* Connections (version 2). A model connection between two processes is switched in the
+ * process that owns its sending end; the other process only records `connected`
+ * (wf_app_connect / wf_app_disconnect). CONNECT / DISCONNECT apply that in the agent's
+ * process. A connection made at run time (CONNECT_PORTS) joins a uses port and a provides
+ * port of the agent's own process: the runtime cannot point a sending connection at a port
+ * of another process (wf_conn_retarget refuses REMOTE); the data path between processes is
+ * the model's transports. */
 
 /* The remote side: answers requests by calling the wf_app of its process. */
 typedef struct {
@@ -129,7 +177,12 @@ typedef struct {
     const char *domain;
     uint64_t handled;
     bool shutdown_requested;
+    uint64_t abandon_ms;         /* wf_ctl_agent_init: WF_CTL_ABANDON_MS; see wf_ctl_agent_abandoned */
     wf_ctl_msg request, reply;   /* working storage of wf_ctl_agent_poll */
+    struct {                     /* connections made by CONNECT_PORTS, by connection id */
+        char id[WF_CTL_NAME_MAX + 1u];
+        const char *from_instance, *from_port, *to_instance, *to_port;   /* the wf_app.ports strings */
+    } runtime[WF_CTL_RUNTIME_CONNECTIONS];
 } wf_ctl_agent;
 
 wf_status wf_ctl_agent_init(wf_ctl_agent *agent, wf_app *app, const char *process, const char *domain);

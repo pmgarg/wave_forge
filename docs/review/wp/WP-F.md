@@ -1,6 +1,6 @@
 # WP-F: Multi-node control plane, APU <-> R5 (status)
 
-Status: implemented as a host simulation; phase 2 is done and the WP-F tests pass (last update 21:20 UTC).
+Status: implemented as a host simulation; phase 2 is done and the WP-F tests pass (last update 22:02 UTC).
 Phase 2 routes the facade's life cycle through the RemoteResource proxies, adds `wf run --sca` for
 split deployments, query of every property, and peer-loss handling.
 Spec: docs/review/06-sca41-gap-analysis.md section 4, WP-F; rows 43 and 93; Medium Profile
@@ -167,6 +167,7 @@ Edited in phase 2. Changes to other packages' files are small and marked `WP-F h
 - `host/wf/commands/run.py`: `--sca` help text.
 - `tests/sca_framework/fw_support.py`: `LIBRARY` includes the two new files.
 - `tests/sca_framework/test_fw_split.py`: phase-2 tests.
+- `tests/runtime/test_runtime.py`: `test_ctl` in `PORTABLE_TESTS` (one marked line).
 
 ## Tests run (phase 2)
 
@@ -188,9 +189,13 @@ Edited in phase 2. Changes to other packages' files are small and marked `WP-F h
   - `wf run --sca` with the remote process killed: the facade still ends in order (not killed), heap 0;
   - an RTOS process without `--control`: attach fails with a timeout, and the reason names `--control`;
   - `wf run --sca` on the reference `host_full` (three processes, verilator).
-- `pytest tests/sca_framework -q`: 422 passed (full package, run before the last demo steps and
-  tests were added; `test_fw_split` and `test_fw_generation` re-run after: 127 passed, and the
-  host_full test 1 passed).
+- `pytest tests/sca_framework -q` (final, the whole package with every WP-F change): 556 passed.
+  An earlier run had transient failures in `test_fw_generation` / `test_fw_descriptors` while
+  another package was mid-edit; they passed on re-run (195 passed).
+- `pytest tests/runtime -q`: `test_ctl` added to `PORTABLE_TESTS` (so `test_ctl_freertos` is in the
+  FreeRTOS set). 10 passed, 1 failed: `test_posix_suite` failed once, on `test_context_freertos`
+  `test_timer_skip` (`missed <= 12u`, a timing check under load, not WP-F code). On re-run,
+  `test_posix_suite` passed.
 - `pytest tests/tooling/test_tooling_run.py tests/native/test_component_stop.py tests/native/test_generation.py -q`: 97 passed.
 - `pytest tests/sca/test_sca_lifecycle.py tests/sca/test_sca_reports.py -q`: 73 passed.
 - `wf test <out> --strict`: showcase `host_split` RESULT PASS, heap violations 0; reference `host_split` RESULT PASS, 0.

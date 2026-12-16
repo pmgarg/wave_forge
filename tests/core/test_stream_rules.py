@@ -32,6 +32,21 @@ def stream_model(**stream) -> dict:
     return model
 
 
+def stream_only_model() -> dict:
+    """The fixture without its hand-written message: every message comes from the stream."""
+    model = stream_model()
+    model["messages"] = []
+    model["interfaces"] = [i for i in model["interfaces"] if i["id"] == "RxIq"]
+    for comp in model["components"]:
+        comp["ports"] = [p for p in comp["ports"] if p["id"] != "ctl"]
+        for impl in comp["implementations"]:
+            impl["handlers"] = [h for h in impl["handlers"] if h["port"] != "ctl"]
+    model["assembly"]["connections"] = [c for c in model["assembly"]["connections"] if c["id"] != "c_ctl"]
+    for dep in model["deployments"]:
+        dep["bindings"] = [b for b in dep["bindings"] if b["connection"] != "c_ctl"]
+    return model
+
+
 def _compile(tmp: Path, model: dict, deployment: str = "one", pack_dirs=None) -> tuple[dict | None, list]:
     path = tmp / "model.json"
     path.write_text(json.dumps(model))
@@ -101,6 +116,29 @@ def test_the_ir_carries_the_stream_metadata(tmp_path):
     count = next(f for f in block["fields"] if f["id"] == "count")
     assert count["range"] == {"min": 1, "max": 64}
     assert block["max_wire_bytes"] >= 2 * 64 * 2
+
+
+def test_a_model_whose_messages_all_come_from_streams(tmp_path):
+    """No hand-written message at all: the schema accepts an empty list, the generated block is
+    the only message of the IR."""
+    ir, items = _compile(tmp_path, stream_only_model())
+    assert ir is not None and not _errors(items), [d.format() for d in items]
+    assert [m["id"] for m in ir["messages"]] == ["RxIqBlock"]
+    assert [i["id"] for i in ir["interfaces"]] == ["RxIq"]
+
+
+def test_an_empty_message_list_still_needs_messages_for_push_interfaces(tmp_path):
+    model = stream_only_model()
+    model["interfaces"].append({"id": "CtlPush", "version": "1.0.0", "style": "push", "message": "Ctl"})
+    ir, items = _compile(tmp_path, model)
+    assert ir is None and _errors(items, "E-REF-02")
+
+
+def test_the_messages_key_is_still_required(tmp_path):
+    model = stream_only_model()
+    del model["messages"]
+    ir, items = _compile(tmp_path, model)
+    assert ir is None and _errors(items)
 
 
 # ------------------------------------------------------------------ refusals

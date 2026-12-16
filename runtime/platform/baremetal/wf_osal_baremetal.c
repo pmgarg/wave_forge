@@ -111,6 +111,8 @@ bool wf_bm_poll(uint64_t *next_us)
             t->state = TASK_DONE;
             continue;
         }
+        /* A step that ran user code (a handler or timer may create or join contexts, which
+         * reorders g_order) always returns 1, so the pass ends before g_order is read again. */
         if (r > 0) {
             g_stats.steps++;    /* the highest-priority task with work ran: start again from the top */
             if (next_us != NULL) {

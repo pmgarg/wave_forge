@@ -188,6 +188,8 @@ is still covered by tests/sca_framework.
 | `pytest tests/sca tests/sca_framework -q` | 898 passed, 6 failed, all in other packages' work in progress: sca_showcase Controller `tune_in_band` (prf test x2, model test), the showcase adapter walk, and exec_params in fw_demo x2. None involves the transceiver; `test_fw_event_connections` (XcvrEventChannel) passes |
 | `pytest tests/agent -q` | 351 passed, 1 failed: the tool manifest count (34 vs 33), from another package's uncommitted `tools.manifest.json` |
 | `pytest tests/studio -k transceiver` | 2 passed |
+| Final re-run after the library record: `pytest tests/tooling/test_transceiver_loopback.py tests/native/test_field_ranges.py tests/native/test_streams.py tests/core/test_stream_rules.py tests/core/test_field_range_rules.py tests/core/test_xcvr_rules.py tests/packs/test_rf_frontends.py tests/agent/test_agent_checks_arch.py -q` | 131 passed |
+| `wf library check examples/transceiver_loopback/model.json` | Transceiver: transceiver 1.2.0 CURRENT; 1 tracked, 0 drift |
 
 ## What remains, and why
 

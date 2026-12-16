@@ -1,25 +1,33 @@
 """SCA-REST: the platform component factory (gap row 28; SCA 4.1 3.1.3.5.2.5; SCA416, SCA527, SCA567,
-SCA449, SCA438, SCA439).
+SCA449, SCA438, SCA439; factoryparam qualifiers D-1.11.1.4.1.5.1 and D-1.11.1.4.1.5.2.1).
 
-The DCD of the CPU domain that runs the facade's process places one PlatformComponentFactoryComponent
-(`<domain>_platform_component_factory`, framework/PlatformComponentFactory.spd.xml, deployondevice
-the executable device of the domain), names it with `componentfactoryref` in the componentinstantiation
-of each device and service of that process, and says platformcomponentfactorydeployment="true".
+Every CPU-domain DCD of a deployment whose facade is generated places one PlatformComponentFactoryComponent
+(`<domain>_platform_component_factory`, framework/PlatformComponentFactory.spd.xml) right after the board
+aggregate, and says platformcomponentfactorydeployment="true". `componentfactoryref` names it in the
+componentinstantiation of
+  - the board's child device that the DCD places (the executable device of the domain, compositepartofdevice
+    the board aggregate): the aggregate is built through the factory (SCA438: DEVICE_ID and
+    Composite_DEVICE_IOR);
+  - each device and service of the facade's process in that DCD (SCA438 DEVICE_ID, SCA439 SERVICE_NAME).
+A component's factoryparam properties (model kind "factoryparam", scalar or string) are written as
+componentfactoryproperties of its componentfactoryref, with the value the instance is built with.
 
-Generated code (read back from the DCDs, like PlatformDeployment):
+Generated code (read back from the DCDs and the PRFs, like PlatformDeployment):
 
   framework/include/wf_sca/PlatformComponentFactory.hpp
   framework/src/PlatformComponentFactory.cpp
 
-DeviceManager::registerDevice of a component with a componentfactoryref first deploys the factory with
-the execute parameters COMPONENT_IDENTIFIER and COMPONENT_REGISTRY_IOR (SCA449): it takes its identifier
-from the first and registers with the manager the second names (type PLATFORM_COMPONENT_FACTORY_COMPONENT).
-Then the manager calls createComponent with the qualifiers of SCA438 (DEVICE_ID) or SCA439
-(SERVICE_NAME, "<usagename>\\<type>"). The factory deploys device and service components only (SCA416);
-the component is already linked into the process, so createComponent hands out its object once. Then the
-manager initialises, configures and registers the component as before. releaseObject of the factory
-releases what it created that is still registered, then unregisters the factory (DeviceManager::shutdown
-reaches it in reverse registration order).
+The DeviceManager deploys the factory with the execute parameters COMPONENT_IDENTIFIER and
+COMPONENT_REGISTRY_IOR (SCA449) when it first needs it: the factory takes its identifier from the first
+and registers with the manager the second names (type PLATFORM_COMPONENT_FACTORY_COMPONENT). Then the
+manager calls createComponent with the qualifiers of SCA438 / SCA439 plus the factoryparam values the DCD
+gives (componentfactoryproperties, then componentproperties, then the PRF value). The factory deploys
+device and service components only (SCA416), checks every qualifier against the component's declared
+factoryparam properties (type, range, max_length, and the value the static image holds) and refuses
+unknown ones. A child platform device is started by the factory (identifier, initialize, joins the
+aggregate the Composite_DEVICE_IOR names, SCA458); a model component is linked into the process, so
+createComponent hands out its object once. The manager then registers the component. releaseObject of
+the factory releases what it created that is still registered, then unregisters the factory.
 """
 from __future__ import annotations
 
@@ -27,10 +35,35 @@ import xml.etree.ElementTree as ET
 
 FACTORY_SPD = "framework/PlatformComponentFactory.spd.xml"
 FILE_ID = "spd.wf.PlatformComponentFactory"
+# Model types a factoryparam qualifier can carry (CF::DataType of a simple value); struct and sequence
+# factoryparam properties stay built into the image and are not passed.
+PARAM_TYPES = ("u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "bool", "f32", "f64", "string")
+WF_TYPES = {"u8": "WF_T_U8", "u16": "WF_T_U16", "u32": "WF_T_U32", "u64": "WF_T_U64", "i8": "WF_T_I8",
+            "i16": "WF_T_I16", "i32": "WF_T_I32", "i64": "WF_T_I64", "bool": "WF_T_BOOL", "f32": "WF_T_F32",
+            "f64": "WF_T_F64", "string": "WF_T_STRING"}
+TYPE_LIMITS = {"u8": (0, 2 ** 8 - 1), "u16": (0, 2 ** 16 - 1), "u32": (0, 2 ** 32 - 1), "u64": (0, 2 ** 64 - 1),
+               "i8": (-2 ** 7, 2 ** 7 - 1), "i16": (-2 ** 15, 2 ** 15 - 1), "i32": (-2 ** 31, 2 ** 31 - 1),
+               "i64": (-2 ** 63, 2 ** 63 - 1)}
 
 
 def factory_id(domain: str) -> str:
     return f"{domain}_platform_component_factory"
+
+
+def factory_domains(view) -> list[str]:
+    """CPU domains whose DCD places a platform component factory: every DCD domain when the facade's
+    library is generated (each such DCD places the executable device, a child of the board aggregate)."""
+    if facade_process(view) is None:
+        return []
+    return [d for d in view.dcd_domains if view.domains[d]["kind"] != "fpga"]
+
+
+def factoryparams(inst: dict) -> tuple[list[dict], list[dict]]:
+    """The factoryparam properties of an instance: (passed as qualifiers, kept in the image)."""
+    from wf.generators.sca.common import prf_fits, property_kinds
+    params = [p for p in inst.get("properties", []) if "factoryparam" in property_kinds(p)]
+    passed = [p for p in params if p["type"] in PARAM_TYPES and prf_fits(p["type"], p["value"])]
+    return passed, [p for p in params if p not in passed]
 
 
 def facade_process(view) -> dict | None:
@@ -52,58 +85,129 @@ def deployed_by_factory(view, domain: str) -> list[dict]:
 
 
 def componentfactoryref_hook(view, ci, inst: dict) -> None:
-    """componentfactoryref of a device or service the factory deploys (called by descriptors._placement
-    after componentproperties: the DTD order is usagename, componentproperties, componentfactoryref,
-    coreaffinity)."""
+    """componentfactoryref of a device or service the factory deploys, with its factoryparam values as
+    componentfactoryproperties (called by descriptors._placement after componentproperties: the DTD
+    order is usagename, componentproperties, componentfactoryref, coreaffinity)."""
+    from wf.generators.sca.common import format_value
     domain = view.placed_in.get(inst["id"])
     if domain in (None, "sad") or inst not in deployed_by_factory(view, domain):
         return
+    passed, kept = factoryparams(inst)
     ci.comment(f"Deployed through the platform component factory {factory_id(domain)} (SCA438/SCA439): "
-               "createComponent hands out this component, which is linked into the process.")
-    ci.add("componentfactoryref", [("refid", factory_id(domain))])
+               "createComponent hands out this component, which is linked into the process."
+               + (" componentfactoryproperties: its factoryparam properties, with the values the process is "
+                  "built with; the factory refuses other values." if passed else ""))
+    ref = ci.add("componentfactoryref", [("refid", factory_id(domain))])
+    for p in kept:
+        ref.comment(f"factoryparam {p['id']} ({p['type']}) is not passed as a qualifier: "
+                    + ("a struct or sequence value" if p["type"] not in PARAM_TYPES else
+                       "the value does not fit the descriptor type") + "; it stays as the process is built.")
+    if passed:
+        props = ref.add("componentfactoryproperties")
+        for p in passed:
+            props.add("simpleref", [("refid", p["id"]), ("value", format_value(p["type"], p["value"]))])
 
 
-def dcd_hook(view, domain: str, root) -> None:
-    """The factory's componentfile and componentplacement, after the platform devices of WP-C, and
-    platformcomponentfactorydeployment="true" (called by descriptors.dcd after platform_devices.dcd_hook)."""
-    from wf.generators.sca import platform_devices
+def _placement_of(part, file_id: str):
     from wf.generators.sca.xmlw import Element
-    if not deployed_by_factory(view, domain) or view.domains[domain]["kind"] == "fpga":
-        return
-    root.attrs = [(k, "true" if k == "platformcomponentfactorydeployment" else v) for k, v in root.attrs]
-    files = next(c for c in root.children if isinstance(c, Element) and c.tag == "componentfiles")
-    part = next(c for c in root.children if isinstance(c, Element) and c.tag == "partitioning")
-    files.add("componentfile", [("id", FILE_ID), ("type", "SPD")]).add("localfile", [("name", FACTORY_SPD)])
-    node = Element("componentplacement")
-    node.add("componentfileref", [("refid", FILE_ID)])
-    node.add("deployondevice", [("refid", platform_devices.executable_device_id(domain))])
-    node.comment("PlatformComponentFactoryComponent of this device manager (SCA 4.1 3.1.3.5.2.5): the device "
-                 "manager starts it with COMPONENT_IDENTIFIER and COMPONENT_REGISTRY_IOR (SCA449), then asks it "
-                 "for every component whose componentinstantiation has a componentfactoryref to it.")
-    ci = node.add("componentinstantiation", [("id", factory_id(domain))])
-    ci.add("usagename", text=factory_id(domain))
-    # after the board aggregate and the executable device, before the model's components
-    at = 0
     for n, child in enumerate(part.children):
         if isinstance(child, Element) and child.tag == "componentplacement":
             ref = next((c for c in child.children if isinstance(c, Element) and c.tag == "componentfileref"), None)
-            if ref is not None and dict(ref.attrs).get("refid") in ("spd.wf.BoardDevice", "spd.wf.ExecutableDevice"):
-                at = n + 1
-    part.children.insert(at, node)
+            if ref is not None and dict(ref.attrs).get("refid") == file_id:
+                return n, child
+    return None, None
+
+
+def dcd_hook(view, domain: str, root) -> None:
+    """The factory's componentfile and componentplacement right after the board aggregate (or first),
+    the componentfactoryref of the executable device (the board's child device of this DCD), and
+    platformcomponentfactorydeployment="true" (called by descriptors.dcd after platform_devices.dcd_hook)."""
+    from wf.generators.sca.xmlw import Element
+    if domain not in factory_domains(view):
+        return
+    files = next((c for c in root.children if isinstance(c, Element) and c.tag == "componentfiles"), None)
+    part = next((c for c in root.children if isinstance(c, Element) and c.tag == "partitioning"), None)
+    _at, exe = _placement_of(part, "spd.wf.ExecutableDevice") if part is not None else (None, None)
+    if files is None or exe is None:
+        return   # no child device of the board in this DCD
+    root.attrs = [(k, "true" if k == "platformcomponentfactorydeployment" else v) for k, v in root.attrs]
+    files.add("componentfile", [("id", FILE_ID), ("type", "SPD")]).add("localfile", [("name", FACTORY_SPD)])
+    node = Element("componentplacement")
+    node.add("componentfileref", [("refid", FILE_ID)])
+    node.comment("PlatformComponentFactoryComponent of this device manager (SCA 4.1 3.1.3.5.2.5): part of the "
+                 "device manager's own process, so no deployondevice; the device manager starts it with "
+                 "COMPONENT_IDENTIFIER and COMPONENT_REGISTRY_IOR (SCA449), then asks it for every component "
+                 "whose componentinstantiation has a componentfactoryref to it: the board's child device "
+                 "(DEVICE_ID, Composite_DEVICE_IOR) and the devices and services of the process (SCA438, SCA439).")
+    ci = node.add("componentinstantiation", [("id", factory_id(domain))])
+    ci.add("usagename", text=factory_id(domain))
+    board_at, _board = _placement_of(part, "spd.wf.BoardDevice")
+    part.children.insert(0 if board_at is None else board_at + 1, node)
+    for ci in (c for c in exe.children if isinstance(c, Element) and c.tag == "componentinstantiation"):
+        ci.comment(f"Created by {factory_id(domain)} (SCA438): DEVICE_ID and Composite_DEVICE_IOR, the "
+                   "reference of the board aggregate of compositepartofdevice, which it joins (SCA458).")
+        ci.add("componentfactoryref", [("refid", factory_id(domain))])
 
 
 # ------------------------------------------------------------------------------- tables
+def _parse(text: str):
+    try:
+        return ET.fromstring(text.encode("utf-8"))
+    except ET.ParseError:
+        return None
+
+
+def _localfile(node) -> str | None:
+    local = node.find("localfile") if node is not None else None
+    return local.get("name") if local is not None else None
+
+
+def prf_factoryparams(spd_name: str | None, by_path: dict[str, str]) -> dict[str, str | None]:
+    """The simple properties of kind factoryparam that the PRF of an SPD declares: id -> its value
+    element (None: no value)."""
+    spd = _parse(by_path.get(f"gen/sca/{spd_name}", "")) if spd_name else None
+    prf = _parse(by_path.get(f"gen/sca/{_localfile(spd.find('propertyfile'))}", "")) if spd is not None else None
+    if prf is None:
+        return {}
+    out = {}
+    for simple in prf.iter("simple"):
+        if any(k.get("kindtype") == "factoryparam" for k in simple.findall("kind")):
+            out[simple.get("id")] = simple.findtext("value")
+    return out
+
+
+def qualifier_values(ci, spd_name: str | None, by_path: dict[str, str]) -> list[dict]:
+    """The factoryparam values the device manager passes for one componentinstantiation (SCA438 3.,
+    SCA439 2.): the PRF's factoryparam simple properties, each from the first of componentfactoryref /
+    componentfactoryproperties, componentproperties and the PRF value (D-1.11.1.4.1.5.1); a property
+    with no value is discarded."""
+    declared = prf_factoryparams(spd_name, by_path)
+    sources = [("componentfactoryproperties", ci.find("componentfactoryref/componentfactoryproperties")),
+               ("componentproperties", ci.find("componentproperties"))]
+    out = []
+    for pid, prf_value in declared.items():
+        value, source = None, None
+        for name, node in sources:
+            ref = node.find(f"simpleref[@refid='{pid}']") if node is not None else None
+            if ref is not None:
+                value, source = ref.get("value"), name
+                break
+        if value is None and prf_value is not None:
+            value, source = prf_value, "PRF"
+        if value is not None:
+            out.append({"component": ci.get("id"), "id": pid, "value": value, "source": source})
+    return out
+
+
 def rows(fw, by_path: dict[str, str]) -> list[dict]:
-    """The factories of the generated DCDs, each with the components whose componentfactoryref names it."""
+    """The factories of the generated DCDs, each with the components whose componentfactoryref names it
+    and the factoryparam values the DCD gives them."""
     out = []
     for m in fw.device_managers:
-        text = by_path.get("gen/sca/" + m["profile"], "")
-        try:
-            root = ET.fromstring(text.encode("utf-8"))
-        except ET.ParseError:
+        root = _parse(by_path.get("gen/sca/" + m["profile"], ""))
+        if root is None:
             continue
-        files = {f.get("id"): (f.find("localfile").get("name") if f.find("localfile") is not None else None)
-                 for f in root.iter("componentfile")}
+        files = {f.get("id"): _localfile(f) for f in root.iter("componentfile")}
         found = {}
         for placement in root.iter("componentplacement"):
             ref = placement.find("componentfileref")
@@ -112,12 +216,38 @@ def rows(fw, by_path: dict[str, str]) -> list[dict]:
             on = placement.find("deployondevice")
             for ci in placement.findall("componentinstantiation"):
                 found[ci.get("id")] = {"identifier": ci.get("id"), "manager": m["identifier"], "descriptor": m["profile"],
-                                       "on": on.get("refid") if on is not None else None, "components": []}
-        for ci in root.iter("componentinstantiation"):
-            ref = ci.find("componentfactoryref")
-            if ref is not None and ref.get("refid") in found:
-                found[ref.get("refid")]["components"].append(ci.get("id"))
+                                       "on": on.get("refid") if on is not None else None, "components": [],
+                                       "values": []}
+        for placement in root.iter("componentplacement"):
+            ref = placement.find("componentfileref")
+            spd = files.get(ref.get("refid")) if ref is not None else None
+            for ci in placement.findall("componentinstantiation"):
+                factory = ci.find("componentfactoryref")
+                if factory is not None and factory.get("refid") in found:
+                    found[factory.get("refid")]["components"].append(ci.get("id"))
+                    found[factory.get("refid")]["values"] += qualifier_values(ci, spd, by_path)
         out += list(found.values())
+    return out
+
+
+def declared_params(fw, factories: list[dict]) -> list[dict]:
+    """The factoryparam properties (scalar or string) of the model components the factories create,
+    with the value the process is built with: what createComponent checks a qualifier against."""
+    from wf.generators.sca.common import format_value, property_kinds
+    created = {c for f in factories for c in f["components"]}
+    out = []
+    for inst in fw.view.ir["instances"]:
+        if inst["id"] not in created:
+            continue
+        for p in inst.get("properties", []):
+            if p["type"] not in PARAM_TYPES or "factoryparam" not in property_kinds(p):
+                continue
+            lo, hi = (p.get("range") or {}).get("min"), (p.get("range") or {}).get("max")
+            out.append({"component": inst["id"], "id": p["id"], "type": p["type"],
+                        "max_length": p.get("max_length", 0) if p["type"] == "string" else 0,
+                        "min": None if lo is None else format_value(p["type"], lo),
+                        "max": None if hi is None else format_value(p["type"], hi),
+                        "value": format_value(p["type"], p["value"])})
     return out
 
 
@@ -134,15 +264,21 @@ HEADER = r"""// wf_sca/PlatformComponentFactory.hpp - the platform component fac
 // SCA 4.1-aligned, not assessed. A DeviceManager deploys the factory its DCD places with the execute
 // parameters COMPONENT_IDENTIFIER and COMPONENT_REGISTRY_IOR (SCA449); the factory registers with that
 // manager. For every componentinstantiation with a componentfactoryref to it, the manager calls
-// createComponent with DEVICE_ID (SCA438) or SERVICE_NAME (SCA439) as qualifiers. The factory deploys
-// only device and service components (SCA416); they are linked into the process, so createComponent
-// hands out the object of one once. Static storage, no heap, no exceptions.
+// createComponent with DEVICE_ID and, for the child of another device, Composite_DEVICE_IOR (SCA438),
+// or SERVICE_NAME (SCA439), plus the componentinstantiation's factoryparam values. The factory deploys
+// only device and service components (SCA416) and checks every factoryparam qualifier against the
+// component's declared factoryparam properties. A child platform device (the executable device of a
+// CPU domain) is started by the factory: identifier, initialize, and it joins the aggregate device the
+// Composite_DEVICE_IOR names (SCA458). A model component is linked into the process, so createComponent
+// hands out its object once. Static storage, no heap, no exceptions.
 #ifndef WF_SCA_PLATFORM_COMPONENT_FACTORY_HPP
 #define WF_SCA_PLATFORM_COMPONENT_FACTORY_HPP
 
 #include <cstddef>
+#include <cstdint>
 
 #include "CF/CFFramework.hpp"
+#include "wf/wf.h"
 #include "wf_sca/Framework.hpp"
 
 namespace wf_sca {
@@ -151,30 +287,59 @@ namespace pcf {
 
 constexpr const char *EXEC_COMPONENT_IDENTIFIER = "COMPONENT_IDENTIFIER";   // SCA449
 constexpr const char *EXEC_COMPONENT_REGISTRY_IOR = "COMPONENT_REGISTRY_IOR";
-constexpr const char *QUALIFIER_DEVICE_ID = "DEVICE_ID";                     // SCA438
-constexpr const char *QUALIFIER_COMPOSITE_DEVICE_IOR = "Composite_DEVICE_IOR";
+constexpr const char *QUALIFIER_DEVICE_ID = "DEVICE_ID";                     // SCA438 1.
+constexpr const char *QUALIFIER_COMPOSITE_DEVICE_IOR = "Composite_DEVICE_IOR";   // SCA438 2.
 constexpr const char *QUALIFIER_COMPOSITE_DEVICE_IOR_ALT = "COMPOSITE_DEVICE_IOR";
-constexpr const char *QUALIFIER_SERVICE_NAME = "SERVICE_NAME";               // SCA439
+constexpr const char *QUALIFIER_SERVICE_NAME = "SERVICE_NAME";               // SCA439 1.
 
 // One factory of a DCD and the components whose componentfactoryref names it.
 struct FactoryEntry {
     const char *identifier;        // componentinstantiation id
     const char *deviceManager;     // identifier of the DCD's device manager
     const char *descriptor;        // the DCD file
-    const char *deployedOn;        // deployondevice refid, or null
+    const char *deployedOn;        // deployondevice refid, or null (part of the device manager's process)
     const char *const *components;
     std::size_t componentCount;
+};
+
+// A factoryparam property (kindtype "factoryparam") of a component a factory creates: what
+// createComponent checks a qualifier of that id against. Read from the model the process is built
+// from; `value` is the value the static image holds.
+struct FactoryParam {
+    const char *component;     // componentinstantiation id
+    const char *id;            // property id
+    wf_prop_type type;         // a scalar type or WF_T_STRING
+    std::uint32_t maxLength;   // WF_T_STRING: characters at most
+    const char *min;           // the property's range as text, or null
+    const char *max;
+    const char *value;
+};
+
+// A factoryparam value of the DCD for one componentinstantiation, which the device manager passes as
+// a STRING qualifier (SCA438 3., SCA439 2.). `source`: componentfactoryproperties, componentproperties
+// or PRF (the precedence of D-1.11.1.4.1.5.1).
+struct QualifierValue {
+    const char *component;
+    const char *id;
+    const char *value;
+    const char *source;
 };
 
 struct Tables {
     const FactoryEntry *factories;
     std::size_t count;
+    const FactoryParam *params;
+    std::size_t paramCount;
+    const QualifierValue *values;
+    std::size_t valueCount;
 };
 
 const Tables &tables() noexcept;
 const FactoryEntry *findEntry(const char *identifier) noexcept;
 // The entry of the factory whose componentfactoryref the DCD gives `component`, or null.
 const FactoryEntry *entryOf(const char *component) noexcept;
+// The factoryparam property `id` of `component`, or null.
+const FactoryParam *findParam(const char *component, const char *id) noexcept;
 
 class PlatformComponentFactory final : public CF::ComponentIdentifier,
                                        public CF::LifeCycle,
@@ -206,10 +371,15 @@ public:
 
     // CF::ComponentFactory. CREATE_COMPONENT_FAILURE when: not initialised; `componentId` is an
     // application component (SCA416) or not one this factory's componentfactoryrefs name; a
-    // qualifier is missing (DEVICE_ID for a device, SERVICE_NAME "<usagename>\<type>" for a service),
-    // does not match, is no string or is not defined (the DCD has no factoryparam); a composite
-    // device reference is given (the component has no compositepartofdevice); the component was
-    // created already. `component` receives the component's identifier, profile, type and object.
+    // qualifier has no id or is given twice; a qualifier is missing (DEVICE_ID for a device,
+    // SERVICE_NAME "<usagename>\<type>" for a service), does not match or is no string; a device
+    // qualifier is given for a service or SERVICE_NAME for a device; Composite_DEVICE_IOR is given
+    // for a device without compositepartofdevice, missing for one with it, or does not name the
+    // aggregate device of its compositepartofdevice; another qualifier is not a factoryparam property
+    // of the component, or its value has another type, is not a value of the property's type, is
+    // outside its range or max_length, or is not the value the static image holds; the component was
+    // created already; a child platform device does not start (it is released again).
+    // `component` receives the component's identifier, profile, type and object.
     CF::FrameworkStatus createComponent(const char *componentId, const CF::Properties &qualifiers,
                                         CF::ComponentType &component) noexcept override;
 
@@ -244,8 +414,13 @@ PlatformComponentFactory *factory(const char *identifier) noexcept;
 CF::FrameworkStatus deploy(DeviceManager &manager, Node &node, const FactoryEntry &entry, CF::Status &status) noexcept;
 // The execute parameters the factory was started with; null before.
 const CF::Properties *execParams(const char *identifier) noexcept;
-// The qualifiers of SCA438 / SCA439 for `component` (static storage, valid until the next call).
+// The qualifiers of SCA438 / SCA439 for a model device or service: DEVICE_ID (and Composite_DEVICE_IOR
+// when the DCD makes it part of a started aggregate device) or SERVICE_NAME, then the DCD's factoryparam
+// values (static storage, valid until the next call of qualifiers or childQualifiers).
 CF::Properties qualifiers(const ComponentEntry &component) noexcept;
+// The qualifiers of SCA438 for a child platform device: DEVICE_ID, Composite_DEVICE_IOR (`composite`,
+// copied; null: not given) and the DCD's factoryparam values.
+CF::Properties childQualifiers(const char *identifier, const char *composite) noexcept;
 bool belongsTo(const char *deviceManager, const char *identifier) noexcept;
 // After the manager removed the registration of a factory: release it if it is not released yet.
 bool releaseUnregistered(const char *identifier) noexcept;
