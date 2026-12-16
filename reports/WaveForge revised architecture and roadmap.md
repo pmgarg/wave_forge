@@ -58,7 +58,16 @@ A board pack is mostly data. The code lives in the SoC family pack.
 
 **More than one board in a project.** The model keeps deployment separate from components, so one architecture can carry several deployment configurations, one per board, and be rebuilt for each without touching user code. A system spanning several boards connects them with the network transports (TCP or UDP), which the baseline schedules later.
 
-**Which boards first.** Two boards of one family prove the board pack mechanism cheaply; a board from a second vendor proves vendor neutrality and should follow. My assumption remains a Zynq UltraScale+ MPSoC board first, with a second board of the same family added using only the SDK. The specific boards are still your choice.
+**Which boards first.** The owner confirmed on 16 December 2026 that the Zynq UltraScale+ class is the family to explore first. It becomes the first SoC family pack: Cortex-A53 cores for Linux, Cortex-R5 cores for the RTOS, and programmable logic for the FPGA parts. Two boards of this family prove the board pack mechanism cheaply; a board from a second vendor proves vendor neutrality and follows at gate 4.
+
+Suggested boards, still to be confirmed against what you have or can buy:
+
+| Order | Board | Why |
+|---|---|---|
+| First | ZCU102 (Zynq UltraScale+ MPSoC evaluation board) | The vendor's reference board for this family. The OpenAMP project is reported to ship an emulated ZCU102 demo of RPMsg between the Linux and real-time cores, so gate 2 work can start before hardware arrives |
+| Second | ZCU111 (Zynq UltraScale+ RFSoC evaluation board) | Same processor architecture with RF data converters on the chip, so it is the SDR-relevant target. The RPMsg latency measurements cited in the research were taken on this board |
+
+A lower-cost board of the same family can stand in for either while the pack mechanism is being proven. The specific boards are not fixed by this document.
 
 ## Interface matrix for the three domains
 

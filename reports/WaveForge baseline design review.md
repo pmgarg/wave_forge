@@ -206,4 +206,4 @@ The owner then decided to move SCA to the front of the roadmap, to make boards a
 
 ## Decisions still open
 
-- **Which boards first?** The baseline leaves it open (D01). Everything in changes 4, 6 and 7 assumes a Zynq UltraScale+ MPSoC class device.
+- **Which specific boards?** The owner has confirmed the Zynq UltraScale+ class as the first family (baseline decision D01). The two boards within it are suggested in the revised architecture document and still to be confirmed.
