@@ -25,6 +25,8 @@ PORTABLE_TESTS |= {"test_time"}   # WINNF-TIME: time service and one-shot / abso
 PORTABLE_TESTS |= {"test_events"}   # WP-B: event channels and log service
 PORTABLE_TESTS |= {"test_time_stamps"}   # WINNF-TIME2: nanosecond send stamps
 PORTABLE_TESTS |= {"test_loan_tag"}   # FIX-RT R14: stale loan handles refused
+PORTABLE_TESTS |= {"test_ctl"}   # WP-F: control plane between CPU domains (wf/wf_ctl.h)
+PORTABLE_TESTS |= {"test_conn_retarget"}   # FIX-SCA S-08: connections pointed at another port at run time
 # test_verdict reports a failed run: its process must exit with 1 although wf_main returns 0.
 EXPECTED_EXIT = {"test_verdict": 1}
 POSIX_TESTS = PORTABLE_TESTS | {"test_shm_ring", "test_unix_socket", "test_sca_remote", "test_heap_guard", "test_signal"}
