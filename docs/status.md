@@ -1,6 +1,6 @@
 # WaveForge v0.2 status
 
-Updated 16 December 2026, 15:50 UTC. This page says what exists, what was run and the result.
+Updated 16 December 2026, 16:10 UTC. This page says what exists, what was run and the result.
 "Reported" means the result comes from the work package's own test run; "run at integration"
 means it was repeated on the assembled repository.
 
@@ -9,21 +9,23 @@ means it was repeated on the assembled repository.
 | Item | Evidence | Result |
 |---|---|---|
 | Compiler core: schema, semantic rules, resolution, artifact writer | `python3 -m pytest tests/core -q`, run at integration | 34 passed |
-| Reference waveform on Linux, one process (`host_linux`) | `wf generate`, `wf build --strict`, `wf run`, run at integration | 2000 of 2000 PDUs returned intact; no full, dropped or late messages on any of the four connections; heap violations 0; exit code 0 |
-| Runtime, POSIX/Linux platform | Runtime unit tests, reported | 8 of 8 test executables pass |
-| SCA backend: SPD, SCD, PRF, SAD, DCD, IDL, C++ base interfaces, component adapters | `python3 -m pytest tests/sca tests/docs -q`, reported | 181 passed, 4 skipped (official DTDs not available) |
-| Documentation backend: architecture, interface control document, memory ledger | Included in the line above | |
+| Reference waveform on Linux, one process (`host_linux`) | `wf test OUT --strict`, run at integration | PASS. 2000 of 2000 PDUs returned intact; no full, dropped or late messages; heap violations 0 |
+| Generated component tests on Linux | Part of `wf test`, run at integration | 3 of 3 test programs pass: 36 tests (20 written for the reference components), 504 checks, heap violations 0 |
+| Showcase script | `scripts/demo.sh`, run at integration | Exit code 0 |
+| Linux + RTOS split (`host_split`): MAC as FreeRTOS tasks on the POSIX simulator, four shared-memory rings | `wf build --strict`, `wf run`, run at integration | 2000 of 2000 PDUs; no full, dropped or late messages; heap violations 0 |
+| Cross-build for `zcu102` | `wf build`, run at integration | Linux process built with `aarch64-linux-gnu-gcc`; RTOS sources compile with `arm-none-eabi-gcc` (compile check only); nothing run |
+| Runtime: POSIX/Linux and FreeRTOS simulator platforms, transports, heap guard | Runtime tests, reported | 14 of 14 test programs; 8 of 8 under AddressSanitizer + UBSan; 8 of 8 under ThreadSanitizer; AArch64 build passes its tests under QEMU; Cortex-R5 compile check |
+| SCA backend: SPD, SCD, PRF, SAD, DCD, IDL, C++ base interfaces, component adapters; documentation backend | `python3 -m pytest tests/sca tests/docs -q`, reported | 181 passed, 4 skipped (official DTDs not available) |
+| Studio: canvas, inspectors, deployment view, diagnostics, generate, build, run | `python3 -m pytest tests/studio -q`, reported, includes a browser test | 41 passed |
+| Agent layer: analysers, tool kernel, MCP server, assistant with the mock provider | `python3 -m pytest tests/agent -q`, reported | 149 passed |
 | Board-pack SDK: list, show, validate, new, import, test; packs `zcu111` and `linux_fpga_generic` | `python3 -m pytest tests/packs -q`, reported | 184 passed, 1 skipped |
 
 ## In progress
 
 | Item | State |
 |---|---|
-| Generated per-component tests and `wf test` | Being implemented |
-| RTOS domain on the FreeRTOS simulator (`host_split`) | Runtime platform being implemented |
-| FPGA domain in Verilator (`host_full`) | Backend being implemented |
-| Studio | Being implemented |
-| Agent layer: analysers, tool kernel, MCP server, assistant | Being implemented |
+| FPGA domain in Verilator (`host_full`) | Builds; the run fails at start-up because the FPGA process is not ready in time. Being fixed |
+| Whole-repository test run | 740 passed, 2 failed, 5 skipped on the last full run; both failures are a helper-module name clash in the native generator's tests. Being fixed |
 
 ## Not done and not claimed
 
@@ -33,6 +35,8 @@ means it was repeated on the assembled repository.
   in SCA 4.1 (platform deployment, application deployment, domain manager configuration, device
   package) are not generated.
 - The hardware-export and device-tree importers have only been run on synthetic fixtures.
+- The hosted and local LLM providers of the assistant have not been run against a live endpoint.
+- The RTOS domain is FreeRTOS on its host simulator. There is no Cortex-R5 port yet.
 - C++ components and polymorphic memory resources are deferred; the v0.2 component API is C11.
 - The first RTOS is FreeRTOS, because its simulator runs as a host process. Zephyr is a later port.
 - Host simulation shows function, not timing.
