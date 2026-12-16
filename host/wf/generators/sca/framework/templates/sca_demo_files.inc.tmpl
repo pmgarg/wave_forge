@@ -142,3 +142,12 @@ void wpe_after_freeze() {
              CF::to_string(too_long));
     }
 }
+
+// After the DeviceManagers shut down: only the domain profile is still mounted.
+void wpe_after_shutdown() {
+    const CF::FileManager::MountSequence mounts = g_domain.fileMgr().getMounts();
+    const bool only_domain = mounts.length == 1
+        && std::strcmp(mounts.items[0].mountPoint, fw::DomainFileServices::DOMAIN_MOUNT_POINT) == 0;
+    step(only_domain, "DomainManager.fileMgr.getMounts after the shutdown -> %u mount(s): %s",
+         static_cast<unsigned>(mounts.length), mounts.length > 0 ? mounts.items[0].mountPoint : "none");
+}

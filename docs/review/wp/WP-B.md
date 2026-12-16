@@ -61,9 +61,15 @@ Framework facade (generator `host/wf/generators/sca/framework/`):
   ADDED on ODM_Channel (SCA101) on success; FAILURE_ALARM record on every failure (SCA100).
   `Application::releaseObject`: REMOVED event and an ADMINISTRATIVE_EVENT record.
   `DomainManager::registerComponent`: ADMINISTRATIVE_EVENT + ADDED (SCA189, SCA193), FAILURE_ALARM
-  on failure (SCA191). `DeviceManager::registerComponent`: ADMINISTRATIVE_EVENT.
+  on failure (SCA191). `DomainManager::unregisterComponent`: ADMINISTRATIVE_EVENT + REMOVED,
+  FAILURE_ALARM on failure (SCA195-SCA197). Reads of the `managers`, `applications`,
+  `applicationFactories` and `fileMgr` attributes write an ADMINISTRATIVE_EVENT record (SCA179-SCA182).
+  `DeviceManager::registerComponent`: ADMINISTRATIVE_EVENT.
 - `Application::configure` / `query` accept `<instance>.PRODUCER_LOG_LEVEL` (SEQUENCE of ushort, or
   USHORT n = levels 1..n) and route it to the runtime log service.
+- Generated component adapters (`host/wf/generators/sca/cpp_runtime_text.py`, `<C>_Resource`,
+  `GenericResource`, devices): `configure` / `query` of `PRODUCER_LOG_LEVEL` on a component without
+  its own property of that name go to the log service under the component identifier.
 - New IDL `framework/idl/CF_StandardEvent.idl` and `framework/idl/CosEventComm.idl`, written for
   WaveForge (names follow SCA 4.1 3.1.2.2 and the OMG push model; no official text). Both compile
   with omniidl. `CF_framework.idl` marks EventChannelRegistry as realised.
@@ -82,16 +88,16 @@ Framework facade (generator `host/wf/generators/sca/framework/`):
 
 | Row | Facility | Ids | Result |
 |---|---|---|---|
-| 17, 59 | Log Producer, PRODUCER_LOG_LEVEL | SCA420, SCA421, SCA423 | FULL for the facade and the runtime; the property lives in the runtime log service, not in each component's own property table (a component's own `<C>_Resource::configure` does not route it, only `ApplicationManager.configure`) |
+| 17, 59 | Log Producer, PRODUCER_LOG_LEVEL | SCA420, SCA421, SCA423 | FULL (runtime, facade `Application::configure/query`, each component adapter's `configure/query`); the value lives in the runtime log service, not in the component's own property table |
 | 18 | Event Producer / Consumer | SCA424, SCA425, SCA444 | PARTIAL: C++ roles and C API exist; generated component code does not produce events by itself (only through the wf_app state functions) |
 | 40 | EventChannelRegistry | SCA136-SCA142 | FULL (static, in-process) |
 | 52 | StandardEvent types | 3.1.2.2.2-3.1.2.2.3 | FULL (C, C++, IDL) |
 | 53 | Event service push model | SCA454 | PARTIAL: in-process push model; no CORBA event service (stretch not done) |
 | 54 | IDM_Channel, ODM_Channel | SCA3 | FULL (static, in-process) |
-| 55 | Domain events | SCA101, SCA193 | FULL for create, release, registerComponent; installApplication emits none (WP-A has an observer hook) |
+| 55 | Domain events | SCA101, SCA193, SCA197 | FULL for create, release, registerComponent, unregisterComponent; installApplication emits none (WP-A has an observer hook) |
 | 56 | Event connections in the SAD | SCA88, SCA89 | not done (P3) |
 | 57 | Log service | SCA453 | PARTIAL: operations shaped after the OMG Lightweight Log Service, no CORBA interface; one log per process |
-| 58 | Required log records | SCA99, SCA100, SCA178, SCA189, SCA191 | SCA99, SCA100, SCA189, SCA191 FULL; SCA178 PARTIAL (the DMD says log_producer/event_channel, there is no `services` element because the log is a runtime facility, not a service component); SCA179-SCA182 (records on attribute reads) not done |
+| 58 | Required log records | SCA99, SCA100, SCA178-SCA182, SCA189, SCA191, SCA195, SCA196 | SCA99, SCA100, SCA179-SCA182, SCA189, SCA191, SCA195, SCA196 FULL; SCA178 PARTIAL (the DMD says log_producer/event_channel, there is no `services` element because the log is a runtime facility, not a service component) |
 | quick win 2 | SIGQUIT handler | SCA167, SCA314 | FULL on POSIX and the FreeRTOS POSIX simulator; a real RTOS target has no signals |
 | quick win 5 | level filter on wf_log | - | done (`wf_logl`, `wf_log_set_level`) |
 
@@ -109,18 +115,26 @@ Edited (small, marked WP-B): `runtime/include/wf/wf.h` (end of file; SIGQUIT sen
 `host/wf/generators/sca/framework/__init__.py`, `code.py` (Events.cpp source), `idl.py`
 (EventChannelRegistry block), `readme.py` (descriptions), `descriptors.py` (DMD attributes),
 `host/wf/generators/sca/descriptors.py` (PRF PRODUCER_LOG_LEVEL, DCD log flags),
+`host/wf/generators/sca/cpp_runtime_text.py` (adapter PRODUCER_LOG_LEVEL hook; a TODO comment resolved),
 templates `CFFramework.hpp.tmpl` (two statuses), `Framework.cpp.tmpl` (hooks), `sca_demo.cpp.tmpl` (hooks),
 `tests/sca_framework/fw_support.py` (file lists), `tests/sca_framework/test_fw_descriptors.py`
 (DMD attributes), `tests/sca_framework/test_fw_demo.py` (one step regex), `tests/sca/test_sca_descriptors.py`
-(PRF property list).
+(PRF property list), `tests/sca/cpp/sca_generic_adapters.cpp` + `tests/sca/test_sca_integration.py`
+(adapter PRODUCER_LOG_LEVEL checks).
 
 ## Tests
 
 - `cmake -S runtime -B <b> && cmake --build <b> -j2 --target test_events test_signal test_app test_events_freertos`
   then `ctest -R "^(test_events|test_events_freertos|test_signal|test_app)$"`: all passed
-  (test_events: 145 checks, 0 failures; test_signal includes the two SIGQUIT cases).
-- `pytest tests/sca_framework/test_fw_events.py -q`: 6 passed (includes a strict build of
-  sca_showcase, the demo run and the `--fail-initialize modem` run).
+  (test_events: 962 checks, 0 failures, including two contexts x 400 rounds of concurrent producers;
+  test_signal includes the two SIGQUIT cases). Same targets with `-fsanitize=thread` (test_events,
+  test_app) and `-fsanitize=address,undefined` (test_events, test_signal): passed.
+- `pytest tests/sca_framework/test_fw_events.py tests/sca/test_sca_code.py -q`: 86 passed (test_fw_events
+  includes a strict build of sca_showcase, the demo run and the `--fail-initialize modem` run).
+- `pytest tests/sca/test_sca_integration.py -q`: 4 passed (adapter walk, generic adapters incl.
+  PRODUCER_LOG_LEVEL, no allocator in the adapter library).
+- ref_waveform host_linux: `sca_demo` 74 steps, 0 failed, 0 heap violations; `--fail-initialize mac`
+  gives the FAILURE_ALARM step OK.
 - `pytest tests/sca -q -k "not build and not corba"`: 294 passed, 1 failure in
   `test_sca_reports.py::test_wf_generate_writes_the_sca_tree` that passed on re-run (concurrent edits).
 - `pytest tests/sca_framework/test_fw_descriptors.py -k "dmd_attributes or dtd or valid"`: 13 passed.
@@ -134,9 +148,9 @@ templates `CFFramework.hpp.tmpl` (two statuses), `Framework.cpp.tmpl` (hooks), `
 
 - CORBA servants for the channels and the log (stretch): not done.
 - SAD event connections (`domainfinder type="eventchannel"`, row 56, P3).
-- Records on DomainManager attribute reads (SCA179-SCA182) and on install/uninstall.
-- PRODUCER_LOG_LEVEL through each component's own adapter (`<C>_Resource::configure`), not only
-  through `ApplicationManager.configure`.
+- Records and events on installApplication / uninstallApplication (WP-A owns those operations).
+- `CFFramework.hpp.tmpl` header comment (line 13) still lists EventChannelRegistry as not supported
+  (left for WP-A, which edits that block).
 - One log and one set of channels per process; across processes (R5, other Linux processes) they
   are not joined (needs the multi-node control plane, WP-F).
 

@@ -5,6 +5,7 @@
 // No heap, no exceptions, no RTTI. The life-cycle state of a component is owned by the
 // runtime's application manager (wf_app) and is only read here.
 #include "wf_sca/ComponentFactory.hpp"
+#include "wf_sca/AdapterControl.hpp"   // B1 hook: release through the component's Resource adapter
 
 #include <cstring>
 
@@ -93,12 +94,13 @@ CF::Status ApplicationComponentFactory::releaseObject() noexcept {
         while (created_.length > 0) {
             const CF::ComponentType &item = created_.items[created_.length - 1];
             const wf_component *component = static_cast<const wf_component *>(item.componentObject);
+            // B1 hook: ControllableInterface::stop and LifeCycle::releaseObject of the component's adapter.
             if (component != nullptr && component->state == WF_STATE_RUNNING) {
-                const wf_status st = wf_app_component_stop(app, item.identifier);
+                const wf_status st = componentLifecycle(*app, item.identifier, LifecycleOp::STOP);
                 node_->trace("stop", item.identifier, st, "released by its component factory");
             }
             if (component != nullptr && component->state != WF_STATE_RELEASED && component->state != WF_STATE_NEW) {
-                const wf_status st = wf_app_component_release(app, item.identifier);
+                const wf_status st = componentLifecycle(*app, item.identifier, LifecycleOp::RELEASE);
                 node_->trace("releaseObject", item.identifier, st, "released by its component factory");
                 if (st != WF_OK) {
                     error_ = {"releaseObject", item.identifier, st, "LifeCycle::releaseObject of a created component failed"};

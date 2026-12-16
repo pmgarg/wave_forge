@@ -807,6 +807,7 @@ void tear_down(bool installed) {
          "DomainManager: managers=%u, registered components=%u",
          static_cast<unsigned>(g_domain.managers().length),
          static_cast<unsigned>(g_domain.registeredComponents().length));
+    wpe_after_shutdown();   // WP-E hook: the device file systems are unmounted again
     const CF::FrameworkStatus halted = g_node.halt();
     step(halted == CF::FrameworkStatus::OK, "Node.halt: links released -> %s", CF::to_string(halted));
 }

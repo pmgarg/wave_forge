@@ -25,6 +25,7 @@ from wf.artifacts import Artifact
 from wf.generators.sca.common import View
 from wf.generators.sca.framework import code, descriptors, idl, readme
 from wf.generators.sca.framework import events   # WP-B
+from wf.generators.sca.framework import lifecycle   # B1: the life cycle through the adapters
 from wf.generators.sca.framework import files   # WP-E
 from wf.generators.sca.framework import plan as deployment_plan   # WP-D
 from wf.generators.sca.framework.model import (COMPONENT_FACTORY_SPD, EXECUTABLE_DEVICE_SPD, FwView,  # noqa: F401
@@ -92,6 +93,7 @@ def plan(view: View, backend_artifacts: list[Artifact]) -> list[Artifact]:
     if has_code:   # WP-E hook: file services and the domain profile as a read-only file system
         out += files.plan(fw, list(backend_artifacts) + out, f"deployment:{view.deployment}")
     out += events.plan(fw, has_code, lambda path, text, origin: _art(path, text, origin))   # WP-B: events, log
+    out += lifecycle.plan(fw, has_code, lambda path, text, origin: _art(path, text, origin))   # B1 hook
     out.append(_art("framework/README.md", readme.readme(fw, [a.path for a in out], skipped, REFERENCE), model))
     return out
 

@@ -58,6 +58,7 @@ SEQUENCE = [
     r"DeviceManager\(\w+\)\.unregisterDevice\(\w+\) -> OK",
     r"DeviceManager\(\w+\)\.shutdown: \d+ more component\(s\) released and unregistered -> OK",
     r"DomainManager: managers=0, registered components=0",
+    r"DomainManager\.fileMgr\.getMounts after the shutdown -> 1 mount\(s\): /domain",   # WP-E
     r"Node\.halt: links released -> OK",
     r"heap after the freeze point: 0 violation\(s\)",
 ]

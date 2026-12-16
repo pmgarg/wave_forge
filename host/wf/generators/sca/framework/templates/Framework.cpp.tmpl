@@ -9,6 +9,7 @@
 #include "wf_sca/Events.hpp"   // WP-B hook: event channels, log records, PRODUCER_LOG_LEVEL
 #include "wf_sca/ComponentFactory.hpp"   // WP-A hook: component factories, DEPLOYMENT_CHANNEL, COMPONENTS_ID
 #include "wf_sca/DeploymentPlan.hpp"     // WP-D hook: create() checks against the deployment plan
+#include "wf_sca/AdapterControl.hpp"     // B1 hook: the life cycle goes through the per-component adapters
 
 #include <cstring>
 
@@ -359,6 +360,7 @@ CF::FrameworkStatus DeviceManager::shutdown() noexcept {
             result = status;
         }
     }
+    file_system_.release();   // WP-E hook: unmounted above; close its open files and root directory
     return result;
 }
 
@@ -443,13 +445,14 @@ bool Application::teardown() noexcept {
     while (components_.length > 0) {
         const CF::ComponentType &entry = components_.items[components_.length - 1];
         const wf_component *component = static_cast<const wf_component *>(entry.componentObject);
+        // B1 hook: ControllableInterface::stop and LifeCycle::releaseObject of the component's adapter.
         if (component->state == WF_STATE_RUNNING) {
-            const wf_status st = wf_app_component_stop(app, entry.identifier);
-            node_->trace("stop", entry.identifier, st, "");
+            const wf_status st = componentLifecycle(*app, entry.identifier, LifecycleOp::STOP);
+            node_->trace("stop", entry.identifier, st, "through its Resource adapter");
         }
         if (component->state != WF_STATE_RELEASED && component->state != WF_STATE_NEW) {
-            const wf_status st = wf_app_component_release(app, entry.identifier);
-            node_->trace("releaseObject", entry.identifier, st, "");
+            const wf_status st = componentLifecycle(*app, entry.identifier, LifecycleOp::RELEASE);
+            node_->trace("releaseObject", entry.identifier, st, "through its Resource adapter");
             if (st != WF_OK) {
                 fail("releaseObject", entry.identifier, st, "LifeCycle::releaseObject failed");
                 ok = false;
@@ -496,8 +499,13 @@ CF::Status Application::start() noexcept {
         return CF::Status::START_ERROR;
     }
     wf_app *app = &node_->app();
-    wf_status st = wf_app_start(app);
-    node_->trace("start", "every component of the process", st, "devices, services, application components");
+    // B1 hook: wf_sca::ApplicationManager::start calls Resource::start of every component's adapter
+    // (devices, services, application components), in start order; all or nothing.
+    ::wf_sca::ApplicationManager &manager = processManager(*app);
+    wf_status st = manager.start() == CF::Status::OK ? WF_OK : manager.lastRuntimeStatus();
+    st = (st == WF_OK && !manager.started()) ? WF_STATE : st;
+    node_->trace("start", "every component of the process", st,
+                 "devices, services, application components, each through its Resource adapter");
     if (st != WF_OK) {
         fail("start", name_, st, "ControllableInterface::start failed; the runtime stopped what it had started");
         return CF::Status::START_ERROR;
@@ -507,7 +515,7 @@ CF::Status Application::start() noexcept {
     if (st != WF_OK) {
         node_->hooks_.deactivate();
         node_->contexts_started_ = false;
-        (void)wf_app_stop(app);
+        (void)manager.stop();   // B1 hook: through the adapters, as the start
         state_ = State::STOPPED;
         fail("activate", name_, st, "the timers of the process could not be started");
         return CF::Status::START_ERROR;
@@ -526,8 +534,11 @@ CF::Status Application::stop() noexcept {
     node_->trace("deactivate", node_->deployment().process, WF_OK, "timers and execution contexts stopped");
     node_->activated_ = false;
     node_->contexts_started_ = false;
-    const wf_status st = wf_app_stop(&node_->app());
-    node_->trace("stop", "every component of the process", st, "reverse start order");
+    // B1 hook: wf_sca::ApplicationManager::stop calls Resource::stop of every running component's
+    // adapter, in reverse start order.
+    ::wf_sca::ApplicationManager &manager = processManager(node_->app());
+    const wf_status st = manager.stop() == CF::Status::OK ? WF_OK : manager.lastRuntimeStatus();
+    node_->trace("stop", "every component of the process", st, "reverse start order, each through its Resource adapter");
     state_ = State::STOPPED;
     if (st != WF_OK) {
         fail("stop", name_, st, "ControllableInterface::stop failed");
@@ -935,18 +946,18 @@ CF::FrameworkStatus ApplicationFactory::create(
         wf_component *component = node_->runtimeComponent(entry);
         // WP-A hook: a component with a componentfactoryref is handed out by its factory first.
         wf_status st = component != nullptr ? createThroughFactory(*node_, entry.identifier) : WF_INVALID;
-        if (st == WF_OK) {
-            st = wf_app_component_initialize(app, entry.identifier);
+        if (st == WF_OK) {   // B1 hook: LifeCycle::initialize of the component's Resource adapter
+            st = componentLifecycle(*app, entry.identifier, LifecycleOp::INITIALIZE);
         }
         node_->trace("initialize", entry.identifier, st, entry.componentType);
         if (st == WF_OK && !a.components_.push({entry.identifier, entry.softwareProfile, entry.type, component})) {
-            (void)wf_app_component_release(app, entry.identifier);
+            (void)componentLifecycle(*app, entry.identifier, LifecycleOp::RELEASE);   // B1 hook
             st = WF_EXHAUSTED;
         }
         if (st != WF_OK) {
             if (component != nullptr && component->state == WF_STATE_FAILED) {
                 // The failed component is released too, so that nothing stays half initialised.
-                const wf_status released = wf_app_component_release(app, entry.identifier);
+                const wf_status released = componentLifecycle(*app, entry.identifier, LifecycleOp::RELEASE);   // B1 hook
                 node_->trace("releaseObject", entry.identifier, released, "after the failed initialize");
             }
             (void)a.teardown();
