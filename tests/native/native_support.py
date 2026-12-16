@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
+if str(REPO / "host") not in sys.path:      # tests import wf in process as well as through the CLI
+    sys.path.insert(0, str(REPO / "host"))
 RUNTIME = REPO / "runtime"
 REF_MODEL = REPO / "examples" / "ref_waveform" / "model.json"
 REF_USER = REPO / "examples" / "ref_waveform" / "user"

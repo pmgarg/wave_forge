@@ -473,9 +473,6 @@ def check_overrides(ir: dict, overrides: list[str] | None) -> None:
             raise BuildsysError(f"--set {spec}: no instance '{iid}' in deployment '{ir['deployment']}' "
                                 f"(instances: {', '.join(sorted(instances))})", EXIT_USAGE)
         inst = instances[iid]
-        if inst.get("target_kind") == "fpga":
-            raise BuildsysError(f"--set {spec}: instance '{iid}' is an FPGA block; its properties are registers, "
-                                "not process arguments", EXIT_USAGE)
         prop = next((q for q in inst["properties"] if q["id"] == pid), None)
         if prop is None:
             names = ", ".join(q["id"] for q in inst["properties"] if q["access"] == "readwrite")
