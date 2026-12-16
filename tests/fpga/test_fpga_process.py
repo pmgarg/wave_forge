@@ -8,17 +8,20 @@ wf_pl_sim (generated) runs the Verilated PhyLoopback.
 """
 from __future__ import annotations
 
+import json
 import os
 import resource
+import shutil
 import signal
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
 
 import pytest
 
-from fpga_support import (HAVE_CMAKE, HAVE_VERILATOR, REPO, build_twoproc, env_with, generate, ir_from, needs_cmake,
+from fpga_support import (HAVE_CMAKE, HAVE_VERILATOR, REF_MODEL, REPO, build_twoproc, env_with, generate, ir_from, needs_cmake,
                           result_line, run, synthetic_model)
 
 pytestmark = needs_cmake
@@ -243,6 +246,8 @@ def runtime_build(host_full, tmp_path_factory):
     if not RUNTIME_READY:
         pytest.skip("runtime/BUILD_READY does not exist: the runtime library is not ready; "
                     "the bridge was tested with the stand-in only")
+    if not (HAVE_VERILATOR and HAVE_CMAKE):
+        pytest.skip("verilator and cmake are both needed")
     build = tmp_path_factory.mktemp("twoproc_runtime")
     proc = build_twoproc(host_full["out"], host_full["user"], build, standin=False)
     assert proc.returncode == 0, proc.stdout[-6000:] + proc.stderr[-6000:]
@@ -318,3 +323,40 @@ def test_no_shared_memory_object_is_left_behind_real_runtime(host_full, runtime_
     if not shm.is_dir():
         pytest.skip("/dev/shm is not visible here")
     assert [p.name for p in shm.iterdir() if res["run_id"] in p.name] == []
+
+
+# ---------------------------------------------------------------------------- whole waveform
+def test_reference_waveform_runs_end_to_end_with_the_verilated_fpga(tmp_path):
+    """`wf generate`, `wf build`, `wf run` of the reference waveform in host_full: Linux process,
+    RTOS-domain process and the Verilated FPGA process exchange every PDU. This also exercises the
+    native generator, the build driver and the runtime, which other packages own."""
+    if not RUNTIME_READY:
+        pytest.skip("runtime/BUILD_READY does not exist: the runtime library is not ready")
+    if not (HAVE_VERILATOR and HAVE_CMAKE and shutil.which("ninja")):
+        pytest.skip("verilator, cmake and ninja are needed")
+    user = tmp_path / "user"
+    shutil.copytree(REF_MODEL.parent / "user", user)       # never generate into the example itself
+    out = tmp_path / "out"
+    wf = [sys.executable, "-m", "wf"]
+    env = env_with(PYTHONPATH=os.pathsep.join(filter(None, [str(REPO / "host"), os.environ.get("PYTHONPATH", "")])))
+    gen = run([*wf, "generate", REF_MODEL, "--deployment", "host_full", "--out", out, "--user-dir", user], env=env, cwd=REPO)
+    assert gen.returncode == 0, gen.stdout + gen.stderr
+    build = run([*wf, "build", out], env=env, cwd=REPO, timeout=1200)
+    assert build.returncode == 0, build.stdout[-6000:] + build.stderr[-6000:]
+    assert (out / "build" / "wf_pl_sim").is_file()
+    res = run([*wf, "run", out, "--set", "app.total_pdus=300", "--set", "phy.gain=9", "--json"], env=env, cwd=REPO, timeout=300)
+    assert res.returncode == 0, res.stdout[-6000:] + res.stderr[-6000:]
+    report = json.loads(res.stdout)
+    assert report["ok"] is True
+    pl = report["processes"]["pl_sim"]
+    assert pl["ok"] and pl["exit_code"] == 0 and pl["result"]["status"] == "ok"
+    assert pl["result"]["instances"]["phy"]["properties"] == {"gain": 9, "loop_count": 300}
+    assert pl["result"]["sim"]["protocol_errors"] == 0
+    conns = pl["result"]["connections"]
+    assert conns["c_mac_phy"]["link"] == "up" and conns["c_mac_phy"]["delivered"] == 300 and conns["c_mac_phy"]["seq_gaps"] == 0
+    assert conns["c_phy_mac"]["link"] == "up" and conns["c_phy_mac"]["sent"] == 300 and conns["c_phy_mac"]["unsent"] == 0
+    summary = report["summary"]
+    assert summary["instances"]["app"]["properties"]["pdus_ok"] == 300      # every PDU came back through the FPGA
+    for cid in ("c_mac_phy", "c_phy_mac"):
+        assert summary["connections"][cid]["sent"] == 300 and summary["connections"][cid]["delivered"] == 300
+        assert summary["connections"][cid]["dropped"] == 0
