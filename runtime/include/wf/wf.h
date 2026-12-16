@@ -165,6 +165,7 @@ typedef struct {
                            * periods the running call stands for; wf_timer_missed() is the total. */
     wf_handler_fn fn;     /* called as fn(instance, NULL, now_us) in the owning context */
     void *instance;
+    bool oneshot;         /* appended (WINNF-TIME): fire once; see wf_timer_start_at */
 } wf_timer_config;
 
 /* Timers must be initialised before their context is started. */
@@ -638,6 +639,134 @@ wf_status wf_context_get_sched(const wf_context *ctx, wf_context_sched *out);
 size_t wf_context_sched_str(const wf_context *ctx, char *buf, size_t cap);
 const char *wf_sched_policy_str(wf_sched_policy policy);   /* "OTHER", "FIFO", "RR", "RTOS" */
 const char *wf_sched_result_str(wf_sched_result result);   /* "applied", "not enabled", ... */
+
+/* ==== WINNF-TIME: time service (WInnForum TS-3004-aligned), ABI 1 ======== */
+/* Begin of the WINNF-TIME section. Only declarations are appended here; nothing above
+ * changed. Semantics in detail: runtime/README.md, "Time service". No allocation: the
+ * timebase table is static memory of the process, read through a seqlock (any thread,
+ * lock-free for readers).
+ *
+ * Every value is a signed count of nanoseconds in one timebase:
+ *   WF_TB_MONOTONIC  the clock of this domain, the one wf_now_us() and the timers read.
+ *   WF_TB_TERMINAL   terminal time (TS-3004 §1.5.3.1): monotonic, never stepped. On the
+ *                    current platforms it is the same clock as WF_TB_MONOTONIC (POSIX:
+ *                    CLOCK_MONOTONIC; FreeRTOS: the tick count, so its resolution is one
+ *                    tick, see wf_time_resolution_ns). On a board it is meant to become a
+ *                    counter that every domain reads (hdl/wf_time_counter.sv); not yet.
+ *   WF_TB_TAI, WF_TB_UTC  system time, the time of day (§1.5.3.2): ns since
+ *                    2000-01-01T00:00:00 on that scale. One joint estimate:
+ *                    UTC = TAI - wf_time_tai_utc_offset() seconds. It may jump when a
+ *                    better reference arrives.
+ *   WF_TB_SPECIFIC0 + n  application-specific times (§1.5.3.3), n < WF_TB_SPECIFIC_COUNT.
+ *   WF_TB_XCVR0 + n      transceiver times, n < WF_TB_XCVR_COUNT.
+ * Every timebase other than MONOTONIC and TERMINAL is a linear map from terminal time set
+ * by wf_time_provide:  value = ref.value.ns + (terminal - ref.stamp) * (1 + rate_ppb / 1e9).
+ * Before its first reference such a timebase is unknown: wf_time_now and wf_time_convert
+ * return WF_UNAVAILABLE and set uncertainty_ns to WF_TIME_UNCERTAINTY_UNKNOWN.
+ *
+ * Uncertainty (§1.6): uncertainty_ns bounds the error of `ns` (95 %), in ns. For a mapped
+ * timebase it is the reference's uncertainty + the stamping uncertainty (the terminal
+ * clock's resolution) + the terminal rate uncertainty (ppb) times the terminal time
+ * elapsed since the reference. Saturating; the top codes are reserved (below). */
+typedef uint16_t wf_timebase;
+#define WF_TB_MONOTONIC 0u
+#define WF_TB_TERMINAL 1u
+#define WF_TB_TAI 2u
+#define WF_TB_UTC 3u
+#define WF_TB_SPECIFIC0 16u
+#define WF_TB_SPECIFIC_COUNT 16u
+#define WF_TB_XCVR0 32u
+#define WF_TB_XCVR_COUNT 16u
+#define WF_TB_COUNT 48u                       /* valid ids are < WF_TB_COUNT; 4..15 are reserved */
+
+#define WF_TIME_UNCERTAINTY_MAX_NS 0xFFFFFFFCu  /* the largest stated uncertainty (about 4.29 s) */
+#define WF_TIME_UNCERTAINTY_BEYOND 0xFFFFFFFDu  /* larger than WF_TIME_UNCERTAINTY_MAX_NS */
+#define WF_TIME_UNCERTAINTY_UNKNOWN 0xFFFFFFFEu /* no reference yet: the value means nothing */
+#define WF_TIME_UNCERTAINTY_UNDEFINED 0xFFFFFFFFu
+#define WF_TIME_RATE_UNKNOWN 0xFFFFFFFFu        /* rate uncertainty not stated (ppb) */
+
+/* wf_time.flags */
+#define WF_TIME_F_MONOTONIC 0x0001u      /* read: this timebase never jumps (MONOTONIC, TERMINAL) */
+#define WF_TIME_F_RATE_UNKNOWN 0x0002u   /* read: the terminal rate uncertainty is not stated, so the
+                                          * uncertainty does not include growth since the reference */
+#define WF_TIME_F_RATE_ESTIMATE 0x0004u  /* provide: also estimate the rate of the timebase from the
+                                          * previous reference of the same timebase */
+
+/* Who provided a reference (TS-3004 §1.5.2.4 numbers sources; these are WaveForge's own). */
+#define WF_TIME_SOURCE_NONE 0u
+#define WF_TIME_SOURCE_OPERATOR 1u
+#define WF_TIME_SOURCE_GNSS 2u
+#define WF_TIME_SOURCE_NETWORK 3u        /* PTP, NTP */
+#define WF_TIME_SOURCE_APP0 129u         /* application-defined sources: 129 and above */
+#define WF_TIME_SOURCE_SIMULATED 200u    /* host simulations, e.g. a simulated GNSS receiver */
+
+typedef struct {
+    int64_t ns;               /* nanoseconds in timebase `tb` */
+    uint32_t uncertainty_ns;  /* see above; WF_TIME_UNCERTAINTY_* codes */
+    wf_timebase tb;
+    uint16_t flags;           /* WF_TIME_F_* */
+} wf_time;
+
+/* A time reference (§1.6.4): a value in some timebase, the terminal time at which it was
+ * true (its time stamp) and, inside `value`, its uncertainty. */
+typedef struct {
+    wf_time value;
+    int64_t stamp_terminal_ns;
+} wf_time_ref;
+
+/* The current time in `tb`. WF_INVALID: unknown id or out == NULL. WF_UNAVAILABLE: no
+ * reference yet (out->ns is 0, out->uncertainty_ns WF_TIME_UNCERTAINTY_UNKNOWN). */
+wf_status wf_time_now(wf_timebase tb, wf_time *out);
+/* The same instant in another timebase, through terminal time. The uncertainty is the
+ * input's plus that of both maps at that instant. WF_UNAVAILABLE: either side unknown, or
+ * the input's uncertainty is UNKNOWN or UNDEFINED. `out` may alias `in`. */
+wf_status wf_time_convert(const wf_time *in, wf_timebase to, wf_time *out);
+/* Provide a reference for TAI, UTC (either one sets the joint system time), a specific or
+ * a transceiver time (TS-3004 StandardTimeProvision and SpecificTimeHandling). The map's
+ * rate is kept unless ref->value.flags has WF_TIME_F_RATE_ESTIMATE and an earlier
+ * reference exists (clamped to +-1000000 ppb). ref->value.tb is ignored. WF_INVALID for
+ * MONOTONIC and TERMINAL (terminal time is never set) and for unknown ids. Subscribers
+ * (wf_time_subscribe) are called in the caller's thread after the update. */
+wf_status wf_time_provide(wf_timebase tb, const wf_time_ref *ref, uint16_t source_id);
+/* The last reference provided for `tb` (as stored, TAI for both TAI and UTC with UTC's
+ * value converted), and its source. WF_UNAVAILABLE before the first. source_id may be NULL. */
+wf_status wf_time_last_reference(wf_timebase tb, wf_time_ref *ref, uint16_t *source_id);
+/* Forget the references of `tb` (WF_TB_TAI or WF_TB_UTC: the system time); unknown again. */
+wf_status wf_time_forget(wf_timebase tb);
+/* Rate uncertainty of the terminal clock in ppb (§3.3), the same for every timebase.
+ * WF_UNAVAILABLE (and *ppb = WF_TIME_RATE_UNKNOWN) until stated with the setter, which a
+ * board support package or start-up code calls with the board pack's value. */
+wf_status wf_time_rate_uncertainty_ppb(wf_timebase tb, uint32_t *ppb);
+wf_status wf_time_set_rate_uncertainty_ppb(uint32_t ppb);   /* WF_TIME_RATE_UNKNOWN clears it */
+/* The rate of a mapped timebase relative to terminal time, ppb (0 for MONOTONIC/TERMINAL). */
+wf_status wf_time_rate_ppb(wf_timebase tb, int32_t *ppb);
+/* Resolution of the terminal clock in ns: the stamping uncertainty of a terminal read. */
+uint32_t wf_time_resolution_ns(void);
+/* TAI - UTC in whole seconds (leap seconds). 37 until set. */
+int32_t wf_time_tai_utc_offset(void);
+wf_status wf_time_set_tai_utc_offset(int32_t seconds);
+/* Reference notification (TS-3004 ReferencesNotification): up to WF_TIME_SUBSCRIBERS_MAX
+ * callbacks, called in the providing thread after every successful wf_time_provide.
+ * WF_EXHAUSTED when the table is full; unsubscribe matches fn and arg. */
+#define WF_TIME_SUBSCRIBERS_MAX 8u
+typedef void (*wf_time_ref_fn)(void *arg, wf_timebase tb, const wf_time_ref *ref, uint16_t source_id);
+wf_status wf_time_subscribe(wf_time_ref_fn fn, void *arg);
+wf_status wf_time_unsubscribe(wf_time_ref_fn fn, void *arg);
+/* Name of a timebase id: "monotonic", "terminal", "tai", "utc", "specific", "xcvr", "invalid". */
+const char *wf_time_timebase_str(wf_timebase tb);
+
+/* Timers at an absolute time. wf_timer_config gains `oneshot` (appended; zero = periodic,
+ * the earlier behaviour). A one-shot timer fires once and becomes inactive; its period_us
+ * may be 0 and is the delay that wf_timer_start uses (0: fires at once).
+ * wf_timer_start_at arms the first deadline at the absolute time `first_deadline`, in any
+ * known timebase: it is converted ONCE, when armed, to this domain's clock, so a later
+ * jump of TAI/UTC does not move it. A periodic timer then keeps its grid of period_us from
+ * that instant. A deadline in the past fires at once with a missed count of 0 (a periodic
+ * timer's grid is moved forward by whole periods). Valid before and after the context is
+ * started (wf_context_start keeps an absolute deadline). WF_INVALID: bad timer or time;
+ * WF_UNAVAILABLE: the timebase is unknown. */
+wf_status wf_timer_start_at(wf_timer *timer, const wf_time *first_deadline);
+/* ==== end of the WINNF-TIME section ===================================== */
 
 /* ---- the functional verdict of a run ----------------------------------- */
 /* A component declares whether the run did what it should, from any hook or handler,

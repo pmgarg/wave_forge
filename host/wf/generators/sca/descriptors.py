@@ -540,6 +540,8 @@ def sad(view: View) -> Artifact | None:
     for inst in view.sad_instances:
         if inst["id"] not in grouped:
             _placement(view, part, inst, in_sad=True)
+    if has_framework(view):   # WP-A hook: the facade's component factories and componentfactoryref
+        _component_factories(view, root, part)
     root.add("assemblycontroller").add("componentinstantiationref",
                                        [("refid", view.instance_uuid(view.assembly_controller()))])
     _connections(view, root, "sad")

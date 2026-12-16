@@ -36,6 +36,10 @@ bool wf_osal_termination_requested(void);   /* SIGINT/SIGTERM seen (hosted targe
 /* ---- time ------------------------------------------------------------- */
 uint64_t wf_osal_now_us(void);     /* monotonic; shared by all processes on one host */
 void wf_osal_sleep_us(uint64_t us);
+/* WINNF-TIME: the same monotonic clock in ns, and its resolution in ns (the tick period on
+ * an RTOS that counts ticks). wf_osal_now_us() == wf_osal_now_ns() / 1000 for one clock. */
+uint64_t wf_osal_now_ns(void);
+uint32_t wf_osal_time_resolution_ns(void);
 
 /* ---- short critical section ------------------------------------------- */
 /* Guards a few instructions (queue push/pop, list edit). POSIX: a

@@ -112,6 +112,32 @@ uint64_t wf_osal_now_us(void)
 #endif
 }
 
+/* WINNF-TIME: terminal time in ns. The simulator reads the host clock like
+ * wf_osal_now_us(); a target counts ticks, so the resolution is one tick. */
+uint64_t wf_osal_now_ns(void)
+{
+#ifdef WF_FREERTOS_POSIX_SIM
+    struct timespec ts;
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+#else
+    return (uint64_t)xTaskGetTickCount() * TICK_US * 1000u;
+#endif
+}
+
+uint32_t wf_osal_time_resolution_ns(void)
+{
+#ifdef WF_FREERTOS_POSIX_SIM
+    struct timespec res;
+    if (clock_getres(CLOCK_MONOTONIC, &res) != 0 || res.tv_sec != 0 || res.tv_nsec <= 0) {
+        return 1000u;
+    }
+    return (uint32_t)res.tv_nsec;
+#else
+    return (uint32_t)(TICK_US * 1000u);
+#endif
+}
+
 /* Ticks to block for when `us` remain. Half the nominal count, at least one: real
  * ticks may be longer than nominal (simulator), and callers re-read the clock. */
 static TickType_t ticks_for(uint64_t us)

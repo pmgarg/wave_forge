@@ -94,6 +94,23 @@ uint64_t wf_osal_now_us(void)
     return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 }
 
+/* WINNF-TIME: terminal time in ns, the same clock as wf_osal_now_us(). */
+uint64_t wf_osal_now_ns(void)
+{
+    struct timespec ts;
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+uint32_t wf_osal_time_resolution_ns(void)
+{
+    struct timespec res;
+    if (clock_getres(CLOCK_MONOTONIC, &res) != 0 || res.tv_sec != 0 || res.tv_nsec <= 0) {
+        return 1000u; /* not stated by the system: assume 1 us */
+    }
+    return (uint32_t)res.tv_nsec;
+}
+
 void wf_osal_sleep_us(uint64_t us)
 {
     struct timespec ts = { .tv_sec = (time_t)(us / 1000000u), .tv_nsec = (long)(us % 1000000u) * 1000L };

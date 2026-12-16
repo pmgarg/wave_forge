@@ -148,3 +148,8 @@ The official text confirms the gaps the review listed; it does not remove them:
 third_party/import_sca41_official.sh third_party/sca41-official/pdf
 python3 -m pytest tests/sca tests/sca_framework tests/sca_corba -q -p no:cacheprovider
 ```
+
+Run of 16 December 2026, 19:38 UTC: 512 passed, 0 skipped; both summary lines name the official
+DTDs. End to end, `examples/sca_showcase` host_linux: `wf generate` twice gives identical `gen/`
+(a third run reports 117 unchanged); `wf build --strict` and `wf test --strict` pass (heap
+violations 0); its 19 descriptors are valid against the official DTD each one names.

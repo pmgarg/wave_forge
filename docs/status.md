@@ -91,7 +91,7 @@ identifier, query, configure, start/stop of `modem`, three refused requests
 | Item | Evidence | Result |
 |---|---|---|
 | Compiler core: schema, semantic rules, resolution, artifact writer | `python3 -m pytest tests/core -q`, 18:00 UTC | 343 passed |
-| Test packages | `python3 -m pytest tests/<package> -q`, one package at a time, 18:00 to 18:26 UTC | See "Test runs" below |
+| Test packages | `python3 -m pytest tests/<package> -q`, one package at a time, 19:23 to 19:36 UTC | See "Test runs" below |
 | SCA descriptors | Tests in `tests/sca` and `tests/sca_framework` validate every generated descriptor with `xmllint`/`lxml` | Checked against a third-party copy of the SCA 4.1 DTDs (Geontech/sca-jtnc, commit 9059fc29fb333d81d2e39a83995ff13c7460b431, fetched by `third_party/fetch_sca41_reference.sh`), not the official distribution |
 | Generated IDL | omniidl in the tests | Compiles for the reference waveform and the showcase |
 | FPGA backend: AXI4-Lite register block, AXI4-Stream ports, wrapper, top level, register headers, testbenches | `tests/fpga` | Generated RTL is lint-clean in Verilator. The Vivado script has never been run |
@@ -99,22 +99,26 @@ identifier, query, configure, start/stop of `modem`, three refused requests
 
 ### Test runs
 
-One package at a time on the working tree, `python3 -m pytest tests/<package> -q -p no:cacheprovider`:
+One package at a time on the working tree, `python3 -m pytest tests/<package> -q -p no:cacheprovider`,
+19:23 to 19:36 UTC (a first round from 18:00 to 18:26 UTC passed as well, after agent and studio were
+re-run once their work in progress had settled):
 
 | Package | Result |
 |---|---|
 | core | 343 passed |
-| tooling | 64 passed, 1 skipped |
+| tooling | 67 passed, 1 skipped |
 | docs | 48 passed |
-| agent | 286 passed (run 18:19 UTC; the 18:02 run failed while another change was being made) |
-| packs | 184 passed, 1 skipped |
-| studio | 73 passed, including the browser test (run 18:19 UTC; at 18:02 the browser test failed while the Studio was being changed) |
-| fpga | 80 passed (run 18:24 UTC, after the FPGA fixes of review 05) |
-| sca | 248 passed |
-| sca_framework | 208 passed |
-| sca_corba | 34 passed |
-| native | 129 passed, 1 skipped |
+| agent | 286 passed |
+| packs | 191 passed, 1 skipped |
+| studio | 76 passed, including the browser test |
+| fpga | 80 passed |
+| sca | 265 passed |
+| sca_framework | 211 passed |
+| sca_corba | 35 passed, including the JacORB client against the omniORB server |
+| native | 131 passed, 1 skipped |
 | runtime | 11 passed (the C test suites for POSIX and the FreeRTOS simulator, cross builds) |
+
+In all: 1744 passed, 3 skipped, 0 failed.
 
 Many tests skip with a reason when a tool is missing (Verilator, cross compilers, QEMU, omniORB,
 cppcheck, `lxml`, the FreeRTOS checkout). On a machine without those tools the suite can pass
