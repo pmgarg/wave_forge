@@ -30,6 +30,7 @@ from wf.paths import repo_root, runtime_dir
 
 CPP = Path(__file__).parent / "cpp" / "sca_adapter_walk.cpp"
 GENERIC_CPP = Path(__file__).parent / "cpp" / "sca_generic_adapters.cpp"
+RTTI_CPP = Path(__file__).parent / "cpp" / "sca_rtti_consumer.cpp"
 SHOWCASE = repo_root() / "examples" / "sca_showcase"
 COMPONENT_TARGETS = ["wf_component_Controller_linux_c", "wf_component_Modem_linux_c",
                      "wf_component_RadioDevice_linux_c"]
@@ -108,14 +109,19 @@ def built(tmp_path_factory):
         f'add_executable(sca_generic_adapters "{GENERIC_CPP.as_posix()}")\n'
         "target_compile_features(sca_generic_adapters PRIVATE cxx_std_17)\n"
         "target_compile_options(sca_generic_adapters PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra)\n"
-        "target_link_libraries(sca_generic_adapters PRIVATE wf_sca_adapters wf_runtime wf_osal_posix)\n")
+        "target_link_libraries(sca_generic_adapters PRIVATE wf_sca_adapters wf_runtime wf_osal_posix)\n"
+        # S-07: default compiler flags; -fno-rtti comes from wf_sca_adapters as a usage requirement
+        f'add_executable(sca_rtti_consumer "{RTTI_CPP.as_posix()}")\n'
+        "target_compile_features(sca_rtti_consumer PRIVATE cxx_std_17)\n"
+        "target_link_libraries(sca_rtti_consumer PRIVATE wf_sca_adapters wf_runtime wf_osal_posix)\n")
     build = tmp_path / "build"
     configure = subprocess.run([cmake, "-S", str(project_dir), "-B", str(build)],
                                capture_output=True, text=True, timeout=600)
     if configure.returncode != 0 and "WF_SKIP:" in configure.stderr:
         pytest.skip(configure.stderr.split("WF_SKIP:")[1].splitlines()[0].strip())
     assert configure.returncode == 0, configure.stdout[-4000:] + configure.stderr[-4000:]
-    compiled = subprocess.run([cmake, "--build", str(build), "--target", "sca_adapter_walk", "sca_generic_adapters"],
+    compiled = subprocess.run([cmake, "--build", str(build), "--target", "sca_adapter_walk", "sca_generic_adapters",
+                               "sca_rtti_consumer"],
                               capture_output=True, text=True, timeout=900)
     assert compiled.returncode == 0, compiled.stdout[-6000:] + compiled.stderr[-6000:]
     return next(p for p in build.rglob("sca_adapter_walk") if p.is_file()), build
@@ -158,3 +164,15 @@ def test_the_adapter_library_calls_no_allocator(built):
     assert undefined, "nm listed no undefined symbol: the check would be vacuous"
     assert not undefined & set(ALLOCATORS), sorted(undefined & set(ALLOCATORS))
     assert not {s for s in undefined if s.startswith("__cxa_")}, "exception or RTTI support is referenced"
+
+
+def test_a_consumer_with_default_flags_links_the_adapter_library(built):
+    """Review 05 S-07: -fno-rtti is exported by wf_sca_adapters (C++ only), so a C++ file compiled with
+    the default flags that derives from wf_sca::Resource links; the C file of the walk keeps its flags."""
+    _exe, build = built
+    exe = next(p for p in build.rglob("sca_rtti_consumer") if p.is_file())
+    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0 and run.stdout.strip() == "RESULT ok", run.stdout + run.stderr
+    commands = "\n".join(p.read_text(errors="replace") for p in build.rglob("*.ninja")) + "\n".join(
+        p.read_text(errors="replace") for p in build.rglob("flags.make"))
+    assert "-fno-rtti" in commands

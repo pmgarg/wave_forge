@@ -582,6 +582,19 @@ def _static(plan: Plan, name: str) -> str:
     return _template(name).replace("@TOOL@", plan.tool).replace("@SERVER_USAGE@", usage)
 
 
+def served_domains(ir: dict) -> list[str]:
+    """CPU domains that get a CORBA server from this backend (one per Linux process on the build
+    host). The sca backend uses this for the corba_provider attributes of the DMD and DCDs; it
+    repeats the conditions of Plan._find_servers without planning the sca backend's files."""
+    from wf.generators.native import view as native_view
+
+    if ir.get("standard", {}).get("name") != "sca" or ir["model_id"].lower() == REMOTE_MODULE.lower():
+        return []
+    view = native_view.build(ir)
+    return sorted({p["domain"] for p in view["processes"]
+                   if p["execution"] == "native_process" and p["kind"] == "linux" and p.get("platform")})
+
+
 def plan(ir: dict) -> list[Artifact]:
     if ir.get("standard", {}).get("name") != "sca":
         return []

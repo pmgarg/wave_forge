@@ -436,8 +436,12 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
         "```",
         "",
         "`CMakeLists.txt` builds the same files as the static library `wf_sca_adapters` when it is added to "
-        "a build that already defines the target `wf_runtime`. The IDL files parse with an IDL compiler, for "
-        "example `omniidl -Igen/sca/idl -nf <file>`.",
+        "a build that already defines the target `wf_runtime`. The library is compiled without exceptions and "
+        "without RTTI; `-fno-rtti` is exported to the C++ files of every target that links it (a usage "
+        "requirement), because a class derived from `wf_sca::Resource` or `wf_sca::Device` compiled with RTTI "
+        "would need type information the library does not have. `-fno-exceptions` is not exported: a file "
+        "that includes `wf_sca/Raising.hpp` is compiled with exceptions. The IDL files parse with an IDL "
+        "compiler, for example `omniidl -Igen/sca/idl -nf <file>`.",
         "",
         "The adapters do no locking: call them from the thread that drives the application manager.",
         "",
@@ -521,7 +525,8 @@ def coverage_rows(view: View) -> list[list[str]]:
          "simple, string, struct and sequence properties; values are typed scalars or the runtime's fixed-size "
          "storage, not a CORBA `any`"],
         ["Base application", "`CF::TestableInterface` (`runTest`)", "Partial", res,
-         "runs the component's `run_test`; test input and output properties are not carried"],
+         "runs the component's `run_test`: test 0 (presence) and test 1 (generated self check), declared as PRF "
+         "`test` elements; other ids are `UnknownTest`; test input and output properties are not carried"],
         ["Base application", "`CF::PortAccessor` (`connectUsesPorts`, `disconnectPorts`)", "Partial", res,
          "connects and disconnects the model's connections through `wf_app_connect` / `_disconnect`; a "
          "connection to an object reference outside the model cannot be made; a connection whose sending end "

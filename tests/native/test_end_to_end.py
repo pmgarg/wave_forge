@@ -78,6 +78,19 @@ def test_host_linux_strict_build_products(ref_linux):
         line for line in log.splitlines() if "warning:" in line)
 
 
+def test_executable_does_not_contain_build_machine_paths(ref_linux):
+    """Review 04 m12: the generated CMake maps the build, gen, runtime and user directories
+    (-ffile-prefix-map), so neither __FILE__ nor the debug information carries absolute paths."""
+    need_tools("strings")
+    exe = ref_linux["out"] / "build" / "wf_apu_main"
+    text = subprocess.run(["strings", "-a", str(exe)], capture_output=True, text=True, check=True).stdout
+    for path in {ref_linux["tmp"].resolve(), ref_linux["out"].resolve(), RUNTIME.parent.resolve(),
+                 ref_linux["tmp"], RUNTIME.parent}:
+        hits = [line for line in text.splitlines() if str(path) in line]
+        assert not hits, f"{exe.name} contains {path}: {hits[:5]}"
+    assert "wf_runtime/" in text, "the runtime's source names are expected under their mapped prefix"
+
+
 def test_host_linux_run_returns_every_pdu(ref_linux):
     code, report = run_json(ref_linux["out"])
     assert code == 0

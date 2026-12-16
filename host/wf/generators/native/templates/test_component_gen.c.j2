@@ -268,7 +268,8 @@ static void test_lifecycle(void)
     WF_TEST_CHECK(component->state == WF_STATE_RELEASED);
 
     WF_TEST_STATUS(component->ops->run_test({{ c.id }}_harness_self(), 0u), WF_OK);
-    WF_TEST_STATUS(component->ops->run_test({{ c.id }}_harness_self(), 1u), WF_INVALID);
+    WF_TEST_STATUS(component->ops->run_test({{ c.id }}_harness_self(), 1u), WF_OK);        /* self check (S-09) */
+    WF_TEST_STATUS(component->ops->run_test({{ c.id }}_harness_self(), 2u), WF_INVALID);   /* not declared */
     WF_TEST_CHECK(strcmp({{ c.id }}_instance_id({{ c.id }}_harness_self()), "uut") == 0);
     WF_TEST_CHECK({{ c.id }}_state_of({{ c.id }}_harness_self()) != NULL);
 }

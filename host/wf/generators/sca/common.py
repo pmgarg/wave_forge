@@ -212,6 +212,9 @@ class View:
         # Set by the backend entry module when the framework facade sub-package adds its files
         # (DeviceManager / DomainManager packages, DPD, DMD, PDD, ADD) to the output.
         self.framework_files = False
+        # CPU domains served by the generated CORBA programs (gen/sca_corba) in this generate
+        # run; empty when that backend is not selected. Drives corba_provider (review 05 S-05).
+        self.corba_domains: set[str] = set()
 
         # Which descriptor carries each connection.
         self.conn_doc: dict[str, str | None] = {}

@@ -27,6 +27,28 @@ enable_testing()
 # to look for (or build) the FreeRTOS kernel.
 set(WF_FREERTOS_DIR "" CACHE PATH "FreeRTOS-Kernel checkout (not used by this deployment)" FORCE)
 {% endif %}
+
+# Reproducible products: the build machine's directories are not written into the objects
+# (__FILE__ in assertions, debug information). Each directory is mapped to a fixed name;
+# set before the runtime is added so that the runtime's objects get the same maps.
+include(CheckCCompilerFlag)
+check_c_compiler_flag("-ffile-prefix-map=/wf_a=wf_b" WF_HAVE_FILE_PREFIX_MAP)
+check_c_compiler_flag("-fdebug-prefix-map=/wf_a=wf_b" WF_HAVE_DEBUG_PREFIX_MAP)
+check_c_compiler_flag("-fmacro-prefix-map=/wf_a=wf_b" WF_HAVE_MACRO_PREFIX_MAP)
+foreach(wf_map IN ITEMS "${CMAKE_CURRENT_BINARY_DIR}=wf_build" "${CMAKE_CURRENT_SOURCE_DIR}=wf_gen"
+                        "${WF_RUNTIME_DIR}=wf_runtime" "${WF_USER_DIR}=wf_user")
+  if(WF_HAVE_FILE_PREFIX_MAP)
+    add_compile_options("-ffile-prefix-map=${wf_map}")
+  else()
+    if(WF_HAVE_DEBUG_PREFIX_MAP)
+      add_compile_options("-fdebug-prefix-map=${wf_map}")
+    endif()
+    if(WF_HAVE_MACRO_PREFIX_MAP)
+      add_compile_options("-fmacro-prefix-map=${wf_map}")
+    endif()
+  endif()
+endforeach()
+
 add_subdirectory("${WF_RUNTIME_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/wf_runtime")
 
 # Generated code must compile clean; user code gets the warnings but not -Werror.

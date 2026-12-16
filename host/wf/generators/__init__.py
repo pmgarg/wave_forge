@@ -10,6 +10,7 @@ writes files itself; `wf.artifacts.write_artifacts` does that and enforces owner
 from __future__ import annotations
 
 import importlib
+import inspect
 
 from wf.artifacts import Artifact
 
@@ -32,6 +33,9 @@ def plan(ir: dict, backends: list[str]) -> list[Artifact]:
     artifacts: list[Artifact] = []
     for name in backends:
         mod = importlib.import_module(f"wf.generators.{name}")
-        for art in mod.plan(ir):
+        # A backend whose output depends on which other backends run (the sca backend's
+        # corba_provider attributes) takes them as a keyword argument.
+        takes_backends = "backends" in inspect.signature(mod.plan).parameters
+        for art in (mod.plan(ir, backends=tuple(backends)) if takes_backends else mod.plan(ir)):
             artifacts.append(art if art.backend else Artifact(**{**art.__dict__, "backend": name}))
     return artifacts

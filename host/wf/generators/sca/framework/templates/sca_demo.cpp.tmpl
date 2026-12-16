@@ -624,10 +624,17 @@ void adapter_component_steps(wf_sca::Resource &resource, const char *instance) {
 
     CF::TestableInterface &testable = resource;
     CF::Properties no_values = {nullptr, 0, 0};
-    const CF::Status tested = testable.runTest(0, no_values);
+    // Test 1 is the generated self check that the PRF declares (test element id 1).
+    const CF::Status tested = testable.runTest(1, no_values);
     const bool no_test = tested == CF::Status::UNKNOWN_TEST && resource.lastRuntimeStatus() == WF_UNAVAILABLE;
-    if (!step(tested == CF::Status::OK || no_test, "%s(%s).runTest(0) -> %s%s", cls, instance, CF::to_string(tested),
-              no_test ? ": the component has no test" : "")) {
+    if (!step(tested == CF::Status::OK || no_test, "%s(%s).runTest(1) -> %s%s", cls, instance, CF::to_string(tested),
+              no_test ? ": the component has no test" : " (self check)")) {
+        adapter_why(resource);
+    }
+    // A test id that the PRF does not declare is UnknownTest.
+    const CF::Status unknown = testable.runTest(99, no_values);
+    if (!step(unknown == CF::Status::UNKNOWN_TEST, "%s(%s).runTest(99) -> %s (not declared)", cls, instance,
+              CF::to_string(unknown))) {
         adapter_why(resource);
     }
 }

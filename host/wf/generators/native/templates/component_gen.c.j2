@@ -563,11 +563,40 @@ static wf_status op_release_object(void *instance)
     return {{ c.id }}_on_release(self);
 }
 
-/* TestableInterface::runTest. Test 0 is the built-in presence check; there are no others. */
+/* TestableInterface::runTest. The tests are declared in the PRF (`test` elements):
+ *   0  presence check: the component answers; nothing else is checked.
+ *   1  self check: the stop gate agrees with the life-cycle state (RUNNING: open, STOPPED:
+ *      closed) and every scalar property with a declared range holds a value inside it.
+ * A failed check returns WF_STATE (the SCA adapter reports TEST_FAILED); any other id returns
+ * WF_INVALID (UnknownTest). The state does not change. */
 static wf_status op_run_test(void *instance, uint32_t test_id)
 {
-    (void)instance;
-    return (test_id == 0u) ? WF_OK : WF_INVALID;
+    {{ c.id }} *self = ({{ c.id }} *)instance;
+
+    if (test_id == 0u) {
+        return WF_OK;
+    }
+    if (test_id != 1u) {
+        return WF_INVALID;
+    }
+    if (self->component != NULL) {
+        const wf_lifecycle_state state = wf_component_state(self->component);
+        const bool closed = atomic_load_explicit(&self->d->gate_closed, memory_order_seq_cst);
+
+        if ((state == WF_STATE_RUNNING && closed) || (state == WF_STATE_STOPPED && !closed)) {
+            return WF_STATE;
+        }
+    }
+{% for p in c.properties if p.shape == "scalar" and p.range_checks %}
+    {
+        const {{ p.c_type }} next = {{ c.id }}_get_{{ p.id }}(self);
+
+        if ({{ p.range_checks | join(" || ") }}) {
+            return WF_STATE;   /* `{{ p.id }}` is outside its declared range */
+        }
+    }
+{% endfor %}
+    return WF_OK;
 }
 
 const wf_component_ops {{ c.id }}_ops = {

@@ -27,6 +27,20 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   endif()
   set(WF_COMPONENT_TESTS OFF CACHE BOOL "component tests are built by the native build, not here")
   set(WF_SCA_CORBA_TOPLEVEL ON)
+  # Reproducible products: the build machine's directories are mapped to fixed names
+  # (../CMakeLists.txt does the same for the targets it defines).
+  include(CheckCCompilerFlag)
+  check_c_compiler_flag("-ffile-prefix-map=/wf_a=wf_b" WF_CORBA_HAVE_FILE_PREFIX_MAP)
+  check_c_compiler_flag("-fdebug-prefix-map=/wf_a=wf_b" WF_CORBA_HAVE_DEBUG_PREFIX_MAP)
+  get_filename_component(wf_corba_gen_dir "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+  foreach(wf_map IN ITEMS "${CMAKE_CURRENT_BINARY_DIR}=wf_build" "${wf_corba_gen_dir}=wf_gen"
+                          "${WF_RUNTIME_DIR}=wf_runtime" "${WF_USER_DIR}=wf_user")
+    if(WF_CORBA_HAVE_FILE_PREFIX_MAP)
+      add_compile_options("-ffile-prefix-map=${wf_map}")
+    elseif(WF_CORBA_HAVE_DEBUG_PREFIX_MAP)
+      add_compile_options("-fdebug-prefix-map=${wf_map}")
+    endif()
+  endforeach()
   add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_BINARY_DIR}/wf_gen")
 endif()
 

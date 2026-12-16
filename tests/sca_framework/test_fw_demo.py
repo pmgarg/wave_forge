@@ -29,7 +29,8 @@ SEQUENCE = [
     r"\w+_ScaAssembly: \d+ adapter\(s\) bound, wf_sca::ApplicationManager\.getComponents -> OK",
     r"\w+_(Resource|Device|Service)\(\w+\)\.identifier -> \w+",
     r"\w+_(Resource|Device|Service)\(\w+\)\.query\(all properties\) -> OK",
-    r"\w+_(Resource|Device|Service)\(\w+\)\.runTest\(0\) -> OK",
+    r"\w+_(Resource|Device|Service)\(\w+\)\.runTest\(1\) -> OK \(self check\)",
+    r"\w+_(Resource|Device|Service)\(\w+\)\.runTest\(99\) -> UNKNOWN_TEST",
     r"\w+_(Resource|Device|Service)\(\w+\)\.start -> OK: started true",
     r"\w+_(Resource|Device|Service)\(\w+\)\.stop -> OK: started false",
     r"\w+_(Resource|Device|Service)\(\w+\)\.start -> OK: started true",
@@ -176,7 +177,8 @@ def assert_drives_the_adapters(built: dict) -> None:
         assert any(re.match(rf"{cls}\({instance}\)\.query\(all properties\) -> OK: [1-9]\d* value", t) for t in mine), mine
         assert any(re.match(rf"{cls}\({instance}\)\.configure(\(\w+\) with its current value -> OK, query -> OK, "
                             r"value unchanged|: the component has no property of kind configure)", t) for t in mine), mine
-        assert any(t == f"{cls}({instance}).runTest(0) -> OK" for t in mine), mine
+        assert any(t == f"{cls}({instance}).runTest(1) -> OK (self check)" for t in mine), mine
+        assert any(t == f"{cls}({instance}).runTest(99) -> UNKNOWN_TEST (not declared)" for t in mine), mine
     restarted = [t for t in titles if re.search(r"\)\.(start|stop) -> OK: started", t)]
     assert len(restarted) == 3, restarted
     # Each adapter step is numbered like the facade's: the count went up by at least 4 per component + 6.

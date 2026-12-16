@@ -310,7 +310,7 @@ def test_prf_has_each_property_once_with_type_mode_kinds_and_default(any_ir, any
             assert not comp["properties"]
             continue
         root = parse(any_files[name])
-        top = [n for n in root if isinstance(n.tag, str) and n.tag != "description"]
+        top = [n for n in root if isinstance(n.tag, str) and n.tag not in ("description", "test")]
         ids = [n.get("id") for n in top]
         expected = [p["id"] for p in comp["properties"]]
         if comp["kind"] in ("device", "service"):
@@ -564,8 +564,10 @@ def test_platform_to_platform_connections_and_other_shapes(helpers):
     ir = _mutated_ir(helpers)
     files = helpers.plan_files(ir)
     docs = xml_files(files)
-    assert "AppSource.prf.xml" not in files, "an application component without properties has no PRF"
-    assert parse(files["AppSource.spd.xml"]).find("propertyfile") is None
+    # An application component without properties still has a PRF: it declares the built-in tests (S-09).
+    app_prf = parse(files["AppSource.prf.xml"])
+    assert [t.get("id") for t in app_prf.findall("test")] == ["0", "1"] and app_prf.find("simple") is None
+    assert parse(files["AppSource.spd.xml"]).find("propertyfile/localfile").get("name") == "AppSource.prf.xml"
     assert parse(files["MacScheduler.scd.xml"]).findtext("componenttype") == "service"
     assert "MacScheduler.prf.xml" in files
 
@@ -699,3 +701,57 @@ def test_u64_cpp_adapters_accept_the_32_bit_prf_type_on_configure(helpers):
     assert "CORBA::ULong narrow" in u64 and "any >>= narrow" in u64
     i64 = servant[servant.index("case WF_T_I64: {"):servant.index("case WF_T_BOOL: {")]
     assert "CORBA::Long narrow" in i64 and "any >>= narrow" in i64
+
+
+# ------------------------------------------------------------------ unit of functionality (review 05 S-05)
+def test_corba_provider_follows_the_backends_of_the_generate_run(any_ir, helpers):
+    """corba_provider is derived from what this generate run produces: true in the DMD, and in
+    the DCD of each CPU domain that gen/sca_corba serves, only when the sca_corba backend runs."""
+    import io
+
+    from wf.generators import sca_corba
+
+    served = set(sca_corba.served_domains(copy.deepcopy(any_ir)))
+    corba_plan = sca_corba.Plan(copy.deepcopy(any_ir))
+    assert bool(served) == bool(corba_plan.servers), "served_domains repeats the server conditions of sca_corba"
+    with_corba = {a.path[len("gen/sca/"):]: a.content
+                  for a in sca.plan(copy.deepcopy(any_ir), backends=("native", "sca", "sca_corba"))}
+    without = {a.path[len("gen/sca/"):]: a.content for a in sca.plan(copy.deepcopy(any_ir), backends=("native", "sca"))}
+    assert without == {a.path[len("gen/sca/"):]: a.content for a in sca.plan(copy.deepcopy(any_ir))}
+    dcds = 0
+    for files, corba in ((with_corba, True), (without, False)):
+        for name, text in files.items():
+            if name.endswith(".dcd.xml") and "/" not in name:
+                root = parse(text)
+                domain = root.get("name")[len(any_ir["board"]["id"]) + 1:]
+                assert root.get("corba_provider") == ("true" if corba and domain in served else "false"), name
+                dcds += 1
+            elif name.endswith(".dmd.xml"):
+                root = parse(text)
+                assert root.get("corba_provider") == ("true" if corba and served else "false"), name
+                directory = helpers.dtd_dir()
+                if directory is not None:
+                    dtd = etree.DTD(io.StringIO(helpers.dtd_text(directory / "domainmanagerconfiguration.4.1.dtd")))
+                    assert dtd.validate(root), f"{name}: {[str(e) for e in dtd.error_log][:5]}"
+        validate_against_dtds({n: t for n, t in files.items() if n in helpers.plan_files(copy.deepcopy(any_ir))}, helpers)
+    if served:
+        assert '<domainmanagerconfiguration' not in "".join(with_corba.values()) or \
+            'corba_provider="true"' in "".join(with_corba.values()), "a served domain is visible in the descriptors"
+
+
+# ------------------------------------------------------------------ built-in tests (review 05 S-09)
+def test_prf_declares_the_built_in_tests_of_each_software_component(any_ir, any_files, helpers):
+    """Every component with a software instance declares the tests op_run_test implements (0 presence,
+    1 self check) as PRF `test` elements; FPGA-only components declare none. DTD-valid."""
+    for comp in any_ir["components"]:
+        software = any(i["target_kind"] != "fpga" for i in any_ir["instances"] if i["component"] == comp["id"])
+        name = f"{comp['id']}.prf.xml"
+        tests = parse(any_files[name]).findall("test") if name in any_files else []
+        if not software:
+            assert tests == [], name
+            continue
+        assert [(t.get("id"), t.get("label")) for t in tests] == [("0", "presence"), ("1", "self_check")], name
+        for t in tests:
+            assert t.findtext("description")
+            assert [s.get("id") for s in t.findall("resultvalue/simple")] == [f"wf.test{t.get('id')}.status"]
+    validate_against_dtds(any_files, helpers)

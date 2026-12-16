@@ -148,7 +148,8 @@ def dmd(fw: FwView) -> str:
         ("app_deployment_data", "true"),           # CF::DeploymentAttributes::deployedComponents
         ("app_installable", "true"),               # CF::DomainInstallation, as table operations
         ("app_releasable", "true"),                # LifeCycle::releaseObject on the application manager
-        ("corba_provider", "false"),
+        # true when this generate run also produced gen/sca_corba with a server for a CPU domain
+        ("corba_provider", "true" if fw.view.corba_domains else "false"),
         ("channel_extension", "true"),             # a PDD and an ADD are generated
         ("event_channel", "false"),
         ("log_producer", "false"),
@@ -159,6 +160,10 @@ def dmd(fw: FwView) -> str:
         f"Domain of model {fw.model}, deployment {fw.deployment}, on board {fw.board}. The domain manager is the "
         "WaveForge static core framework facade (framework/README.md): installation and registration are table "
         "operations, nothing is loaded at run time."))
+    root.comment("The unit-of-functionality attributes describe what this generate run produced: app_installable, "
+                 "app_releasable, app_deployment_data and channel_extension are the table operations of the "
+                 "in-process facade; corba_provider is true only when gen/sca_corba (omniORB, management plane) "
+                 "was generated with a server; oe_profile is a label and changes no generated interface.")
     root.comment("The domain manager is linked into the process; its software package describes that.")
     root.add("domainmanagersoftpkg").add("localfile", [("name", fw.domain_manager_spd)])
     root.comment("Platform Deployment Descriptor of this deployment.")

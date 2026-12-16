@@ -139,9 +139,36 @@ def _simple(parent: Element, prop: dict, ident: str, name: str, ptype: str, valu
     return node
 
 
+# The tests of TestableInterface::runTest that the generated half of every software component
+# implements (op_run_test in <Component>_gen.c). Review 05 S-09.
+BUILTIN_TESTS = (
+    (0, "presence", "Presence check: the component answers. Nothing else is checked."),
+    (1, "self_check", "Self check: the stop gate agrees with the life-cycle state (RUNNING: open, STOPPED: closed) "
+                      "and every scalar property with a declared range holds a value inside it."),
+)
+
+
+def has_builtin_tests(view: View, comp: dict) -> bool:
+    """True when the component has an instance that runs as software here (it has op_run_test)."""
+    return any(not view.is_fpga(i) for i in view.instances_of(comp["id"]))
+
+
+def _tests(view: View, root: Element, comp: dict) -> None:
+    if not has_builtin_tests(view, comp):
+        return
+    root.comment("Built-in tests of runTest (generated in the component's _gen.c). An unknown test id is "
+                 "UnknownTest. The result is the status of runTest; no input values are taken.")
+    for testid, label, text in BUILTIN_TESTS:
+        test = root.add("test", [("id", str(testid)), ("label", label)])
+        test.add("description", text=text)
+        result = test.add("resultvalue").add("simple", [("id", f"wf.test{testid}.status"), ("type", "string"),
+                                                        ("name", "status"), ("mode", "readonly")])
+        result.add("description", text="OK when the test passes; TEST_FAILED otherwise.")
+
+
 def prf(view: View, comp: dict) -> Artifact | None:
     platform = comp["kind"] in ("device", "service")
-    if not comp["properties"] and not platform:
+    if not comp["properties"] and not platform and not has_builtin_tests(view, comp):
         return None
     root = Element("properties")
     root.add("description", text=f"Properties of component {comp['id']} (model {view.model}).")
@@ -215,12 +242,13 @@ def prf(view: View, comp: dict) -> Artifact | None:
             "component that is connected to this instance names it in its usesdevice element."))
         node.add("kind", [("kindtype", "allocation")])
         node.add("action", [("type", "eq")])
+    _tests(view, root, comp)
     return _art(view.prf_name(comp["id"]), root, _header(view, f"Properties Descriptor of {comp['id']}"),
                 f"component:{comp['id']}")
 
 
-def has_prf(comp: dict) -> bool:
-    return bool(comp["properties"]) or comp["kind"] in ("device", "service")
+def has_prf(view: View, comp: dict) -> bool:
+    return bool(comp["properties"]) or comp["kind"] in ("device", "service") or has_builtin_tests(view, comp)
 
 
 # ---------------------------------------------------------------------------- SCD
@@ -366,7 +394,7 @@ def spd(view: View, comp: dict) -> Artifact:
                                 "the model does not record an author")
     kind_text = f"{comp['kind'].capitalize()} component of model {view.model}."
     root.add("description", text=(_sentence(comp.get("description", "")) + " " + kind_text).strip())
-    if has_prf(comp):
+    if has_prf(view, comp):
         root.add("propertyfile", [("type", "PRF")]).add("localfile", [("name", view.prf_name(comp["id"]))])
     root.add("descriptor").add("localfile", [("name", view.scd_name(comp["id"]))])
     for rec in view.implementations_of(comp["id"]):
@@ -526,7 +554,8 @@ def sad(view: View) -> Artifact | None:
 def dcd(view: View, domain: str) -> Artifact:
     d = view.domains[domain]
     members = [i for i in view.ir["instances"] if view.placed_in[i["id"]] == domain]
-    attrs = [("id", view.dcd_id(domain)), ("name", f"{view.board}_{domain}"), ("corba_provider", "false"),
+    corba = "true" if domain in view.corba_domains else "false"   # gen/sca_corba serves this domain
+    attrs = [("id", view.dcd_id(domain)), ("name", f"{view.board}_{domain}"), ("corba_provider", corba),
              ("log_capable", "false"), ("log_producer", "false")]
     profile = view.standard.get("profile")
     if profile in ("lightweight", "medium", "full"):

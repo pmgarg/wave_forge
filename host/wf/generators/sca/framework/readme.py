@@ -334,8 +334,9 @@ def demo_links_and_calls(fw: FwView, w) -> None:
       "get caller storage after the first answer, `INSUFFICIENT_CAPACITY`, as the C++ mapping defines);")
     w("- `CF::PropertySet::configure` of one property of kind configure with its current value, read back "
       "through `query` (a property that is not also an allocation property when there is one);")
-    w("- `CF::TestableInterface::runTest(0)` (test 0 is the built-in test of a generated component; a "
-      "component with no test operation is reported as such);")
+    w("- `CF::TestableInterface::runTest(1)`, the generated self check that the PRF declares (test 0 is the "
+      "presence check), and `runTest(99)`, which must be `UNKNOWN_TEST`; a component with no test operation "
+      "is reported as such;")
     w("- `CF::ControllableInterface` `start`, `stop`, `start` of one component that is not the assembly "
       "controller (an application component when there is one);")
     w("- `CF::PortAccessor::disconnectPorts` and `connectUsesPorts` of one connection whose sending end is that "

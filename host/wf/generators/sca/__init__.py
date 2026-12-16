@@ -23,10 +23,16 @@ from wf.generators.sca.common import View
 BACKEND = "sca"
 
 
-def plan(ir: dict) -> list[Artifact]:
+def plan(ir: dict, backends: list[str] | tuple[str, ...] | None = None) -> list[Artifact]:
+    """`backends` names the backends of this generate run; it decides the unit-of-functionality
+    attribute corba_provider of the DMD and DCDs (true where gen/sca_corba serves the domain).
+    None (a direct call) means the sca backend alone."""
     if ir.get("standard", {}).get("name") != "sca":
         return []
     view = View(ir)
+    if backends is not None and "sca_corba" in backends:
+        from wf.generators.sca_corba import served_domains
+        view.corba_domains = set(served_domains(ir))
     view.framework_files = True   # the framework facade (owner D) is hooked in below
     artifacts = descriptors.plan(view) + code.plan(view)
     artifacts += reports.plan(view, artifacts)
