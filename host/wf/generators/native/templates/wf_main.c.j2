@@ -533,7 +533,8 @@ int wf_main(int argc, char **argv)
         (void)step("component_test", cycle_component(opt.cycle_component));      /* the run goes on either way */
     }
     if (ok) {
-{% if p.kind == 'rtos' and p.execution == 'freertos_posix_sim' %}        const wf_status st = g_ctl_on ? ctl_serve(opt.duration_ms) : wf_app_wait(&wf_assembly_app, opt.duration_ms);   /* WP-F hook */
+{% if p.kind == 'rtos' and p.execution == 'freertos_posix_sim' %}        /* WP-F hook: under --control the framework ends the run (SHUTDOWN), not --duration-ms */
+        const wf_status st = g_ctl_on ? ctl_serve(0u) : wf_app_wait(&wf_assembly_app, opt.duration_ms);
 {% else %}        const wf_status st = wf_app_wait(&wf_assembly_app, opt.duration_ms);
 {% endif %}
 
@@ -542,8 +543,9 @@ int wf_main(int argc, char **argv)
         /* Orderly stop under `wf run` (--linger-ms N): a process that decides to stop says so
          * and keeps receiving until the tool has stopped the other processes of the deployment
          * (SIGTERM ends the wait), at most N ms. Nothing they still send is lost that way. */
-        if (opt.linger_ms != 0u && wf_app_wait_reason() != WF_WAIT_SIGNAL) {
-            wf_write_line("WF_STOP_REQUESTED", 17u);
+{% if p.kind == 'rtos' and p.execution == 'freertos_posix_sim' %}        if (opt.linger_ms != 0u && !g_ctl_on && wf_app_wait_reason() != WF_WAIT_SIGNAL) {   /* WP-F hook */
+{% else %}        if (opt.linger_ms != 0u && wf_app_wait_reason() != WF_WAIT_SIGNAL) {
+{% endif %}            wf_write_line("WF_STOP_REQUESTED", 17u);
             for (uint64_t waited = 0; waited < opt.linger_ms && !wf_osal_termination_requested(); waited++) {
                 wf_osal_sleep_us(1000u);
             }

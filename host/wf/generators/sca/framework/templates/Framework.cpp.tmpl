@@ -10,6 +10,7 @@
 #include "wf_sca/ComponentFactory.hpp"   // WP-A hook: component factories, DEPLOYMENT_CHANNEL, COMPONENTS_ID
 #include "wf_sca/DeploymentPlan.hpp"     // WP-D hook: create() checks against the deployment plan
 #include "wf_sca/AdapterControl.hpp"     // B1 hook: the life cycle goes through the per-component adapters
+#include "wf_sca/RemoteControl.hpp"      // WP-F hook: components of other processes, through their proxies
 
 #include <cstring>
 
@@ -466,6 +467,7 @@ bool Application::teardown() noexcept {
         }
         components_.length--;
     }
+    ok = releaseRemoteComponents(d) == WF_OK && ok;   // WP-F hook: the remote components, through their proxies
     while (allocations_.length > 0) {
         const Allocation &a = allocations_.items[allocations_.length - 1];
         const wf_status st = wf_app_deallocate_capacity(app, a.entry->device, a.entry->property, a.amount);
@@ -508,8 +510,13 @@ CF::Status Application::start() noexcept {
     // B1 hook: wf_sca::ApplicationManager::start calls Resource::start of every component's adapter
     // (devices, services, application components), in start order; all or nothing.
     ::wf_sca::ApplicationManager &manager = processManager(*app);
-    wf_status st = manager.start() == CF::Status::OK ? WF_OK : manager.lastRuntimeStatus();
-    st = (st == WF_OK && !manager.started()) ? WF_STATE : st;
+    wf_status st = WF_OK;
+    if (remoteControlActive()) {   // WP-F hook: SAD start order across the processes (adapters and proxies)
+        st = startAcrossProcesses(*app, node_->deployment());
+    } else {
+        st = manager.start() == CF::Status::OK ? WF_OK : manager.lastRuntimeStatus();
+        st = (st == WF_OK && !manager.started()) ? WF_STATE : st;
+    }
     node_->trace("start", "every component of the process", st,
                  "devices, services, application components, each through its Resource adapter");
     if (st != WF_OK) {
@@ -521,7 +528,11 @@ CF::Status Application::start() noexcept {
     if (st != WF_OK) {
         node_->hooks_.deactivate();
         node_->contexts_started_ = false;
-        (void)manager.stop();   // B1 hook: through the adapters, as the start
+        if (remoteControlActive()) {   // WP-F hook: as the start
+            (void)stopAcrossProcesses(*app, node_->deployment());
+        } else {
+            (void)manager.stop();   // B1 hook: through the adapters, as the start
+        }
         state_ = State::STOPPED;
         fail("activate", name_, st, "the timers of the process could not be started");
         return CF::Status::START_ERROR;
@@ -543,7 +554,9 @@ CF::Status Application::stop() noexcept {
     // B1 hook: wf_sca::ApplicationManager::stop calls Resource::stop of every running component's
     // adapter, in reverse start order.
     ::wf_sca::ApplicationManager &manager = processManager(node_->app());
-    const wf_status st = manager.stop() == CF::Status::OK ? WF_OK : manager.lastRuntimeStatus();
+    const wf_status st = remoteControlActive()   // WP-F hook: reverse start order across the processes
+        ? stopAcrossProcesses(node_->app(), node_->deployment())
+        : (manager.stop() == CF::Status::OK ? WF_OK : manager.lastRuntimeStatus());
     node_->trace("stop", "every component of the process", st, "reverse start order, each through its Resource adapter");
     state_ = State::STOPPED;
     if (st != WF_OK) {
@@ -946,6 +959,18 @@ CF::FrameworkStatus ApplicationFactory::create(
     // 3. initialize
     for (std::size_t i = 0; i < d.componentCount; i++) {
         const ComponentEntry &entry = d.components[i];
+        if (!isPlatform(entry) && !entry.local && remoteHosts(entry.identifier)) {
+            // WP-F hook: a component of another process: LifeCycle::initialize through its proxy.
+            const wf_status remote = remoteLifecycle(entry.identifier, LifecycleOp::INITIALIZE);
+            node_->trace("initialize", entry.identifier, remote, "over the control link (RemoteResource)");
+            if (remote != WF_OK) {
+                (void)a.teardown();
+                return refuse(CF::FrameworkStatus::CREATE_APPLICATION_ERROR, "initialize", entry.identifier, remote,
+                              "LifeCycle::initialize of a remote component failed; the components initialised "
+                              "before it were released");
+            }
+            continue;
+        }
         if (isPlatform(entry) || !entry.local) {
             continue;
         }

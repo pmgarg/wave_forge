@@ -581,6 +581,8 @@ public:
         if (CORBA::is_nil(consumer)) {
             throw CF::InvalidObjectReference("registeringObject is not a CosEventComm::PushConsumer");
         }
+        // A consumer that stops answering must not hold the dispatcher (or the server's end) for long.
+        omniORB::setClientCallTimeout(consumer.in(), 2000);
         std::size_t index = k_slots;
         {
             std::lock_guard<std::mutex> guard(impl_.slots_mutex);
@@ -658,6 +660,7 @@ FrameworkServices::FrameworkServices(CORBA::ORB_ptr orb, PortableServer::POA_ptr
 FrameworkServices::~FrameworkServices()
 {
     stop();
+    g_impl = nullptr;
     if (impl_->file_manager != nullptr) {
         impl_->file_manager->_remove_ref();
     }

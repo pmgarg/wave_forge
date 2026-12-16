@@ -2674,6 +2674,111 @@
      ]
     }
    ]
+  },
+  {
+   "id": "SCA-28",
+   "group": "SCA",
+   "title": "WInnForum Transceiver, remaining software: strobed bursts, several channels, state machine and events, error policy, AGC, E-XCVR-01, generated range checks",
+   "source": "user request (close remaining facilities)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/WINNF-XCVR2.md"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SCA-29",
+   "group": "SCA",
+   "title": "FPGA: AXI4-Lite command mailbox (W-LINK-02), time counter and tuser stamps in generated cores, FPGA transceiver burst engine",
+   "source": "user request (close remaining facilities)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/FPGA-XCVR.md"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SCA-30",
+   "group": "SCA",
+   "title": "WInnForum Time Service, remaining: one terminal time across processes, simulated synchronisation and drift, ns stamps, time field type, SCA-facing time",
+   "source": "user request (close remaining facilities)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/WINNF-TIME2.md"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SCA-31",
+   "group": "SCA",
+   "title": "SCA remaining non-hardware gaps: SAD event connections, composite device exec params, board aggregate registered, deployondevice, softpkgref, several channels, platform component factory",
+   "source": "user request (close remaining facilities)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/SCA-REST.md"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REQ-07b",
+   "group": "REQ",
+   "title": "C++ components with PMR allocators over static arenas; heap guard sees operator new",
+   "source": "user request (close remaining facilities)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/PMR.md"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REQ-02b",
+   "group": "REQ",
+   "title": "Bare-metal target kind (host simulation and cross build)",
+   "source": "user request (close remaining facilities)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/BAREMETAL.md"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SEC-10",
+   "group": "REQ",
+   "title": "Agent layer: no self-approval, tamper-evident audit, isolated tool runner",
+   "source": "user request (close remaining facilities)",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/wp/AGENT-SEC.md"
+     ]
+    }
+   ]
   }
  ]
 }

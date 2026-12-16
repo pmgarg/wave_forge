@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from wf.generators.sca.framework.code import c_string, cpp_literal, template
 
+CONTROL_HEADER = "framework/include/wf_sca/RemoteControl.hpp"   # every deployment with the facade library
+CONTROL_SOURCE = "framework/src/remote_control.cpp"
 HEADER = "framework/include/wf_sca/RemoteResource.hpp"
 SOURCE = "framework/src/RemoteResource.cpp"
 DEMO = "framework/demo/sca_split_demo.cpp"
@@ -143,14 +145,14 @@ def cmake_lines(fw) -> list[str]:
         "    return()",
         "  endif()",
         "endforeach()",
-        "add_executable(sca_split_demo demo/sca_split_demo.cpp src/RemoteResource.cpp",
+        "add_executable(sca_split_demo demo/sca_split_demo.cpp",
         f"  {assembly}/assembly.c)",
         "if(DEFINED WF_GEN_FLAGS)",
         f'  set_source_files_properties({assembly}/assembly.c PROPERTIES COMPILE_OPTIONS "${{WF_GEN_FLAGS}}")',
         "endif()",
         f"target_include_directories(sca_split_demo PRIVATE {assembly})",
         'if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")',
-        "  set_source_files_properties(demo/sca_split_demo.cpp src/RemoteResource.cpp PROPERTIES COMPILE_OPTIONS "
+        "  set_source_files_properties(demo/sca_split_demo.cpp PROPERTIES COMPILE_OPTIONS "
         "\"-fno-exceptions;-fno-rtti;-Wall;-Wextra\")",
         "endif()",
         "target_link_libraries(sca_split_demo PRIVATE wf_sca_framework wf_sca_adapters",
@@ -190,11 +192,27 @@ def readme_lines(fw) -> list[str]:
     ]
 
 
+def library_sources(fw) -> list[str]:
+    """Sources of wf_sca_framework added by WP-F (CMake lines)."""
+    return ["  src/remote_control.cpp"] + (["  src/RemoteResource.cpp"] if enabled(fw) else [])
+
+
+def control_cpp(fw) -> str:
+    remotes = remote_processes(fw) if enabled(fw) else []
+    table = "\n".join(f"    {{{c_string(p['id'])}, {c_string(p['domain'])}}}," for p in remotes)
+    return (template("remote_control.cpp.tmpl", fw).replace("@REMOTE_COUNT@", str(len(remotes)))
+            .replace("@REMOTE_TABLE@", table))
+
+
 def plan(fw, has_code: bool, make) -> list:
     """The WP-F artifacts; `make(path, text, origin)` builds one."""
-    if not has_code or not enabled(fw):
+    if not has_code:
         return []
-    return [
+    out = [make(CONTROL_HEADER, template("RemoteControl.hpp.tmpl", fw), "standard:sca"),
+           make(CONTROL_SOURCE, control_cpp(fw), f"deployment:{fw.deployment}")]
+    if not enabled(fw):
+        return out
+    return out + [
         make(HEADER, template("RemoteResource.hpp.tmpl", fw), "standard:sca"),
         make(SOURCE, template("RemoteResource.cpp.tmpl", fw), "standard:sca"),
         make(DEMO, demo_cpp(fw), f"process:{fw.process_id}"),

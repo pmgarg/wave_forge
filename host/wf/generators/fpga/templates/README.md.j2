@@ -72,6 +72,20 @@ table above are a suggestion relative to a base address of your choice; the gene
 headers use offsets inside one window only, so any assignment works. Register maps:
 {% for c in d.components %}`{{ c.id }}_regs.md`{{ ', ' if not loop.last }}{% endfor %}.
 
+Register access rules (review 05, F-10 and F-11):
+
+- 64-bit properties use a LO and a HI register and are atomic in hardware: write LO then HI
+  (the LO write fills a shadow register, the HI write commits both words to the core in one
+  clock cycle); read LO then HI (the LO read captures the HI word). The C accessors in
+  `include/<Component>_regs.h` keep this order.
+- Unmapped addresses answer SLVERR. A write to a read-only register is ignored and answers
+  OKAY, unless the board pack sets `fpga.axi_lite_ro_write_response` to `"slverr"`
+  (OKAY is the default because an Arm core turns an error response into an abort).
+- The two low address bits are ignored; WSTRB selects the bytes written (AXI4-Lite byte lanes).
+
+The library FIFO `wf_sync_fifo` reads its memory combinationally (LUT RAM) below 128 words
+and through a register (block RAM) from 128 words on; its `REG_READ` parameter forces either.
+
 ## Stream interfaces
 
 | Connection | From | To | Message | Largest packet | Top-level port | Kind |

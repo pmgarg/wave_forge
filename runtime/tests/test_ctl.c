@@ -290,8 +290,12 @@ static void test_dispatch(void)
     CHECK_EQ(reply.status, WF_INVALID);
 
     CHECK(!wf_app_stop_requested(&g_app));
+    r = call_agent(WF_CTL_STATE, NULL, NULL, NULL, 0, 0);   /* the process: no stop asked yet */
+    CHECK(r.status == WF_OK && r.aux == 0u);
     r = call_agent(WF_CTL_SHUTDOWN, NULL, NULL, NULL, 0, 0);
     CHECK(r.status == WF_OK && g_agent.shutdown_requested && wf_app_stop_requested(&g_app));
+    r = call_agent(WF_CTL_STATE, NULL, NULL, NULL, 0, 0);
+    CHECK(r.status == WF_OK && r.aux == 1u);
 }
 
 /* ---- in-memory loopback transport ------------------------------------------------ */

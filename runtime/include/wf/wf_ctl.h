@@ -45,7 +45,8 @@ typedef enum {
     WF_CTL_STOP,           /* ControllableInterface::stop */
     WF_CTL_RELEASE,        /* LifeCycle::releaseObject */
     WF_CTL_RUN_TEST,       /* TestableInterface::runTest, aux = test id */
-    WF_CTL_STATE,          /* the component's life-cycle state (reply `state`) */
+    WF_CTL_STATE,          /* the component's life-cycle state (reply `state`); with no target:
+                            * reply aux = 1 when a component of the process asked to stop */
     WF_CTL_SHUTDOWN,       /* orderly end of the remote process (wf_app_request_stop) */
     WF_CTL_OP_END
 } wf_ctl_op;

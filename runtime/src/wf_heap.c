@@ -10,7 +10,17 @@ static _Atomic bool g_frozen;
 static _Atomic uint64_t g_calls;
 static _Atomic uint64_t g_violations;
 
-void wf_heap_freeze(void) { atomic_store_explicit(&g_frozen, true, memory_order_release); }
+/* R11: defined by the optional LD_PRELOAD allocation recorder (runtime/tools/wf_alloc_recorder.c),
+ * which counts from this marker on. Without it the weak reference is NULL and nothing happens. */
+extern void wf_alloc_recorder_mark(const char *marker) __attribute__((weak));
+
+void wf_heap_freeze(void)
+{
+    atomic_store_explicit(&g_frozen, true, memory_order_release);
+    if (wf_alloc_recorder_mark != NULL) {
+        wf_alloc_recorder_mark("wf_heap_freeze");
+    }
+}
 void wf_heap_thaw(void) { atomic_store_explicit(&g_frozen, false, memory_order_release); }
 bool wf_heap_frozen(void) { return atomic_load_explicit(&g_frozen, memory_order_acquire); }
 

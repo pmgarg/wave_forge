@@ -249,7 +249,9 @@ def _usage(view: View) -> list[str]:
 
 
 OPERATION_ROWS = [
-    ["`ComponentIdentifier::identifier`", "`identifier()`", "`wf_component.identifier`", "-"],
+    ["`ComponentIdentifier::identifier`", "`identifier()`",
+     "`<instance>:<application name>` once `create()` deployed the component through its factory (SCA77), "
+     "else `wf_component.identifier`; fixed storage of `WF_SCA_IDENTIFIER_MAX` octets", "-"],
     ["`LifeCycle::initialize`", "`initialize()`", "`wf_app_component_initialize`", "`InitializeError`"],
     ["`LifeCycle::releaseObject`", "`releaseObject()`", "`wf_app_component_stop` when started, then `wf_app_component_release`",
      "`ReleaseError`"],
@@ -322,7 +324,8 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
         "## The SCA interfaces as code",
         "",
         "- `idl/CF_base.idl`: `CF::ComponentIdentifier`, `CF::LifeCycle`, `CF::ControllableInterface`, "
-        "`CF::PropertySet`, `CF::TestableInterface`, `CF::PortAccessor` and `CF::ResourceComponent`.",
+        "`CF::PropertySet`, `CF::TestableInterface`, `CF::PortAccessor`, and `CF::ResourceComponent`, a "
+        "WaveForge-defined composite that is not an SCA 4.1 type and that no component interface inherits.",
         "- `idl/CF_device.idl`: `CF::DeviceAttributes`, `CF::AdministratableInterface`, `CF::CapacityManagement`, "
         "`CF::LoadableInterface`, `CF::ExecutableInterface`, `CF::DeviceComponent`.",
         "- `idl/CF_application.idl`: `CF::ApplicationManager`.",
@@ -520,7 +523,9 @@ def uof_rows(view: View) -> list[list[str]]:
     has_device = any(c["kind"] == "device" for c in view.software_components())
     res = "`wf_sca::Resource` (`<Component>_Resource`)"
     rows = [
-        ["BaseComponent: Interrogable", "SCA 4.1-aligned", res, "`identifier` is the instance id"],
+        ["BaseComponent: Interrogable", "SCA 4.1-aligned", res,
+         "`identifier`: `<componentinstantiation id>:<application name>` for an application component deployed "
+         "by `create()` (SCA77), the DCD componentinstantiation id for a device (SCA442)"],
         ["BaseComponent: LifeCycle, Releasable", "SCA 4.1-aligned", res, "`initialize`, `releaseObject`"],
         ["BaseComponent: Controllable", "SCA 4.1-aligned", res, "`start`, `stop`, `started`"],
         ["BaseComponent: Configurable", "SCA 4.1-aligned", res,
@@ -601,11 +606,15 @@ def coverage_rows(view: View) -> list[list[str]]:
          "request in the sending process"],
         ["Base application", "`CF::PortAccessor::getProvidesPorts`", "Partial", res,
          "returns port name and repository id; the handle is a pointer to the port record, not an object reference"],
-        # WP-A (quick win 9, review finding S-04): CF::ResourceComponent is WaveForge's name, not an SCA 4.1 type.
-        ["Base application", "Per-component interface (`CF::ResourceComponent`)", "Partial",
+        # WP-A (quick win 9) and FIX-SCA (review finding S-04): the component interface inherits the six base
+        # application interfaces one by one; CF::ResourceComponent is WaveForge's name, not an SCA 4.1 type.
+        ["Base application", "Per-component interface (`<Module>::Components::<Component>`)", "Supported",
          f"`idl/{view.model}.components.idl`, `components/*/*_sca.hpp` (`<Component>_Resource`)",
-         "`CF::ResourceComponent` is a WaveForge-defined interface that combines the base application "
-         "interfaces; it is not an SCA 4.1 type"],
+         "inherits the six base application interfaces one by one, the same list as `supportsinterface` "
+         "in each SCD"],
+        ["Base application", "`CF::ResourceComponent`", "Not supported", "`idl/CF_base.idl` (declaration only)",
+         "WaveForge-defined composite, not an SCA 4.1 type (only the deleted draft requirements SCA38 and SCA39 "
+         "name it); no component interface inherits it, so a component reference cannot be narrowed to it"],
         ["Base device", "`CF::DeviceAttributes` (`operationalState`)", "Supported" if has_device else "Draft",
          f"`idl/CF_device.idl`, `include/CF/CFDevice.hpp`, {dev}", "" if has_device else "this deployment has no software device component"],
         ["Base device", "`CF::AdministratableInterface` (`adminState`)", "Supported" if has_device else "Draft", dev,
@@ -749,7 +758,9 @@ def mapping(view: View) -> Artifact:
         ["hook `on_configure`, generated getters", "`CF::PropertySet::configure`, `query`",
          "`wf_app_configure` / `wf_app_query`; `configure()`, `query()`"],
         ["generated `run_test` operation", "`CF::TestableInterface::runTest`", "`wf_app_component_run_test`; `runTest()`"],
-        ["instance id", "`CF::ComponentIdentifier::identifier`", "`wf_component.identifier`; `componentinstantiation/@id`"],
+        ["instance id", "`componentinstantiation/@id`; `CF::ComponentIdentifier::identifier` is "
+         "`<componentinstantiation id>:<application name>` for a deployed application component (SCA77)",
+         "`wf_component.identifier`; `Resource::instanceId()`, `Resource::identifier()`"],
         ["connection", "`connectinterface` with `usesport` and `providesport`; `CF::PortAccessor`",
          "`<Model>.sad.xml` (or a DCD when both ends are platform components); `wf_app_connect` / `_disconnect`"],
         ["capacity of a device", "allocation property; `CF::CapacityManagement`", "`wf_app_allocate_capacity` / `_deallocate_capacity`"],
@@ -757,8 +768,12 @@ def mapping(view: View) -> Artifact:
          "XML comment on each `connectinterface`; `docs/interfaces.md`"],
         ["assembly and start order", "assembly with an assembly controller: the first application instance in start order; `CF::ApplicationManager`",
          "`<Model>.sad.xml`; `wf_sca::ApplicationManager` over `wf_app_*`"],
-        ["CPU domain of a board", "a node: `hostcollocation` in the SAD, one device configuration descriptor",
-         "`<Model>.sad.xml`, `<Board>_<domain>.dcd.xml`"],
+        # FIX-SCA (review finding S-04): since WP-C / WP-D a CPU domain is a node with its own DCD and
+        # ExecutableDevice; hostcollocation only says that its members are on one host.
+        ["CPU domain of a board", "a node: a device manager with one device configuration descriptor and an "
+         "`ExecutableDevice` (`<domain>_executable_device`) for its processor; `hostcollocation` in the SAD only "
+         "says that the instances it groups run on one host",
+         "`<Board>_<domain>.dcd.xml`; `<Model>.sad.xml`" + ("; `wf_sca::ExecutableDevice`" if has_framework(view) else "")],
         ["process", "`processcollocation` of each instance; one executable", "`<Model>.sad.xml`, DCD; `<process>_ScaAssembly`"],
         ["FPGA domain", "not an SCA node: reached through a device proxy on a CPU domain", "`platform.md`"],
     ])

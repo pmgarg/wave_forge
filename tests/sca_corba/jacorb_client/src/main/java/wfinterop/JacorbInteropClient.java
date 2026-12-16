@@ -10,6 +10,9 @@
 //   requests that must be refused with their CF user exception, application.start, wait for
 //   the traffic, stop and start one component, application.stop, application.releaseObject
 //   (the server then ends and writes its WF_RESULT line).
+//   With a "fileManager" line in the IOR file (WP-G) it also lists /domain/*.sad.xml through
+//   CF::FileManager; the stubs of CF_framework.idl are then used through reflection, so the
+//   client compiles without them too.
 //
 // Usage: JacorbInteropClient <ior-file> [--frames N] [--component ID] [--timeout-ms MS]
 //
@@ -226,13 +229,39 @@ public final class JacorbInteropClient {
         System.exit(code);
     }
 
+    // CF::FileManager::list through the JacORB stubs of CF_framework.idl, found by reflection.
+    private static String listDomain(String ior) throws Exception {
+        Class<?> helper;
+        try {
+            helper = Class.forName("CF.FileManagerHelper");
+        } catch (ClassNotFoundException e) {
+            throw new Failure("the server serves a fileManager, but CF_framework.idl was not compiled into this client");
+        }
+        Object manager = helper.getMethod("narrow", org.omg.CORBA.Object.class).invoke(null, orb.string_to_object(ior));
+        Object[] files = (Object[]) manager.getClass().getMethod("list", String.class).invoke(manager, "/domain/*.sad.xml");
+        if (files.length != 1) {
+            throw new Failure("expected one software assembly, found " + files.length);
+        }
+        Object info = files[0];
+        String name = (String) info.getClass().getField("name").get(info);
+        long size = info.getClass().getField("size").getLong(info);
+        if (size <= 0) {
+            throw new Failure(name + " is empty");
+        }
+        return name + " (" + size + " octets)";
+    }
+
     private static boolean run(String iorFile, long frames, String componentId, long timeoutMs) throws Exception {
         // The file of the server: one "<name> IOR:..." line per object; "application" is the assembly.
         String found = null;
+        String fileManagerIor = null;
         for (String l : Files.readAllLines(Paths.get(iorFile), StandardCharsets.US_ASCII)) {
             String[] parts = l.trim().split("\\s+");
             if (parts.length == 2 && parts[0].equals("application")) {
                 found = parts[1];
+            }
+            if (parts.length == 2 && parts[0].equals("fileManager")) {
+                fileManagerIor = parts[1];
             }
         }
         if (found == null) {
@@ -269,6 +298,10 @@ public final class JacorbInteropClient {
                 return text.toString();
             })) {
             return false;
+        }
+        if (fileManagerIor != null) {
+            final String fm = fileManagerIor;
+            step("FileManager.list /domain/*.sad.xml", () -> listDomain(fm));
         }
         final ComponentEntry c = chosen[0];
         final PropertySet props = PropertySetHelper.narrow(c.componentObject);

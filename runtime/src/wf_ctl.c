@@ -348,6 +348,13 @@ void wf_ctl_agent_dispatch(wf_ctl_agent *agent, const wf_ctl_msg *msg, wf_ctl_ms
         reply->status = WF_OK;
         return;
     }
+    if (msg->op == WF_CTL_STATE && msg->target[0] == '\0') {
+        /* The process itself: aux = 1 when a component of it asked to stop (the framework
+         * decides what follows; under --control the run goes on until SHUTDOWN). */
+        reply->aux = wf_app_stop_requested(agent->app) ? 1u : 0u;
+        reply->status = WF_OK;
+        return;
+    }
     wf_component *component = wf_app_find(agent->app, msg->target);
     wf_status st;
     if (component == NULL) {

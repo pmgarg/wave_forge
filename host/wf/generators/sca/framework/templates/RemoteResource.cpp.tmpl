@@ -121,18 +121,22 @@ wf_status RemoteResource::refreshState() noexcept {
 }
 
 CF::Status RemoteResource::initialize() noexcept {
+    calls_.initialize++;
     return lifecycle(WF_CTL_INITIALIZE) == WF_OK ? CF::Status::OK : CF::Status::INITIALIZE_ERROR;
 }
 
 CF::Status RemoteResource::releaseObject() noexcept {
+    calls_.release++;
     return lifecycle(WF_CTL_RELEASE) == WF_OK ? CF::Status::OK : CF::Status::RELEASE_ERROR;
 }
 
 CF::Status RemoteResource::start() noexcept {
+    calls_.start++;
     return lifecycle(WF_CTL_START) == WF_OK ? CF::Status::OK : CF::Status::START_ERROR;
 }
 
 CF::Status RemoteResource::stop() noexcept {
+    calls_.stop++;
     return lifecycle(WF_CTL_STOP) == WF_OK ? CF::Status::OK : CF::Status::STOP_ERROR;
 }
 

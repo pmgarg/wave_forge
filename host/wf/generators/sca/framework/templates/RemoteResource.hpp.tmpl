@@ -100,6 +100,11 @@ public:
     wf_status lastRemoteStatus() const noexcept { return remote_; }   // of the remote operation
     wf_status lastLinkStatus() const noexcept { return link_status_; } // of the link
     std::uint32_t requests() const noexcept { return requests_; }
+    // How often each life-cycle operation was called on this proxy (also calls that failed).
+    struct LifecycleCalls {
+        std::uint32_t initialize, start, stop, release;
+    };
+    const LifecycleCalls &lifecycleCalls() const noexcept { return calls_; }
 
 private:
     wf_status lifecycle(wf_ctl_op op) noexcept;
@@ -110,6 +115,7 @@ private:
     wf_status remote_ = WF_OK;
     wf_status link_status_ = WF_OK;
     std::uint32_t requests_ = 0;
+    LifecycleCalls calls_ = {0, 0, 0, 0};
     wf_ctl_msg request_ = {};
     wf_ctl_msg reply_ = {};
 };

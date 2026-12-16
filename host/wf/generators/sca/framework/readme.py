@@ -36,6 +36,9 @@ DESCRIPTIONS = {
                           "CF interfaces, over the RPMsg-style control link of the runtime (`wf/wf_ctl.h`)",
     "RemoteResource.cpp": "Their implementation: one request per operation, static buffers, no heap",
     "sca_split_demo.cpp": "Program in which the facade drives the RTOS-simulator process over the control link",
+    "RemoteControl.hpp": "The components of other processes in the facade's life cycle: attach, start and stop "
+                         "across processes, release (no remote process: every function does nothing)",
+    "remote_control.cpp": "Its implementation for this deployment: the control links and the proxies, static storage",
 }
 
 
@@ -216,7 +219,8 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
         ["External ports of the application (`getProvidesPorts`)", "The model declares none: `INVALID_PORT` for a named port"],
         ["String, struct and sequence properties through the application manager", "Scalar properties only; use the component adapters for the others"],
         ["Several processes", "The facade manages the components of one process; instances elsewhere are in the tables with `local = false`"],
-        ["Thread safety", "None: call the facade from one control thread"],
+        ["Thread safety", "The facade: call it from one control thread. Each component adapter "
+         "(`wf_sca::Resource`) serialises its own operations, so components can be driven from several threads"],
     ]))
     w("")
     w("Device capacity: `create()` allocates one unit of every allocation-kind property of a device for each "
@@ -383,7 +387,8 @@ def demo_links_and_calls(fw: FwView, w) -> None:
     w("Between `ApplicationFactory::create` and `ApplicationManager.start`, after the freeze point, each adapter "
       "is called through its CF base class and each call is one numbered step:")
     w("")
-    w("- `CF::ComponentIdentifier::identifier` of every component (must equal its instance id);")
+    w("- `CF::ComponentIdentifier::identifier` of every component (an application component must report "
+      "`<componentinstantiation id>:<application name>`, SCA77; a device its instance id);")
     w("- `CF::PropertySet::query` of all its properties (an empty request; string, struct and sequence values "
       "get caller storage after the first answer, `INSUFFICIENT_CAPACITY`, as the C++ mapping defines);")
     w("- `CF::PropertySet::configure` of one property of kind configure with its current value, read back "

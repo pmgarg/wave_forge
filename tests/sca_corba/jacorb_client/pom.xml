@@ -30,6 +30,11 @@
     <jacorb.version>3.9</jacorb.version>
     <wf.sca.idl>${project.basedir}/missing-sca-idl-dir</wf.sca.idl>
     <wf.corba.idl>${project.basedir}/missing-sca-corba-idl-dir</wf.corba.idl>
+    <!-- WP-G: with the framework facade, -Dwf.framework.idl=<out>/gen/sca/framework/idl and
+         -Dwf.extra.idl=<out>/gen/sca/framework/idl/CF_framework.idl (it defines CF::FileSystem,
+         which WFPlaceholders.idl only stands in for) -->
+    <wf.framework.idl>${wf.sca.idl}</wf.framework.idl>
+    <wf.extra.idl>${wf.corba.idl}/WFPlaceholders.idl</wf.extra.idl>
     <wf.idl.out>${project.build.directory}/generated-sources/idl</wf.idl.out>
   </properties>
 
@@ -89,9 +94,10 @@
                 <argument>${wf.idl.out}</argument>
                 <argument>-I${wf.sca.idl}</argument>
                 <argument>-I${wf.corba.idl}</argument>
+                <argument>-I${wf.framework.idl}</argument>
                 <argument>-all</argument>
                 <argument>${wf.corba.idl}/WFRemote.idl</argument>
-                <argument>${wf.corba.idl}/WFPlaceholders.idl</argument>
+                <argument>${wf.extra.idl}</argument>
               </arguments>
             </configuration>
           </execution>

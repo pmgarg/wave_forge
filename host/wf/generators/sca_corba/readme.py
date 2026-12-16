@@ -112,7 +112,9 @@ def render(plan) -> str:
     lines += _table(
         ["IDL (gen/sca/idl/CF_base.idl)", "Servant behaviour", "Exceptions that reach the client"],
         [
-            ["`CF::ComponentIdentifier::identifier`", "the instance id", "-"],
+            ["`CF::ComponentIdentifier::identifier`",
+             "`<instance id>:<application name>` for an application component (SCA77, given by this server, "
+             "which deploys the application), the instance id for a device or service", "-"],
             ["`CF::LifeCycle::initialize`, `releaseObject`", "adapter `initialize()` / `releaseObject()`",
              "`InitializeError`, `ReleaseError` with one message naming the runtime status"],
             ["`CF::ControllableInterface::start`, `stop`, `started`",
@@ -203,7 +205,10 @@ def render(plan) -> str:
         "- No CORBA call runs inside an execution context of the waveform. Life cycle operations and",
         "  `configure`/`query` run on an ORB thread, the way they run on the main thread of the native",
         "  process; one lock serialises them. Properties are read and written through the same atomic",
-        "  accessors the native process uses.",
+        "  accessors the native process uses. Each adapter also serialises its own operations (review 05,",
+        "  S-12); the server's lock stays because it also covers what spans components: the application",
+        "  start and stop (all components, then the execution contexts and the heap freeze), the servant",
+        "  table and the server's own state.",
         "- ORB threads have the default scheduling of the process. They are not given a real-time",
         "  priority, so they do not compete with execution contexts that have one. A management call can",
         "  still load the machine; do not put this server on a path with a timing requirement.",

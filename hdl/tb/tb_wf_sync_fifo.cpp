@@ -112,7 +112,7 @@ int main(int argc, char **argv) {
         popped_last = pop;
         top->clk = 1; top->eval();
         top->clk = 0; top->eval();
-        if (pop) { model.pop_front(); popped++; }
+        if (pop && !model.empty()) { model.pop_front(); popped++; }
         if (push) { model.push_back(Word{data, cycle}); pushed++; }
     }
     top->final();

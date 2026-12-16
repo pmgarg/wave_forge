@@ -725,6 +725,21 @@ def _cleanup_shm(run_id: str) -> list[str]:
     return sorted(removed)
 
 
+def leaked_shm(removed: list[str], ended_by_force, exit_codes: list) -> list[str]:
+    """R25 (review 02): the shared-memory objects that are a leak of the processes, not of the stop.
+
+    The runtime removes the objects it owns in release(), also on SIGINT/SIGTERM (wf_runtime_init
+    turns them into an orderly stop) and when wf dies (PR_SET_PDEATHSIG sends SIGTERM). Objects can
+    therefore only stay behind when a process did not run that clean-up: it was killed (SIGKILL),
+    ended by a second SIGTERM, or died from a signal or an error (exit code other than 0). When every
+    process exited 0 by itself or after wf's first SIGTERM, everything wf had to remove is a leak,
+    and the run fails instead of hiding it in leftover_shm_removed.
+    """
+    if ended_by_force or any(code != 0 for code in exit_codes):
+        return []
+    return sorted(removed)
+
+
 def _cleanup_sockets(ir: dict, run_id: str, run_dir: Path) -> list[str]:
     """Socket files of this run: in the run directory and in directories the model configures."""
     removed = []
@@ -1344,10 +1359,13 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
         "stop_requested_by": list(requesters),
         "processes": reports, "summary": summary, "leftover_shm_removed": removed,
         "leftover_sockets_removed": removed_sockets,
+        # R25 (FIX-TOOLS): what wf had to remove although every process ended through its own clean-up.
+        "shm_leaked": leaked_shm(removed, killed or forced,
+                                 [children[p].returncode if p in children else None for p in procs]),
         "nothing_moved": nothing_moved(summary),
     }
     report["acceptance"] = acceptance_of(report)
-    report["ok"] = all_ok and all(report["acceptance"].values())
+    report["ok"] = all_ok and all(report["acceptance"].values()) and not report["shm_leaked"]
     try:
         (run_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     except OSError:
@@ -1379,6 +1397,12 @@ def print_run(report: dict, stream=None) -> None:
         if not rep["ok"]:
             for text in (rep["log"] + rep["stderr"])[-12:]:
                 print(f"      {text[:2000]}", file=stream)
+    if report.get("shm_leaked"):       # R25: a leak of the processes is a failure, not a silent clean-up
+        print(f"  SHARED MEMORY LEAK: every process ended through its own clean-up, yet wf had to remove "
+              f"{', '.join(report['shm_leaked'])}", file=stream)
+    elif report.get("leftover_shm_removed"):
+        print(f"  removed shared memory left by processes that were stopped without their clean-up: "
+              f"{', '.join(report['leftover_shm_removed'])}", file=stream)
     s = report["summary"]
     for iid, inst in s["instances"].items():
         props = ", ".join(f"{k}={json.dumps(v)}" for k, v in (inst.get("properties") or {}).items())
@@ -1660,6 +1684,9 @@ def print_test(report: dict, stream=None) -> None:
         for pid, rep in run_report["processes"].items():
             if not rep["ok"]:
                 rows.append((f"  process {pid}", "failed", rep["problem"] or ""))
+        if run_report.get("shm_leaked"):      # R25
+            rows.append(("  shared memory", "LEAK", "left behind although every process ran its clean-up: "
+                         + ", ".join(run_report["shm_leaked"])))
     executed = report.get("executed") or {}
     if not executed.get("component_tests") and not executed.get("system_run"):
         rows.append(("heap violations", "n/a", "nothing was executed"))

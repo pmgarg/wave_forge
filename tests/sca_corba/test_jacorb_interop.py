@@ -42,6 +42,9 @@ def build_client(mvn: str, project: Path, out: Path) -> tuple[Path, str]:
     """Compile the IDL and the client; returns the Java classpath. Skips when Maven cannot download."""
     cmd = [mvn, "-B", "-q", f"-Dwf.sca.idl={out / 'gen/sca/idl'}", f"-Dwf.corba.idl={out / 'gen/sca_corba/idl'}",
            "compile", "dependency:build-classpath", "-Dmdep.outputFile=target/classpath.txt"]
+    framework = out / "gen/sca/framework/idl"
+    if (framework / "CF_framework.idl").is_file():   # WP-G: CF::FileManager for the client
+        cmd[3:3] = [f"-Dwf.framework.idl={framework}", f"-Dwf.extra.idl={framework / 'CF_framework.idl'}"]
     if os.environ.get("WF_MAVEN_REPO"):
         cmd.insert(1, f"-Dmaven.repo.local={os.environ['WF_MAVEN_REPO']}")
     done = subprocess.run(cmd[:1] + ["-o"] + cmd[1:], cwd=project, capture_output=True, text=True, timeout=900)
@@ -101,6 +104,8 @@ def test_jacorb_client_drives_the_omniorb_server(tmp_path):
         "refused as expected: CF::PortAccessor::InvalidPort"
     assert log["wait for traffic"][1].startswith(f"modem.frames_ok={FRAMES} ")
     assert log["modem.stop"][1] == "started=false" and log["modem.start again"][1] == "started=true"
+    if (out / "gen/sca_corba/include/wf_corba/framework.hpp").is_file():   # WP-G
+        assert log["FileManager.list /domain/*.sad.xml"][1].startswith("ScaShowcase.sad.xml (")
     assert code == 0, server.output()
     result = server.result()
     assert result["status"] == "ok" and result["heap_violations"] == 0, result

@@ -118,7 +118,10 @@ if(WF_SANITIZE STREQUAL "" AND TARGET wf_platform_baremetal_sim)
     wf_test_target(test_baremetal test_baremetal.c wf_platform_baremetal_sim)
     wf_register_test(test_baremetal test_baremetal)
     set_tests_properties(test_baremetal PROPERTIES RUN_SERIAL ON)
-    set(WF_BAREMETAL_PORTABLE_TESTS test_pool test_context test_conn test_ingress test_app test_sca test_review02_local test_time test_events test_ctl test_loan_tag)
+    # test_review02_local is left out: its handlers wait on a gate that wf_main opens, which needs
+    # two stacks (a context that blocks while the main program runs); rule E-BM-01 refuses that.
+    set(WF_BAREMETAL_PORTABLE_TESTS test_pool test_context test_conn test_ingress test_app test_sca
+                                    test_time test_events test_ctl test_loan_tag)
     foreach(t IN LISTS WF_BAREMETAL_PORTABLE_TESTS)
         if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${t}.c)
             wf_test_target(${t}_baremetal ${t}.c wf_platform_baremetal_sim)

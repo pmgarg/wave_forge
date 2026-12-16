@@ -137,6 +137,28 @@ def test_coverage_checklist_is_complete_and_points_at_generated_files(any_ir, an
     assert capacity == ("Supported" if software_device else "Draft")
 
 
+def test_mapping_states_the_component_interface_and_the_cpu_domain_correctly(any_ir, any_files):
+    """Review 05, S-04 (FIX-SCA): the component interface inherits the six base application interfaces one
+    by one; CF::ResourceComponent is not an SCA 4.1 type and is not claimed as supported. A CPU domain is
+    a node with its own DCD and ExecutableDevice; hostcollocation only groups instances on one host."""
+    text = any_files["sca_mapping.md"]
+    section = text.split("## Coverage checklist")[1].split("## Concepts")[0]
+    rows = [line for line in section.splitlines() if line.startswith("| ")]
+    resource = [r for r in rows if "`CF::ResourceComponent`" in r]
+    assert len(resource) == 1 and "| Not supported |" in resource[0] and "not an SCA 4.1 type" in resource[0]
+    per_component = [r for r in rows if "Per-component interface" in r]
+    assert len(per_component) == 1 and "ResourceComponent" not in per_component[0]
+    assert "six base application interfaces one by one" in per_component[0]
+    concepts = text.split("## Concepts")[1]
+    cpu = [line for line in concepts.splitlines() if line.startswith("| CPU domain of a board")]
+    assert len(cpu) == 1 and "a node: `hostcollocation`" not in cpu[0]
+    assert "device configuration descriptor" in cpu[0] and "`ExecutableDevice`" in cpu[0]
+    assert "`hostcollocation` in the SAD only says that the instances it groups run on one host" in cpu[0]
+    assert "a WaveForge-defined composite that is not an SCA 4.1 type" in any_files["README.md"]
+    # S-13: the identifier is documented in its SCA77 form.
+    assert "`<componentinstantiation id>:<application name>`" in text
+
+
 def test_mapping_documents_the_lowering_of_request_reply_interfaces(showcase_ir, showcase_files):
     text = showcase_files["sca_mapping.md"]
     section = text.split("## Request/reply and operations interfaces")[1].split("## Instances")[0]
