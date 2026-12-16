@@ -22,6 +22,11 @@ class Diagnostic:
         return f"{self.severity.upper():7} {self.rule_id:10} {self.path}: {self.message}{hint}"
 
 
+def _path_key(path: str) -> list[tuple[int, int, str]]:
+    """Sort key of a model path: numeric segments in numeric order (/bindings/2 before /bindings/10)."""
+    return [(0, int(seg), "") if seg.isascii() and seg.isdigit() else (1, 0, seg) for seg in path.split("/")]
+
+
 class Diagnostics:
     """Collects diagnostics; output order is deterministic."""
 
@@ -42,7 +47,8 @@ class Diagnostics:
 
     @property
     def items(self) -> list[Diagnostic]:
-        return sorted(set(self._items), key=lambda d: (SEVERITY_ORDER[d.severity], d.rule_id, d.path, d.message))
+        return sorted(set(self._items),
+                      key=lambda d: (SEVERITY_ORDER[d.severity], d.rule_id, _path_key(d.path), d.message))
 
     @property
     def has_errors(self) -> bool:

@@ -26,6 +26,18 @@ def validate_model_file(model_path: Path, deployment: str | None = None,
 
 
 def plan_ir(model: dict, deployment: str, diags: Diagnostics, pack_dirs: list[Path] | None = None) -> dict | None:
+    """The resolved IR of one deployment, or None with the errors added to `diags`.
+
+    The deployment is judged on its own: errors already in `diags` (for example those of another
+    deployment) do not stop it, so a caller that loops over the deployments reports all of them.
+    """
+    local = Diagnostics()
+    ir = _plan_ir(model, deployment, local, pack_dirs)
+    diags.extend(local)
+    return ir
+
+
+def _plan_ir(model: dict, deployment: str, diags: Diagnostics, pack_dirs: list[Path] | None = None) -> dict | None:
     dep = next((d for d in model["deployments"] if d["id"] == deployment), None)
     if dep is None:
         diags.error("E-DEP-01", "/deployments", f"unknown deployment '{deployment}'",

@@ -7,6 +7,9 @@
 //                    [--set <instance>.<property>=<value>]... [--expect <instance>.<property>=<value>]...
 //                    [--timeout-ms N] [--run-ms N] [--wait-server-ms N] [-ORB<option> <value>]...
 //
+// Values: numbers, true/false, text; a sequence is [v,v,v]; a struct is {field=value,field=value}
+// (configure may name a subset of the fields).
+//
 // Scenarios (every one ends with releaseObject on the application, which ends the server):
 //   full            initialize -> query -> configure -> start -> wait for traffic -> query the
 //                   counters -> stop -> releaseObject, all life cycle steps on the application
@@ -36,6 +39,7 @@
 
 #include "CF_base.hh"
 #include "WFRemote.hh"
+#include "wf_corba/idl_features.hpp"
 
 namespace {
 
@@ -93,6 +97,27 @@ void line(const std::string &name, bool ok, const std::string &detail)
 
 std::string showProperties(const CF::Properties &list);
 
+void showElement(std::ostream &out, CORBA::Octet v) { out << static_cast<unsigned>(v); }
+void showElement(std::ostream &out, CORBA::Boolean v) { out << (v ? "true" : "false"); }
+template <class T> void showElement(std::ostream &out, T v) { out << v; }
+
+// "[a,b,c]" when the any holds this sequence type.
+template <class Seq>
+bool showSequence(const CORBA::Any &any, std::ostream &out)
+{
+    const Seq *seq = nullptr;
+    if (!(any >>= seq) || seq == nullptr) {
+        return false;
+    }
+    out << '[';
+    for (CORBA::ULong n = 0; n < seq->length(); ++n) {
+        if (n) out << ',';
+        showElement(out, (*seq)[n]);
+    }
+    out << ']';
+    return true;
+}
+
 std::string show(const CORBA::Any &any)
 {
     CORBA::TypeCode_var type = any.type();
@@ -115,10 +140,13 @@ std::string show(const CORBA::Any &any)
     case CORBA::tk_string: { const char *v = ""; any >>= v; out << v; break; }
     default: {
         const CF::Properties *fields = nullptr;
-@SHOW_SEQUENCES@
-        if (any >>= fields) {
+        if (any >>= fields) {   // a struct property: one entry per field
             out << '{' << showProperties(*fields) << '}';
-        } else {
+        } else if (!(showSequence<CORBA::OctetSeq>(any, out) || showSequence<CORBA::BooleanSeq>(any, out)
+                     || showSequence<CORBA::UShortSeq>(any, out) || showSequence<CORBA::ULongSeq>(any, out)
+                     || showSequence<CORBA::ULongLongSeq>(any, out) || showSequence<CORBA::ShortSeq>(any, out)
+                     || showSequence<CORBA::LongSeq>(any, out) || showSequence<CORBA::LongLongSeq>(any, out)
+                     || showSequence<CORBA::FloatSeq>(any, out) || showSequence<CORBA::DoubleSeq>(any, out))) {
             out << "(value of kind " << static_cast<int>(type->kind()) << ")";
         }
     }
@@ -183,8 +211,85 @@ bool parse(const std::string &text, const CORBA::Any &like, CORBA::Any &out)
         return true;
     }
     default:
-        return false;
+        break;
     }
+    // A struct: "{field=value,field=value}", any subset of the fields. `like` is the current value.
+    const CF::Properties *fields = nullptr;
+    if (like >>= fields) {
+        if (text.size() < 2 || text.front() != '{' || text.back() != '}') return false;
+        CF::Properties wanted;
+        std::istringstream in(text.substr(1, text.size() - 2));
+        std::string pair;
+        while (std::getline(in, pair, ',')) {
+            const std::size_t eq = pair.find('=');
+            if (eq == std::string::npos) return false;
+            const std::string id = pair.substr(0, eq);
+            bool found = false;
+            for (CORBA::ULong n = 0; n < fields->length() && !found; ++n) {
+                if (id == (*fields)[n].id.in()) {
+                    const CORBA::ULong k = wanted.length();
+                    wanted.length(k + 1);
+                    wanted[k].id = id.c_str();
+                    if (!parse(pair.substr(eq + 1), (*fields)[n].value, wanted[k].value)) return false;
+                    found = true;
+                }
+            }
+            if (!found) return false;
+        }
+        out <<= wanted;
+        return true;
+    }
+    // A sequence: "[v,v,v]".
+    if (type->kind() == CORBA::tk_sequence && text.size() >= 2 && text.front() == '[' && text.back() == ']') {
+        CORBA::TypeCode_var content = type->content_type();
+        while (content->kind() == CORBA::tk_alias) {
+            content = content->content_type();
+        }
+        std::vector<std::string> parts;
+        std::istringstream in(text.substr(1, text.size() - 2));
+        std::string part;
+        while (std::getline(in, part, ',')) {
+            parts.push_back(part);
+        }
+        const CORBA::ULong count = static_cast<CORBA::ULong>(parts.size());
+#define WF_PARSE_SEQUENCE(KIND, SEQ, CAST, CONVERT)                                  \
+    case CORBA::KIND: {                                                             \
+        CORBA::SEQ seq;                                                             \
+        seq.length(count);                                                          \
+        for (CORBA::ULong n = 0; n < count; ++n) {                                  \
+            errno = 0;                                                              \
+            seq[n] = static_cast<CAST>(CONVERT);                                    \
+            if (parts[n].empty() || *end != '\0' || errno != 0) return false;       \
+        }                                                                           \
+        out <<= seq;                                                                \
+        return true;                                                                \
+    }
+        switch (content->kind()) {
+        WF_PARSE_SEQUENCE(tk_octet, OctetSeq, CORBA::Octet, std::strtoull(parts[n].c_str(), &end, 0))
+        WF_PARSE_SEQUENCE(tk_ushort, UShortSeq, CORBA::UShort, std::strtoull(parts[n].c_str(), &end, 0))
+        WF_PARSE_SEQUENCE(tk_ulong, ULongSeq, CORBA::ULong, std::strtoull(parts[n].c_str(), &end, 0))
+        WF_PARSE_SEQUENCE(tk_ulonglong, ULongLongSeq, CORBA::ULongLong, std::strtoull(parts[n].c_str(), &end, 0))
+        WF_PARSE_SEQUENCE(tk_short, ShortSeq, CORBA::Short, std::strtoll(parts[n].c_str(), &end, 0))
+        WF_PARSE_SEQUENCE(tk_long, LongSeq, CORBA::Long, std::strtoll(parts[n].c_str(), &end, 0))
+        WF_PARSE_SEQUENCE(tk_longlong, LongLongSeq, CORBA::LongLong, std::strtoll(parts[n].c_str(), &end, 0))
+        WF_PARSE_SEQUENCE(tk_float, FloatSeq, CORBA::Float, std::strtod(parts[n].c_str(), &end))
+        WF_PARSE_SEQUENCE(tk_double, DoubleSeq, CORBA::Double, std::strtod(parts[n].c_str(), &end))
+        case CORBA::tk_boolean: {
+            CORBA::BooleanSeq seq;
+            seq.length(count);
+            for (CORBA::ULong n = 0; n < count; ++n) {
+                if (parts[n] != "true" && parts[n] != "false") return false;
+                seq[n] = parts[n] == "true";
+            }
+            out <<= seq;
+            return true;
+        }
+        default:
+            return false;
+        }
+#undef WF_PARSE_SEQUENCE
+    }
+    return false;
 }
 
 std::string describe(const CORBA::Exception &e)
@@ -215,7 +320,13 @@ std::string describe(const CORBA::Exception &e)
         return "CF::TestableInterface::UnknownTest";
     }
     if (const CF::PortAccessor::InvalidPort *x = CF::PortAccessor::InvalidPort::_downcast(&e)) {
+#if WF_CORBA_INVALID_PORT_HAS_CONNECTION
+        return "CF::PortAccessor::InvalidPort: port '" + std::string(x->invalidConnections.portConnectionId.portName)
+               + "', connection '" + std::string(x->invalidConnections.portConnectionId.connectionId) + "', errorCode "
+               + std::to_string(x->invalidConnections.errorCode);
+#else
         return "CF::PortAccessor::InvalidPort: " + std::string(x->msg);
+#endif
     }
     if (const CORBA::SystemException *x = CORBA::SystemException::_downcast(&e)) {
         return std::string("CORBA::") + x->_name() + " (the server is not reachable or the call was not completed)";

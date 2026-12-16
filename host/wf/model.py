@@ -23,12 +23,45 @@ def _no_duplicate_keys(pairs):
     return seen
 
 
+def _no_constants(name: str):
+    raise ValueError(f"'{name}' is not a JSON number; write a finite number")
+
+
 def load_json(path: Path) -> dict:
-    """Parse JSON, rejecting oversized files and duplicate keys."""
+    """Parse JSON, rejecting oversized files, duplicate keys, NaN/Infinity and absurd nesting.
+
+    A UTF-8 byte-order mark (written by some editors) is accepted and ignored.
+    """
     data = Path(path).read_bytes()
     if len(data) > MAX_MODEL_BYTES:
         raise ValueError(f"{path}: file larger than {MAX_MODEL_BYTES} bytes")
-    return json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    elif data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        raise ValueError("the file is encoded as UTF-16; save it as UTF-8")
+    try:
+        return json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicate_keys, parse_constant=_no_constants)
+    except RecursionError:
+        raise ValueError("the JSON is nested too deeply to be a model") from None
+
+
+def read_error_text(path: Path, exc: Exception) -> str:
+    """Plain words for what went wrong while reading and parsing a JSON file."""
+    if isinstance(exc, FileNotFoundError):
+        return f"file not found: {path}"
+    if isinstance(exc, IsADirectoryError):
+        return f"{path} is a directory, not a file"
+    if isinstance(exc, PermissionError):
+        return f"no permission to read {path}"
+    if isinstance(exc, OSError):
+        return f"{path} cannot be read ({exc.strerror or exc})"
+    if isinstance(exc, UnicodeDecodeError):
+        return f"the file is not UTF-8 text (byte {exc.start} cannot be decoded); save it as UTF-8"
+    if isinstance(exc, json.JSONDecodeError):
+        if not exc.doc.strip():
+            return "the file is empty"
+        return f"not valid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}"
+    return str(exc)
 
 
 def canonical_json(obj) -> str:
@@ -69,7 +102,7 @@ def load_model_source(path: Path, diags: Diagnostics) -> dict | None:
     try:
         model = load_json(path)
     except (OSError, ValueError) as exc:
-        diags.error("E-PARSE-01", "/", f"cannot read model: {exc}")
+        diags.error("E-PARSE-01", "/", f"cannot read model: {read_error_text(path, exc)}")
         return None
     if not isinstance(model, dict):
         diags.error("E-PARSE-01", "/", "model root must be an object")
@@ -112,7 +145,7 @@ def load_pack(board_id: str, diags: Diagnostics, extra_dirs: list[Path] | None =
     try:
         pack = load_json(path)
     except (OSError, ValueError) as exc:
-        diags.error("E-PACK-02", str(path), f"cannot read board pack: {exc}")
+        diags.error("E-PACK-02", str(path), f"cannot read board pack: {read_error_text(path, exc)}")
         return None
     local = Diagnostics()
     validate_pack_schema(pack, local)

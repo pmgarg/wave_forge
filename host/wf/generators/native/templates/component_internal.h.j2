@@ -7,14 +7,9 @@
 
 #include "{{ c.id }}.h"
 
-/* One instance. The assembly defines these as static objects and fills in the wiring.
- * Properties are atomics: any context may read them while configure writes them. */
-struct {{ c.id }} {
-    const char *id;                  /* instance id from the model */
-    wf_app *app;                     /* application manager, for request_stop; may be NULL */
-{% for p in c.uses %}
-    wf_conn *port_{{ p.id }};        /* connection behind uses port `{{ p.id }}`; NULL when not connected */
-{% endfor %}
+/* What lives as long as the instance: its properties and the user state. Properties can be
+ * read from any context while configure (or the component's own setter) writes them. */
+typedef struct {
 {% for p in c.properties %}
 {% if p.shape == "scalar" %}
     _Atomic {{ p.c_type }} prop_{{ p.id }};
@@ -25,12 +20,32 @@ struct {{ c.id }} {
     } prop_{{ p.id }};
 {% endif %}
 {% endfor %}
+    atomic_flag configuring;         /* one configure per instance at a time */
     {{ c.id }}_state state;          /* user state, by value */
+} {{ c.id }}_data;
+
+/* One instance, as the hooks see it. The assembly defines these as static objects and fills
+ * in the wiring. configure hands on_configure a copy of this small struct with `candidate`
+ * set (see {{ c.id }}_gen.c); everywhere else `candidate` is NULL. */
+struct {{ c.id }} {
+    const char *id;                  /* instance id from the model */
+    wf_app *app;                     /* application manager, for request_stop; may be NULL */
+{% for p in c.uses %}
+    wf_conn *port_{{ p.id }};        /* connection behind uses port `{{ p.id }}`; NULL when not connected */
+{% endfor %}
+    {{ c.id }}_data *d;              /* properties and user state */
+    const void *candidate;           /* inside on_configure: the value being checked, else NULL */
+    uint32_t candidate_index;        /* the property that `candidate` belongs to */
 };
 
 /* SCA-shaped operations (initialize, configure, query, start, stop, releaseObject, runTest). */
 extern const wf_component_ops {{ c.id }}_ops;
 extern const wf_property_desc {{ c.id }}_properties[];
+{% if c.has_rw %}
+/* Test seam, NULL in a deployment: called just before on_configure with the instance as every
+ * other context sees it at that moment. */
+extern void (*{{ c.id }}_configure_probe)(const {{ c.id }} *self, uint32_t prop_index);
+{% endif %}
 
 /* Entry points the runtime calls; each forwards to the typed user hook. */
 {% for p in c.provides %}

@@ -1088,7 +1088,9 @@ class StudioService:
                 return {"created": False, "provider": self.agent_status()["provider"], "diagnostics": [],
                         "message": f"Nothing was drafted: {exc}"}
             self._bind(target)
-        return {"created": True, "model_path": str(self.model_path), "ok": result.get("ok"),
+            drafted = self._read_model_file()[0]
+            seeded = self._seed_user_logic(drafted) if isinstance(drafted, dict) else []
+        return {"created": True, "model_path": str(self.model_path), "ok": result.get("ok"), "seeded": seeded,
                 "diagnostics": result.get("diagnostics", []), "counts": result.get("counts", {}),
                 "notes": [str(n)[:300] for n in result.get("notes", [])][:30], "provider": result.get("provider"),
                 "missing": result.get("missing", []), "unknown_component_ids": result.get("unknown_component_ids", []),

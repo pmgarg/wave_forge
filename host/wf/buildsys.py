@@ -343,21 +343,43 @@ class StepResult:
     message: str
     products: list[str] = field(default_factory=list)
     log: str = ""
+    diagnosis: dict | None = None   # for a failed step: first errors, where they are, hints
+    log_file: str = ""
 
     def to_dict(self) -> dict:
-        return {"unit": self.unit, "kind": self.kind, "status": self.status, "message": self.message,
+        data = {"unit": self.unit, "kind": self.kind, "status": self.status, "message": self.message,
                 "products": self.products}
+        if self.diagnosis:
+            data["diagnosis"] = self.diagnosis
+        if self.log_file:
+            data["log_file"] = self.log_file
+        return data
 
 
 def _run_tool(cmd: list[str], cwd: Path | None = None, env: dict | None = None, timeout: float | None = None):
+    """Run a build tool to its end. If wf is interrupted or dies, the tool and its children go too."""
     try:
-        proc = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              text=True, errors="replace", timeout=timeout)
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors="replace", preexec_fn=_child_setup())
     except FileNotFoundError as exc:
         raise BuildsysError(f"tool not found: {cmd[0]}", EXIT_MISSING) from exc
-    except subprocess.TimeoutExpired as exc:
-        return 124, (exc.stdout or "") + f"\n{cmd[0]}: timed out after {timeout} s\n"
-    return proc.returncode, proc.stdout
+    try:
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _signal_group(proc, signal.SIGKILL)
+            out, _ = proc.communicate()
+            return 124, (out or "") + f"\n{cmd[0]}: timed out after {timeout} s\n"
+        return proc.returncode, out
+    finally:
+        if proc.poll() is None:             # interrupted: take the whole tool tree down
+            _signal_group(proc, signal.SIGTERM)
+            try:
+                proc.wait(timeout=3)
+            except (subprocess.TimeoutExpired, BaseException):   # noqa: BLE001
+                _signal_group(proc, signal.SIGKILL)
+        if proc.stdout is not None:
+            proc.stdout.close()
 
 
 def _tail(text: str, lines: int = 40) -> str:
@@ -378,6 +400,12 @@ def expected_executable(o: Output, unit: Unit, proc: dict) -> Path | None:
 
 
 def _cmake_unit(o: Output, unit: Unit, strict: bool, jobs: int | None, say) -> StepResult:
+    if not (o.gen / "CMakeLists.txt").is_file():
+        only_fpga = all(p["kind"] == "fpga" for p in unit.processes)
+        return StepResult(unit.name, unit.kind, "skipped",
+                          ("this deployment has no software process: there is nothing for `wf build` to compile "
+                           "(the FPGA part is in gen/fpga)") if only_fpga else
+                          "gen/CMakeLists.txt is missing: generate with the native backend")
     for tool in ("cmake", "ninja"):
         if shutil.which(tool) is None:
             return StepResult(unit.name, unit.kind, "skipped", f"{tool} is not installed")
@@ -491,22 +519,110 @@ def _compile_check_unit(o: Output, unit: Unit, say) -> StepResult:
                       log=log)
 
 
-def build(o: Output, strict: bool = False, jobs: int | None = None, say=None) -> tuple[int, list[StepResult]]:
+_COMPILER_ERROR = re.compile(r"^(?P<file>[^\s:][^:\n]*):(?P<line>\d+)(?::\d+)?: (?:fatal )?error: (?P<text>.*)$")
+_LINKER_ERROR = re.compile(r"undefined reference to [`'](?P<symbol>[^']+)'|multiple definition of [`'](?P<dup>[^']+)'")
+_CMAKE_ERROR = re.compile(r"^CMake Error")
+
+
+def diagnose_build(o: Output, log: str, limit: int = 12) -> dict:
+    """The first errors of a build log and where they are: your code, generated code, or elsewhere."""
+    lines, where = [], set()
+    gen, user, rt = str(o.gen) + os.sep, str(o.user_dir) + os.sep, str(runtime_dir()) + os.sep
+    rows = log.splitlines()
+    for index, row in enumerate(rows):
+        m = _COMPILER_ERROR.match(row.strip())
+        if m:
+            path = os.path.abspath(m.group("file")) if os.path.isabs(m.group("file")) else m.group("file")
+            if path.startswith(user):
+                where.add("user")
+            elif path.startswith(gen):
+                where.add("generated")
+            elif path.startswith(rt):
+                where.add("runtime")
+            else:
+                where.add("generated" if "/gen/" in path else "other")
+        elif _LINKER_ERROR.search(row):
+            where.add("link")
+        elif _CMAKE_ERROR.match(row):
+            where.add("cmake")
+            row = " ".join(r.strip() for r in rows[index:index + 3] if r.strip())
+        else:
+            continue
+        if len(lines) < limit:
+            lines.append(row.strip())
+    hints = []
+    if "user" in where:
+        hints.append(f"the error is in your code under {o.user_dir}: fix it there")
+    if "generated" in where:
+        hints.append("the error is in generated code under gen/: do not edit it. Usually the model and your code "
+                     "disagree (run `wf generate` and read its user code lines); if the model alone causes it, "
+                     "that is a defect of the generator and worth a report")
+    if "link" in where:
+        hints.append("the linker misses or finds twice a function: a hook the model requires is not defined in "
+                     "your code, or is defined in two files (`wf generate` lists missing hooks)")
+    if "cmake" in where:
+        hints.append("CMake refused the generated project: usually two ids of the model that become the same "
+                     "target or file name")
+    if "runtime" in where:
+        hints.append("the error is in the WaveForge runtime: that is a defect of the installation, not of your model")
+    return {"errors": lines, "where": sorted(where), "hints": hints}
+
+
+def check_hooks(o: Output) -> list[dict]:
+    """Model evolution check: user sources that lack hooks the current model calls.
+
+    The same comparison as `wf generate` prints, from the IR saved in the output directory.
+    """
+    try:
+        from wf.generators import native
+        arts = native.plan(o.ir)
+    except Exception:   # noqa: BLE001 - an IR of another tool version: the compiler will speak instead
+        return []
+    reports = artifacts.check_user_code(arts, o.user_dir)
+    for rep in reports:
+        rep.pop("new_hooks_text", None)
+        hint = artifacts.new_hooks_path(rep["path"])
+        if rep["missing_hooks"] and (o.out / hint).is_file():
+            rep["new_hooks_file"] = hint
+    return reports
+
+
+def build(o: Output, strict: bool = False, jobs: int | None = None, say=None,
+          hook_check: bool = True) -> tuple[int, list[StepResult]]:
     """Build every unit of the output directory. Returns (exit code, results)."""
     say = say or (lambda text: print(text, file=sys.stderr))
     results: list[StepResult] = []
-    for unit in plan_units(o):
-        if unit.kind == "cmake":
-            res = _cmake_unit(o, unit, strict, jobs, say)
-        elif unit.kind == "compile_check":
-            res = _compile_check_unit(o, unit, say)
-        else:
-            res = StepResult(unit.name, unit.kind, "skipped", unit.note)
+    reports = check_hooks(o) if hook_check else []
+    if any(rep["missing_hooks"] for rep in reports):
+        # Stop before the compiler: the linker would only say "undefined reference".
+        text = "\n".join(artifacts.format_user_code_report(reports, o.out))
+        missing = sum(len(rep["missing_hooks"]) for rep in reports)
+        res = StepResult("user code", "hooks", "failed",
+                         f"{missing} hook(s) that the model requires are not defined in your code "
+                         "(nothing was compiled; --no-hook-check skips this check)", log=text + "\n")
+        res.diagnosis = {"errors": text.splitlines(), "where": ["hooks"],
+                         "hints": ["add the hooks (their template text is in the file named above), or run "
+                                   "`wf generate` again if the model changed since"]}
         results.append(res)
-        (unit.build_dir or o.build).mkdir(parents=True, exist_ok=True)
-        ((unit.build_dir or o.build) / f"wf-build-{unit.name}.log").write_text(res.log)
+    else:
+        for line in artifacts.format_user_code_report(reports, o.out):
+            say(f"note: {line}")
+        for unit in plan_units(o):
+            if unit.kind == "cmake":
+                res = _cmake_unit(o, unit, strict, jobs, say)
+            elif unit.kind == "compile_check":
+                res = _compile_check_unit(o, unit, say)
+            else:
+                res = StepResult(unit.name, unit.kind, "skipped", unit.note)
+            if res.status == "failed":
+                res.diagnosis = diagnose_build(o, res.log)
+            results.append(res)
+            (unit.build_dir or o.build).mkdir(parents=True, exist_ok=True)
+            log_path = (unit.build_dir or o.build) / f"wf-build-{unit.name}.log"
+            log_path.write_text(res.log)
+            res.log_file = str(log_path)
     if any(r.status == "failed" for r in results):
-        code = EXIT_TOOL
+        code = EXIT_BUILD
     elif any(r.status == "skipped" and r.kind != "skipped" for r in results):
         code = EXIT_MISSING
     else:
@@ -521,8 +637,18 @@ def print_build(results: list[StepResult], stream=None) -> None:
     stream = stream or sys.stderr
     for r in results:
         print(f"  {r.unit:10} {r.status:8} {r.message}", file=stream)
-        if r.status == "failed" and r.log:
-            print(_tail(r.log), file=stream)
+        if r.status != "failed":
+            continue
+        diag = r.diagnosis or {}
+        if diag.get("errors"):
+            for line in diag["errors"]:
+                print(f"      {line}", file=stream)
+        elif r.log:
+            print(_tail(r.log, 25), file=stream)
+        for hint in diag.get("hints", []):
+            print(f"    hint: {hint}", file=stream)
+        if r.log_file:
+            print(f"    full log: {r.log_file}", file=stream)
 
 
 # --------------------------------------------------------------------------- run
@@ -569,13 +695,40 @@ def _cleanup_shm(run_id: str) -> list[str]:
     removed = []
     shm = Path("/dev/shm")
     if shm.is_dir():
-        for entry in shm.iterdir():
+        try:
+            entries = list(shm.iterdir())
+        except OSError:
+            entries = []
+        for entry in entries:
             if run_id in entry.name:
                 try:
                     entry.unlink()
                     removed.append(entry.name)
                 except OSError:
                     pass
+    return sorted(removed)
+
+
+def _cleanup_sockets(ir: dict, run_id: str, run_dir: Path) -> list[str]:
+    """Socket files of this run: in the run directory and in directories the model configures."""
+    removed = []
+    places = {run_dir}
+    for conn in ir.get("connections", []):
+        directory = ((conn.get("transport") or {}).get("config") or {}).get("directory")
+        if isinstance(directory, str) and directory:
+            places.add(Path(directory))
+    for place in places:
+        try:
+            entries = list(place.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if stat.S_ISSOCK(entry.lstat().st_mode) and (place == run_dir or run_id in entry.name):
+                    entry.unlink()
+                    removed.append(str(entry))
+            except OSError:
+                pass
     return sorted(removed)
 
 
@@ -606,28 +759,28 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
                 merged["full"] = int(conn.get("full", 0) or 0)
             if role in ("local", "rx"):
                 merged["delivered"] = int(conn.get("delivered", 0) or 0)
-            if "connected" in conn:
-                merged["connected"] = bool(conn["connected"])
-            for extra in ("malformed", "version_mismatch", "seq_gaps", "errors", "refused"):
+            for extra in ("malformed", "version_mismatch", "seq_gaps", "errors"):
                 if extra in conn:
                     merged[extra] = merged.get(extra, 0) + int(conn[extra] or 0)
     for conn in ir["connections"]:
         if conn["id"] in connections:
-            connections[conn["id"]]["scope"] = conn["scope"]
-            connections[conn["id"]]["transport"] = conn["transport"]["id"]
-    # --cycle-connection: the verdict comes from the process that holds the sending end.
-    cycle = None
-    for pid, rep in reports.items():
-        test = (rep.get("result") or {}).get("connection_test")
-        if test and (cycle is None or "passed" in test):
-            cycle = {**test, "process": pid}
-    if cycle is not None and "passed" not in cycle:
-        cycle["passed"] = False   # no process ran it: the process with the sending end did not report
+            merged = connections[conn["id"]]
+            merged["scope"] = conn["scope"]
+            merged["transport"] = conn["transport"]["id"]
+            merged["overflow"] = conn.get("overflow", "return_full")
+            merged["lossy"] = merged["overflow"] in LOSSY_POLICIES
+    dropped_lossy = sum(c["dropped"] for c in connections.values() if c.get("lossy"))
+    dropped = sum(c["dropped"] for c in connections.values())
+    guard_on = bool(guard) and all(guard)
     return {
-        **({"connection_test": cycle} if cycle is not None else {}),
-        "heap_violations": violations,
-        "heap_guard": bool(guard) and all(guard),
-        "dropped": sum(c["dropped"] for c in connections.values()),
+        # Without the heap guard nothing was measured: null, not a zero that reads like a result.
+        "heap_violations": violations if guard_on else None,
+        "heap_guard": guard_on,
+        "dropped": dropped,
+        "dropped_lossy": dropped_lossy,               # on links whose policy allows loss: reported, not judged
+        "dropped_reliable": dropped - dropped_lossy,  # on return_full links: these fail the run
+        "messages_moved": sum(max(c["sent"], c["delivered"]) for c in connections.values()),
+        "model_connections": len(ir["connections"]),
         "deadline_miss": sum(c["deadline_miss"] for c in connections.values()),
         "instances": instances,
         "connections": connections,
@@ -635,22 +788,88 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
     }
 
 
+def nothing_moved(summary: dict) -> bool:
+    """True when the model has connections and no message crossed any of them."""
+    return bool(summary.get("model_connections")) and not summary.get("messages_moved")
+
+
+def acceptance_of(report: dict) -> dict:
+    """The one acceptance rule of `wf run` and `wf test`.
+
+    A run is accepted when every process reported status ok and exit code 0, no message was
+    dropped on a connection whose overflow policy is return_full, and no heap violation was
+    counted. Drops on connections declared lossy (drop_new, drop_oldest, keep_latest) are
+    reported and do not fail the run.
+    """
+    summary = report["summary"]
+    return {
+        "processes_ok": all(p["ok"] for p in report["processes"].values()),
+        "no_drops": summary["dropped_reliable"] == 0,
+        "no_heap_violations": not summary["heap_violations"],
+    }
+
+
 _OVERRIDE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)=(.+)$", re.S)
+_INT_RANGES = {"u8": (0, 2**8 - 1), "u16": (0, 2**16 - 1), "u32": (0, 2**32 - 1), "u64": (0, 2**64 - 1),
+               "i8": (-2**7, 2**7 - 1), "i16": (-2**15, 2**15 - 1), "i32": (-2**31, 2**31 - 1),
+               "i64": (-2**63, 2**63 - 1)}
+_INT_TEXT = re.compile(r"^([+-]?)(0[xX][0-9a-fA-F]+|[0-9]+)$")
+_REAL_TEXT = re.compile(r"^[+-]?((\d+\.?\d*|\.\d+)([eE][+-]?\d+)?|0[xX]([0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)([pP][+-]?\d+)?)$")
+_FLT_MAX = 3.4028234663852886e38
+
+
+def value_problem(prop: dict, text: str) -> str | None:
+    """Why `text` is not a value of the property type, or None. The same rules as the process applies."""
+    kind = prop.get("type")
+    if kind in _INT_RANGES:
+        low, high = _INT_RANGES[kind]
+        m = _INT_TEXT.match(text)
+        if not m or (low == 0 and m.group(1)):
+            return f"'{text}' is not {'an unsigned' if low == 0 else 'a signed'} integer (decimal, 0x hex or 0 octal)"
+        digits = m.group(2)
+        try:
+            value = int(digits, 16) if digits[:2].lower() == "0x" else \
+                int(digits, 8) if len(digits) > 1 and digits[0] == "0" else int(digits)
+        except ValueError:
+            return f"'{text}' is not a valid octal number (a leading 0 means octal)"
+        if m.group(1) == "-":
+            value = -value
+        if not low <= value <= high:
+            return f"{text} is outside the range of {kind} ({low} to {high})"
+        return None
+    if kind == "bool":
+        return None if text in ("true", "false", "1", "0") else f"'{text}' is not a bool (true, false, 1 or 0)"
+    if kind in ("f32", "f64"):
+        if not _REAL_TEXT.match(text):
+            return f"'{text}' is not a finite number"
+        try:
+            value = float.fromhex(text) if "x" in text.lower() else float(text)
+        except (ValueError, OverflowError):
+            return f"'{text}' is not a finite number"
+        if not math.isfinite(value) or (kind == "f32" and abs(value) > _FLT_MAX):
+            return f"{text} is outside the range of {kind}"
+        return None
+    if kind == "string" and not text.startswith('"'):
+        limit = prop.get("max_length")
+        if isinstance(limit, int) and len(text.encode("utf-8", "replace")) > limit:
+            return f"the text is longer than max_length {limit}"
+    return None     # struct, sequence and quoted text: checked by the process that owns the instance
 
 
 def check_overrides(ir: dict, overrides: list[str] | None) -> None:
-    """Reject a --set that names nothing in the model before any process is started.
+    """Reject a --set that cannot work before any process is started.
 
     Every process gets every --set and ignores the ones for instances it does not host, so
-    a misspelt name would otherwise fail in one process while the others wait for it.
-    The value itself is parsed and range checked by the process that owns the instance.
+    a misspelt name or a value of the wrong type would otherwise fail in one process while
+    the others wait for it. Whether the component accepts a well-formed value (on_configure)
+    is still decided by the process that owns the instance.
     """
     instances = {i["id"]: i for i in ir["instances"]}
     for spec in overrides or []:
         m = _OVERRIDE.match(spec)
         if not m:
             raise BuildsysError(f"--set {spec}: expected <instance>.<property>=<value>", EXIT_USAGE)
-        iid, pid, _ = m.groups()
+        iid, pid, text = m.groups()
         if iid not in instances:
             raise BuildsysError(f"--set {spec}: no instance '{iid}' in deployment '{ir['deployment']}' "
                                 f"(instances: {', '.join(sorted(instances))})", EXIT_USAGE)
@@ -662,22 +881,137 @@ def check_overrides(ir: dict, overrides: list[str] | None) -> None:
                                 EXIT_USAGE)
         if prop["access"] != "readwrite":
             raise BuildsysError(f"--set {spec}: property '{pid}' of '{iid}' is read-only", EXIT_USAGE)
-        if "configure" not in prop.get("kinds", ["configure"]):
-            raise BuildsysError(f"--set {spec}: property '{pid}' of '{iid}' is not of the kind 'configure' "
-                                f"(kinds: {', '.join(prop['kinds'])})", EXIT_USAGE)
+        problem = value_problem(prop, text)
+        if problem:
+            raise BuildsysError(f"--set {spec}: {problem} (property '{pid}' of '{iid}' has type {prop.get('type')})",
+                                EXIT_USAGE)
+
+
+def check_run_options(duration_ms, timeout_s) -> None:
+    """Range checks for callers that do not come through the command line parser."""
+    if isinstance(duration_ms, bool) or not isinstance(duration_ms, int) or not 0 <= duration_ms <= MAX_DURATION_MS:
+        raise BuildsysError(f"--duration-ms {duration_ms}: expected a whole number of milliseconds from 0 "
+                            f"(no limit) to {MAX_DURATION_MS}", EXIT_USAGE)
+    if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or not math.isfinite(timeout_s) \
+            or not 0 < timeout_s <= MAX_TIMEOUT_S:
+        raise BuildsysError(f"--timeout-s {timeout_s}: expected a number of seconds greater than 0", EXIT_USAGE)
+
+
+def duration_ms_arg(text: str) -> int:
+    """argparse type of --duration-ms."""
+    import argparse
+    try:
+        value = int(text, 10)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a whole number of milliseconds") from None
+    if not 0 <= value <= MAX_DURATION_MS:
+        raise argparse.ArgumentTypeError(f"{text} is out of range (0 = no limit, at most {MAX_DURATION_MS} ms)")
+    return value
+
+
+def timeout_s_arg(text: str) -> float:
+    """argparse type of --timeout-s."""
+    import argparse
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a number of seconds") from None
+    if not math.isfinite(value) or not 0 < value <= MAX_TIMEOUT_S:
+        raise argparse.ArgumentTypeError(f"{text} is out of range (a number of seconds greater than 0)")
+    return value
+
+
+class _Tail:
+    """Follows a growing log file and tells when a marker line appeared."""
+
+    def __init__(self, path: Path, marker: str):
+        self.path, self.marker = path, marker.encode()
+        self.offset = 0
+        self.carry = b"\n"          # the start of the file is the start of a line
+        self.seen = False
+
+    def poll(self) -> bool:
+        if self.seen:
+            return True
+        try:
+            with open(self.path, "rb") as stream:
+                stream.seek(self.offset)
+                data = stream.read(1 << 20)
+        except OSError:
+            return False
+        if not data:
+            return False
+        self.offset += len(data)
+        buf = self.carry + data
+        if b"\n" + self.marker + b"\n" in buf:
+            self.seen = True
+            return True
+        cut = buf.rfind(b"\n")
+        rest = buf[cut:] if cut >= 0 else b""
+        self.carry = rest if 0 < len(rest) <= len(self.marker) + 1 else b"-"
+        return False
+
+
+def _read_log(path: Path) -> tuple[str, int]:
+    """(text of the end of a log file, bytes skipped at its start)."""
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as stream:
+            skipped = max(0, size - READ_LOG_BYTES)
+            stream.seek(skipped)
+            data = stream.read()
+    except OSError:
+        return "", 0
+    return data.decode("utf-8", errors="replace"), skipped
+
+
+def _capped_lines(lines: list[str], path: Path, count: int = 50) -> tuple[list[str], bool]:
+    """The last `count` lines within REPORT_LOG_BYTES; the full text stays in `path`."""
+    kept: list[str] = []
+    used = 0
+    truncated = len(lines) > count
+    for line in reversed(lines[-count:]):
+        size = len(line.encode("utf-8", "replace")) + 1
+        if used + size > REPORT_LOG_BYTES:
+            room = REPORT_LOG_BYTES - used
+            if room > 256:
+                kept.append(line.encode("utf-8", "replace")[:room - 64].decode("utf-8", "ignore")
+                            + f" ... [line cut: {size - 1} bytes]")
+            truncated = True
+            break
+        kept.append(line)
+        used += size
+    kept.reverse()
+    if truncated and used + 256 > REPORT_LOG_BYTES or (truncated and len(lines) > count and used > REPORT_LOG_BYTES // 2):
+        kept.insert(0, f"[output truncated here: the full log is in {path}]")
+    return kept, truncated
+
+
+def _supports_linger(o: Output, pid: str) -> bool:
+    """Whether the generated entry point of a process knows the orderly-stop option."""
+    try:
+        return LINGER_OPTION in (o.gen / "processes" / pid / "wf_main.c").read_text(errors="replace")
+    except OSError:
+        return False
 
 
 def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: list[str] | None = None,
-        quiet: bool = True, cycle_connection: str | None = None) -> tuple[int, dict]:
-    """Launch every process of a host deployment and aggregate the WF_RESULT lines."""
+        quiet: bool = True) -> tuple[int, dict]:
+    """Launch every process of a host deployment and aggregate the WF_RESULT lines.
+
+    Stop order. A process whose component requested stop (or whose duration elapsed) prints
+    WF_STOP_REQUESTED and keeps running; wf then stops the other processes first and that
+    process last, so what the others still had to send is received and counted, and no
+    message is dropped only because the receiver left early.
+
+    Interrupts. SIGINT, SIGTERM and SIGHUP stop every process, the shared memory objects and
+    sockets of the run are removed, the partial report is returned with exit code 128 + signal.
+    """
     reason = host_runnable(o)
     if reason:
         raise BuildsysError(reason + "; `wf run` only runs host deployments", EXIT_MISSING)
+    check_run_options(duration_ms, timeout_s)
     check_overrides(o.ir, overrides)
-    if cycle_connection is not None and cycle_connection not in {c["id"] for c in o.ir["connections"]}:
-        raise BuildsysError(f"--cycle-connection {cycle_connection}: no such connection in deployment "
-                            f"'{o.ir['deployment']}' (connections: "
-                            f"{', '.join(c['id'] for c in o.ir['connections'])})", EXIT_USAGE)
     exes, missing = _find_executables(o)
     if missing:
         raise BuildsysError(f"no executable for process(es) {', '.join(missing)} in {o.build}; "
@@ -697,65 +1031,108 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
         args += ["--duration-ms", str(int(duration_ms))]
     for spec in overrides or []:
         args += ["--set", spec]
-    if cycle_connection is not None:
-        # Every process gets it; the one that holds the sending end runs the test.
-        args += ["--cycle-connection", cycle_connection]
     if quiet:
         args.append("--quiet")
 
     children: dict[str, subprocess.Popen] = {}
     files = {}
+    tails: dict[str, _Tail] = {}
     started = time.monotonic()
     timed_out = False
+    interrupted: int | None = None
+    requesters: list[str] = []          # processes that announced their stop, in order
     terminated: set[str] = set()
     killed: set[str] = set()
-    try:
-        # Receivers of links wait for their peers, so the start order does not matter.
-        for pid in sorted(procs, key=lambda p: (p in primary, p)):
-            out_f = open(run_dir / f"{pid}.stdout", "wb")
-            err_f = open(run_dir / f"{pid}.stderr", "wb")
-            files[pid] = (out_f, err_f)
-            children[pid] = subprocess.Popen([str(exes[pid]), *args], stdout=out_f, stderr=err_f, env=env,
-                                             cwd=run_dir, stdin=subprocess.DEVNULL)
-        deadline = started + timeout_s
-        while True:
-            if any(children[p].poll() is not None for p in primary):
-                break          # an application process finished: the run is over
-            if all(c.poll() is not None for c in children.values()):
-                break
-            if any(c.poll() not in (None, 0) for c in children.values()):
-                break          # a process failed: the others would only wait for it
-            if time.monotonic() >= deadline:
-                timed_out = True
-                break
-            time.sleep(0.01)
-        # Give the other application processes a moment to finish on their own, then stop the rest.
-        for pid, child in children.items():
-            if child.poll() is None:
-                child.send_signal(signal.SIGTERM)
+    removed: list[str] = []
+
+    def alive(pids) -> list[str]:
+        return [pid for pid in pids if pid in children and children[pid].poll() is None]
+
+    def terminate(pids, grace_s: float) -> None:
+        """SIGTERM, then wait for the exit; a second interrupt cuts the wait short."""
+        targets = alive(pids)
+        for pid in targets:
+            _signal_group(children[pid], signal.SIGTERM)
+            if pid not in requesters:
                 terminated.add(pid)
-        grace = time.monotonic() + TERMINATE_GRACE_S
-        while any(c.poll() is None for c in children.values()) and time.monotonic() < grace:
-            time.sleep(0.01)
-    finally:
-        for pid, child in children.items():
-            if child.poll() is None:
-                child.kill()
-                killed.add(pid)
+        limit = time.monotonic() + grace_s
+        while alive(targets) and time.monotonic() < limit and _SIGNALS.count < 2:
+            time.sleep(0.002)
+
+    with _deferred_signals():
+        try:
             try:
-                child.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                pass
-        for out_f, err_f in files.values():
-            out_f.close()
-            err_f.close()
+                # Receivers of links wait for their peers, so the start order does not matter.
+                for pid in sorted(procs, key=lambda p: (p in primary, p)):
+                    out_f = open(run_dir / f"{pid}.stdout", "wb")
+                    err_f = open(run_dir / f"{pid}.stderr", "wb")
+                    files[pid] = (out_f, err_f)
+                    extra = [LINGER_OPTION, str(LINGER_MS)] if _supports_linger(o, pid) else []
+                    if extra:
+                        tails[pid] = _Tail(run_dir / f"{pid}.stdout", STOP_MARKER)
+                    children[pid] = subprocess.Popen([str(exes[pid]), *args, *extra], stdout=out_f, stderr=err_f,
+                                                     env=env, cwd=run_dir, stdin=subprocess.DEVNULL,
+                                                     preexec_fn=_child_setup())
+                deadline = started + timeout_s
+                while True:
+                    if _SIGNALS.pending is not None:
+                        interrupted = _SIGNALS.pending
+                        break
+                    for pid, tail in tails.items():
+                        if pid not in requesters and tail.poll():
+                            requesters.append(pid)
+                    if requesters:
+                        break          # a process decided to stop: begin the orderly stop
+                    if any(children[p].poll() is not None for p in primary):
+                        break          # an application process finished: the run is over
+                    if all(c.poll() is not None for c in children.values()):
+                        break
+                    if any(c.poll() not in (None, 0) for c in children.values()):
+                        break          # a process failed: the others would only wait for it
+                    if time.monotonic() >= deadline:
+                        timed_out = True
+                        break
+                    time.sleep(0.002)
+            except KeyboardInterrupt:   # no handler installed (library use): the same as SIGINT
+                interrupted = signal.SIGINT
+            # Orderly stop: everyone who did not ask for the stop goes first, while the
+            # requesters still receive; then the requesters. After a time-out or an interrupt
+            # there is no order to keep.
+            try:
+                if requesters and interrupted is None and not timed_out:
+                    terminate([pid for pid in children if pid not in requesters], TERMINATE_GRACE_S)
+                    for pid, tail in tails.items():      # late announcements still count as "self"
+                        if pid not in requesters and tail.poll():
+                            requesters.append(pid)
+                            terminated.discard(pid)
+                terminate(list(children), TERMINATE_GRACE_S)
+            except KeyboardInterrupt:
+                interrupted = interrupted or signal.SIGINT
+            if interrupted is None and _SIGNALS.pending is not None:
+                interrupted = _SIGNALS.pending
+        finally:
+            # Whatever happened above: no process and no endpoint of this run stays behind.
+            for pid, child in children.items():
+                if child.poll() is None:
+                    _signal_group(child, signal.SIGKILL)
+                    killed.add(pid)
+                try:
+                    child.wait(timeout=5)
+                except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                    pass
+            for out_f, err_f in files.values():
+                out_f.close()
+                err_f.close()
+            removed = _cleanup_shm(run_id)
+            removed_sockets = _cleanup_sockets(ir, run_id, run_dir)
     elapsed = time.monotonic() - started
 
     reports: dict[str, dict] = {}
-    all_ok = not timed_out
+    all_ok = not timed_out and interrupted is None
     for pid in sorted(procs):
-        stdout = (run_dir / f"{pid}.stdout").read_text(errors="replace")
-        stderr = (run_dir / f"{pid}.stderr").read_text(errors="replace")
+        stdout_path, stderr_path = run_dir / f"{pid}.stdout", run_dir / f"{pid}.stderr"
+        stdout, skipped = _read_log(stdout_path)
+        stderr, _ = _read_log(stderr_path)
         result, problem = _parse_result(stdout)
         code = children[pid].returncode if pid in children else None
         is_fpga = procs[pid]["kind"] == "fpga"
@@ -769,38 +1146,63 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
                     problem = f"{result['heap_violations']} heap violation(s) in strict contexts"
                 else:
                     problem = f"exit code {code}"
+            if not result.get("heap_guard"):
+                result = {**result, "heap_violations": None}    # not measured
         elif is_fpga and pid in terminated and pid not in killed and code in (0, -signal.SIGTERM):
             ok, problem = True, None    # a simulation model without a result line, stopped by wf run
         else:
             ok = False
         if pid in killed:
             ok, problem = False, "did not stop after SIGTERM and was killed"
-        log = [ln for ln in stdout.splitlines() if not ln.startswith(RESULT_PREFIX)]
+        lines = stdout.splitlines()
+        log, log_cut = _capped_lines([ln for ln in lines if not ln.startswith(RESULT_PREFIX) and ln != STOP_MARKER],
+                                     stdout_path)
+        err, err_cut = _capped_lines(stderr.splitlines(), stderr_path)
         reports[pid] = {
             "ok": ok, "exit_code": code, "kind": procs[pid]["kind"], "execution": procs[pid]["execution"],
-            "primary": pid in primary, "stopped_by": "kill" if pid in killed else "sigterm" if pid in terminated else "self",
+            "primary": pid in primary,
+            "stopped_by": "kill" if pid in killed else "sigterm" if pid in terminated else "self",
+            "stop_requested": pid in requesters,
             "problem": problem, "result": result,
-            "log": log[-50:], "stderr": stderr.splitlines()[-50:],
-            "stdout_file": str(run_dir / f"{pid}.stdout"), "stderr_file": str(run_dir / f"{pid}.stderr"),
+            "log": log, "stderr": err, "log_truncated": bool(log_cut or err_cut or skipped),
+            "stdout_file": str(stdout_path), "stderr_file": str(stderr_path),
         }
         all_ok = all_ok and ok
-    removed = _cleanup_shm(run_id)
     summary = _merge_summary(ir, reports)
-    all_ok = all_ok and summary["heap_violations"] == 0
     report = {
-        "ok": all_ok, "model": ir["model_id"], "deployment": ir["deployment"], "run_id": run_id,
+        "ok": False, "model": ir["model_id"], "deployment": ir["deployment"], "run_id": run_id,
         "elapsed_s": round(elapsed, 3), "timed_out": timed_out, "timeout_s": timeout_s,
+        "interrupted": signal.Signals(interrupted).name if interrupted is not None else None,
         "duration_ms": duration_ms, "overrides": list(overrides or []),
+        "stop_requested_by": list(requesters),
         "processes": reports, "summary": summary, "leftover_shm_removed": removed,
+        "leftover_sockets_removed": removed_sockets,
+        "nothing_moved": nothing_moved(summary),
     }
-    (run_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    return (EXIT_OK if all_ok else EXIT_FAILED), report
+    report["acceptance"] = acceptance_of(report)
+    report["ok"] = all_ok and all(report["acceptance"].values())
+    try:
+        (run_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    except OSError:
+        pass
+    if interrupted is not None:
+        return 128 + int(interrupted), report
+    return (EXIT_OK if report["ok"] else EXIT_FAILED), report
+
+
+def heap_text(summary: dict) -> str:
+    if summary.get("heap_guard"):
+        return f"heap guard on, heap violations {summary['heap_violations']}"
+    return "heap guard off: heap use not measured (build with --strict to measure it)"
 
 
 def print_run(report: dict, stream=None) -> None:
     stream = stream or sys.stdout
+    state = "ok" if report["ok"] else "FAILED"
+    if report.get("interrupted"):
+        state = f"INTERRUPTED by {report['interrupted']} (partial report)"
     print(f"run {report['run_id']}: {report['model']} / {report['deployment']}: "
-          f"{'ok' if report['ok'] else 'FAILED'} in {report['elapsed_s']} s"
+          f"{state} in {report['elapsed_s']} s"
           + (" (timed out)" if report["timed_out"] else ""), file=stream)
     for pid, rep in report["processes"].items():
         line = f"  process {pid:12} {'ok' if rep['ok'] else 'FAILED':6} exit {rep['exit_code']}, stopped by {rep['stopped_by']}"
@@ -809,25 +1211,22 @@ def print_run(report: dict, stream=None) -> None:
         print(line, file=stream)
         if not rep["ok"]:
             for text in (rep["log"] + rep["stderr"])[-12:]:
-                print(f"      {text}", file=stream)
+                print(f"      {text[:2000]}", file=stream)
     s = report["summary"]
     for iid, inst in s["instances"].items():
         props = ", ".join(f"{k}={json.dumps(v)}" for k, v in (inst.get("properties") or {}).items())
         print(f"  instance {iid:11} {inst.get('state', '?'):11} {props}", file=stream)
     for cid, conn in s["connections"].items():
         print(f"  connection {cid:12} sent {conn['sent']}, delivered {conn['delivered']}, full {conn['full']}, "
-              f"dropped {conn['dropped']}, deadline misses {conn['deadline_miss']}"
-              + (f", refused while disconnected {conn['refused']}" if conn.get("refused") else ""), file=stream)
-    cycle = s.get("connection_test")
-    if cycle:
-        if cycle.get("passed"):
-            print(f"  connection test {cycle['connection']}: passed in process {cycle['process']}: "
-                  f"{cycle['sent_before']} sent, disconnected, {cycle['refused']} send(s) refused and "
-                  f"{cycle['sent_while_disconnected']} sent, reconnected, {cycle['sent_after']} sent", file=stream)
-        else:
-            print(f"  connection test {cycle['connection']}: FAILED (see the log of process {cycle['process']})",
-                  file=stream)
-    print(f"  heap guard {'on' if s['heap_guard'] else 'off'}, heap violations {s['heap_violations']}", file=stream)
+              f"dropped {conn['dropped']}{' (' + conn['overflow'] + ': allowed)' if conn['dropped'] and conn.get('lossy') else ''}, "
+              f"deadline misses {conn['deadline_miss']}", file=stream)
+    if s["dropped"]:
+        print(f"  dropped: {s['dropped_reliable']} on return_full connections (these fail the run), "
+              f"{s['dropped_lossy']} on connections whose overflow policy allows loss (reported only)", file=stream)
+    if report.get("nothing_moved"):
+        print("  no message crossed any connection: this run shows that the processes start and stop, nothing more",
+              file=stream)
+    print(f"  {heap_text(s)}", file=stream)
 
 
 # --------------------------------------------------------------------------- component tests (ctest)

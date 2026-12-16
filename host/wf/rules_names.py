@@ -94,13 +94,14 @@ def _ids(items) -> list[tuple[int, dict]]:
     return [(i, item) for i, item in enumerate(items or []) if isinstance(item, dict) and isinstance(item.get("id"), str)]
 
 
-def _case_rule(entries: list[tuple[str, str, str]], why: str, diags: Diagnostics) -> None:
+def _case_rule(entries: list[tuple[str, str, str]], why: str, diags: Diagnostics, cross_only: bool = False) -> None:
     """E-NAME-01 over (what, id, path) entries of one namespace. Identical ids are not reported
-    here: inside one list that is E-REF-01, across lists E-NAME-05."""
+    here: inside one list that is E-REF-01, across lists E-NAME-05. With `cross_only`, only pairs
+    of different kinds are reported (the pairs of one kind belong to another call)."""
     seen: dict[str, tuple[str, str]] = {}
     for what, ident, path in entries:
         first = seen.setdefault(ident.lower(), (what, ident))
-        if first[1] != ident:
+        if first[1] != ident and not (cross_only and first[0] == what):
             diags.error("E-NAME-01", path,
                         f"{what} '{ident}' and {first[0]} '{first[1]}' differ only in upper and lower case; {why}",
                         f"rename one of them so that the ids also differ when written in one case")
@@ -241,7 +242,7 @@ def _case_rules(model: dict, diags: Diagnostics) -> None:
              "after the id, so the two would collide")
     _case_rule(msgs + comps, c_why, diags)
     _case_rule(msgs + ifaces, "the generated IDL declares both in one module and IDL compares names without regard "
-                              "to case", diags)
+                              "to case", diags, cross_only=True)
     _case_rule(ifaces, "the generated IDL declares both in one module and IDL compares names without regard to case",
                diags)
     asm = model.get("assembly") or {}
@@ -309,9 +310,11 @@ def _local_rules(model: dict, diags: Diagnostics) -> None:
                 seen.setdefault(name, origin)
     for ci, comp in _ids(model.get("components")):
         seen2: dict[str, tuple[str, str]] = {}
+        pairs: set[tuple[str, str]] = set()
         for name, origin, path in _component_names(comp, f"/components/{ci}"):
             first = seen2.setdefault(name, (origin, path))
-            if first[0] != origin:
+            if first[0] != origin and (origin, first[0]) not in pairs:
+                pairs.add((origin, first[0]))       # one diagnostic per pair of elements
                 # report at the model element (port, timer, property) rather than at the component
                 where = path if path.count("/") > 2 else first[1]
                 diags.error("E-NAME-04", where,
@@ -323,14 +326,19 @@ def _global_rules(model: dict, diags: Diagnostics) -> None:
     """E-NAME-05: the same generated name from two different components or messages, and an
     interface with the id of a message."""
     names, headers = _model_names(model)
+    pairs: set[tuple[str, str]] = set()
     for table, kind in ((names, "C name"), (headers, "header file")):
         seen: dict[str, tuple[str, str, str]] = {}
         for name, owner, origin, path in table.entries:
             first = seen.setdefault(name, (owner, origin, path))
-            if first[0] != owner:
-                diags.error("E-NAME-05", path if path.count("/") >= first[2].count("/") else first[2],
-                            f"{owner} and {first[0]} both generate the {kind} '{name}' ({origin} of {owner}, "
-                            f"{first[1]} of {first[0]})", "rename one of them in the model")
+            if first[0] == owner or (owner, first[0]) in pairs:
+                continue
+            pairs.add((owner, first[0]))            # one diagnostic per pair of elements
+            if owner.lower() == first[0].lower():
+                continue                            # ids that differ only in case: E-NAME-01 says so
+            diags.error("E-NAME-05", path if path.count("/") >= first[2].count("/") else first[2],
+                        f"{owner} and {first[0]} both generate the {kind} '{name}': it is {origin} of {owner} "
+                        f"and {first[1]} of {first[0]}", "rename one of them in the model")
     messages = {m["id"]: i for i, m in _ids(model.get("messages"))}
     for ii, iface in _ids(model.get("interfaces")):
         if iface["id"] in messages:
@@ -473,10 +481,12 @@ def check_deployment_names(model: dict, dep: dict, dpath: str, placed: dict, con
                 variables += [(f"link_{cid}_{'tx' if src else 'rx'}", origin, dpath), (f"scratch_{cid}", origin, dpath)]
             variables.append((f"pool_{cid}", origin, dpath))
         seen: dict[str, tuple[str, str]] = {}
+        pairs: set[tuple[str, str]] = set()
         for name, origin, path in variables:
             if name in seen:
                 first = seen[name]
-                if first[0] != origin:
+                if first[0] != origin and (origin, first[0]) not in pairs:
+                    pairs.add((origin, first[0]))
                     diags.error("E-NAME-07", path if path != dpath else first[1],
                                 f"process '{pid}': {origin} and {first[0]} both generate the C name '{name}'",
                                 "rename one of them in the model")

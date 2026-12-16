@@ -8,7 +8,7 @@
 
 {{ c.id }}_state *{{ c.id }}_state_of({{ c.id }} *self)
 {
-    return &self->state;
+    return &self->d->state;
 }
 
 const char *{{ c.id }}_instance_id(const {{ c.id }} *self)
@@ -65,6 +65,21 @@ wf_status {{ c.id }}_{{ p.id }}_send({{ c.id }} *self, const {{ p.message }} *ms
 {% if c.properties %}
 
 /* ---- properties --------------------------------------------------------- */
+/* How a property is read and written.
+ *
+ * A scalar is one atomic object. A string, struct or sequence is kept twice: the writer fills
+ * the copy that is not in use and then switches `version`; a reader copies the one in use and
+ * repeats when a switch happened meanwhile. Readers never wait, in any context.
+ *
+ * configure never shows a value that was not accepted. It checks the candidate (size, kind,
+ * terminator, count, range), then calls on_configure with a short-lived view of the instance
+ * in which the getter of that one property returns the candidate, and publishes the value only
+ * when the hook returns WF_OK. Every other context reads the previous value until then. */
+
+static bool has_candidate(const {{ c.id }} *self, uint32_t prop_index)
+{
+    return self->candidate != NULL && self->candidate_index == prop_index;
+}
 {% if c.needs_text_ok %}
 
 /* A string value must hold its terminator; what follows the terminator is cleared. */
@@ -94,13 +109,21 @@ static bool bool_ok(const bool *value)
 
 {{ p.c_type }} {{ c.id }}_get_{{ p.id }}(const {{ c.id }} *self)
 {
-    return atomic_load_explicit(&self->prop_{{ p.id }}, memory_order_relaxed);
+{% if not p.readonly %}
+    if (has_candidate(self, {{ p.macro }})) {   /* inside on_configure: the value being checked */
+        {{ p.c_type }} candidate;
+
+        memcpy(&candidate, self->candidate, sizeof candidate);
+        return candidate;
+    }
+{% endif %}
+    return atomic_load_explicit(&self->d->prop_{{ p.id }}, memory_order_relaxed);
 }
 {% if p.readonly %}
 
 void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, {{ p.c_type }} value)
 {
-    atomic_store_explicit(&self->prop_{{ p.id }}, value, memory_order_relaxed);
+    atomic_store_explicit(&self->d->prop_{{ p.id }}, value, memory_order_relaxed);
 }
 {% endif %}
 {% else %}
@@ -114,17 +137,21 @@ _Static_assert(offsetof({{ p.c_type }}, {{ f.id }}) == {{ f.offset }}u, "{{ p.c_
 _Static_assert(sizeof({{ p.c_type }}) == {{ p.storage_bytes }}u, "{{ p.c_type }}: the compiler's layout differs from the model's");
 _Static_assert(offsetof({{ p.c_type }}, items) == {{ p.items_offset }}u, "{{ p.c_type }}.items: unexpected offset");
 {% endif %}
-/* `{{ p.id }}` ({{ p.shape }}) is kept twice. The writer fills the copy that is not in use and
- * then switches `version`; a reader copies the one in use and repeats when a switch happened
- * meanwhile. Readers never wait. The one writer is {{ "the component (one context)" if p.readonly else "configure" }}. */
+/* `{{ p.id }}` ({{ p.shape }}): the one writer is {{ "the component itself (one context)" if p.readonly else "configure" }}. */
 static void read_{{ p.id }}(const {{ c.id }} *self, void *out)
 {
     unsigned version;
 
+{% if not p.readonly %}
+    if (has_candidate(self, {{ p.macro }})) {   /* inside on_configure: the value being checked */
+        memcpy(out, self->candidate, sizeof self->d->prop_{{ p.id }}.value[0]);
+        return;
+    }
+{% endif %}
     do {
-        version = atomic_load_explicit(&self->prop_{{ p.id }}.version, memory_order_acquire);
-        memcpy(out, &self->prop_{{ p.id }}.value[version & 1u], sizeof self->prop_{{ p.id }}.value[0]);
-    } while (atomic_load_explicit(&self->prop_{{ p.id }}.version, memory_order_acquire) != version);
+        version = atomic_load_explicit(&self->d->prop_{{ p.id }}.version, memory_order_acquire);
+        memcpy(out, &self->d->prop_{{ p.id }}.value[version & 1u], sizeof self->d->prop_{{ p.id }}.value[0]);
+    } while (atomic_load_explicit(&self->d->prop_{{ p.id }}.version, memory_order_acquire) != version);
 }
 
 void {{ c.id }}_get_{{ p.id }}(const {{ c.id }} *self, {{ "char" if p.shape == "string" else p.c_type }} *out)
@@ -136,22 +163,22 @@ void {{ c.id }}_get_{{ p.id }}(const {{ c.id }} *self, {{ "char" if p.shape == "
 {% if p.shape == "string" %}
 void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, const char *text)
 {
-    const unsigned version = atomic_load_explicit(&self->prop_{{ p.id }}.version, memory_order_relaxed);
-    char *next = self->prop_{{ p.id }}.value[(version + 1u) & 1u];
+    const unsigned version = atomic_load_explicit(&self->d->prop_{{ p.id }}.version, memory_order_relaxed);
+    char *next = self->d->prop_{{ p.id }}.value[(version + 1u) & 1u];
     size_t n = 0;
 
     while (text != NULL && n < {{ p.macro_max }} && text[n] != '\0') {
         next[n] = text[n];
         n++;
     }
-    memset(next + n, 0, sizeof self->prop_{{ p.id }}.value[0] - n);
-    atomic_store_explicit(&self->prop_{{ p.id }}.version, version + 1u, memory_order_release);
+    memset(next + n, 0, sizeof self->d->prop_{{ p.id }}.value[0] - n);
+    atomic_store_explicit(&self->d->prop_{{ p.id }}.version, version + 1u, memory_order_release);
 }
 {% else %}
 void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, const {{ p.c_type }} *value)
 {
-    const unsigned version = atomic_load_explicit(&self->prop_{{ p.id }}.version, memory_order_relaxed);
-    {{ p.c_type }} *next = &self->prop_{{ p.id }}.value[(version + 1u) & 1u];
+    const unsigned version = atomic_load_explicit(&self->d->prop_{{ p.id }}.version, memory_order_relaxed);
+    {{ p.c_type }} *next = &self->d->prop_{{ p.id }}.value[(version + 1u) & 1u];
 
     memcpy(next, value, sizeof *next);
 {% if p.shape == "sequence" %}
@@ -163,7 +190,7 @@ void {{ c.id }}_set_{{ p.id }}({{ c.id }} *self, const {{ p.c_type }} *value)
     next->{{ f.id }}[sizeof next->{{ f.id }} - 1u] = '\0';
 {% endfor %}
 {% endif %}
-    atomic_store_explicit(&self->prop_{{ p.id }}.version, version + 1u, memory_order_release);
+    atomic_store_explicit(&self->d->prop_{{ p.id }}.version, version + 1u, memory_order_release);
 }
 {% endif %}
 {% endif %}
@@ -215,34 +242,45 @@ static wf_status op_initialize(void *instance)
     return {{ c.id }}_on_initialize(({{ c.id }} *)instance);
 }
 
-/* PropertySet::configure. Checks the index, the access mode and the size, stores the
- * value, then asks the user hook; a hook error restores the previous value. */
-static wf_status op_configure(void *instance, uint32_t prop_index, const void *value, size_t bytes)
-{
 {% if c.has_rw %}
-    {{ c.id }} *self = ({{ c.id }} *)instance;
+/* Test seam: when set, called just before on_configure with the instance as every other
+ * context sees it. The generated tests use it to prove that a candidate is not visible yet. */
+void (*{{ c.id }}_configure_probe)(const {{ c.id }} *self, uint32_t prop_index);
+
+/* The user's verdict on a candidate. The hook gets a view of the instance: same ports, same
+ * state, same properties, except that the getter of `prop_index` returns the candidate. */
+static wf_status ask_user({{ c.id }} *self, uint32_t prop_index, const void *candidate)
+{
+    {{ c.id }} view = *self;
+
+    if ({{ c.id }}_configure_probe != NULL) {
+        {{ c.id }}_configure_probe(self, prop_index);
+    }
+    view.candidate = candidate;
+    view.candidate_index = prop_index;
+    return {{ c.id }}_on_configure(&view, prop_index);
+}
+
+/* One property of one instance at a time (see op_configure). */
+static wf_status configure_locked({{ c.id }} *self, uint32_t prop_index, const void *value)
+{
     wf_status st;
 
-    if (value == NULL || prop_index >= {{ c.upper }}_PROPERTY_COUNT) {
-        return WF_INVALID;
-    }
-    if ({{ c.id }}_properties[prop_index].readonly || bytes != {{ c.id }}_properties[prop_index].bytes) {
-        return WF_INVALID;
-    }
     switch (prop_index) {
 {% for p in c.properties if not p.readonly %}
     case {{ p.macro }}: {
 {% if p.shape != "scalar" %}
-        const unsigned version = atomic_load_explicit(&self->prop_{{ p.id }}.version, memory_order_relaxed);
+        /* The copy that is not in use is the workspace: no reader looks at it. */
+        const unsigned version = atomic_load_explicit(&self->d->prop_{{ p.id }}.version, memory_order_relaxed);
 {% if p.shape == "string" %}
-        char *next = self->prop_{{ p.id }}.value[(version + 1u) & 1u];
+        char *next = self->d->prop_{{ p.id }}.value[(version + 1u) & 1u];
 
-        memcpy(next, value, sizeof self->prop_{{ p.id }}.value[0]);
-        if (!text_ok(next, sizeof self->prop_{{ p.id }}.value[0])) {
+        memcpy(next, value, sizeof self->d->prop_{{ p.id }}.value[0]);
+        if (!text_ok(next, sizeof self->d->prop_{{ p.id }}.value[0])) {
             return WF_INVALID;   /* not NUL terminated */
         }
 {% elif p.shape == "struct" %}
-        {{ p.c_type }} *next = &self->prop_{{ p.id }}.value[(version + 1u) & 1u];
+        {{ p.c_type }} *next = &self->d->prop_{{ p.id }}.value[(version + 1u) & 1u];
 
         memcpy(next, value, sizeof *next);
 {% for f in p.fields if f.string %}
@@ -256,7 +294,7 @@ static wf_status op_configure(void *instance, uint32_t prop_index, const void *v
         }
 {% endfor %}
 {% else %}
-        {{ p.c_type }} *next = &self->prop_{{ p.id }}.value[(version + 1u) & 1u];
+        {{ p.c_type }} *next = &self->d->prop_{{ p.id }}.value[(version + 1u) & 1u];
 
         memcpy(next, value, sizeof *next);
         if (next->count > {{ p.macro_max }}) {
@@ -280,18 +318,17 @@ static wf_status op_configure(void *instance, uint32_t prop_index, const void *v
             next->items[i] = 0;
         }
 {% endif %}
-        atomic_store_explicit(&self->prop_{{ p.id }}.version, version + 1u, memory_order_release);
-        st = {{ c.id }}_on_configure(self, prop_index);
-        if (st != WF_OK) {
-            /* Switch back: the previous value is still in the other copy. */
-            atomic_store_explicit(&self->prop_{{ p.id }}.version, version + 2u, memory_order_release);
+        st = ask_user(self, prop_index, next);
+        if (st == WF_OK) {
+            /* Accepted: switch the copies. Readers get the old or the new value, never a mix. */
+            atomic_store_explicit(&self->d->prop_{{ p.id }}.version, version + 1u, memory_order_release);
         }
         return st;
     }
-{% elif p.type == "bool" %}
+{% else %}
+{% if p.type == "bool" %}
         uint8_t raw;
         bool next;
-        bool prev;
 
         memcpy(&raw, value, sizeof raw);
         if (raw > 1u) {
@@ -300,7 +337,6 @@ static wf_status op_configure(void *instance, uint32_t prop_index, const void *v
         next = (raw != 0u);
 {% else %}
         {{ p.c_type }} next;
-        {{ p.c_type }} prev;
 
         memcpy(&next, value, sizeof next);
 {% if p.range_checks %}
@@ -309,11 +345,9 @@ static wf_status op_configure(void *instance, uint32_t prop_index, const void *v
         }
 {% endif %}
 {% endif %}
-{% if p.shape == "scalar" %}
-        prev = atomic_exchange_explicit(&self->prop_{{ p.id }}, next, memory_order_relaxed);
-        st = {{ c.id }}_on_configure(self, prop_index);
-        if (st != WF_OK) {
-            atomic_store_explicit(&self->prop_{{ p.id }}, prev, memory_order_relaxed);
+        st = ask_user(self, prop_index, &next);
+        if (st == WF_OK) {
+            atomic_store_explicit(&self->d->prop_{{ p.id }}, next, memory_order_relaxed);   /* accepted: publish */
         }
         return st;
     }
@@ -322,6 +356,31 @@ static wf_status op_configure(void *instance, uint32_t prop_index, const void *v
     default:
         return WF_INVALID;
     }
+}
+
+{% endif %}
+/* PropertySet::configure. Checks the index, the access mode, the size and the value, asks
+ * the user hook about the candidate, and publishes the value only when the hook accepts it.
+ * A refused value was never visible to any other context. Two configure calls on one
+ * instance do not overlap: the second gets WF_STATE and changes nothing. */
+static wf_status op_configure(void *instance, uint32_t prop_index, const void *value, size_t bytes)
+{
+{% if c.has_rw %}
+    {{ c.id }} *self = ({{ c.id }} *)instance;
+    wf_status st;
+
+    if (value == NULL || prop_index >= {{ c.upper }}_PROPERTY_COUNT) {
+        return WF_INVALID;
+    }
+    if ({{ c.id }}_properties[prop_index].readonly || bytes != {{ c.id }}_properties[prop_index].bytes) {
+        return WF_INVALID;
+    }
+    if (atomic_flag_test_and_set_explicit(&self->d->configuring, memory_order_acquire)) {
+        return WF_STATE;   /* another configure of this instance is in progress */
+    }
+    st = configure_locked(self, prop_index, value);
+    atomic_flag_clear_explicit(&self->d->configuring, memory_order_release);
+    return st;
 {% else %}
     /* No read-write property: every configure request is invalid. */
     (void)instance;
@@ -357,7 +416,7 @@ static wf_status op_query(void *instance, uint32_t prop_index, void *value, size
 {% else %}
     case {{ p.macro }}:
         read_{{ p.id }}(self, value);
-        *bytes = sizeof self->prop_{{ p.id }}.value[0];
+        *bytes = sizeof self->d->prop_{{ p.id }}.value[0];
         return WF_OK;
 {% endif %}
 {% endfor %}

@@ -223,10 +223,25 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
         w(f"OUT/build/sca/framework/sca_demo --fail-initialize {fail}   # failure path: create() rolls back, exit code 1")
         w("```")
         w("")
-        w("Options: `--run-ms N` (how long traffic flows, default 200), `--traffic-ms N` (give up waiting for "
-          "traffic, default 3000), `--connection ID` (the connection to disconnect and reconnect), "
-          "`--fail-initialize INSTANCE`, `--quiet`. The last line is `SCA_DEMO_RESULT {...}` with the status, the "
-          "number of steps, the heap-guard state and the number of heap violations after the freeze point.")
+        w("Options: `--run-ms N` (wait at most N ms for the application to finish its run, that is to request "
+          "stop; default 10000), `--traffic-ms N` (give up waiting for the first traffic, default 3000), "
+          "`--connection ID` (the connection to disconnect and reconnect; default: the first one that carried "
+          "traffic), `--live-switch`, `--fail-initialize INSTANCE`, `--quiet`. The last line is "
+          "`SCA_DEMO_RESULT {...}` with the status, the number of steps, the heap-guard state and the number of "
+          "heap violations after the freeze point.")
+        w("")
+        w("The connection is disconnected and reconnected after the application finished its run: one send is "
+          "tried while it is disconnected (refused with `WF_ERR_NOT_CONNECTED`, counted in `wf_conn_stats.refused`) "
+          "and one after the reconnect (accepted). With `--live-switch` the same is done while traffic flows; the "
+          "messages the sender offers during those 50 ms are refused, so an application that checks its own run "
+          "when it is stopped (the reference waveform counts refused sends as errors) then makes the stop step "
+          "fail. That is the application's verdict about its data, not a fault of the facade, and the demo "
+          "reports it as it is.")
+        w("")
+        w("`--fail-initialize INSTANCE` replaces the `initialize` operation of that component by one that fails. "
+          "`create()` then returns `CREATE_APPLICATION_ERROR`, the components that were initialised before are "
+          "released in reverse order, the capacity is returned, and the demo checks that state "
+          "(`\"rollback\": \"verified\"` in the result line). The exit code is 1 because a step failed.")
         w("")
         w("`sca_demo` is built by `wf build` together with the SCA adapter library; when that library is not built "
           "(no C++ compiler) neither is the demo. To run it as a ctest test, configure the build tree with "

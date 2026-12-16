@@ -155,6 +155,21 @@ void MacScheduler_request_stop(MacScheduler *self);                            /
 
 Handlers and timers run in the execution context the model assigns; the runtime serialises
 everything that runs in one context. Hooks must not block, allocate or retain `msg`.
+
+The transport `local_queue` keeps that rule for every model: the message is queued to the context
+of the receiving port. The transport `direct` calls the receiving handler from the sender's thread,
+inside the sender's send, so the resolver accepts a `direct` binding only when the rule still
+holds (`E-LINK-04`): the implementation of the receiving instance has no timers, every connection
+into the receiving instance is bound to `direct`, and all of them come from one sending instance
+whose implementation has exactly one execution context. Direct connections must not form a cycle
+(`E-LINK-05`): a handler would run nested inside a send of its own instance, with the buffers of
+that send still on loan. Everything else is bound to `local_queue`.
+
+Ids become C, CMake and IDL names. The resolver refuses ids that differ only in case, reserved
+words of C and C++, the prefixes `wf_` and `wfgen_`, and ids whose derived names collide
+(`E-NAME-01` to `E-NAME-07`, with the path of the element to rename); property values that are not
+finite or do not fit `f32`/`f64` are `E-VALUE-01`/`E-VALUE-02`. The rules are in
+`host/wf/rules_names.py` and `host/wf/rules_deploy.py`.
 The generated code implements `wf_component_ops` for each instance (initialize, configure, query,
 start, stop, release_object, run_test) by calling the hooks, and registers the instance with the
 application manager (`wf_app`) in `start_order`.

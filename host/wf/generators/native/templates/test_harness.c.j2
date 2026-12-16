@@ -9,6 +9,7 @@
 #define INSTANCE_ID "uut"
 #define QUEUE_DEPTH {{ c.upper }}_HARNESS_QUEUE_DEPTH
 
+static {{ c.id }}_data uut_data;
 static {{ c.id }} uut;
 static wf_component uut_component;
 static wf_component *uut_components[1] = {&uut_component};
@@ -146,23 +147,27 @@ void {{ c.id }}_harness_reset(void)
 
     uut.id = INSTANCE_ID;
     uut.app = &uut_app;
+    uut.d = &uut_data;
+    uut.candidate = NULL;
+    uut.candidate_index = 0u;
+    atomic_flag_clear(&uut_data.configuring);
 {% for p in c.uses %}
     uut.port_{{ p.id }} = &conn_{{ p.id }};
 {% endfor %}
 {% for p in c.properties %}
 {% if p.shape == "scalar" %}
-    atomic_store(&uut.prop_{{ p.id }}, {{ p.default }});
+    atomic_store(&uut_data.prop_{{ p.id }}, {{ p.default }});
 {% else %}
     {
         static const {{ p.decl_fmt | format("initial") }} = {{ p.default }};
 
-        atomic_store(&uut.prop_{{ p.id }}.version, 0u);
-        memcpy(&uut.prop_{{ p.id }}.value[0], &initial, sizeof initial);
-        memcpy(&uut.prop_{{ p.id }}.value[1], &initial, sizeof initial);
+        atomic_store(&uut_data.prop_{{ p.id }}.version, 0u);
+        memcpy(&uut_data.prop_{{ p.id }}.value[0], &initial, sizeof initial);
+        memcpy(&uut_data.prop_{{ p.id }}.value[1], &initial, sizeof initial);
     }
 {% endif %}
 {% endfor %}
-    memset(&uut.state, 0, sizeof uut.state);
+    memset(&uut_data.state, 0, sizeof uut_data.state);
 
     uut_component.identifier = INSTANCE_ID;
     uut_component.component_type = "{{ c.id }}";

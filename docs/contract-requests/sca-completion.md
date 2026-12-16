@@ -479,8 +479,10 @@ Deviations from and additions to section 2:
 
 ## X: lowering notes
 
-Status: design fixed by this note; code in `host/wf/lower.py`. K and C can rely on the ids, the
-handler names and the IR keys below. Section 3 is implemented as written; the points below are
+Status: implemented in `host/wf/lower.py`, tests in `tests/core/test_lowering.py`, fixture waveform
+in `tests/core/fixtures/lowering_waveform/` (model and user hooks; generates, builds `--strict` and
+runs on `host_linux` and `host_split`). K and C can rely on the ids, the handler names and the IR
+keys below. Section 3 is implemented as written; the points below are
 additions and the few choices section 3 left open.
 
 **Id scheme (final, as in section 3).** For interface `I`, operation `op`, port `p`, connection `c`:
@@ -526,6 +528,14 @@ interfaces as written) and `lowered_from` on the generated interfaces, ports and
 `wf.resolve.validate()` and `wf.resolve.resolve()` also lower a model that still has a
 request/reply or operations interface (the studio service and the agent layer hand in parsed models
 without going through `load_model`); for a lowered or push-only model that call does nothing.
+A file that already holds a lowered model (it has `source_interfaces`) loads as it is after a
+consistency check, so a tool may write the lowered model to a file and load it again.
+When a lowering rule reports an error, `load_model()` returns the model as written with the errors
+in the diagnostics (like any other rule error; `None` still means "cannot parse" or "fails the
+schema"), and `validate()` / `resolve()` refuse it with the same diagnostics.
+The semantic rules run on the lowered model, but every diagnostic path is mapped back to the
+model as written (`wf.lower.source_path`): an error on `c__op_reply` or on one of its bindings
+points at connection `c` or at the binding of `c`. Messages name the lowered ids.
 
 **IR (what K and C can read).**
 
@@ -554,13 +564,31 @@ operations port and a push port; `E-IFACE-07` both ends have the same direction,
 does not go from the uses (client) port to the provides (server) port; `E-IFACE-08` the two ports
 have different interfaces; `E-IFACE-09` a port is connected more than once (a server port serves
 one client in this version: its reply port is a uses port, and fan-out needs a splitter);
-`E-IFACE-10` `lowered_from` or `source_interfaces` in a hand-written model, or a lowered model that
-is not consistent with its `source_interfaces`.
+`E-IFACE-10` `lowered_from` in a model that has no `source_interfaces`, or a lowered model that
+is not consistent with its `source_interfaces`. An unknown endpoint of a request/reply connection
+is reported as `E-REF-05`, as for a push connection. Keys a style needs (`message`; `request` and
+`reply`; `operations`) are required by the schema (`E-SCHEMA-01`).
 Missing handlers, unconnected ports and transport problems are reported by the normal rules with
 the lowered ids (`E-EXEC-03`, `E-PORT-04`, `E-LINK-..`).
 
 **FPGA.** A lowered connection to or from an FPGA instance resolves like any push connection
-(`axi_stream`, one stream per direction); no extra rule.
+(`axi_stream`, one stream per direction); no extra rule. The class of the connection must be one
+the link carries (`data` or `event` for `axi_stream` on the packs in the tree).
+
+**Reference waveform, `ir_digest` (push-only, must not change through lowering).** At the commit
+this work started from: host_linux `9af5f170…`, host_split `7661ecae…`, host_full `673afcaf…`,
+zcu102 `780d2024…`; `model_digest` `71088cb2…` for all four, unchanged. On the working tree with
+K's property keys (`kinds`, `storage_bytes`) the digests are host_linux `988d9380…`, host_split
+`c5ece826…`, host_full `f5e7ff92…`, zcu102 `7241199f…`, identical with and without the lowering
+step (`tests/core/test_lowering.py::test_reference_ir_is_the_same_with_and_without_lowering`).
+
+**For S and M.** Nothing has to change for existing models. `validate`, `plan` and the transport
+query of the studio service and `validate_model_obj` of the agent layer accept request/reply
+models as they are. Open points for their owners: the transport query reports `"message": null`
+for a request/reply connection (the messages are in the interface's operations); editors that
+list ports, handlers or bindings should offer the lowered port ids for handlers
+(`wf.lower.request_port_id`, `reply_port_id`, `operations_of`) and keep one binding per connection
+as written; a tool that walks `interfaces[].message` must expect interfaces without it.
 
 ## Requests
 

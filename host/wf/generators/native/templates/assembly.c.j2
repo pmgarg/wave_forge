@@ -267,12 +267,7 @@ static bool timer_started[COUNT_OF(k_timers)];
 {% for i in p.instances %}
 
 /* Instance {{ i.id }}: {{ i.component }}, implementation {{ i.implementation }}, memory profile {{ i.memory_profile }}. */
-static {{ i.component }} {{ i.var }} = {
-    .id = "{{ i.id }}",
-    .app = &wf_assembly_app,
-{% for u in i.uses %}
-    .port_{{ u.id }} = {{ "&" ~ u.conn if u.conn else "NULL" }},
-{% endfor %}
+static {{ i.component }}_data data_{{ i.id }} = {
 {% for pr in i.properties %}
 {% if pr.shape == "scalar" %}
     .prop_{{ pr.id }} = {{ pr.literal }},
@@ -280,6 +275,15 @@ static {{ i.component }} {{ i.var }} = {
     .prop_{{ pr.id }} = {.value = { {{- pr.literal }}, {{ pr.literal -}} }},
 {% endif %}
 {% endfor %}
+    .configuring = ATOMIC_FLAG_INIT,
+};
+static {{ i.component }} {{ i.var }} = {
+    .id = "{{ i.id }}",
+    .app = &wf_assembly_app,
+{% for u in i.uses %}
+    .port_{{ u.id }} = {{ "&" ~ u.conn if u.conn else "NULL" }},
+{% endfor %}
+    .d = &data_{{ i.id }},
 };
 static wf_component {{ i.comp_var }} = {
     .identifier = "{{ i.id }}",
