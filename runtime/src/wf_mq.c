@@ -126,44 +126,74 @@ static void mq_service(void *instance, void *msg, uint64_t arg)
     atomic_fetch_add_explicit(&mq->delivered, 1u, memory_order_relaxed);
 }
 
+/* Unlinks `block` if it is still queued. Caller holds the lock. O(depth); only used
+ * on the rare path where the destination context refused a token. */
+static bool remove_locked(wf_mq *mq, void *block)
+{
+    uint32_t target = wf_pool_index_(&mq->pool, block);
+    uint32_t prev = WF_NIL;
+    for (uint32_t i = mq->head; i != WF_NIL;) {
+        wf_block_hdr *h = wf_block_hdr_of(wf_pool_block_(&mq->pool, i));
+        uint32_t next = atomic_load_explicit(&h->next, memory_order_relaxed);
+        if (i == target) {
+            if (prev == WF_NIL) {
+                mq->head = next;
+            } else {
+                wf_block_hdr *ph = wf_block_hdr_of(wf_pool_block_(&mq->pool, prev));
+                atomic_store_explicit(&ph->next, next, memory_order_relaxed);
+            }
+            if (mq->tail == target) {
+                mq->tail = prev;
+            }
+            mq->count--;
+            return true;
+        }
+        prev = i;
+        i = next;
+    }
+    return false;
+}
+
 wf_status wf_mq_enqueue_(wf_mq *mq, void *block, uint64_t ref_time_us)
 {
     void *replaced = NULL;
-    wf_status st = WF_OK;
+    bool need_token;
     wf_osal_lock_acquire(&mq->lock);
     if (mq->overflow == WF_OVF_KEEP_LATEST && mq->count > 0u) {
         replaced = wf_mq_pop_locked_(mq); /* at most one undelivered message */
     }
-    uint32_t prev_tail = mq->tail;
     wf_mq_push_locked_(mq, block, ref_time_us);
-    if (mq->tokens < mq->count) {
-        wf_event token = { .fn = mq_service, .instance = mq, .msg = NULL, .msg_pool = NULL, .arg = 0u };
-        st = wf_context_post(mq->dst_ctx, &token);
-        if (st == WF_OK) {
-            mq->tokens++;
-        } else {
-            /* Take the message back out: it is the tail we just linked. */
-            mq->tail = prev_tail;
-            if (prev_tail == WF_NIL) {
-                mq->head = WF_NIL;
-            } else {
-                wf_block_hdr *t = wf_block_hdr_of(wf_pool_block_(&mq->pool, prev_tail));
-                atomic_store_explicit(&t->next, WF_NIL, memory_order_relaxed);
-            }
-            mq->count--;
-        }
+    need_token = mq->tokens < mq->count;
+    if (need_token) {
+        mq->tokens++; /* reserved here, posted below: the post may wake the destination,
+                         and nothing that can switch tasks is called under the lock */
     }
     wf_osal_lock_release(&mq->lock);
     if (replaced != NULL) {
         wf_pool_release_any_(&mq->pool, replaced);
         atomic_fetch_add_explicit(&mq->dropped, 1u, memory_order_relaxed);
     }
-    if (st != WF_OK) {
-        wf_pool_release_any_(&mq->pool, block);
-        if (st == WF_FULL && mq->overflow != WF_OVF_RETURN_FULL) {
-            atomic_fetch_add_explicit(&mq->dropped, 1u, memory_order_relaxed);
-            st = WF_DROPPED;
-        }
+    if (!need_token) {
+        return WF_OK;
+    }
+    wf_event token = { .fn = mq_service, .instance = mq, .msg = NULL, .msg_pool = NULL, .arg = 0u };
+    wf_status st = wf_context_post(mq->dst_ctx, &token);
+    if (st == WF_OK) {
+        return WF_OK;
+    }
+    /* The context queue is full or the context is stopping. Give the token back and
+     * take the message out again, unless an earlier token has delivered it meanwhile. */
+    wf_osal_lock_acquire(&mq->lock);
+    mq->tokens--;
+    bool removed = remove_locked(mq, block);
+    wf_osal_lock_release(&mq->lock);
+    if (!removed) {
+        return WF_OK;
+    }
+    wf_pool_release_any_(&mq->pool, block);
+    if (st == WF_FULL && mq->overflow != WF_OVF_RETURN_FULL) {
+        atomic_fetch_add_explicit(&mq->dropped, 1u, memory_order_relaxed);
+        st = WF_DROPPED;
     }
     return st;
 }
