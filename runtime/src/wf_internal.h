@@ -50,6 +50,7 @@ bool wf_pool_mark_committed_(wf_pool *pool, void *block);
 bool wf_pool_mark_committed_tag_(wf_pool *pool, void *block, uint32_t tag, bool *stale);
 /* R14: hands an evicted (COMMITTED) block out again as a new loan: USED with the next tag. */
 void wf_pool_reloan_(void *block);
+void wf_pool_count_stale_(wf_pool *pool);
 /* R14: loan tag of a block the caller holds. */
 static inline uint32_t wf_block_loan_tag_(void *block)
 {

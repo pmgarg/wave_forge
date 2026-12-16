@@ -101,12 +101,27 @@ typedef struct { WF_ALIGNAS(16) unsigned char opaque[WF_POOL_OPAQUE_BYTES]; } wf
 typedef struct {
     uint32_t capacity, in_use, high_water;
     uint64_t acquired, released, exhausted, invalid_release;
+    uint64_t stale_loan_refused; /* R14: wf_loan handles of an earlier loan, refused (appended) */
 } wf_pool_stats;
+
+/* R14: a loan handle. `tag` names this one loan of the block: the block's tag goes up every
+ * time it is handed out, so a late release / commit / cancel through a handle of an earlier
+ * loan (the block was committed or cancelled and loaned again since) is refused with
+ * WF_INVALID and counted in stale_loan_refused; the block stays with its current holder.
+ * The plain pointer calls (wf_pool_release, wf_conn_commit, wf_conn_cancel) cannot tell one
+ * loan of a block from the next and act on whoever holds it now. The tag is 24 bits wide:
+ * a handle exactly 2^24 loans of the same block old is not recognised as stale. */
+typedef struct {
+    void *msg;      /* the block, as from wf_pool_acquire / wf_conn_loan */
+    uint32_t tag;
+} wf_loan;
 
 wf_status wf_pool_init(wf_pool *pool, void *storage, size_t storage_bytes, uint32_t block_bytes, uint32_t count);
 wf_status wf_pool_acquire(wf_pool *pool, void **block);   /* WF_EXHAUSTED when empty; safe from any thread */
 wf_status wf_pool_release(wf_pool *pool, void *block);    /* WF_INVALID on foreign or double release */
 void wf_pool_get_stats(const wf_pool *pool, wf_pool_stats *out);
+wf_status wf_pool_acquire_loan(wf_pool *pool, wf_loan *loan);  /* R14: wf_pool_acquire with a tagged handle */
+wf_status wf_pool_release_loan(wf_pool *pool, wf_loan loan);   /* R14: WF_INVALID and counted when stale */
 
 /* ---- execution contexts ----------------------------------------------- */
 /* A context is one thread (Linux) or task (RTOS) running a dispatch loop over
@@ -292,6 +307,7 @@ typedef struct {
     uint64_t refused;            /* loans, commits and sends refused while disconnected (appended) */
     uint64_t dropped_at_stop;    /* part of `dropped`: accepted messages given up because the destination
                                   * context stopped before it handled them (appended) */
+    uint64_t stale_loan_refused; /* R14: commits and cancels through a stale wf_loan handle (appended) */
 } wf_conn_stats;
 
 wf_status wf_conn_init(wf_conn *conn, const wf_conn_config *cfg);
@@ -305,6 +321,11 @@ wf_status wf_conn_loan(wf_conn *conn, void **msg);    /* WF_FULL when queue_dept
 wf_status wf_conn_commit(wf_conn *conn, void *msg);
 wf_status wf_conn_cancel(wf_conn *conn, void *msg);
 wf_status wf_conn_send(wf_conn *conn, const void *msg);  /* copy convenience: loan + memcpy + commit */
+/* R14: the same loan / commit / cancel with a tagged handle (see wf_loan). A stale handle is
+ * refused with WF_INVALID, counted in stale_loan_refused, and the block is not touched. */
+wf_status wf_conn_loan_tagged(wf_conn *conn, wf_loan *loan);
+wf_status wf_conn_commit_loan(wf_conn *conn, wf_loan loan);
+wf_status wf_conn_cancel_loan(wf_conn *conn, wf_loan loan);
 void wf_conn_get_stats(const wf_conn *conn, wf_conn_stats *out);
 
 /* ---- ingress (the receiving side of a REMOTE connection) -------------- */

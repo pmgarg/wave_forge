@@ -171,7 +171,8 @@
         "part": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
         "clock_hz": {"type": "integer", "minimum": 1},
         "axi_lite_addr_bits": {"type": "integer", "minimum": 4, "maximum": 32},
-        "axi_stream_data_bits": {"enum": [8, 16, 32, 64, 128, 256, 512]}
+        "axi_stream_data_bits": {"enum": [8, 16, 32, 64, 128, 256, 512]},
+        "axi_lite_ro_write_response": {"enum": ["okay", "slverr"]}
       }
     }
   },

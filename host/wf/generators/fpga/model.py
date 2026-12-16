@@ -89,6 +89,22 @@ def has_device_part(process: dict, fpga: dict) -> bool:
     return process["execution"] != "verilated_process" and part.lower() not in NOT_A_PART
 
 
+RO_WRITE_RESPONSES = ("okay", "slverr")
+
+
+def ro_write_response_of(board_id: str, fpga: dict) -> str:
+    """BRESP for a write to a read-only register: board pack fpga.axi_lite_ro_write_response.
+
+    "okay" (default): the write is ignored and answers OKAY, so a stray write can never raise a
+    bus fault (on Arm an AXI SLVERR becomes a synchronous or SError abort). "slverr": the write is
+    still ignored but answers SLVERR, for systems that want such writes reported. Review 05, F-11."""
+    value = str(fpga.get("axi_lite_ro_write_response", "okay")).lower()
+    if value not in RO_WRITE_RESPONSES:
+        raise FpgaBackendError(f"board '{board_id}': fpga.axi_lite_ro_write_response is '{value}'; "
+                               f"it must be one of {', '.join(RO_WRITE_RESPONSES)}")
+    return value
+
+
 def build_component(comp: dict, ir: dict, instances: list[str]) -> dict:
     fpga = ir["board"].get("fpga") or {}
     for key in ("axi_lite_addr_bits", "axi_stream_data_bits"):
@@ -205,6 +221,8 @@ def build_component(comp: dict, ir: dict, instances: list[str]) -> dict:
         "id_value": id_value, "version_value": ver_value,
         "regs": regs, "props": props, "span": span, "reg_count": len(regs),
         "has_unmapped": span < (1 << addr_bits),
+        # Review 05, F-11: BRESP of a write to a read-only register (OKAY unless the pack asks for SLVERR).
+        "ro_write_response": ro_write_response, "ro_write_slverr": ro_write_response == "slverr",
         "ports": ports,
         "provides": [p for p in ports if p["direction"] == "provides"],
         "uses": [p for p in ports if p["direction"] == "uses"],
