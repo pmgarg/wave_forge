@@ -30,7 +30,7 @@ def test_session_describes_model_packs_and_library(studio):
     assert session["layout"] == {"version": 1, "nodes": {}}
     assert session["tool_version"]
     assert isinstance(session["backends"], list)
-    assert set(session["capabilities"]) == {"build", "run"}
+    assert set(session["capabilities"]) >= {"build", "run", "test"}
     assert len(session["token"]) >= 24
     assert session["warnings"] == [] and session["library_errors"] == []
 
@@ -761,8 +761,160 @@ def test_wf_studio_command_serves_until_interrupted(workdir):
         proc.terminate()
         proc.wait(timeout=10)
 
-    missing = subprocess.run([sys.executable, "-m", "wf", "studio", str(workdir / "absent.json"), "--no-browser"],
-                             capture_output=True, text=True, check=False)
+    # A path that is not a .json file, or a directory, is refused; a new .json path opens the template gallery
+    # (covered by test_new_path_offers_templates_and_creates_the_model).
+    missing = subprocess.run([sys.executable, "-m", "wf", "studio", str(workdir / "absent.txt"), "--no-browser", "--port", "0"],
+                             capture_output=True, text=True, check=False, timeout=30)
     assert missing.returncode == 2 and "not found" in missing.stderr
+    folder = subprocess.run([sys.executable, "-m", "wf", "studio", str(workdir), "--no-browser", "--port", "0"],
+                            capture_output=True, text=True, check=False, timeout=30)
+    assert folder.returncode == 2 and "not a model file" in folder.stderr
     helped = subprocess.run([sys.executable, "-m", "wf", "studio", "--help"], capture_output=True, text=True, check=False)
     assert helped.returncode == 0 and "--no-browser" in helped.stdout and "--port" in helped.stdout
+
+
+# ---------------------------------------------------------------- templates, new models, test, output state
+
+
+@pytest.fixture()
+def new_studio(tmp_path):
+    """A service started on a model path that does not exist yet."""
+    import threading
+    from studio_support import Client
+    target = tmp_path / "fresh" / "project" / "model.json"
+    server = studio_service.make_server(target, host="127.0.0.1", port=0)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        yield Client(server, target)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_templates_are_listed_and_valid(studio):
+    status, listing = studio.get("/api/templates")
+    assert status == 200 and listing["errors"] == []
+    by_id = {t["id"]: t for t in listing["templates"]}
+    assert set(by_id) >= {"linux_rtos_fpga", "linux_chain", "dual_link_router", "linux_fpga_accelerator"}
+    assert by_id["linux_fpga_accelerator"]["thumbnail"]["domains"] == ["linux", "fpga"]
+    assert by_id["linux_chain"]["thumbnail"]["domains"] == ["linux"]
+    assert {i["component"] for i in by_id["dual_link_router"]["model"]["assembly"]["instances"]} >= {"PduRouter", "TdmaMac", "LoopbackPhy"}
+    for template in listing["templates"]:
+        assert template["title"] and template["description"] and template["thumbnail"]["domains"]
+        _, checked = studio.post("/api/validate", {"model": template["model"]})
+        assert checked["counts"]["error"] == 0 and checked["counts"]["warning"] == 0, template["id"]
+
+
+def test_new_path_offers_templates_and_creates_the_model(new_studio):
+    target = new_studio.model_path
+    _, session = new_studio.get("/api/session")
+    assert session["missing"] is True and session["model"] is None and session["diagnostics"] == []
+    assert not target.parent.exists(), "nothing is created before the user chooses"
+
+    assert new_studio.post("/api/new", {"template": "no_such_template"})[0] == 404
+    status, created = new_studio.post("/api/new", {"template": "linux_chain"})
+    assert status == 200 and created["created"] is True and created["counts"]["error"] == 0
+    assert Path(created["model_path"]) == target and target.is_file()
+    assert target.read_text().endswith("}\n")
+    _, session = new_studio.get("/api/session")
+    assert session["missing"] is False and session["model"]["id"] == "LinuxProcessingChain"
+
+    # The new model generates for its host deployment (user code skeletons come from the generator).
+    _, generated = new_studio.post("/api/generate", {"deployment": "host_linux"})
+    assert generated["ok"] is True, generated
+    assert (target.parent / "out" / "host_linux" / "wf-manifest.json").is_file()
+    if generated["summary"]["backends"]:
+        assert any(f.startswith("user/") for f in generated["summary"]["written"])
+
+
+def test_new_from_template_beside_an_open_model(studio, workdir):
+    before = (workdir / "model.json").read_bytes()
+    for bad in (None, "", "../x", "a/b", ".hidden", "x" * 80):
+        status, result = studio.post("/api/new", {"template": "linux_chain", "name": bad})
+        assert status == 400, bad
+    status, created = studio.post("/api/new", {"template": "linux_fpga_accelerator", "name": "accel-demo"})
+    assert status == 200 and created["created"] is True
+    target = workdir.parent / "accel-demo" / "model.json"
+    assert Path(created["model_path"]) == target and target.is_file()
+    assert (workdir / "model.json").read_bytes() == before, "the model that was open is untouched"
+    _, session = studio.get("/api/session")
+    assert session["model"]["id"] == "LinuxFpgaAccelerator" and session["model_path"] == str(target)
+    assert session["layout"] == {"version": 1, "nodes": {}}
+    # The session now works on the new project: files, saves and jobs are confined to its directory.
+    status, again = studio.post("/api/new", {"template": "linux_chain", "name": "accel-demo"})
+    assert status == 409 and again["error"]["code"] == "exists"
+    assert studio.post("/api/new", {"template": "linux_chain", "name": workdir.name})[0] == 409, "an existing project is never overwritten"
+
+
+def test_every_template_generates_its_host_deployments(tmp_path):
+    listing = studio_service.StudioService(tmp_path / "x" / "model.json").templates()["templates"]
+    assert len(listing) >= 4
+    for template in listing:
+        project = tmp_path / template["id"] / "model.json"
+        service = studio_service.StudioService(project)
+        assert service.new_model({"template": template["id"]})["created"] is True
+        hosts = [d["id"] for d in template["deployments"] if d["board"] == "host_sim"]
+        assert hosts, template["id"]
+        for dep in hosts:
+            result = service.generate({"deployment": dep})
+            assert result["ok"] is True, (template["id"], dep, result.get("message"), result.get("diagnostics"))
+
+
+def test_template_suggestion_is_keyword_based(studio):
+    _, pick = studio.post("/api/templates/suggest", {"description": "A Linux app that offloads processing to an FPGA accelerator, no RTOS"})
+    assert pick["method"] == "keywords" and pick["template"] == "linux_fpga_accelerator" and pick["matched"]
+    _, pick = studio.post("/api/templates/suggest", {"description": "traffic router feeding two links with a mac and phy each"})
+    assert pick["template"] == "dual_link_router"
+    _, none = studio.post("/api/templates/suggest", {"description": "zzz qqq"})
+    assert none["template"] is None and len(none["ranking"]) >= 4
+    assert studio.post("/api/templates/suggest", {"description": ""})[0] == 400
+
+
+def test_layout_sidecar_keeps_positions_per_mode(studio, workdir):
+    layout = {"version": 1, "nodes": {"app": {"x": 10, "y": 20}}, "lane_nodes": {"app": {"x": 40, "y": 300}, "bad id": {"x": 1, "y": 1}},
+              "mode": "lanes", "viewport": {"zoom": 9}, "junk": True}
+    assert studio.put("/api/layout", {"layout": layout})[1]["layout_saved"] is True
+    stored = json.loads((workdir / "model.layout.json").read_text())
+    assert stored == {"version": 1, "nodes": {"app": {"x": 10.0, "y": 20.0}}, "lane_nodes": {"app": {"x": 40.0, "y": 300.0}}, "mode": "lanes"}
+    assert studio.get("/api/session")[1]["layout"] == stored
+    assert studio.put("/api/layout", {"layout": {"nodes": {}, "mode": "sideways"}})[1]["layout_saved"] is True
+    assert json.loads((workdir / "model.layout.json").read_text()) == {"version": 1, "nodes": {}}
+
+
+def test_output_state_reports_generated_and_stale(studio, workdir):
+    _, state = studio.get("/api/output?deployment=host_linux")
+    assert state["generated"] is False and state["stale"] is False and state["out"] == "out/host_linux"
+    assert studio.get("/api/output?deployment=../x")[0] == 400
+    studio.post("/api/generate", {"deployment": "host_linux"})
+    _, state = studio.get("/api/output?deployment=host_linux")
+    assert state["generated"] is True and state["stale"] is False
+    model = studio.model()
+    model["assembly"]["instances"][0]["properties"] = {"total_pdus": 7}
+    assert studio.put("/api/model", {"model": model})[1]["saved"] is True
+    _, state = studio.get("/api/output?deployment=host_linux")
+    assert state["generated"] is True and state["stale"] is True
+
+
+def test_test_endpoint_runs_wf_test(studio, workdir):
+    import shutil
+    _, session = studio.get("/api/session")
+    if not session["capabilities"]["test"]:
+        pytest.skip("`wf test` is not part of this installation")
+    status, early = studio.post("/api/test", {"deployment": "host_linux"})
+    assert status == 200 and early["exit_code"] is None and "Generate first" in early["message"]
+    user_code = REFERENCE_MODEL.parent / "user"
+    if not user_code.is_dir():
+        pytest.skip("the reference waveform has no user code directory to build")
+    shutil.copytree(user_code, workdir / "user")
+    assert studio.post("/api/generate", {"deployment": "host_linux"})[1]["ok"] is True
+    status, tested = studio.post("/api/test", {"deployment": "host_linux"})
+    assert status == 200 and tested["command"] == "wf test out/host_linux --json"
+    if tested["exit_code"] == 3:
+        pytest.skip("`wf test` reports a missing tool chain: " + tested["stderr_tail"][-300:])
+    assert tested["exit_code"] == 0, tested["stderr_tail"][-2000:]
+    report = tested["report"]
+    assert report["verdict"] == "PASS" and report["component_tests"]["failed"] == 0
+    assert set(report["component_tests"]["tests"]) >= {"test_AppSource", "test_MacScheduler", "test_PhyLoopback"}
+    assert report["system"]["run"]["summary"]["connections"]["c_app_mac"]["delivered"] > 0

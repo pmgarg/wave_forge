@@ -25,6 +25,19 @@ FPGA_TRANSPORTS = {"axi_lite", "axi_stream"}
 FRAME_HEADER_BYTES = 24
 
 
+def safe_text(text: str) -> str:
+    """Neutralise free text before it enters the IR.
+
+    The schema already rejects these characters; this is the second line of defence, so that no
+    backend can be made to emit model text as C, CMake, TCL or HTML even if a caller builds the
+    IR from a model that did not go through schema validation.
+    """
+    text = "".join(ch if ch >= " " and ch != "\x7f" else " " for ch in str(text))
+    for bad, good in (("*/", "* /"), ("/*", "/ *"), ("<", "("), ("\\", "/"), ("$", "S"), ('"', "'")):
+        text = text.replace(bad, good)
+    return text
+
+
 def _align(value: int, alignment: int) -> int:
     return (value + alignment - 1) // alignment * alignment
 
@@ -64,7 +77,7 @@ def message_layout(msg: dict) -> dict:
     return {
         "id": msg["id"],
         "version": msg["version"],
-        "description": msg.get("description", ""),
+        "description": safe_text(msg.get("description", "")),
         "c_name": msg["id"],
         "fields": fields,
         "max_wire_bytes": max_wire,
@@ -411,7 +424,7 @@ def resolve(model: dict, deployment_id: str, pack: dict, diags: Diagnostics) -> 
         overrides = inst.get("properties", {})
         props = [{"id": prop["id"], "index": i, "type": prop["type"], "c_type": C_TYPES[prop["type"]],
                   "access": prop["access"], "value": overrides.get(prop["id"], prop["default"]),
-                  "description": prop.get("description", "")}
+                  "description": safe_text(prop.get("description", ""))}
                  for i, prop in enumerate(comp["properties"])]
         ports = [{"id": port["id"], "direction": port["direction"], "interface": port["interface"],
                   "message": interfaces[port["interface"]]["message"], "optional": port.get("optional", False),
@@ -421,7 +434,7 @@ def resolve(model: dict, deployment_id: str, pack: dict, diags: Diagnostics) -> 
                      "affinity": c.get("affinity", [])} for c in impl.get("contexts", [])]
         ir_instances.append({
             "id": inst["id"], "component": comp["id"], "kind": comp["kind"],
-            "description": comp.get("description", ""),
+            "description": safe_text(comp.get("description", "")),
             "implementation": impl["id"], "target_kind": impl["target_kind"], "language": impl["language"],
             "memory_profile": impl["memory_profile"],
             "domain": p["domain"]["id"], "process": p["process"],
@@ -466,11 +479,11 @@ def resolve(model: dict, deployment_id: str, pack: dict, diags: Diagnostics) -> 
         "ir_version": IR_VERSION,
         "tool_version": __version__,
         "model_id": model["id"],
-        "model_description": model.get("description", ""),
+        "model_description": safe_text(model.get("description", "")),
         "model_digest": digest(model),
         "pack_digest": digest(pack),
         "deployment": dep["id"],
-        "deployment_description": dep.get("description", ""),
+        "deployment_description": safe_text(dep.get("description", "")),
         "standard": dict(model["standard"]),
         "board": {"id": pack["id"], "name": pack["name"], "soc_family": pack["soc_family"],
                   "qualification": pack["qualification"], "fpga": pack.get("fpga", {}),
@@ -478,7 +491,7 @@ def resolve(model: dict, deployment_id: str, pack: dict, diags: Diagnostics) -> 
         "messages": [message_layout(m) for m in used_messages],
         "interfaces": [dict(i) for i in model["interfaces"]
                        if any(p["interface"] == i["id"] for c in used_components for p in components[c]["ports"])],
-        "components": [{"id": c, "kind": components[c]["kind"], "description": components[c].get("description", ""),
+        "components": [{"id": c, "kind": components[c]["kind"], "description": safe_text(components[c].get("description", "")),
                         "ports": [dict(p) for p in components[c]["ports"]],
                         "properties": [dict(p, index=i) for i, p in enumerate(components[c]["properties"])]}
                        for c in used_components],

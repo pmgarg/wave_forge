@@ -1,0 +1,1082 @@
+{
+  "template_version": "1",
+  "id": "dual_link_router",
+  "title": "Dual link with router",
+  "description": "A traffic source feeds a router that splits PDUs by destination over two independent MAC/PHY branches, each ending in a statistics sink. Shows fan-out, two instances of the same component and four deployments.",
+  "thumbnail": {
+    "domains": [
+      "linux",
+      "rtos",
+      "fpga"
+    ],
+    "chain": [
+      "source",
+      "router",
+      "mac_a / mac_b",
+      "phy_a / phy_b",
+      "sink_a / sink_b"
+    ]
+  },
+  "keywords": [
+    "router",
+    "dual",
+    "two links",
+    "two",
+    "branches",
+    "redundant",
+    "split",
+    "fan out",
+    "mac",
+    "phy",
+    "multi",
+    "links"
+  ],
+  "model": {
+    "schema_version": "0.2.0",
+    "id": "DualLinkRouter",
+    "description": "One traffic source routed over two MAC/PHY branches.",
+    "standard": {
+      "name": "sca",
+      "version": "4.1",
+      "profile": "lightweight"
+    },
+    "messages": [
+      {
+        "id": "Pdu",
+        "version": "1.0.0",
+        "description": "Application protocol data unit",
+        "fields": [
+          {
+            "id": "seq",
+            "type": "u32"
+          },
+          {
+            "id": "dst",
+            "type": "u16"
+          },
+          {
+            "id": "payload",
+            "type": "bytes",
+            "max_bytes": 256
+          }
+        ]
+      },
+      {
+        "id": "Burst",
+        "version": "1.0.0",
+        "description": "PHY burst carrying one PDU in a slot",
+        "fields": [
+          {
+            "id": "slot",
+            "type": "u32"
+          },
+          {
+            "id": "seq",
+            "type": "u32"
+          },
+          {
+            "id": "payload",
+            "type": "bytes",
+            "max_bytes": 256
+          }
+        ]
+      }
+    ],
+    "interfaces": [
+      {
+        "id": "PduPush",
+        "version": "1.0.0",
+        "style": "push",
+        "message": "Pdu"
+      },
+      {
+        "id": "BurstPush",
+        "version": "1.0.0",
+        "style": "push",
+        "message": "Burst"
+      }
+    ],
+    "components": [
+      {
+        "id": "TrafficGenerator",
+        "kind": "application",
+        "description": "Generates PDUs on a periodic timer until total_pdus have been sent (0 = no limit). The payload pattern is user logic.",
+        "ports": [
+          {
+            "id": "out",
+            "direction": "uses",
+            "interface": "PduPush"
+          }
+        ],
+        "properties": [
+          {
+            "id": "total_pdus",
+            "type": "u32",
+            "default": 1000,
+            "access": "readwrite",
+            "description": "PDUs to send; 0 sends until stopped"
+          },
+          {
+            "id": "payload_len",
+            "type": "u16",
+            "default": 64,
+            "access": "readwrite",
+            "description": "Payload bytes per PDU (at most 256)"
+          },
+          {
+            "id": "dst",
+            "type": "u16",
+            "default": 0,
+            "access": "readwrite",
+            "description": "Destination address written into each PDU"
+          },
+          {
+            "id": "enabled",
+            "type": "bool",
+            "default": true,
+            "access": "readwrite",
+            "description": "Pause generation without stopping the component"
+          },
+          {
+            "id": "pdus_sent",
+            "type": "u32",
+            "default": 0,
+            "access": "readonly",
+            "description": "PDUs handed to the output so far"
+          },
+          {
+            "id": "send_full",
+            "type": "u32",
+            "default": 0,
+            "access": "readonly",
+            "description": "Sends refused because the link was full"
+          }
+        ],
+        "implementations": [
+          {
+            "id": "linux_c",
+            "target_kind": "linux",
+            "language": "c",
+            "memory_profile": "INIT_ONLY",
+            "contexts": [
+              {
+                "id": "gen",
+                "priority": 20,
+                "stack_bytes": 65536
+              }
+            ],
+            "timers": [
+              {
+                "id": "tick",
+                "period_us": 1000,
+                "overrun": "skip",
+                "context": "gen"
+              }
+            ],
+            "handlers": []
+          },
+          {
+            "id": "rtos_c",
+            "target_kind": "rtos",
+            "language": "c",
+            "memory_profile": "NO_HEAP",
+            "contexts": [
+              {
+                "id": "gen",
+                "priority": 3,
+                "stack_bytes": 4096
+              }
+            ],
+            "timers": [
+              {
+                "id": "tick",
+                "period_us": 1000,
+                "overrun": "skip",
+                "context": "gen"
+              }
+            ],
+            "handlers": []
+          }
+        ]
+      },
+      {
+        "id": "PduRouter",
+        "kind": "application",
+        "description": "Routes PDUs by destination: dst below split_dst goes to out_a, everything else to out_b (or to out_a when out_b is not connected). The routing rule is user logic.",
+        "ports": [
+          {
+            "id": "input",
+            "direction": "provides",
+            "interface": "PduPush"
+          },
+          {
+            "id": "out_a",
+            "direction": "uses",
+            "interface": "PduPush"
+          },
+          {
+            "id": "out_b",
+            "direction": "uses",
+            "interface": "PduPush",
+            "optional": true
+          }
+        ],
+        "properties": [
+          {
+            "id": "split_dst",
+            "type": "u16",
+            "default": 32768,
+            "access": "readwrite",
+            "description": "First destination address routed to out_b"
+          },
+          {
+            "id": "routed_a",
+            "type": "u32",
+            "default": 0,
+            "access": "readonly",
+            "description": "PDUs forwarded to out_a"
+          },
+          {
+            "id": "routed_b",
+            "type": "u32",
+            "default": 0,
+            "access": "readonly",
+            "description": "PDUs forwarded to out_b"
+          },
+          {
+            "id": "dropped",
+            "type": "u32",
+            "default": 0,
+            "access": "readonly",
+            "description": "PDUs dropped because the chosen output was full"
+          }
+        ],
+        "implementations": [
+          {
+            "id": "linux_c",
+            "target_kind": "linux",
+            "language": "c",
+            "memory_profile": "NO_HEAP",
+            "contexts": [
+              {
+                "id": "route",
+                "priority": 40,
+                "stack_bytes": 65536
+              }
+            ],
+            "timers": [],
+            "handlers": [
+              {
+                "port": "input",
+                "context": "route"
+              }
+            ]
+          },
+          {
+            "id": "rtos_c",
+            "target_kind": "rtos",
+            "language": "c",
+            "memory_profile": "NO_HEAP",
+            "contexts": [
+              {
+                "id": "route",
+                "priority": 4,
+                "stack_bytes": 4096
+              }
+            ],
+            "timers": [],
+            "handlers": [
+              {
+                "port": "input",
+                "context": "route"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "TdmaMac",
+        "kind": "application",
+        "description": "Slotted MAC skeleton: a slot timer releases at most slot_budget queued PDUs per slot as bursts and turns received bursts back into PDUs. The scheduling policy is user logic.",
+        "ports": [
+          {
+            "id": "from_app",
+            "direction": "provides",
+            "interface": "PduPush"
+          },
+          {
+            "id": "to_phy",
+            "direction": "uses",
+            "interface": "BurstPush"
+          },
+          {
+            "id": "from_phy",
+            "direction": "provides",
+            "interface": "BurstPush"
+          },
+          {
+            "id": "to_app",
+            "direction": "uses",
+            "interface": "PduPush"
+          }
+        ],
+        "properties": [
+          {
+            "id": "slot_budget",
+            "type": "u32",
+            "default": 4,
+            "access": "readwrite",
+            "description": "Maximum bursts released per slot"
+          },
+          {
+            "id": "queue_limit",
+            "type": "u16",
+            "default": 64,
+            "access": "readwrite",
+            "description": "PDUs held while waiting for a slot"
+          },
+          {
+            "id": "slots",
+            "type": "u32",
+            "default": 0,
+            "access": "readonly",
+            "description": "Slot ticks since start"
+          },
+          {
+            "id": "tx_bursts",
+            "type": "u32",
+            "default": 0,
+            "access": "readonly",
+            "description": "Bursts sent to the PHY"
+          },
+          {
+            "id": "rx_bursts",
+            "type": "u32",
+            "default": 0,
+            "access": "readonly",
+            "description": "Bursts received from the PHY"
+          },
+          {
+            "id": "queue_drops",
+            "type": "u32",
+            "default": 0,
+            "access": "readonly",
+            "description": "PDUs refused because the queue was full"
+          }
+        ],
+        "implementations": [
+          {
+            "id": "linux_c",
+            "target_kind": "linux",
+            "language": "c",
+            "memory_profile": "NO_HEAP",
+            "contexts": [
+              {
+                "id": "sched",
+                "priority": 50,
+                "stack_bytes": 65536
+              }
+            ],
+            "timers": [
+              {
+                "id": "slot",
+                "period_us": 500,
+                "overrun": "coalesce",
+                "context": "sched"
+              }
+            ],
+            "handlers": [
+              {
+                "port": "from_app",
+                "context": "sched"
+              },
+              {
+                "port": "from_phy",
+                "context": "sched"
+              }
+            ]
+          },
+          {
+            "id": "rtos_c",
+            "target_kind": "rtos",
+            "language": "c",
+            "memory_profile": "NO_HEAP",
+            "contexts": [
+              {
+                "id": "sched",
+                "priority": 5,
+                "stack_bytes": 8192
+              }
+            ],
+            "timers": [
+              {
+                "id": "slot",
+                "period_us": 1000,
+                "overrun": "coalesce",
+                "context": "sched"
+              }
+            ],
+            "handlers": [
+              {
+                "port": "from_app",
+                "context": "sched"
+              },
+              {
+                "port": "from_phy",
+                "context": "sched"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "LoopbackPhy",
+        "kind": "device",
+        "description": "Digital loopback: each burst received on tx is sent back on rx. No RF and no modem algorithm; a stand-in for a real PHY while the layers above are developed.",
+        "ports": [
+          {
+            "id": "tx",
+            "direction": "provides",
+            "interface": "BurstPush"
+          },
+          {
+            "id": "rx",
+            "direction": "uses",
+            "interface": "BurstPush"
+          }
+        ],
+        "properties": [
+          {
+            "id": "enabled",
+            "type": "bool",
+            "default": true,
+            "access": "readwrite",
+            "description": "When false, bursts are discarded instead of looped back"
+          },
+          {
+            "id": "loop_count",
+            "type": "u32",
+            "default": 0,
+            "access": "readonly",
+            "description": "Bursts looped back"
+          },
+          {
+            "id": "discarded",
+            "type": "u32",
+            "default": 0,
+            "access": "readonly",
+            "description": "Bursts discarded (disabled or receiver full)"
+          }
+        ],
+        "implementations": [
+          {
+            "id": "linux_c",
+            "target_kind": "linux",
+            "language": "c",
+            "memory_profile": "STATIC_ONLY",
+            "contexts": [
+              {
+                "id": "phy",
+                "priority": 60,
+                "stack_bytes": 65536
+              }
+            ],
+            "timers": [],
+            "handlers": [
+              {
+                "port": "tx",
+                "context": "phy"
+              }
+            ]
+          },
+          {
+            "id": "rtos_c",
+            "target_kind": "rtos",
+            "language": "c",
+            "memory_profile": "STATIC_ONLY",
+            "contexts": [
+              {
+                "id": "phy",
+                "priority": 6,
+                "stack_bytes": 4096
+              }
+            ],
+            "timers": [],
+            "handlers": [
+              {
+                "port": "tx",
+                "context": "phy"
+              }
+            ]
+          },
+          {
+            "id": "fpga_sv",
+            "target_kind": "fpga",
+            "language": "sv",
+            "memory_profile": "STATIC_ONLY"
+          }
+        ]
+      },
+      {
+        "id": "StatsSink",
+        "kind": "service",
+        "description": "Counts the PDUs it receives, their payload bytes and gaps in the sequence numbers; can ask the application manager to stop once expected_pdus have arrived.",
+        "ports": [
+          {
+            "id": "input",
+            "direction": "provides",
+            "interface": "PduPush"
+          }
+        ],
+        "properties": [
+          {
+            "id": "expected_pdus",
+            "type": "u32",
+            "default": 0,
+            "access": "readwrite",
+            "description": "Request stop after this many PDUs; 0 never stops"
+          },
+          {
+            "id": "report_period_ms",
+            "type": "u32",
+            "default": 1000,
+            "access": "readwrite",
+            "description": "How often the periodic report hook runs"
+          },
+          {
+            "id": "pdus_received",
+            "type": "u32",
+            "default": 0,
+            "access": "readonly",
+            "description": "PDUs received"
+          },
+          {
+            "id": "payload_bytes",
+            "type": "u32",
+            "default": 0,
+            "access": "readonly",
+            "description": "Sum of the payload lengths received"
+          },
+          {
+            "id": "seq_gaps",
+            "type": "u32",
+            "default": 0,
+            "access": "readonly",
+            "description": "Times the sequence number did not follow the previous one"
+          }
+        ],
+        "implementations": [
+          {
+            "id": "linux_c",
+            "target_kind": "linux",
+            "language": "c",
+            "memory_profile": "INIT_ONLY",
+            "contexts": [
+              {
+                "id": "sink",
+                "priority": 30,
+                "stack_bytes": 65536
+              }
+            ],
+            "timers": [
+              {
+                "id": "report",
+                "period_us": 1000000,
+                "overrun": "skip",
+                "context": "sink"
+              }
+            ],
+            "handlers": [
+              {
+                "port": "input",
+                "context": "sink"
+              }
+            ]
+          },
+          {
+            "id": "rtos_c",
+            "target_kind": "rtos",
+            "language": "c",
+            "memory_profile": "NO_HEAP",
+            "contexts": [
+              {
+                "id": "sink",
+                "priority": 2,
+                "stack_bytes": 4096
+              }
+            ],
+            "timers": [
+              {
+                "id": "report",
+                "period_us": 1000000,
+                "overrun": "skip",
+                "context": "sink"
+              }
+            ],
+            "handlers": [
+              {
+                "port": "input",
+                "context": "sink"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "assembly": {
+      "instances": [
+        {
+          "id": "source",
+          "component": "TrafficGenerator",
+          "properties": {
+            "total_pdus": 2000
+          }
+        },
+        {
+          "id": "router",
+          "component": "PduRouter"
+        },
+        {
+          "id": "mac_a",
+          "component": "TdmaMac"
+        },
+        {
+          "id": "phy_a",
+          "component": "LoopbackPhy"
+        },
+        {
+          "id": "sink_a",
+          "component": "StatsSink"
+        },
+        {
+          "id": "mac_b",
+          "component": "TdmaMac"
+        },
+        {
+          "id": "phy_b",
+          "component": "LoopbackPhy"
+        },
+        {
+          "id": "sink_b",
+          "component": "StatsSink"
+        }
+      ],
+      "connections": [
+        {
+          "id": "c_source_router",
+          "from": "source.out",
+          "to": "router.input",
+          "class": "data",
+          "queue_depth": 16,
+          "overflow": "return_full"
+        },
+        {
+          "id": "c_router_mac_a",
+          "from": "router.out_a",
+          "to": "mac_a.from_app",
+          "class": "data",
+          "queue_depth": 16,
+          "overflow": "return_full"
+        },
+        {
+          "id": "c_router_mac_b",
+          "from": "router.out_b",
+          "to": "mac_b.from_app",
+          "class": "data",
+          "queue_depth": 16,
+          "overflow": "return_full"
+        },
+        {
+          "id": "c_mac_a_phy_a",
+          "from": "mac_a.to_phy",
+          "to": "phy_a.tx",
+          "class": "data",
+          "queue_depth": 16,
+          "overflow": "return_full"
+        },
+        {
+          "id": "c_phy_a_mac_a",
+          "from": "phy_a.rx",
+          "to": "mac_a.from_phy",
+          "class": "data",
+          "queue_depth": 16,
+          "overflow": "return_full"
+        },
+        {
+          "id": "c_mac_a_sink_a",
+          "from": "mac_a.to_app",
+          "to": "sink_a.input",
+          "class": "data",
+          "queue_depth": 16,
+          "overflow": "return_full"
+        },
+        {
+          "id": "c_mac_b_phy_b",
+          "from": "mac_b.to_phy",
+          "to": "phy_b.tx",
+          "class": "data",
+          "queue_depth": 16,
+          "overflow": "return_full"
+        },
+        {
+          "id": "c_phy_b_mac_b",
+          "from": "phy_b.rx",
+          "to": "mac_b.from_phy",
+          "class": "data",
+          "queue_depth": 16,
+          "overflow": "return_full"
+        },
+        {
+          "id": "c_mac_b_sink_b",
+          "from": "mac_b.to_app",
+          "to": "sink_b.input",
+          "class": "data",
+          "queue_depth": 16,
+          "overflow": "return_full"
+        }
+      ]
+    },
+    "deployments": [
+      {
+        "id": "host_linux",
+        "board": "host_sim",
+        "description": "Everything in one Linux process on the host.",
+        "placements": [
+          {
+            "instance": "source",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "router",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "mac_a",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "phy_a",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "sink_a",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "mac_b",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "phy_b",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "sink_b",
+            "domain": "apu",
+            "implementation": "linux_c"
+          }
+        ],
+        "bindings": [
+          {
+            "connection": "c_source_router",
+            "transport": "local_queue"
+          },
+          {
+            "connection": "c_router_mac_a",
+            "transport": "local_queue"
+          },
+          {
+            "connection": "c_router_mac_b",
+            "transport": "local_queue"
+          },
+          {
+            "connection": "c_mac_a_phy_a",
+            "transport": "local_queue"
+          },
+          {
+            "connection": "c_phy_a_mac_a",
+            "transport": "local_queue"
+          },
+          {
+            "connection": "c_mac_a_sink_a",
+            "transport": "local_queue"
+          },
+          {
+            "connection": "c_mac_b_phy_b",
+            "transport": "local_queue"
+          },
+          {
+            "connection": "c_phy_b_mac_b",
+            "transport": "local_queue"
+          },
+          {
+            "connection": "c_mac_b_sink_b",
+            "transport": "local_queue"
+          }
+        ]
+      },
+      {
+        "id": "host_split",
+        "board": "host_sim",
+        "description": "Both MACs on the RTOS simulator, the rest on Linux.",
+        "placements": [
+          {
+            "instance": "source",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "router",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "mac_a",
+            "domain": "rpu",
+            "implementation": "rtos_c"
+          },
+          {
+            "instance": "phy_a",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "sink_a",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "mac_b",
+            "domain": "rpu",
+            "implementation": "rtos_c"
+          },
+          {
+            "instance": "phy_b",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "sink_b",
+            "domain": "apu",
+            "implementation": "linux_c"
+          }
+        ],
+        "bindings": [
+          {
+            "connection": "c_source_router",
+            "transport": "local_queue"
+          },
+          {
+            "connection": "c_router_mac_a",
+            "transport": "shm_ring"
+          },
+          {
+            "connection": "c_router_mac_b",
+            "transport": "shm_ring"
+          },
+          {
+            "connection": "c_mac_a_phy_a",
+            "transport": "shm_ring"
+          },
+          {
+            "connection": "c_phy_a_mac_a",
+            "transport": "shm_ring"
+          },
+          {
+            "connection": "c_mac_a_sink_a",
+            "transport": "shm_ring"
+          },
+          {
+            "connection": "c_mac_b_phy_b",
+            "transport": "shm_ring"
+          },
+          {
+            "connection": "c_phy_b_mac_b",
+            "transport": "shm_ring"
+          },
+          {
+            "connection": "c_mac_b_sink_b",
+            "transport": "shm_ring"
+          }
+        ]
+      },
+      {
+        "id": "host_full",
+        "board": "host_sim",
+        "description": "MACs on the RTOS simulator, PHYs as Verilated FPGA models.",
+        "placements": [
+          {
+            "instance": "source",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "router",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "mac_a",
+            "domain": "rpu",
+            "implementation": "rtos_c"
+          },
+          {
+            "instance": "phy_a",
+            "domain": "pl",
+            "implementation": "fpga_sv"
+          },
+          {
+            "instance": "sink_a",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "mac_b",
+            "domain": "rpu",
+            "implementation": "rtos_c"
+          },
+          {
+            "instance": "phy_b",
+            "domain": "pl",
+            "implementation": "fpga_sv"
+          },
+          {
+            "instance": "sink_b",
+            "domain": "apu",
+            "implementation": "linux_c"
+          }
+        ],
+        "bindings": [
+          {
+            "connection": "c_source_router",
+            "transport": "local_queue"
+          },
+          {
+            "connection": "c_router_mac_a",
+            "transport": "shm_ring"
+          },
+          {
+            "connection": "c_router_mac_b",
+            "transport": "shm_ring"
+          },
+          {
+            "connection": "c_mac_a_phy_a",
+            "transport": "axi_stream"
+          },
+          {
+            "connection": "c_phy_a_mac_a",
+            "transport": "axi_stream"
+          },
+          {
+            "connection": "c_mac_a_sink_a",
+            "transport": "shm_ring"
+          },
+          {
+            "connection": "c_mac_b_phy_b",
+            "transport": "axi_stream"
+          },
+          {
+            "connection": "c_phy_b_mac_b",
+            "transport": "axi_stream"
+          },
+          {
+            "connection": "c_mac_b_sink_b",
+            "transport": "shm_ring"
+          }
+        ]
+      },
+      {
+        "id": "zcu102",
+        "board": "zcu102",
+        "description": "Target split on a Zynq UltraScale+ board. Generation only; not run on hardware.",
+        "placements": [
+          {
+            "instance": "source",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "router",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "mac_a",
+            "domain": "rpu",
+            "implementation": "rtos_c"
+          },
+          {
+            "instance": "phy_a",
+            "domain": "pl",
+            "implementation": "fpga_sv"
+          },
+          {
+            "instance": "sink_a",
+            "domain": "apu",
+            "implementation": "linux_c"
+          },
+          {
+            "instance": "mac_b",
+            "domain": "rpu",
+            "implementation": "rtos_c"
+          },
+          {
+            "instance": "phy_b",
+            "domain": "pl",
+            "implementation": "fpga_sv"
+          },
+          {
+            "instance": "sink_b",
+            "domain": "apu",
+            "implementation": "linux_c"
+          }
+        ],
+        "bindings": [
+          {
+            "connection": "c_source_router",
+            "transport": "local_queue"
+          },
+          {
+            "connection": "c_router_mac_a",
+            "transport": "shm_ring"
+          },
+          {
+            "connection": "c_router_mac_b",
+            "transport": "shm_ring"
+          },
+          {
+            "connection": "c_mac_a_phy_a",
+            "transport": "axi_stream"
+          },
+          {
+            "connection": "c_phy_a_mac_a",
+            "transport": "axi_stream"
+          },
+          {
+            "connection": "c_mac_a_sink_a",
+            "transport": "shm_ring"
+          },
+          {
+            "connection": "c_mac_b_phy_b",
+            "transport": "axi_stream"
+          },
+          {
+            "connection": "c_phy_b_mac_b",
+            "transport": "axi_stream"
+          },
+          {
+            "connection": "c_mac_b_sink_b",
+            "transport": "shm_ring"
+          }
+        ]
+      }
+    ]
+  }
+}

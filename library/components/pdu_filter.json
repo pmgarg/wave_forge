@@ -1,0 +1,119 @@
+{
+  "library_version": "1",
+  "title": "PDU filter",
+  "summary": "Drops PDUs below a destination threshold; one input, one output.",
+  "tags": [
+    "filter",
+    "pdu"
+  ],
+  "messages": [
+    {
+      "id": "Pdu",
+      "version": "1.0.0",
+      "description": "Application protocol data unit",
+      "fields": [
+        {
+          "id": "seq",
+          "type": "u32"
+        },
+        {
+          "id": "dst",
+          "type": "u16"
+        },
+        {
+          "id": "payload",
+          "type": "bytes",
+          "max_bytes": 256
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "id": "PduPush",
+      "version": "1.0.0",
+      "style": "push",
+      "message": "Pdu"
+    }
+  ],
+  "component": {
+    "id": "PduFilter",
+    "kind": "application",
+    "description": "Passes PDUs whose destination is at or above a threshold and counts what it drops.",
+    "ports": [
+      {
+        "id": "input",
+        "direction": "provides",
+        "interface": "PduPush"
+      },
+      {
+        "id": "out",
+        "direction": "uses",
+        "interface": "PduPush"
+      }
+    ],
+    "properties": [
+      {
+        "id": "min_dst",
+        "type": "u16",
+        "default": 0,
+        "access": "readwrite",
+        "description": "PDUs with dst below this value are dropped"
+      },
+      {
+        "id": "passed",
+        "type": "u32",
+        "default": 0,
+        "access": "readonly"
+      },
+      {
+        "id": "filtered",
+        "type": "u32",
+        "default": 0,
+        "access": "readonly"
+      }
+    ],
+    "implementations": [
+      {
+        "id": "linux_c",
+        "target_kind": "linux",
+        "language": "c",
+        "memory_profile": "NO_HEAP",
+        "contexts": [
+          {
+            "id": "filter",
+            "priority": 40,
+            "stack_bytes": 65536
+          }
+        ],
+        "timers": [],
+        "handlers": [
+          {
+            "port": "input",
+            "context": "filter"
+          }
+        ]
+      },
+      {
+        "id": "rtos_c",
+        "target_kind": "rtos",
+        "language": "c",
+        "memory_profile": "NO_HEAP",
+        "contexts": [
+          {
+            "id": "filter",
+            "priority": 4,
+            "stack_bytes": 4096
+          }
+        ],
+        "timers": [],
+        "handlers": [
+          {
+            "port": "input",
+            "context": "filter"
+          }
+        ]
+      }
+    ]
+  }
+}

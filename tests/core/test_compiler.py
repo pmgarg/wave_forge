@@ -299,3 +299,46 @@ def test_axi_lite_message_binding_is_flagged(tmp_path: Path, ref: dict) -> None:
     path.write_text(json.dumps(ref))
     _, diags = compiler.validate_model_file(path, "host_full")
     assert "W-LINK-02" in {d.rule_id for d in diags.items}
+
+
+# --- untrusted text ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "ok */ int evil(void); /*",
+    "line one\nline two",
+    "<script>alert(1)</script>",
+    "${CMAKE_COMMAND}",
+    'quote " breaks a string',
+    "back\\slash",
+])
+def test_hostile_description_is_rejected(tmp_path: Path, ref: dict, text: str) -> None:
+    ref["messages"][0]["description"] = text
+    assert "E-SCHEMA-01" in _check(tmp_path, ref)
+
+
+def test_ir_text_is_neutralised_even_without_the_schema(ref: dict) -> None:
+    from wf.resolve import resolve, safe_text
+    assert "*/" not in safe_text("a */ b") and "<" not in safe_text("<b>") and "\n" not in safe_text("a\nb")
+    ref["components"][0]["description"] = 'x */ __attribute__((constructor)) void f(void){} /* <b> $ENV "q"'
+    diags = Diagnostics()
+    ir = resolve(ref, "host_linux", load_pack("host_sim", diags), diags)
+    text = json.dumps(ir)
+    assert "*/" not in text and "<b>" not in text
+
+
+@pytest.mark.parametrize("field,value", [
+    (("domains", 0, "toolchain", "cc"), "gcc; touch /tmp/x"),
+    (("domains", 0, "toolchain", "cflags"), ["-O2", "$(touch x)"]),
+    (("links", 0, "transports", 0, "implementation"), "x; system(\"id\")"),
+    (("fpga", "part"), 'xc7"; exec id; #'),
+])
+def test_hostile_pack_fields_are_rejected(tmp_path: Path, field: tuple, value: object) -> None:
+    from wf.model import validate_pack_schema
+    pack = json.loads((repo_root() / "packs" / "boards" / "zcu102.json").read_text())
+    node = pack
+    for key in field[:-1]:
+        node = node[key]
+    node[field[-1]] = value
+    diags = Diagnostics()
+    validate_pack_schema(pack, diags)
+    assert diags.has_errors

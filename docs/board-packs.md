@@ -331,3 +331,17 @@ pack, scaffolding, the importers (including archive path and size attacks, XML e
 run present, absent and failing, over-claim detection, and all packs in `packs/boards`. The tests
 replace `wf build`, `wf run` and the generator backends with fakes, so they do not depend on the
 other packages. `WF_PACK_E2E=1` enables one test that runs the real tool chain.
+
+## Trust: a board pack is code you run
+
+A board pack names the compiler and the flags that `wf build` executes (`toolchain.cc`, `cxx`,
+`cflags`) and the program that `wf run` uses to start a cross-built executable (`runner`). Loading
+a pack from someone else and building with it runs the tools it names, with your permissions.
+Review a pack before you use it, as you would a build script.
+
+The schema limits the damage a careless or hostile pack can do through text: tool names, flags,
+transport implementation names and the FPGA part accept only letters, digits and a small set of
+punctuation, and free text (name, description, provenance) cannot contain control characters,
+`<`, `\`, `$`, `"` or comment delimiters. The same text rule applies to descriptions in a model.
+These limits keep pack and model text from being emitted as C, CMake, TCL or HTML. They do not
+make an untrusted compiler safe to run.

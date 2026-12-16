@@ -46,6 +46,12 @@ def _schema_errors(doc: dict, schema: dict, diags: Diagnostics, rule_id: str) ->
     validator = Draft202012Validator(schema)
     for err in sorted(validator.iter_errors(doc), key=lambda e: (list(map(str, e.absolute_path)), e.message)):
         pointer = "/" + "/".join(str(p) for p in err.absolute_path)
+        if err.validator == "pattern" and isinstance(err.instance, str):
+            # Patterns keep model and pack text from reaching generated C, CMake, TCL or Markdown as code.
+            diags.error(rule_id, pointer, f"value {err.instance[:60]!r} contains characters that are not allowed here",
+                        "free text may not contain control characters, < \\ $ \" or the sequences /* and */; "
+                        "names, tool names and flags use letters, digits and . _ + - = , : /")
+            continue
         diags.error(rule_id, pointer, err.message[:300])
 
 

@@ -1,0 +1,106 @@
+{
+  "library_version": "1",
+  "title": "PDU accelerator",
+  "summary": "Streaming PDU block with a Linux model and an FPGA core.",
+  "tags": [
+    "fpga",
+    "accelerator",
+    "pdu"
+  ],
+  "messages": [
+    {
+      "id": "Pdu",
+      "version": "1.0.0",
+      "description": "Application protocol data unit",
+      "fields": [
+        {
+          "id": "seq",
+          "type": "u32"
+        },
+        {
+          "id": "dst",
+          "type": "u16"
+        },
+        {
+          "id": "payload",
+          "type": "bytes",
+          "max_bytes": 256
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "id": "PduPush",
+      "version": "1.0.0",
+      "style": "push",
+      "message": "Pdu"
+    }
+  ],
+  "component": {
+    "id": "PduAccelerator",
+    "kind": "device",
+    "description": "Streaming PDU processing block: a software model on Linux and a SystemVerilog core for the programmable logic.",
+    "ports": [
+      {
+        "id": "input",
+        "direction": "provides",
+        "interface": "PduPush"
+      },
+      {
+        "id": "out",
+        "direction": "uses",
+        "interface": "PduPush"
+      }
+    ],
+    "properties": [
+      {
+        "id": "bypass",
+        "type": "bool",
+        "default": false,
+        "access": "readwrite",
+        "description": "pass PDUs through unchanged"
+      },
+      {
+        "id": "gain",
+        "type": "u16",
+        "default": 1,
+        "access": "readwrite"
+      },
+      {
+        "id": "processed",
+        "type": "u32",
+        "default": 0,
+        "access": "readonly"
+      }
+    ],
+    "implementations": [
+      {
+        "id": "linux_c",
+        "target_kind": "linux",
+        "language": "c",
+        "memory_profile": "STATIC_ONLY",
+        "contexts": [
+          {
+            "id": "accel",
+            "priority": 55,
+            "stack_bytes": 65536
+          }
+        ],
+        "timers": [],
+        "handlers": [
+          {
+            "port": "input",
+            "context": "accel"
+          }
+        ]
+      },
+      {
+        "id": "fpga_sv",
+        "target_kind": "fpga",
+        "language": "sv",
+        "memory_profile": "STATIC_ONLY"
+      }
+    ]
+  }
+}
