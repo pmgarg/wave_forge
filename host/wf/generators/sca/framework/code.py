@@ -144,9 +144,18 @@ def tables_cpp(fw: FwView) -> str:
     return "\n".join(lines)
 
 
+def adapter_names(fw: FwView) -> list[tuple[str, str]]:
+    """(instance, adapter class) of the process's `<process>_ScaAssembly`, in its start order."""
+    from wf.generators.sca.code import adapter_class, process_instances   # the adapter layer's own naming
+    view = fw.view
+    return [(inst["id"], adapter_class(view.components[inst["component"]]))
+            for inst in process_instances(view, fw.process_id)]
+
+
 def demo_cpp(fw: FwView) -> str:
-    return template("sca_demo.cpp.tmpl", fw).replace("@PROCESS@", fw.process_id).replace(
-        "@MODEL@", fw.model).replace("@DEPLOYMENT@", fw.deployment)
+    rows = [f"    {{{c_string(instance)}, {c_string(cls)}}}," for instance, cls in adapter_names(fw)]
+    return template("sca_demo.cpp.tmpl", fw).replace("@ADAPTER_NAMES@", "\n".join(rows)).replace(
+        "@PROCESS@", fw.process_id).replace("@MODEL@", fw.model).replace("@DEPLOYMENT@", fw.deployment)
 
 
 def cmakelists(fw: FwView) -> str:
@@ -201,7 +210,8 @@ def cmakelists(fw: FwView) -> str:
     lines += [
         f"# ---- sca_demo: the SCA sequence on the generated waveform, process {fw.process_id} ----",
         "# It links the same generated assembly and the same component libraries as the process",
-        f"# executable wf_{fw.process_id}; only the entry point (wf_main) is the demo's.",
+        f"# executable wf_{fw.process_id}; only the entry point (wf_main) is the demo's. Besides the",
+        f"# facade it drives every component through its adapter of wf_sca_adapters ({fw.process_id}_ScaAssembly).",
         "set(WF_SCA_DEMO_NEEDS " + " ".join(needed) + ")",
         "foreach(needed IN LISTS WF_SCA_DEMO_NEEDS)",
         "  if(NOT TARGET ${needed})",
@@ -222,7 +232,7 @@ def cmakelists(fw: FwView) -> str:
         "  set_source_files_properties(demo/sca_demo.cpp PROPERTIES COMPILE_OPTIONS \"-fno-exceptions;-fno-rtti;-Wall;-Wextra\")",
         "endif()",
         "target_link_libraries(sca_demo PRIVATE",
-        "  wf_sca_framework",
+        "  wf_sca_framework wf_sca_adapters",
     ]
     lines += [f"  {t}" for t in targets]
     lines += [
@@ -242,10 +252,12 @@ def cmakelists(fw: FwView) -> str:
         "  add_test(NAME sca_demo_create_failure COMMAND sca_demo --fail-initialize "
         + (fw.application[-1]["identifier"] if fw.application else "none") + ")",
         "  set_tests_properties(sca_demo_create_failure PROPERTIES WILL_FAIL TRUE)",
-        "  # The program runs the waveform through the facade and the CF interfaces: its symbol table",
-        "  # shows both (grep -c exits with 1 when it counts nothing).",
+        "  # The program runs the waveform through the facade, the CF interfaces and the generated",
+        "  # per-component adapters: its symbol table shows all three (grep -c exits with 1 when it",
+        "  # counts nothing).",
         '  add_test(NAME sca_demo_symbols COMMAND sh -c',
-        '    "${CMAKE_NM} -C $<TARGET_FILE:sca_demo> | grep -c -i -e wf_sca -e CF::")',
+        '    "${CMAKE_NM} -C $<TARGET_FILE:sca_demo> | grep -c -i -e wf_sca -e CF:: && '
+        '${CMAKE_NM} -C $<TARGET_FILE:sca_demo> | grep -c -e _Resource:: -e wf_sca::ApplicationManager::")',
         "endif()",
         "",
     ]

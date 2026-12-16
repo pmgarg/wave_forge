@@ -461,7 +461,9 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
         f"WaveForge-defined repository id (see `idl/{view.model}.components.idl`).",
         "5. SCD: the model's `event` connection class has no `porttype`; it is written as `control`.",
         "6. PRF: a query-only property is written as `mode=\"readonly\"` with `kindtype=\"configure\"`. The "
-        "simple types have no 64-bit integer: a model `u64` / `i64` is declared `ulong` / `long`. A model "
+        "simple types have no 64-bit integer: a model `u64` / `i64` is declared `ulong` / `long`, a default, "
+        "range bound or override outside that type is not written (the descriptor says why), and configure "
+        "accepts the declared 32-bit type as well as the 64-bit one. A model "
         "`i8` is written as `short` with a range of -128 to 127. A struct has only a configuration kind in "
         "the DTD. The model's `event` kind has no PRF kind.",
         "7. SAD: an end on a device is written as `deviceusedbythiscomponentref`, an end on another platform "
@@ -512,8 +514,9 @@ def coverage_rows(view: View) -> list[list[str]]:
          "through `wf_app_component_initialize` / `_release`; errors as `InitializeError` / `ReleaseError`; one "
          "control thread: a colliding call is refused (`WF_STATE`), not queued"],
         ["Base application", "`CF::ControllableInterface` (`start`, `stop`, `started`)", "Supported", res,
-         "through `wf_app_component_start` / `_stop`; `stop` does not stop messages into the component, "
-         "`disconnectPorts` does"],
+         "through `wf_app_component_start` / `_stop`; `stop` waits for the component's running handlers and "
+         "timer hooks, then no more of them run until `start` (messages that arrive meanwhile are refused and "
+         "counted, `disconnectPorts` stops the senders); a failed `stop` leaves it started and working"],
         ["Base application", "`CF::PropertySet` (`configure`, `query`)", "Supported", f"{res}, `components/*/*_sca.*`",
          "simple, string, struct and sequence properties; values are typed scalars or the runtime's fixed-size "
          "storage, not a CORBA `any`"],
@@ -701,7 +704,9 @@ def mapping(view: View) -> Artifact:
         "",
         "`i8` has no direct SCA simple type: `octet` is unsigned and `char` is a character. It is written as "
         "`short` with a range of -128 to 127. `u64` and `i64` are declared `ulong` and `long` in the PRF "
-        "because the SCA simple types stop at 32 bits; the runtime and the adapters carry 64 bits.",
+        "because the SCA simple types stop at 32 bits; the runtime and the adapters carry 64 bits. A value "
+        "outside 32 bits is never written into a descriptor, and configure accepts the declared `ulong` / "
+        "`long` and widens it.",
         "",
     ]
     lines += md_table(["Model kind", "PRF", "Runtime and adapter"], [

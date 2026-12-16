@@ -11,6 +11,8 @@
     "name": {"type": "string", "maxLength": 200, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"},
     "description": {"type": "string", "maxLength": 2000, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"},
     "soc_family": {"$ref": "#/$defs/id"},
+    "soc_family_version": {"type": "string", "maxLength": 32, "pattern": "^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$",
+                           "description": "Contract request P-3: version of the SoC family template the pack was made from. A record only: the compiler does not merge a family pack."},
     "qualification": {"enum": ["illustrative", "experimental", "qualified"]},
     "provenance": {"type": "string", "maxLength": 1000, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"},
     "domains": {
@@ -51,9 +53,37 @@
           "size_bytes": {"type": "integer", "minimum": 4096, "maximum": 4294967296},
           "base": {"type": ["string", "null"], "pattern": "^0x[0-9A-Fa-f]{1,16}$"},
           "cache_policy": {"enum": ["noncached", "cached_flush", "host"]},
-          "shared_by": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/id"}}
+          "shared_by": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/id"}},
+          "source": {"type": "string", "maxLength": 128, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$",
+                     "description": "Contract request P-1: the device-tree node the base was imported from."}
         }
       }
+    },
+    "hardware": {
+      "description": "Contract request P-1: hardware facts imported from a vendor export (wf pack import). Optional; read by no generator yet.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "device": {"type": "string", "maxLength": 64, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"},
+        "address_map": {"type": "array", "maxItems": 4096, "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["instance", "base", "size_bytes"],
+          "properties": {
+            "instance": {"type": "string", "maxLength": 128, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"},
+            "base": {"type": "string", "pattern": "^0x[0-9A-Fa-f]{1,16}$"},
+            "size_bytes": {"type": "integer", "minimum": 1},
+            "master_bus_interface": {"type": "string", "maxLength": 128, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"},
+            "mem_type": {"type": "string", "maxLength": 32, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"}}}}
+      }
+    },
+    "imports": {
+      "description": "Contract request P-1: the vendor files the hardware facts were read from, with their digests.",
+      "type": "array", "maxItems": 16, "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["kind", "file", "sha256"],
+        "properties": {
+          "kind": {"enum": ["hwh", "xsa", "dts"]},
+          "file": {"type": "string", "maxLength": 128, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}}
     },
     "links": {
       "type": "array", "minItems": 1, "maxItems": 256,

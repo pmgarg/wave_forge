@@ -41,6 +41,23 @@ is a valid model change that makes existing user code unsafe, and no check says 
 applied. Tracked as REQ-09c. Until that is fixed, do not apply this proposal in a showcase without
 also changing the user code.
 
+REQ-09c, what was done (not yet repeated against the live model): rule `A-CODE-11`
+(`host/wf/agent/sharedstate.py`) reads the user files of an implementation (the implementation
+file, the local headers it includes such as `MacScheduler_logic.h`, and the other non-test sources
+of the component directory), follows calls from each handler and timer hook, and reports a
+file-scope variable, a `static` local or a field of `<Comp>_state` that callbacks on two different
+contexts use, with a write on at least one side. Atomic accesses and callbacks that take a lock on
+their call path count as protected. On the reference waveform it reports nothing (AppSource's two
+contexts share only atomics); with `from_app` moved to its own context it reports the MAC's
+`state.tx` FIFO, written by `mac_from_app` and by `mac_slot`, which is the race seen above.
+`wf agent check` lists such findings. A proposal made with `add_context`, `set_handler_context`,
+`set_timer_context` or `remove_context` that creates such sharing carries them in `shared_state`
+and `needs_acknowledgement: "shared_state"`, its notes start with WARNING, `wf agent show` prints
+them, and `wf agent apply --approve` refuses it unless `--accept-shared-state` is also given. The
+check runs again at apply time, so protecting the state in user code first also clears it. It is a
+static heuristic, not a proof. The Studio's apply button does not yet pass the acknowledgement: it
+shows the refusal message. Tests: `tests/agent/test_agent_shared_state.py`.
+
 Gap found (run 3): the proposal tools can change connections, bindings, placement and properties,
 but not the contexts, timers and handlers of an implementation. The assistant therefore cannot
 propose the fix for its own A-ARCH-06 finding. Tracked as REQ-09b in the plan.

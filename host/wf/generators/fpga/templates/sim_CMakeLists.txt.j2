@@ -11,6 +11,8 @@
 #                      Default: the "user_dir" recorded in wf-manifest.json, else <out>/user.
 #   WF_BUILD_FPGA_SIM  OFF skips this target (default ON).
 #   VERILATOR_ROOT     optional hint for find_package(verilator).
+#   WF_VERILATOR_WARN  extra Verilator warning options (a list). Default empty: a Verilator
+#                      warning stops the build; -Wno-fatal lets a core with warnings build.
 #
 # Linking: wf_{{ d.process.id }} links wf_runtime and, like every other WaveForge process, exactly
 # one platform library: wf_platform_posix. That library supplies main(); the generated
@@ -102,7 +104,7 @@ verilate(wf_{{ d.process.id }}
   PREFIX V{{ d.top }}
   INCLUDE_DIRS "${WF_FPGA_DIR}/rtl/lib"{% for c in d.components %} "${WF_USER_DIR}/{{ c.id }}"{% endfor %}
 
-  VERILATOR_ARGS --assert -Wno-fatal
+  VERILATOR_ARGS --assert ${WF_VERILATOR_WARN}
 )
 
 target_link_libraries(wf_{{ d.process.id }} PRIVATE wf_runtime)

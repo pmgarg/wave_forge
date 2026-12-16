@@ -43,6 +43,13 @@ the base address of the peripheral.
 and, in `memory_regions[]`, an optional `"source": {"type": "string", "maxLength": 128}` naming the
 device-tree node a base was imported from.
 
+**Answer (integrator, 16 Dec 2026): accepted.** `schemas/board-pack.schema.json` has the optional
+top-level `hardware` and `imports` objects exactly as requested (string fields also carry the
+schema's text pattern) and the optional `memory_regions[].source`. Existing packs stay valid.
+No generator reads them yet, and `wf pack import` still writes the sidecar below; moving the
+importer onto the new fields is left to package P. Tests: `tests/packs/test_validate.py`
+(`test_pack_schema_p1_p3_*`).
+
 **Workaround in place.** A sidecar file `<pack directory>/hw/<id>.hw.json` holds the address map,
 the device-tree facts, the region bindings and the source digests. The pack's free-text
 `provenance` gets a note ` | import:<kind> <file> sha256:<digest>`. Rule P-034 uses the sidecar's
@@ -72,6 +79,12 @@ not copied into every board.
 **Requested change.** When the split is implemented, add an optional
 `"soc_family_version": {"type": "string"}` (or a `requires` block listing family, OS and toolchain
 packs with versions) and let the compiler merge the family pack under the board pack.
+
+**Answer (integrator, 16 Dec 2026): accepted in part.** The schema has an optional
+`soc_family_version` (a version string), so a pack records which family template it came from.
+The `requires` block and the compiler merging a family pack under the board pack are not done:
+the four-level split is not scheduled, and the template workaround below stays the way to share
+family facts.
 
 **Workaround in place.** `packs/soc/<family>.json` is a template with its own small schema
 (`packs/soc/schema/soc-family.schema.json`). `wf pack new` copies its structure into the board

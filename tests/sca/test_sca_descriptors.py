@@ -599,7 +599,9 @@ def test_platform_to_platform_connections_and_other_shapes(helpers):
     assert by_id["p_bool"].findtext("value") == "true"
     assert by_id["p_f32"].findtext("value") == "1.5"
     assert by_id["p_f64"].findtext("value") == "2.0"
-    assert by_id["p_u64"].findtext("value") == str(2**40)
+    # S-02: 2**40 does not fit ulong, the type a u64 is declared with: it is not written as a value.
+    assert by_id["p_u64"].find("value") is None and by_id["p_i64"].find("value") is None
+    assert "does not fit ulong" in by_id["p_u64"].findtext("description")
     overrides = {r.get("refid"): r.get("value") for r in placed["phy"][1].iter("simpleref")}
     assert overrides == {"p_bool": "false", MATCH_PROPERTY: "phy"}
     description = parse(files["PhyLoopback.spd.xml"]).findtext("description")
@@ -619,3 +621,81 @@ def test_no_sad_without_an_application_instance(helpers):
     assert len(list(root.iter("connectinterface"))) == len(ir["connections"])
     assert sorted(placements(files)) == ["app", "mac", "phy"]
     validate_against_dtds(files, helpers)
+
+
+# --------------------------------------------------------------------------- S-02: 64-bit properties
+
+def _u64_ir(helpers, default_u64, default_i64, override_u64, rng=None):
+    ir = helpers.load_ir("host_split")
+    comp = next(c for c in ir["components"] if c["id"] == "PhyLoopback")
+    inst = next(i for i in ir["instances"] if i["id"] == "phy")
+    base = len(comp["properties"])
+    for n, (pid, ptype, default) in enumerate((("w_u64", "u64", default_u64), ("w_i64", "i64", default_i64))):
+        prop = {"id": pid, "type": ptype, "default": default, "access": "readwrite", "index": base + n,
+                "kinds": ["configure", "query"], "storage_bytes": 8}
+        if rng and ptype == "u64":
+            prop["range"] = rng
+        comp["properties"].append(prop)
+        value = override_u64 if ptype == "u64" else default
+        inst["properties"].append({"id": pid, "index": base + n, "type": ptype, "c_type": "x", "access": "readwrite",
+                                   "value": value, "description": "", "kinds": ["configure", "query"],
+                                   "storage_bytes": 8})
+    return ir
+
+
+def _phy_override(files, prop_id):
+    _, inst = placements(files)["phy"]
+    return {r.get("refid"): r.get("value") for r in inst.iter("simpleref")}.get(prop_id)
+
+
+def test_u64_and_i64_values_outside_32_bits_are_never_written_into_a_descriptor(helpers):
+    """Review 05 S-02: the reviewer's all-types model wrote <simple type="ulong"><value>81985529216486895</value>.
+    SCA 4.1 has no 64-bit simple type (properties.4.1.dtd), so u64 / i64 stay ulong / long, and a value that does
+    not fit is left out of the PRF, the range and the SAD / DCD override, with the reason in the descriptor."""
+    ir = _u64_ir(helpers, 81985529216486895, -1234567890123456789, 2**33, rng={"min": 0, "max": 2**40})
+    files = helpers.plan_files(ir)
+    prf = parse(files["PhyLoopback.prf.xml"])
+    by_id = {s.get("id"): s for s in prf.findall("simple")}
+    assert by_id["w_u64"].get("type") == "ulong" and by_id["w_i64"].get("type") == "long"
+    for pid in ("w_u64", "w_i64"):
+        assert by_id[pid].find("value") is None, pid
+        assert "does not fit" in by_id[pid].findtext("description")
+    rng = by_id["w_u64"].find("range")
+    assert (rng.get("min"), rng.get("max")) == ("0", "4294967295"), "a bound outside ulong is the type's own"
+    text = files["PhyLoopback.prf.xml"]
+    assert "81985529216486895" in text and "<value>81985529216486895</value>" not in text
+    assert _phy_override(files, "w_u64") is None, "an override outside 32 bits is not written"
+    assert any("w_u64 = 8589934592 does not fit" in name for name in [files[f] for f in files if f.endswith(".xml")])
+    for name, body in files.items():
+        if name.endswith(".xml"):
+            for root in [parse(body)]:
+                for node in root.iter():
+                    if node.tag in ("simple", "simplesequence") and node.get("type") in ("ulong", "long"):
+                        for v in [node.findtext("value")] + [x.text for x in node.iter("value")]:
+                            if v is not None:
+                                assert -(2**31) <= int(v) < 2**32, (name, node.get("id"), v)
+    validate_against_dtds(files, helpers)
+
+
+def test_u64_and_i64_values_inside_32_bits_are_still_written(helpers):
+    ir = _u64_ir(helpers, 4000000000, -2000000000, 7)
+    files = helpers.plan_files(ir)
+    by_id = {s.get("id"): s for s in parse(files["PhyLoopback.prf.xml"]).findall("simple")}
+    assert by_id["w_u64"].findtext("value") == "4000000000"
+    assert by_id["w_i64"].findtext("value") == "-2000000000"
+    assert "64-bit in the model (u64)" in by_id["w_u64"].findtext("description")
+    assert _phy_override(files, "w_u64") == "7"
+    validate_against_dtds(files, helpers)
+
+
+def test_u64_cpp_adapters_accept_the_32_bit_prf_type_on_configure(helpers):
+    """The PRF says ulong / long, the C++ adapters carry 64 bits: both adapters accept the declared type."""
+    from wf.generators.sca import cpp_runtime_text
+    from wf.paths import repo_root
+    assert "desc->type == WF_T_U64 && entry.type == CF::PropertyType::ULONG" in cpp_runtime_text.RESOURCE_CPP
+    assert "desc->type == WF_T_I64 && entry.type == CF::PropertyType::LONG" in cpp_runtime_text.RESOURCE_CPP
+    servant = (repo_root() / "host" / "wf" / "generators" / "sca_corba" / "templates" / "servants.cpp.tmpl").read_text()
+    u64 = servant[servant.index("case WF_T_U64: {"):servant.index("case WF_T_I8: {")]
+    assert "CORBA::ULong narrow" in u64 and "any >>= narrow" in u64
+    i64 = servant[servant.index("case WF_T_I64: {"):servant.index("case WF_T_BOOL: {")]
+    assert "CORBA::Long narrow" in i64 and "any >>= narrow" in i64

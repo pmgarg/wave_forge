@@ -76,6 +76,7 @@ def plan(ir: dict) -> list[Artifact]:
 
     # components ----------------------------------------------------------
     state_done: set[str] = set()
+    logic_done: set[str] = set()
     test_done: set[str] = set()
     any_tests = any(v["testable"] for v in m["variants"])
     for c in m["variants"]:
@@ -86,6 +87,10 @@ def plan(ir: dict) -> list[Artifact]:
         if c["id"] not in state_done:
             state_done.add(c["id"])
             user(f"user/{c['id']}/{c['id']}_state.h", "user_state.h.j2", origin, c=c)
+        if c["language"] == "c" and c["id"] not in logic_done:
+            # Shared by every C implementation of the component (review 01, F-12); created once.
+            logic_done.add(c["id"])
+            user(f"user/{c['id']}/{c['id']}_logic.h", "user_logic.h.j2", origin, c=c)
         user(f"user/{c['user_source']}", "user_impl.c.j2", origin, c=c)
         if c["testable"]:
             msgs = [m["messages_by_name"][name] for name in c["messages"]]

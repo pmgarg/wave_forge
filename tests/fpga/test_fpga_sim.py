@@ -86,6 +86,28 @@ def test_library_testbenches_pass(tmp_path):
     assert fifo["verdict"] == "PASS" and int(fifo["errors"]) == 0
     assert int(fifo["pushed"]) > 10000 and int(fifo["full_cycles"]) > 0 and int(fifo["empty_cycles"]) > 0
     assert rs["verdict"] == "PASS" and int(rs["errors"]) == 0 and int(rs["received"]) > 10000
+    # Review 05 F-01/F-04: both run through many one-cycle resets, checking nothing is taken or offered in them.
+    assert int(fifo["one_cycle_resets"]) >= 20 and int(rs["one_cycle_resets"]) >= 20
+
+
+@pytest.mark.parametrize("module,old,new,expect", [
+    ("wf_sync_fifo", "assign s_ready = rst_n && !level[ADDR_W];", "assign s_ready = !level[ADDR_W];",
+     "s_ready high while rst_n is low"),
+    ("wf_axis_register_slice", "assign s_tready     = rst_n && !skid_valid_q;", "assign s_tready     = !skid_valid_q;",
+     "s_tready high while rst_n is low"),
+])
+def test_library_testbench_detects_a_beat_accepted_in_reset(tmp_path, module, old, new, expect):
+    """Mutation check (review 05 F-04): READY high during a one-cycle reset must fail the library testbench."""
+    src = (HDL / f"{module}.sv").read_text()
+    assert old in src
+    (tmp_path / f"{module}.sv").write_text(src.replace(old, new))
+    params = ["-GWIDTH=24", "-GDEPTH=8"] if module == "wf_sync_fifo" else ["-GDATA_W=32"]
+    build = run(["verilator", "--cc", "--exe", "--build", "-j", "0", "-Wno-fatal", *params, "--Mdir", tmp_path / "obj",
+                 "--top-module", module, tmp_path / f"{module}.sv", HDL / "tb" / f"tb_{module}.cpp"])
+    assert build.returncode == 0, build.stderr[-3000:]
+    proc = run([tmp_path / "obj" / f"V{module}"])
+    assert proc.returncode == 1 and summary(proc.stdout, f"tb_{module}")["verdict"] == "FAIL"
+    assert expect in proc.stdout
 
 
 def test_library_testbench_detects_a_broken_skid_buffer(tmp_path):
@@ -126,6 +148,42 @@ def test_stream_loopback_testbench_passes(host_full_tb):
     assert res["verdict"] == "PASS" and res["errors"] == "0" and res["stream_model"] == "loopback"
     assert res["packets"] == "216"            # 200 + 16 after the soft reset
     assert int(res["beats"]) > 2000
+    # Review 05 F-01: one check of a one-cycle reset, then 24 rounds of traffic cut by a single-cycle
+    # (some two-cycle) rst_n pulse, each followed by fresh packets that must come back alone and intact.
+    assert res["short_resets"] == "25"
+
+
+def test_one_cycle_reset_bug_of_review_05_is_detected(host_full, tmp_path):
+    """Mutation check (review 05 F-01): restore the original shell (core reset registered one cycle
+    late, no gating at the core boundary) and the library without READY/VALID gating in reset. The
+    one-cycle reset rounds of the testbench must see a stale beat come out after the reset."""
+    fpga = tmp_path / "fpga"
+    shutil.copytree(host_full["fpga"], fpga, ignore=shutil.ignore_patterns("obj_dir"))
+    wrapper = fpga / "rtl" / "PhyLoopback_wrapper.sv"
+    text = wrapper.read_text()
+    assert "assign core_rst_n = core_rst_n_q && rst_n;" in text
+    text = text.replace("assign core_rst_n = core_rst_n_q && rst_n;", "assign core_rst_n = core_rst_n_q;")
+    text = text.replace(" && core_rst_n;", ";")
+    text, n = re.subn(r"always_ff @\(posedge clk\) begin\n        if \(!rst_n \|\| ctrl_soft_reset\) begin.*?\n    end\n",
+                      "always_ff @(posedge clk) core_rst_n_q <= rst_n && !ctrl_soft_reset;\n"
+                      "    assign core_rst_cnt_q = 3'd0;\n", text, flags=re.S)
+    assert n == 1
+    wrapper.write_text(text)
+    for name, pairs in (("wf_sync_fifo.sv", [("rst_n && !level", "!level"), ("rst_n && (level", "(level")]),
+                        ("wf_axis_register_slice.sv", [("rst_n && !skid_valid_q", "!skid_valid_q"),
+                                                       ("rst_n && out_valid_q", "out_valid_q")])):
+        lib = fpga / "rtl" / "lib" / name
+        src = lib.read_text()
+        for old, new in pairs:
+            assert old in src
+            src = src.replace(old, new)
+        lib.write_text(src)
+    proc = run(["make", "-C", fpga / "sim", "test", f"USER_DIR={host_full['user']}", f"OBJ_DIR={tmp_path / 'obj'}"])
+    assert proc.returncode != 0, "the one-cycle reset bug passed the testbench"
+    res = summary(proc.stdout, "tb_PhyLoopback")
+    assert res["verdict"] == "FAIL"
+    assert "tready is high while rst_n is low" in proc.stdout
+    assert re.search(r"packet \d+ differs|that nobody sent", proc.stdout), proc.stdout[-3000:]
 
 
 @pytest.mark.parametrize("seed", [2, 3, 99])

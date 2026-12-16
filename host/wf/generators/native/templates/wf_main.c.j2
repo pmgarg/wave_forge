@@ -307,7 +307,7 @@ static wf_status cycle_component(const char *id)
 static bool report(const char *run_id, bool runtime_up)
 {
     const uint64_t violations = wf_heap_violations();
-    char reason[WF_RESULT_REASON_MAX];
+    char reason[WF_RESULT_REASON_MAX] = "";
     /* The verdict components declared with <Component>_report_result(): a failure fails the run. */
     const wf_run_result verdict = runtime_up ? wf_app_result(&wf_assembly_app, reason, sizeof reason) : WF_RESULT_NONE;
     const bool ok = (g_failed_step == NULL) && (verdict != WF_RESULT_FAILED);
@@ -338,6 +338,10 @@ static bool report(const char *run_id, bool runtime_up)
     wfgen_json_string(&json, run_id);
     wfgen_json_key(&json, "result");
     wfgen_json_string(&json, (verdict == WF_RESULT_FAILED) ? "failed" : (verdict == WF_RESULT_OK) ? "ok" : "none");
+    if (verdict != WF_RESULT_NONE && reason[0] != '\0') {
+        wfgen_json_key(&json, "result_reason");   /* the first reason given with the verdict */
+        wfgen_json_string(&json, reason);
+    }
     if (g_failed_step != NULL) {
         wfgen_json_key(&json, "failed_step");
         wfgen_json_string(&json, g_failed_step);

@@ -432,6 +432,44 @@ def test_c_header_compiles_and_matches_the_json_map(host_full, tmp_path):
         assert cxx.returncode == 0, cxx.stderr
 
 
+C_LOCK_PROBE = r"""
+#include <stdio.h>
+static int depth, locks, bad;
+#define WF_REG_LOCK(io) ((void)(io), locks++, depth++)
+#define WF_REG_UNLOCK(io) ((void)(io), bad += (depth != 1), depth--)
+#include "PhyLoopback_regs.h"
+
+static uint32_t regs[PHYLOOPBACK_REGS_SPAN_BYTES / 4u];
+static uint32_t rd(void *ctx, uint32_t off) { bad += (depth != 1); return ((uint32_t *)ctx)[off / 4u]; }
+static void wr(void *ctx, uint32_t off, uint32_t v) { bad += (depth != 1); ((uint32_t *)ctx)[off / 4u] = v; }
+
+int main(void)
+{
+    const wf_reg_io io = {rd, wr, regs};
+    PhyLoopback_regs_enable(&io, true);
+    PhyLoopback_regs_soft_reset(&io, true);
+    printf("locks %d bad %d control %u\n", locks, bad, (unsigned)regs[PHYLOOPBACK_REG_CONTROL_OFFSET / 4u]);
+    return 0;
+}
+"""
+
+
+@pytest.mark.skipif(shutil.which("gcc") is None, reason="gcc is not installed")
+def test_c_header_read_modify_write_calls_the_lock_hook(host_full, tmp_path):
+    """Review 05 F-08: the accessors with more than one bus access run inside WF_REG_LOCK/UNLOCK;
+    byte order and thread rules are stated in the headers."""
+    inc = host_full["fpga"] / "include"
+    (tmp_path / "lock.c").write_text(C_LOCK_PROBE)
+    cc = run(["gcc", "-std=c99", "-Wall", "-Wextra", "-Wpedantic", "-Werror", f"-I{inc}", tmp_path / "lock.c",
+              "-o", tmp_path / "lock"])
+    assert cc.returncode == 0, cc.stderr
+    proc = run([tmp_path / "lock"])
+    assert proc.stdout.split() == ["locks", "2", "bad", "0", "control", "3"], proc.stdout
+    io_h = " ".join((inc / "wf_reg_io.h").read_text().split())
+    assert "little-endian CPU" in io_h and "the interface has no lock" in io_h
+    assert "Use from one thread, or serialise" in " ".join((inc / "PhyLoopback_regs.h").read_text().split())
+
+
 C_TYPES_PROBE = r"""
 #include <stdio.h>
 #include "Framer_regs.h"
@@ -487,3 +525,64 @@ def test_c_accessors_for_every_property_type(tmp_path):
     header = (inc / "Framer_regs.h").read_text()
     assert "Framer_regs_set_samples" not in header and "Framer_regs_get_samples" in header
     assert "Mixer_regs_get_" not in (inc / "Mixer_regs.h").read_text()
+
+
+# ---------------------------------------------------------------------------- open-source tools (review 05, F-06)
+def _rtl_sources(fpga_dir, user_dir) -> list:
+    rtl = fpga_dir / "rtl"
+    return [rtl / "lib" / "wf_sync_fifo.sv", rtl / "lib" / "wf_axis_register_slice.sv", rtl / "PhyLoopback_regs_pkg.sv",
+            rtl / "PhyLoopback_regs.sv", rtl / "PhyLoopback_wrapper.sv", rtl / "RefWaveform_pl_top.sv",
+            user_dir / "PhyLoopback" / "PhyLoopback_core.sv"]
+
+
+def test_generated_rtl_has_no_package_import_in_a_module_header(host_full):
+    """`module m import p::*; (...)` is rejected by Yosys; the generated RTL uses qualified names."""
+    for path in (host_full["fpga"] / "rtl").glob("*.sv"):
+        assert not re.search(r"^\s*import\s+\w+::\*;", path.read_text(), re.M), path.name
+    wrapper = (host_full["fpga"] / "rtl" / "PhyLoopback_wrapper.sv").read_text()
+    assert "PhyLoopback_regs_pkg::STREAM_DATA_W" in wrapper and "PhyLoopback_regs_pkg::ADDR_W" in wrapper
+
+
+@pytest.mark.skipif(shutil.which("yosys") is None, reason="yosys is not installed")
+def test_yosys_reads_and_elaborates_the_generated_rtl(host_full):
+    files = " ".join(str(f) for f in _rtl_sources(host_full["fpga"], host_full["user"]))
+    proc = run(["yosys", "-q", "-p", f"read_verilog -sv {files}; hierarchy -check -top RefWaveform_pl_top; proc; check -assert"])
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+
+
+@pytest.mark.skipif(shutil.which("iverilog") is None, reason="iverilog is not installed")
+def test_icarus_compiles_the_generated_rtl(host_full, tmp_path):
+    proc = run(["iverilog", "-g2012", "-Wall", "-o", tmp_path / "a.out", "-s", "RefWaveform_pl_top",
+                *_rtl_sources(host_full["fpga"], host_full["user"])])
+    assert proc.returncode == 0 and proc.stderr.strip() == "", proc.stderr
+
+
+@pytest.mark.parametrize("tool", ["iverilog", "yosys"])
+@pytest.mark.parametrize("module,param,bad", [("wf_sync_fifo", "DEPTH", [3, 12, 1, 0]),
+                                              ("wf_axis_register_slice", "DATA_W", [12, 4, 0])])
+def test_library_parameter_guards_stop_every_tool(tmp_path, tool, module, param, bad):
+    """Review 05 F-05: an illegal DEPTH or DATA_W stops Icarus and Yosys too, not only Verilator."""
+    if shutil.which(tool) is None:
+        pytest.skip(f"{tool} is not installed")
+    src = REPO / "hdl" / f"{module}.sv"
+    good = {"DEPTH": 16, "DATA_W": 32}[param]
+    for value in [good] + bad:
+        if tool == "iverilog":
+            proc = run(["iverilog", "-g2012", "-o", tmp_path / "a.out", "-s", module, f"-P{module}.{param}={value}", src])
+        else:
+            proc = run(["yosys", "-q", "-p", f"read_verilog -sv {src}; chparam -set {param} {value} {module}; "
+                                             f"hierarchy -check -top {module}"])
+        assert (proc.returncode == 0) == (value == good), f"{tool} {param}={value}: {proc.stdout[-500:]}{proc.stderr[-500:]}"
+
+
+def test_wf_run_summary_surfaces_frames_abandoned_by_the_fpga_bridge():
+    """Review 05 F-03: the per-connection "abandoned" counts of the Verilated bridge (which then ends
+    with status failed) are carried into the merged run summary, per link and in total."""
+    from wf import buildsys
+    bridge = {"status": "failed", "failed_step": "stop", "heap_guard": False, "connections": {
+        "c_mac_phy": {"role": "rx", "received": 40, "delivered": 38, "undelivered": 2, "ring_left": 30, "abandoned": 32},
+        "c_phy_mac": {"role": "tx", "sent": 32, "delivered": 32, "unsent": 1, "partial": 0, "abandoned": 1}}}
+    summary = buildsys._merge_summary(ref_ir("host_full"), {"pl_sim": {"result": bridge}})
+    assert summary["abandoned_at_stop"] == 33
+    assert summary["connections"]["c_mac_phy"]["abandoned"] == 32 and summary["connections"]["c_phy_mac"]["abandoned"] == 1
+    assert summary["connections"]["c_mac_phy"]["sides"]["rx"]["ring_left"] == 30

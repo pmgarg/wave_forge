@@ -26,9 +26,20 @@ SEQUENCE = [
     r"ApplicationFactory\.create\(\w+\) -> OK",
     r"freeze point: heap frozen",
     r"ApplicationManager\.configure\([\w.]+\) -> OK, query -> OK, value read back",
+    r"\w+_ScaAssembly: \d+ adapter\(s\) bound, wf_sca::ApplicationManager\.getComponents -> OK",
+    r"\w+_(Resource|Device|Service)\(\w+\)\.identifier -> \w+",
+    r"\w+_(Resource|Device|Service)\(\w+\)\.query\(all properties\) -> OK",
+    r"\w+_(Resource|Device|Service)\(\w+\)\.runTest\(0\) -> OK",
+    r"\w+_(Resource|Device|Service)\(\w+\)\.start -> OK: started true",
+    r"\w+_(Resource|Device|Service)\(\w+\)\.stop -> OK: started false",
+    r"\w+_(Resource|Device|Service)\(\w+\)\.start -> OK: started true",
+    r"\w+_(Resource|Device|Service)\(\w+\)\.disconnectPorts\(\w+ on \w+\) -> OK: a send is refused \(not_connected\)",
+    r"\w+_(Resource|Device|Service)\(\w+\)\.connectUsesPorts\(\w+ on \w+\) -> OK: a send is accepted again",
     r"ApplicationManager\.start -> OK",
     r"traffic flows: \d+ message\(s\) sent after \d+ ms, counters through query -> OK",
     r"the application finished its run \(it requested stop\)",
+    r"\w+_(Resource|Device|Service)\(\w+\) after its stop and start: [1-9]\d* message\(s\) on its connections "
+    r"during the run, started true",
     r"ApplicationManager\.disconnect\(\w+\) -> OK: a send is refused \(not_connected\)",
     r"ApplicationManager\.connect\(\w+\) -> OK: a send is accepted again",
     r"ApplicationManager\.stop -> OK",
@@ -127,6 +138,46 @@ def assert_failure_path(built: dict, instance: str, before: list[str]) -> None:
     assert not any("ApplicationManager.start" in t for t in titles), "nothing may be started after a failed create()"
 
 
+def adapter_classes(built: dict) -> dict[str, str]:
+    """instance -> adapter class, as sca_demo.cpp lists them (the process's <process>_ScaAssembly)."""
+    rows = re.findall(r'^    \{"(\w+)", "(\w+)"\},$', built["files"]["framework/demo/sca_demo.cpp"], re.M)
+    assert rows, "sca_demo.cpp names no adapter"
+    return dict(rows)
+
+
+def assert_drives_the_adapters(built: dict) -> None:
+    """Review 04, B1: sca_demo links the per-component adapters and calls every one of them through the CF
+    base classes, and each of those calls is a step that is ok."""
+    classes = adapter_classes(built)
+    symbols = sca_symbols(built["exe"])
+    text = "\n".join(symbols)
+    adapters = [line for line in symbols if re.search(r"_Resource::|wf_sca::ApplicationManager::", line)]
+    assert adapters, "nm -C sca_demo | grep -e _Resource:: -e wf_sca::ApplicationManager:: counts nothing"
+    for name in ("wf_sca::ApplicationManager::getComponents", "wf_sca::Resource::query", "wf_sca::Resource::configure",
+                 "wf_sca::Resource::runTest", "wf_sca::Resource::start", "wf_sca::Resource::stop",
+                 "wf_sca::Resource::disconnectPorts", "wf_sca::Resource::connectUsesPorts"):
+        assert name in text, f"{name} is not linked into sca_demo"
+    for cls in set(classes.values()):
+        assert f"{cls}::{cls}(" in text, f"the constructor of {cls} is not linked into sca_demo"
+    assert re.search(r"\w+_ScaAssembly::\w+_ScaAssembly\(", text), "the process assembly of adapters is not linked"
+
+    code, lines, result = run_demo(built["exe"])
+    assert code == 0 and result["status"] == "ok", "\n".join(lines[-60:])
+    found = assert_sequence(lines)
+    titles = [title for _n, title, _ok in found]
+    for instance, cls in classes.items():
+        mine = [t for t in titles if t.startswith(f"{cls}({instance})")]
+        assert any(t == f"{cls}({instance}).identifier -> {instance}" for t in mine), mine
+        assert any(re.match(rf"{cls}\({instance}\)\.query\(all properties\) -> OK: [1-9]\d* value", t) for t in mine), mine
+        assert any(re.match(rf"{cls}\({instance}\)\.configure(\(\w+\) with its current value -> OK, query -> OK, "
+                            r"value unchanged|: the component has no property of kind configure)", t) for t in mine), mine
+        assert any(t == f"{cls}({instance}).runTest(0) -> OK" for t in mine), mine
+    restarted = [t for t in titles if re.search(r"\)\.(start|stop) -> OK: started", t)]
+    assert len(restarted) == 3, restarted
+    # Each adapter step is numbered like the facade's: the count went up by at least 4 per component + 6.
+    assert result["steps"] == len(found) >= 22 + 4 * len(classes) + 6
+
+
 # --------------------------------------------------------------------------- reference waveform
 
 def test_ref_demo_is_built_by_wf_build(ref):
@@ -160,6 +211,10 @@ def assert_runs_through_sca(built: dict) -> None:
 
 def test_ref_demo_contains_the_sca_symbols(ref):
     assert_runs_through_sca(ref)
+
+
+def test_ref_demo_drives_the_component_adapters(ref):
+    assert_drives_the_adapters(ref)
 
 
 def test_ref_complete_sequence(ref):
@@ -228,6 +283,16 @@ def test_ref_demo_as_ctest(ref):
 
 def test_showcase_demo_contains_the_sca_symbols(showcase):
     assert_runs_through_sca(showcase)
+
+
+def test_showcase_demo_drives_the_component_adapters(showcase):
+    assert_drives_the_adapters(showcase)
+    # The restarted component is an application component, not the assembly controller.
+    code, lines, _result = run_demo(showcase["exe"], "--quiet")
+    assert code == 0
+    restarted = {m.group(1) for line in lines for m in [re.search(r"\w+_Resource\((\w+)\)\.stop -> OK", line)] if m}
+    controller = next(m.group(1) for line in lines for m in [re.search(r"assembly controller (\w+)", line)] if m)
+    assert len(restarted) == 1 and controller not in restarted, (restarted, controller)
 
 
 def test_showcase_complete_sequence(showcase):

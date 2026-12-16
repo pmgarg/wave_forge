@@ -10,7 +10,8 @@ DESCRIPTIONS = {
     "Framework.hpp": "The facade classes: `Node`, `DeviceManager`, `DomainManager`, `ApplicationFactory`, `Application`",
     "Framework.cpp": "Their implementation over the runtime's `wf_app_*` functions",
     "framework_tables.cpp": "This deployment as static tables (the compiled-in domain profile)",
-    "sca_demo.cpp": "Program that runs the complete SCA sequence on the generated waveform",
+    "sca_demo.cpp": "Program that runs the complete SCA sequence on the generated waveform, through the facade "
+                    "and the per-component adapters",
     "CF_framework.idl": "IDL of the framework control interfaces",
     "CMakeLists.txt": "Library `wf_sca_framework` and, for a one-process Linux deployment, executable `sca_demo`",
     "README.md": "This file",
@@ -210,10 +211,12 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
     if fw.single_process:
         w(f"`sca_demo` links the same generated assembly and component libraries as `wf_{fw.process_id}` and runs "
           "the SCA sequence: DeviceManager registers the devices, DomainManager installs the application, "
-          "`ApplicationFactory::create`, configure, start, traffic (counters read through `query`), disconnect and "
+          "`ApplicationFactory::create`, configure, every component through its generated adapter (see below), "
+          "start, traffic (counters read through `query`), disconnect and "
           "reconnect of one connection, stop, `releaseObject`, uninstall, `unregisterDevice`, device manager "
           "shutdown. It prints one line per step and exits with 1 when a step failed.")
         w("")
+        demo_links_and_calls(fw, w)
         w("```sh")
         w("# from the WaveForge repository, OUT being this output directory")
         w("PYTHONPATH=host python3 -m wf build OUT --strict     # builds build/sca/framework/sca_demo with the heap guard")
@@ -248,7 +251,8 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
           "(no C++ compiler) neither is the demo. To run it as a ctest test, configure the build tree with "
           "`-DWF_SCA_DEMO_CTEST=ON` and run `ctest -R sca_demo`: three tests, the sequence, the failure path of "
           "`create()` (expected to fail) and `sca_demo_symbols`, which counts the `wf_sca` and `CF::` symbols of "
-          "the program (`nm -C sca_demo | grep -c -i -e wf_sca -e CF::`).")
+          "the program (`nm -C sca_demo | grep -c -i -e wf_sca -e CF::`) and the symbols of the adapters "
+          "(`nm -C sca_demo | grep -c -e _Resource:: -e wf_sca::ApplicationManager::`); both counts must be above 0.")
     else:
         w(f"No `sca_demo` is generated for this deployment: it has {len(ir['processes'])} process(es) "
           f"({', '.join('`' + p['id'] + '`' for p in ir['processes'])}), and the demo runs the whole waveform in one "
@@ -292,3 +296,63 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
          if skipped_idl else ""))
     w("")
     return "\n".join(out)
+
+
+def demo_links_and_calls(fw: FwView, w) -> None:
+    """What sca_demo links and which interfaces it calls: the facade and the per-component adapters."""
+    from wf.generators.sca.framework.code import adapter_names
+    process = fw.process_id
+    names = adapter_names(fw)
+    w("### What sca_demo links and calls")
+    w("")
+    out_rows = [
+        ["`wf_sca::framework::Node`, `DeviceManager`, `DomainManager`, `ApplicationFactory`, `Application`",
+         "`wf_sca_framework` (`framework/src/`)",
+         "The SCA sequence. These classes call the runtime's `wf_app_*` functions themselves (table above); "
+         "they do not go through the adapters"],
+        [f"`{process}_ScaAssembly`, `wf_sca::ApplicationManager`",
+         f"`wf_sca_adapters` (`processes/{process}/`, `src/ApplicationManager.cpp`)",
+         "Built in static storage after `Node::boot`, before the freeze point. `getComponents` and `adapter` "
+         "list the components; the application manager's own life-cycle, property and port operations are "
+         "not called by `sca_demo`"],
+        [", ".join(f"`{cls}`" for _instance, cls in names) or "-",
+         "`wf_sca_adapters` (`components/<C>/`, `src/Resource.cpp`, `src/Device.cpp`)",
+         "Every component of the process, called only through the CF base classes; see the list below"],
+        ["the generated assembly and the component libraries", f"`processes/{process}/assembly.c` and the "
+         "component targets, as for the process executable", "the waveform itself"],
+    ]
+    w("| Part | Linked from | Used by `sca_demo` for |")
+    w("|---|---|---|")
+    for row in out_rows:
+        w("| " + " | ".join(row) + " |")
+    w("")
+    w("Between `ApplicationFactory::create` and `ApplicationManager.start`, after the freeze point, each adapter "
+      "is called through its CF base class and each call is one numbered step:")
+    w("")
+    w("- `CF::ComponentIdentifier::identifier` of every component (must equal its instance id);")
+    w("- `CF::PropertySet::query` of all its properties (an empty request; string, struct and sequence values "
+      "get caller storage after the first answer, `INSUFFICIENT_CAPACITY`, as the C++ mapping defines);")
+    w("- `CF::PropertySet::configure` of one property of kind configure with its current value, read back "
+      "through `query` (a property that is not also an allocation property when there is one);")
+    w("- `CF::TestableInterface::runTest(0)` (test 0 is the built-in test of a generated component; a "
+      "component with no test operation is reported as such);")
+    w("- `CF::ControllableInterface` `start`, `stop`, `start` of one component that is not the assembly "
+      "controller (an application component when there is one);")
+    w("- `CF::PortAccessor::disconnectPorts` and `connectUsesPorts` of one connection whose sending end is that "
+      "component (else the first component with one): a send is refused while it is disconnected and accepted "
+      "again afterwards.")
+    w("")
+    w("After the application finished its run, one more step checks that the restarted component is still "
+      "started and that messages went over its connections during the run.")
+    w("")
+    w("The start, stop and start of that component happen before the application start, while the timers of "
+      "the process are not armed yet. A generated component drops the messages delivered to it while it is "
+      "stopped, and the components of the example waveforms judge their run when they are stopped (the "
+      "reference waveform counts a lost PDU as an error; the showcase modem refuses to stop before every frame "
+      "came back), so a stop under traffic would make the stop or the run verdict fail. `ApplicationManager.start` of the facade then starts the other components and "
+      "leaves this one running (`wf_app_start` skips a running component), and the whole run goes through it.")
+    w("")
+    w("The adapters and the facade drive the same runtime application manager (`wf_app`): what one of them "
+      "changes (life-cycle state, connection state) the other sees. The facade itself still calls `wf_app_*` "
+      "directly; it is not rebuilt over the adapters.")
+    w("")

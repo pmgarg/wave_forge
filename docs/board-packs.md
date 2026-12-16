@@ -63,11 +63,16 @@ Schema: `schemas/board-pack.schema.json` (pack version `0.1.0`). Unknown fields 
 | `links[].transports[].max_payload_bytes` | Largest encoded message; the compiler rejects bigger messages (E-LINK-03) |
 | `links[].transports[].implementation`, `scope` | Which runtime plugin serves it (for example `openamp`, `axi_dma`, `posix_shm`) and where it may be used |
 | `fpga` | `part`, `clock_hz`, `axi_lite_addr_bits`, `axi_stream_data_bits`. Present exactly when there is an FPGA domain |
+| `hardware` (optional) | Imported hardware facts: `device` and `address_map[]` (`instance`, `base`, `size_bytes`, `master_bus_interface`, `mem_type`). Contract request P-1; no generator reads it yet |
+| `imports` (optional) | The vendor files those facts came from: `kind` (`hwh`, `xsa`, `dts`), `file`, `sha256`. P-1 |
+| `memory_regions[].source` (optional) | The device-tree node a region's base was imported from. P-1 |
+| `soc_family_version` (optional) | Version of the SoC family template the pack was made from. Contract request P-3: a record only, the compiler does not merge family packs |
 
 ### Hardware sidecar
 
-The pack schema has no field for an imported address map or for device-tree facts, so
-`wf pack import` stores them next to the pack in `<pack directory>/hw/<id>.hw.json`:
+The pack schema now has optional fields for a subset of these facts (`hardware`, `imports`,
+`memory_regions[].source`, see the table above), but `wf pack import` still stores the full record
+next to the pack in `<pack directory>/hw/<id>.hw.json`:
 
 ```json
 {

@@ -10,7 +10,7 @@ from wf.artifacts import Artifact
 from wf.generators.sca.common import (CF_DEVICE_SUPPORTED, CF_SUPPORTED, COMPONENT_TYPE, DRAFT_LABEL,
                                       EXTERNAL_DEVICE_MANAGER_SPD, EXTERNAL_DOMAIN_MANAGER_NAME,
                                       LANGUAGE_NAMES, OS_NAMES, PRF_KINDS, PRF_SIMPLE_TYPES, PRF_TYPE_RANGE,
-                                      View, format_value, property_kinds)
+                                      View, format_value, prf_fits, property_kinds)
 from wf.generators.sca.xmlw import Element, document
 
 BACKEND = "sca"
@@ -63,7 +63,10 @@ def has_framework(view: View) -> bool:
 
 # ---------------------------------------------------------------------------- PRF
 def _range(node: Element, ptype: str, rng: dict | None) -> None:
-    """<range min max>: both attributes are required, a missing bound is the type's own."""
+    """<range min max>: both attributes are required, a missing bound is the type's own.
+
+    For u64 / i64 (declared ulong / long) a bound outside the declared type is replaced by the type's own
+    bound and a comment says so: a descriptor never carries a value its type cannot hold (S-02)."""
     sca = PRF_SIMPLE_TYPES[ptype]
     if rng is None and ptype != "i8":
         return
@@ -74,12 +77,15 @@ def _range(node: Element, ptype: str, rng: dict | None) -> None:
         lo, hi = "-128", "127"
     else:
         lo, hi = (str(v) for v in PRF_TYPE_RANGE.get(sca, (0, 0)))
-        if ptype == "u64":
-            lo, hi = "0", "18446744073709551615"
-        elif ptype == "i64":
-            lo, hi = "-9223372036854775808", "9223372036854775807"
-    node.add("range", [("min", format_value(ptype, rng["min"]) if "min" in rng else lo),
-                       ("max", format_value(ptype, rng["max"]) if "max" in rng else hi)])
+    bounds = []
+    for key, own in (("min", lo), ("max", hi)):
+        if key in rng and not prf_fits(ptype, rng[key]):
+            node.comment(f"The model's range {key} {format_value(ptype, rng[key])} ({ptype}) is outside the "
+                         f"descriptor type {sca}; the type's own bound is written.")
+            bounds.append((key, own))
+        else:
+            bounds.append((key, format_value(ptype, rng[key]) if key in rng else own))
+    node.add("range", bounds)
 
 
 def _type_notes(ptype: str) -> list[str]:
@@ -88,8 +94,9 @@ def _type_notes(ptype: str) -> list[str]:
                 "signed 8-bit integer."]
     if ptype in ("u64", "i64"):
         return [f"64-bit in the model ({ptype}); the SCA 4.1 simple types have no 64-bit integer, so it is "
-                f"declared as {PRF_SIMPLE_TYPES[ptype]}. The runtime and the C++ adapter carry all 64 bits; "
-                "a value outside 32 bits cannot be expressed by this descriptor type."]
+                f"declared as {PRF_SIMPLE_TYPES[ptype]}. The runtime and the C++ adapters carry all 64 bits and "
+                f"accept a configure value of type {PRF_SIMPLE_TYPES[ptype]}; a value outside that type is never "
+                "written into this descriptor."]
     return []
 
 
@@ -115,6 +122,11 @@ def _kinds(node: Element, prop: dict, sequence_or_simple: bool = True) -> None:
 def _simple(parent: Element, prop: dict, ident: str, name: str, ptype: str, value, mode: str,
             notes: list[str], units: str | None, rng: dict | None, with_range: bool = True) -> Element:
     node = parent.add("simple", [("id", ident), ("type", PRF_SIMPLE_TYPES[ptype]), ("name", name), ("mode", mode)])
+    if value is not None and not prf_fits(ptype, value):
+        notes = notes + [f"The model default {format_value(ptype, value)} does not fit {PRF_SIMPLE_TYPES[ptype]}, "
+                         "so no value is written here; the component starts with it and a query returns it as a "
+                         "64-bit value."]
+        value = None
     if notes:
         node.add("description", text=" ".join(notes))
     if value is not None:
@@ -176,6 +188,10 @@ def prf(view: View, comp: dict) -> Artifact | None:
                                                ("name", prop["id"]), ("mode", mode)])
             node.add("description", text=" ".join(notes))
             values = prop.get("default") or []
+            if values and not all(prf_fits(elem, v) for v in values):
+                node.comment(f"The model default has elements outside the descriptor type {PRF_SIMPLE_TYPES[elem]}; "
+                             "no values are written. The component starts with the model default.")
+                values = []
             if values:
                 vals = node.add("values")
                 for v in values:
@@ -387,15 +403,28 @@ def _componentproperties(view: View, parent: Element, inst: dict, platform: bool
         if ptype == "struct":
             node = props.add("structref", [("refid", prop["id"])])
             for field in prop["fields"]:
+                fvalue = prop["value"][field["id"]]
+                if not prf_fits(field["type"], fvalue):
+                    node.comment(f"{prop['id']}.{field['id']} = {format_value(field['type'], fvalue)} does not fit the "
+                                 f"descriptor type {PRF_SIMPLE_TYPES[field['type']]}; built into the executable, not "
+                                 "written here.")
+                    continue
                 node.add("simpleref", [("refid", f"{prop['id']}.{field['id']}"),
-                                       ("value", format_value(field["type"], prop["value"][field["id"]]))])
+                                       ("value", format_value(field["type"], fvalue))])
         elif ptype == "sequence":
             if not prop["value"]:
                 props.comment(f"{prop['id']}: overridden with an empty sequence, which this element cannot express.")
                 continue
+            if not all(prf_fits(prop["elem"], v) for v in prop["value"]):
+                props.comment(f"{prop['id']}: elements outside the descriptor type "
+                              f"{PRF_SIMPLE_TYPES[prop['elem']]}; built into the executable, not written here.")
+                continue
             vals = props.add("simplesequenceref", [("refid", prop["id"])]).add("values")
             for v in prop["value"]:
                 vals.add("value", text=format_value(prop["elem"], v))
+        elif not prf_fits(ptype, prop["value"]):
+            props.comment(f"{prop['id']} = {format_value(ptype, prop['value'])} does not fit the descriptor type "
+                          f"{PRF_SIMPLE_TYPES[ptype]}; built into the executable, not written here.")
         else:
             props.add("simpleref", [("refid", prop["id"]), ("value", format_value(ptype, prop["value"]))])
     if platform:

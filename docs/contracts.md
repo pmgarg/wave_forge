@@ -232,7 +232,12 @@ is the total that `wf_app_allocate_capacity` hands out.
 Each process also emits the `wf_connection` table (`wf_assembly_app.connections`), so
 `wf_app_connect` / `wf_app_disconnect` work by model connection id; `wf run OUT
 --cycle-connection <id>` disconnects and reconnects one connection of the running deployment and
-checks that sends are refused, counted and resume. Details: `docs/contract-requests/sca-completion.md`.
+checks that sends are refused, counted and resume. `wf run OUT --cycle-component <instance>` stops
+and starts one instance of the running deployment three times through `wf_app_component_stop` /
+`_start` and checks that none of its handlers or timer hooks runs while it is stopped (the
+generated trampolines pass a per-instance stop gate; refused calls are reported per instance as
+`refused_while_stopped` and `timer_calls_skipped`) and that a stop refused by `on_stop` leaves it
+running. Details: `docs/contract-requests/sca-completion.md`.
 
 ## 7. Process contract
 

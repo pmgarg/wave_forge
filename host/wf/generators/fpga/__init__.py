@@ -27,6 +27,7 @@ Output tree (relative to the output directory):
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
@@ -50,6 +51,24 @@ def _rng(bits: int, width: int = 0) -> str:
 def _c_str(text: str) -> str:
     """Double-quoted C/C++ string literal."""
     return json.dumps(text, ensure_ascii=True)
+
+
+def _qualify_package(text: str, pkg_text: str, pkg: str) -> str:
+    """Replace `import <pkg>::*;` in a module header by package-qualified names.
+
+    `module m import p::*; (...)` is legal SystemVerilog, but Yosys (0.33) rejects it, and an
+    import inside the module body as well, so open-source synthesis and formal tools could not
+    read the generated RTL (review 05, F-06). Code only: comments keep the short names."""
+    header = f"\n    import {pkg}::*;\n("
+    if header not in text:
+        return text
+    names = sorted(set(re.findall(r"localparam\s+[^=;]*?\b(\w+)\s*=", pkg_text)), key=len, reverse=True)
+    pattern = re.compile(r"(?<![\w:$])(" + "|".join(map(re.escape, names)) + r")\b")
+    out = []
+    for line in text.replace(header, " (").splitlines(keepends=True):
+        code, sep, comment = line.partition("//")
+        out.append(pattern.sub(lambda m: f"{pkg}::{m.group(1)}", code) + sep + comment)
+    return "".join(out)
 
 
 def _env() -> Environment:
@@ -190,8 +209,11 @@ def plan(ir: dict) -> list[Artifact]:
         cid = comp["id"]
         origin = f"component:{cid}"
         emit(f"{BASE}/rtl/{cid}_regs_pkg.sv", "regs_pkg.sv.j2", origin, c=comp)
-        emit(f"{BASE}/rtl/{cid}_regs.sv", "regs.sv.j2", origin, c=comp)
-        emit(f"{BASE}/rtl/{cid}_wrapper.sv", "wrapper.sv.j2", origin, c=comp)
+        pkg_text, pkg = arts[-1].content, f"{cid}_regs_pkg"
+        for name in ("regs", "wrapper"):
+            emit(f"{BASE}/rtl/{cid}_{name}.sv", f"{name}.sv.j2", origin, c=comp)
+            arts[-1] = Artifact(path=arts[-1].path, content=_qualify_package(arts[-1].content, pkg_text, pkg),
+                                ownership=arts[-1].ownership, backend=arts[-1].backend, origin=arts[-1].origin)
         emit(f"user/{cid}/{cid}_core.sv", "core.sv.j2", origin, ownership="user", c=comp)
 
         emit(f"{BASE}/include/{cid}_regs.h", "regs.h.j2", origin, c=comp)

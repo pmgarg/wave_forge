@@ -1488,7 +1488,9 @@ def _new_sidecar(board_id: str) -> dict:
     return {
         "sidecar_version": "0.1.0",
         "board": board_id,
-        "note": "Hardware facts imported by `wf pack import` that board-pack schema v0.1 has no field for. "
+        "note": "Hardware facts imported by `wf pack import`. The board-pack schema now has optional `hardware`, "
+                "`imports` and `memory_regions[].source` fields for them (contract request P-1); the importer "
+                "still writes this sidecar. "
                 "Information only: the compiler does not read this file. " + IMPORTER_CAVEAT + ".",
         "sources": [],
     }

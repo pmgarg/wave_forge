@@ -24,7 +24,8 @@ def m_schema_missing_links(p):
 
 
 def m_schema_unknown_key(p):
-    p["hardware"] = {"address_map": []}
+    # `hardware` was the example until contract request P-1 gave it a place in the schema.
+    p["vendor_extras"] = {"address_map": []}
 
 
 def m_schema_base_not_hex(p):
@@ -414,3 +415,46 @@ def test_fixture_directory_is_marked_synthetic():
     for path in FIXTURES.iterdir():
         if path.is_file():
             assert "SYNTHETIC FIXTURE" in path.read_text(), path.name
+
+
+# --------------------------------------------------------------------------- contract requests P-1 and P-3
+
+def _schema_rules(pack: dict) -> list[str]:
+    from wf.diagnostics import Diagnostics
+    from wf.model import validate_pack_schema
+    diags = Diagnostics()
+    validate_pack_schema(pack, diags)
+    return [f"{d.rule_id} {d.path}" for d in diags.items]
+
+
+P1_HARDWARE = {"device": "xczu9eg", "address_map": [
+    {"instance": "axi_dma_0", "base": "0xA0000000", "size_bytes": 65536, "master_bus_interface": "M_AXI_HPM0_FPD",
+     "mem_type": "REGISTER"}]}
+P1_IMPORTS = [{"kind": "hwh", "file": "design_1.hwh", "sha256": "0" * 64}]
+
+
+def test_pack_schema_p1_p3_fields_are_accepted_and_frozen_packs_stay_valid():
+    for name in ("host_sim", "zcu102"):
+        frozen = load_json(REPO / "packs" / "boards" / f"{name}.json")
+        assert _schema_rules(frozen) == [], name
+    pack = copy.deepcopy(load_json(REPO / "packs" / "boards" / "zcu102.json"))
+    pack["hardware"] = P1_HARDWARE
+    pack["imports"] = P1_IMPORTS
+    pack["soc_family_version"] = "1.0.2"
+    if pack.get("memory_regions"):
+        pack["memory_regions"][0]["source"] = "reserved-memory/vdev0buffer@3ed40000"
+    assert _schema_rules(pack) == []
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda p: p.update(imports=[{**P1_IMPORTS[0], "sha256": "xyz"}]),
+    lambda p: p.update(imports=[{**P1_IMPORTS[0], "kind": "bit"}]),
+    lambda p: p.update(hardware={**P1_HARDWARE, "extra": 1}),
+    lambda p: p.update(hardware={"address_map": [{"instance": "x", "base": "A000", "size_bytes": 1}]}),
+    lambda p: p.update(hardware={"device": "<script>"}),
+    lambda p: p.update(soc_family_version="1.0 beta"),
+])
+def test_pack_schema_p1_p3_fields_are_checked(mutate):
+    pack = copy.deepcopy(load_json(REPO / "packs" / "boards" / "zcu102.json"))
+    mutate(pack)
+    assert any(r.startswith("E-SCHEMA-02") for r in _schema_rules(pack))

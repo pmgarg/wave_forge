@@ -1018,7 +1018,25 @@
    "group": "REV",
    "title": "FPGA-only model limits reported as resolver diagnostics instead of a backend refusal",
    "source": "integration review",
-   "owner": "integrator"
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {"file": "host/wf/rules_deploy.py", "pattern": "E-FPGA-01"},
+      {"file": "host/wf/rules_deploy.py", "pattern": "E-FPGA-02"},
+      {"file": "host/wf/rules_deploy.py", "pattern": "E-FPGA-03"},
+      {"file": "host/wf/rules_deploy.py", "pattern": "E-FPGA-04"},
+      {"file": "tests/fpga/test_fpga_generate.py", "pattern": "def only_error"}
+     ]
+    },
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/fpga/test_fpga_generate.py tests/core/test_review01_rules.py -q -p no:cacheprovider -k 'rejected or fpga'",
+     "timeout": 300,
+     "expect": "^[0-9]+ passed"
+    }
+   ]
   },
   {
    "id": "REV-I3",
@@ -1043,7 +1061,25 @@
    "group": "REV",
    "title": "Pack schema requests P-1 and P-3 answered",
    "source": "docs/contract-requests/packs.md",
-   "owner": "integrator"
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {"file": "schemas/board-pack.schema.json", "pattern": "\"hardware\": \\{"},
+      {"file": "schemas/board-pack.schema.json", "pattern": "\"imports\": \\{"},
+      {"file": "schemas/board-pack.schema.json", "pattern": "\"soc_family_version\""},
+      {"file": "docs/contract-requests/packs.md", "pattern": "(?s)## P-1.*\\*\\*Answer \\(integrator.*## P-2.*## P-3.*\\*\\*Answer \\(integrator"},
+      {"file": "tests/packs/test_validate.py", "pattern": "def test_pack_schema_p1_p3_fields_are_checked"}
+     ]
+    },
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/packs/test_validate.py -q -p no:cacheprovider -k 'p1_p3 or schema'",
+     "timeout": 120,
+     "expect": "^[0-9]+ passed"
+    }
+   ]
   },
   {
    "id": "REV-R01",
@@ -2076,6 +2112,14 @@
       {
        "file": "tests/sca/*.py",
        "pattern": "(?i)u64|64.?bit"
+      },
+      {
+       "file": "tests/sca/test_sca_descriptors.py",
+       "pattern": "def test_u64_and_i64_values_outside_32_bits_are_never_written_into_a_descriptor"
+      },
+      {
+       "file": "host/wf/generators/sca/common.py",
+       "pattern": "def prf_fits"
       }
      ]
     }

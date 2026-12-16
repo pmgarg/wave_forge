@@ -69,10 +69,13 @@ def check_clean_round_trip(res, count):
     assert rx["link"] == "up" and tx["link"] == "up"
     assert rx["malformed"] == 0 and rx["version_mismatch"] == 0 and rx["seq_gaps"] == 0 and rx["dropped"] == 0
     assert tx["role"] == "tx" and tx["sent"] == count and tx["dropped"] == 0 and tx["errors"] == 0 and tx["unsent"] == 0
-    for key in ("sent", "delivered", "full", "dropped", "deadline_miss"):
+    for key in ("sent", "delivered", "full", "dropped", "unsent", "partial", "abandoned"):
         assert key in tx
-    for key in ("delivered", "dropped", "deadline_miss"):
+    assert "deadline_miss" not in tx            # counted by the receiving process, not as a constant 0 here
+    for key in ("delivered", "dropped", "deadline_miss", "undelivered", "ring_left", "abandoned"):
         assert key in rx
+    # Reconciled at stop: nothing taken on was left behind.
+    assert rx["abandoned"] == 0 and tx["abandoned"] == 0 and pl["sim"]["abandoned"] == 0
     phy = pl["instances"]["phy"]
     assert phy["component"] == "PhyLoopback" and phy["state"] == "RELEASED"
     assert phy["properties"] == {"gain": 1, "loop_count": count}        # model value written, status read back
@@ -126,6 +129,44 @@ def test_bridge_counts_and_drops_bad_frames_standin(host_full, standin_build):
     assert rx["version_mismatch"] == 1 and rx["malformed"] == 1 and rx["dropped"] == 2
     assert pl["connections"]["c_phy_mac"]["sent"] == 50
     assert pl["instances"]["phy"]["properties"]["loop_count"] == 50
+
+
+def test_frames_abandoned_at_stop_are_reconciled_and_not_ok_standin(host_full, standin_build):
+    """Review 05 F-03: SIGTERM while frames are stranded (the CPU side stopped reading the return
+    ring) must not end "ok". Every frame is accounted for: read or left in the ring, accepted by the
+    RTL or not, sent or still pending, and the result is failed at step "stop"."""
+    run_id = "a" + uuid.uuid4().hex[:12]
+    env = env_with(WF_RUN_ID=run_id)
+    pl = subprocess.Popen([str(standin_build / "wf_pl_sim")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    cpu = None
+    try:
+        cpu = subprocess.Popen([str(standin_build / "cpu_side"), *burst_args(host_full["ir"], 200), "noread"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        time.sleep(1.5)            # the CPU side has filled both rings and stopped sending; it keeps them open
+        assert pl.poll() is None and cpu.poll() is None
+        pl.send_signal(signal.SIGTERM)
+        out, err = pl.communicate(timeout=30)
+        cpu_out, _ = cpu.communicate(timeout=30)
+    finally:
+        for proc in (pl, cpu):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+    sent = result_line(cpu_out, "CPU_RESULT")["sent"]
+    res = result_line(out, "WF_RESULT")
+    rx, tx = res["connections"]["c_mac_phy"], res["connections"]["c_phy_mac"]
+    assert pl.returncode == 1 and res["status"] == "failed" and res["failed_step"] == "stop", out + err
+    assert "abandoned at stop" in res["error"] and "c_mac_phy" in res["error"] and "c_phy_mac" in res["error"]
+    # Reconciliation of the forward link: what the CPU sent was read or left in the ring; what was
+    # read was accepted by the RTL or is counted as undelivered.
+    assert rx["received"] + rx["ring_left"] == sent
+    assert rx["received"] == rx["delivered"] + rx["undelivered"] + rx["dropped"]
+    assert rx["ring_left"] > 0 and rx["abandoned"] == rx["ring_left"] + rx["undelivered"]
+    # Return link: the ring is full (nobody reads it), one framed packet waits for room.
+    assert tx["sent"] == 32 and tx["unsent"] == 1 and tx["abandoned"] == tx["unsent"] + tx["partial"]
+    loop_count = res["instances"]["phy"]["properties"]["loop_count"]
+    assert tx["sent"] + tx["unsent"] <= loop_count <= tx["sent"] + tx["unsent"] + 1    # one more may sit in the output slice
+    assert res["sim"]["abandoned"] == rx["abandoned"] + tx["abandoned"] > 0
 
 
 def test_two_runs_in_parallel_do_not_collide_standin(host_full, standin_build):
@@ -359,6 +400,8 @@ def test_reference_waveform_runs_end_to_end_with_the_verilated_fpga(tmp_path):
     assert conns["c_phy_mac"]["link"] == "up" and conns["c_phy_mac"]["sent"] == 300 and conns["c_phy_mac"]["unsent"] == 0
     summary = report["summary"]
     assert summary["instances"]["app"]["properties"]["pdus_ok"] == 300      # every PDU came back through the FPGA
+    # Review 05 F-03: wf run reports what the FPGA bridge abandoned at stop; an orderly stop leaves nothing.
+    assert summary["abandoned_at_stop"] == 0
     for cid in ("c_mac_phy", "c_phy_mac"):
         assert summary["connections"][cid]["sent"] == 300 and summary["connections"][cid]["delivered"] == 300
-        assert summary["connections"][cid]["dropped"] == 0
+        assert summary["connections"][cid]["dropped"] == 0 and summary["connections"][cid]["abandoned"] == 0

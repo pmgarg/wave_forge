@@ -141,6 +141,24 @@ def test_ctest_registration_is_opt_in():
     head, tail = cmake.split("if(WF_SCA_DEMO_CTEST)", 1)
     assert "add_test(" not in head and tail.count("add_test(") == 3
     assert "sca_demo_symbols" in tail and "-e wf_sca -e CF::" in tail
+    assert "-e _Resource:: -e wf_sca::ApplicationManager::" in tail, "the symbol test also counts the adapters"
+
+
+def test_demo_names_the_adapters_of_its_process():
+    """sca_demo.cpp includes <process>_sca.hpp and lists one adapter class per instance of the process."""
+    files = plan_files(REF_MODEL, "host_linux")
+    demo = files["framework/demo/sca_demo.cpp"]
+    process = re.search(r"class (\w+)_ScaAssembly final", "\n".join(
+        t for rel, t in files.items() if rel.startswith("processes/") and rel.endswith("_sca.hpp"))).group(1)
+    assert f'#include "{process}_sca.hpp"' in demo
+    assert f"new (g_assembly_storage) {process}_ScaAssembly(wf_assembly_app)" in demo
+    rows = re.findall(r'^    \{"(\w+)", "(\w+)"\},$', demo, re.M)
+    assert sorted(i for i, _c in rows) == ["app", "mac", "phy"]
+    assert dict(rows) == {"app": "AppSource_Resource", "mac": "MacScheduler_Resource", "phy": "PhyLoopback_Device"}
+    for interface in ("CF::ComponentIdentifier &", "CF::PropertySet &", "CF::TestableInterface &",
+                      "CF::ControllableInterface &", "CF::PortAccessor &"):
+        assert interface in demo, f"sca_demo does not call the adapters through {interface}"
+    assert "wf_sca_framework wf_sca_adapters" in files["framework/CMakeLists.txt"]
 
 
 # --------------------------------------------------------------------------- wording and README

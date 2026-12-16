@@ -54,6 +54,7 @@ int main(int argc, char **argv) {
     bool have_pending = false;      // a beat is being offered on the slave side
     Beat pending{0, 0, false};
     bool m_stalled = false;         // master side showed valid without ready last cycle
+    unsigned long resets = 0, dropped = 0;
     Beat m_held{0, 0, false};
 
     const unsigned long kCycles = 200000;
@@ -73,7 +74,22 @@ int main(int argc, char **argv) {
         top->s_tkeep = have_pending ? pending.keep : (rnd() & 0xF);
         top->s_tlast = have_pending ? pending.last : (rnd() & 1);
         top->m_tready = (rnd() % 100) < ready_pct;
+        // Now and then a reset of one cycle (review 05, F-01/F-04). The source is not reset
+        // with the slice: its pending beat must not be accepted in reset, so it is not lost.
+        const bool in_reset = !full_rate && cycle > 100 && (rnd() % 1000) == 0;
+        top->rst_n = !in_reset;
         top->eval();
+        if (in_reset) {
+            if (top->s_tready) fail("s_tready high while rst_n is low", cycle);
+            if (top->m_tvalid) fail("m_tvalid high while rst_n is low", cycle);
+            resets++;
+            dropped += model.size();       // the stored beats are cleared by the reset
+            model.clear();
+            m_stalled = false;
+            top->clk = 1; top->eval();
+            top->clk = 0; top->eval();
+            continue;
+        }
 
         const Beat out{top->m_tdata, top->m_tkeep, static_cast<bool>(top->m_tlast)};
         if (m_stalled) {
@@ -112,8 +128,12 @@ int main(int argc, char **argv) {
         std::printf("  error: full-rate phase moved %lu beats in %lu cycles\n", full_rate_received, full_rate_cycles);
         errors++;
     }
-    const bool ok = errors == 0 && received > 1000 && sent - received <= 2;
-    std::printf("%s tb_wf_axis_register_slice: sent=%lu received=%lu errors=%lu\n",
-                ok ? "PASS" : "FAIL", sent, received, errors);
+    if (resets < 20) {
+        std::printf("  error: only %lu resets during the run\n", resets);
+        errors++;
+    }
+    const bool ok = errors == 0 && received > 1000 && sent - received - dropped <= 2;
+    std::printf("%s tb_wf_axis_register_slice: sent=%lu received=%lu one_cycle_resets=%lu dropped_in_reset=%lu errors=%lu\n",
+                ok ? "PASS" : "FAIL", sent, received, resets, dropped, errors);
     return ok ? 0 : 1;
 }

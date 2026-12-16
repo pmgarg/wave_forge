@@ -8,11 +8,14 @@
  * little endian) in 24-byte-header frames and expects each one back, intact and in order,
  * in a frame with a correct header (type hash, incrementing seq, payload_len, flags 0).
  *
- *   cpu_side <model> <tx connection> <rx connection> <type_hash32> <max_wire_bytes> <queue_depth> <count> [bad|slowrx]
+ *   cpu_side <model> <tx connection> <rx connection> <type_hash32> <max_wire_bytes> <queue_depth> <count> [bad|slowrx|noread]
  * "bad" appends one frame with a wrong type hash and one with a wrong length after the good
  * ones; the FPGA process must count and drop them. "slowrx" does not read the return ring
  * until sending has been stuck for 300 ms (or everything was sent), so the return ring fills
- * and the FPGA process has to push back into the RTL.
+ * and the FPGA process has to push back into the RTL. "noread" never reads the return ring:
+ * it sends until COUNT frames are sent or sending has been stuck for 500 ms, then keeps both
+ * rings open for 3 s (the test stops the FPGA process meanwhile: frames are stranded on both
+ * sides of it) and reports status "ok" with what it sent.
  * Prints one "CPU_RESULT {json}" line; exit code 0 when everything came back intact.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -61,9 +64,10 @@ int wf_main(int argc, char **argv)
     uint64_t full = 0, t0, deadline, last_tx_progress;
     char *end = NULL;
     bool rx_up = false, tx_up = false, timed_out = false, slow_rx = false, rx_open = true, geometry_mismatch = false;
+    bool no_read = false;
 
     if (argc < 8) {
-        fprintf(stderr, "usage: cpu_side <model> <tx conn> <rx conn> <type_hash32> <max_wire> <tx depth>[:<rx depth>] <count> [bad|slowrx]\n");
+        fprintf(stderr, "usage: cpu_side <model> <tx conn> <rx conn> <type_hash32> <max_wire> <tx depth>[:<rx depth>] <count> [bad|slowrx|noread]\n");
         return 2;
     }
     type_hash = (uint32_t)strtoul(argv[4], NULL, 0);
@@ -76,6 +80,10 @@ int wf_main(int argc, char **argv)
     }
     if (argc > 8 && strcmp(argv[8], "slowrx") == 0) {
         slow_rx = true;
+        rx_open = false;
+    }
+    if (argc > 8 && strcmp(argv[8], "noread") == 0) {
+        no_read = true;
         rx_open = false;
     }
     if (max_wire > 4096u || wf_runtime_init() != WF_OK) {
@@ -151,6 +159,9 @@ int wf_main(int argc, char **argv)
                 progress = true;
             }
         }
+        if (no_read && (sent == count || (sent > 0u && wf_now_us() - last_tx_progress > 500000u))) {
+            break;
+        }
         if (slow_rx && !rx_open && (sent == count || wf_now_us() - last_tx_progress > 300000u)) {
             rx_open = true;
         }
@@ -183,14 +194,16 @@ int wf_main(int argc, char **argv)
             }
         }
     }
-    /* Leave the rings up briefly so the FPGA process can drain what is in flight. */
-    wf_sleep_us(100000);
+    /* Leave the rings up briefly so the FPGA process can drain what is in flight ("noread":
+     * long enough for the test to stop the FPGA process with frames stranded). */
+    wf_sleep_us(no_read ? 3000000u : 100000u);
     (void)t->stop(&rx_state);
     (void)t->release(&rx_state);
     (void)t->stop(&tx_state);
     (void)t->release(&tx_state);
     {
-        const bool ok = !timed_out && sent == count && received == count && mismatches == 0u && header_errors == 0u;
+        const bool ok = no_read ? (!timed_out && sent > 0u)
+                                : (!timed_out && sent == count && received == count && mismatches == 0u && header_errors == 0u);
 
         printf("CPU_RESULT {\"status\": \"%s\", \"sent\": %u, \"received\": %u, \"mismatches\": %u, \"header_errors\": %u, "
                "\"full\": %llu, \"timed_out\": %s, \"geometry_mismatch\": %s, \"slow_rx\": %s, \"elapsed_ms\": %llu}\n",

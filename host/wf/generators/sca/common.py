@@ -38,6 +38,19 @@ PRF_SIMPLE_TYPES = {
 }
 PRF_TYPE_RANGE = {"octet": (0, 255), "ushort": (0, 65535), "ulong": (0, 4294967295),
                   "short": (-32768, 32767), "long": (-2147483648, 2147483647)}
+
+
+def prf_fits(ptype: str, value) -> bool:
+    """True when ``value`` of model type ``ptype`` is in the range of the PRF type it is declared with.
+
+    Only u64 / i64 can fail: they are declared ulong / long (32 bits), the widest SCA 4.1 integer types
+    (review 05, S-02). Such a value is never written into a descriptor; the descriptor says why instead."""
+    if ptype not in ("u64", "i64") or isinstance(value, bool) or not isinstance(value, int):
+        return True
+    lo, hi = PRF_TYPE_RANGE[PRF_SIMPLE_TYPES[ptype]]
+    return lo <= value <= hi
+
+
 # Property kinds the properties descriptor can express on a simple / simplesequence element.
 PRF_KINDS = ("allocation", "configure", "test", "execparam", "factoryparam")
 

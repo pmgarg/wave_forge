@@ -17,6 +17,33 @@
 //
 // Process contract: WF_RUN_ID, --duration-ms N, --set <instance>.<property>=<value>,
 // --quiet, SIGTERM/SIGINT, exactly one "WF_RESULT {json}" line on stdout, exit code 0/1.
+//
+// Stop. After SIGTERM (or --duration-ms) the bridge drains for at most about a second: it keeps
+// taking frames from the CPU -> FPGA rings, stepping the clock and sending what comes out, until
+// nothing moves. Then it reconciles every connection and counts what it ABANDONED: frames still
+// in a receive ring (never read), payloads read but not completely driven into the RTL, a framed
+// packet that could not be handed to a full return ring, a packet half way out of the RTL. Any
+// abandoned frame makes the result "failed" (failed_step "stop"): a run that ends with loss is
+// not reported as ok. Not counted (and not countable here): beats inside the RTL, and frames in
+// a return ring that the receiving process never read; that process reports what it received.
+//
+// Counters per connection (one line each in WF_RESULT):
+//   rx (CPU -> FPGA)  received      frames taken from the ring
+//                     delivered     packets the RTL accepted completely (TLAST handshake on the
+//                                   AXI4-Stream slave port), not packets that left the design
+//                     dropped       malformed + version_mismatch (bad frames, not passed on)
+//                     undelivered   frames read but not completely accepted by the RTL at stop
+//                     ring_left     frames left in the ring at stop, never read
+//                     abandoned     undelivered + ring_left
+//                     deadline_miss frames taken from the ring later than send time + deadline,
+//                                   by the host's wall clock: a property of host scheduling of
+//                                   a polled simulation, not of the hardware design
+//   tx (FPGA -> CPU)  sent          frames handed to the ring (delivered: the same number, kept
+//                                   for the merged report of wf run)
+//                     unsent        a framed packet still waiting for room in the ring (0 or 1)
+//                     partial       a packet the RTL had started but not finished (0 or 1)
+//                     abandoned     unsent + partial
+//                   The receiving process counts deadline misses of this direction.
 // The clock is stepped continuously; when all rings are empty and no stream beat has moved
 // for a while the loop sleeps briefly (100 us, later 500 us) between short bursts of cycles
 // instead of spinning, so an idle process costs a few percent of one CPU. A core that computes
@@ -156,6 +183,7 @@ struct Link {
     // CPU -> FPGA
     wfsim::AxisSourceBase *source = nullptr;
     uint64_t received = 0, malformed = 0, version_mismatch = 0, seq_gaps = 0, deadline_miss = 0, recv_errors = 0;
+    uint64_t ring_left = 0;            // frames left in the ring at stop (counted, never read)
     uint32_t next_seq = 0;
     bool have_seq = false;
     // FPGA -> CPU
@@ -254,6 +282,16 @@ bool pump_rx(Link &l) {
     }
     l.source->push(std::vector<uint8_t>(h + WF_FRAME_HEADER_BYTES, h + len));
     return true;
+}
+
+// CPU -> FPGA, at stop: count the frames nobody will read any more. Reading them is the only
+// way to count them; the bridge is the one consumer of the ring and it is about to go away.
+uint64_t count_ring_left(Link &l) {
+    if (!l.started) return 0;
+    uint64_t n = 0;
+    std::size_t len = 0;
+    while (n < (1ull << 20) && wf_transport_shm_ring.try_recv(&l.state, l.frame.data(), l.frame.size(), &len) == WF_OK) n++;
+    return n;
 }
 
 // FPGA -> CPU: a packet completed on the stream sink; frame it. Called from the sink.
@@ -584,13 +622,16 @@ extern "C" int wf_main(int argc, char **argv) {
         if (duration_ms != 0 && (h.cycles & 0xFFu) == 0 && wf_now_us() - t_start >= duration_ms * 1000ull) running = false;
     }
 
-    // ---- drain: no new frames from the CPU side; let what is inside the FPGA come out
+    // ---- drain: take what the CPU side has already queued, let what is inside the FPGA come out
     const uint64_t drain_from = h.cycles, drain_t0 = wf_now_us();
     uint64_t quiet = 0;
     last_beats = beats_now();
     while (failed_step.empty() && quiet < 256 && h.cycles - drain_from < kDrainMaxCycles) {
         bool busy = false;
-        for (Link &l : rx_links) busy |= !l.source->idle();
+        for (Link &l : rx_links) {
+            busy |= pump_rx(l);
+            busy |= !l.source->idle();
+        }
         for (Link &l : tx_links) {
             pump_tx(l);
             busy |= l.pending || l.sink->in_packet();
@@ -626,18 +667,32 @@ extern "C" int wf_main(int argc, char **argv) {
     h.run(4);
     top.final();
 
-    std::string connections_json;
-    uint64_t protocol_errors = 0;
+    // ---- reconcile: what was taken on and not passed on is abandoned, and the run is not ok
+    std::string connections_json, abandoned_text;
+    uint64_t protocol_errors = 0, abandoned_total = 0;
+    auto abandoned_note = [&](const Link &l, uint64_t n, const char *what) {
+        if (n == 0) return;
+        char buf[200];
+        std::snprintf(buf, sizeof buf, "%s%s: %llu %s", abandoned_text.empty() ? "" : "; ", l.desc.id,
+                      static_cast<unsigned long long>(n), what);
+        abandoned_text += buf;
+        abandoned_total += n;
+    };
     for (Link &l : rx_links) {
         if (l.malformed || l.version_mismatch || l.recv_errors)
             fail("link", std::string(l.desc.id) + ": malformed or mismatching frames were received");
         if (l.mismatch) fail("link", std::string(l.desc.id) + ": the ring of the sending process does not match this process");
+        l.ring_left = count_ring_left(l);
+        const uint64_t undelivered = l.source->queue.size();
+        abandoned_note(l, l.ring_left, "frame(s) left unread in the ring");
+        abandoned_note(l, undelivered, "frame(s) read but not completely accepted by the RTL");
         connections_json += (connections_json.empty() ? "" : ", ") + json_string(l.desc.id) + ": {\"role\": \"rx\", \"link\": " +
                             json_string(link_state_name(l)) + ", " +
                             counter("received", l.received) + counter("delivered", l.source->packets) +
                             counter("dropped", l.malformed + l.version_mismatch) + counter("deadline_miss", l.deadline_miss) +
                             counter("malformed", l.malformed) + counter("version_mismatch", l.version_mismatch) +
-                            counter("seq_gaps", l.seq_gaps) + counter("undelivered", l.source->queue.size()) +
+                            counter("seq_gaps", l.seq_gaps) + counter("undelivered", undelivered) +
+                            counter("ring_left", l.ring_left) + counter("abandoned", undelivered + l.ring_left) +
                             counter("beats", l.source->beats, false) + "}";
     }
     for (Link &l : tx_links) {
@@ -649,13 +704,17 @@ extern "C" int wf_main(int argc, char **argv) {
             fail("stream", std::string(l.desc.id) + ": the RTL broke the AXI4-Stream contract: " + l.sink->first_error);
         if (l.dropped || l.send_errors) fail("link", std::string(l.desc.id) + ": packets from the FPGA were dropped");
         if (l.mismatch) fail("link", std::string(l.desc.id) + ": the receiving process attached with another ring geometry");
+        const uint64_t unsent = l.pending ? 1 : 0, partial = l.sink->in_packet() ? 1 : 0;
+        abandoned_note(l, unsent, "framed packet(s) never handed to the ring (ring full)");
+        abandoned_note(l, partial, "packet(s) the RTL had started but not finished");
         connections_json += (connections_json.empty() ? "" : ", ") + json_string(l.desc.id) + ": {\"role\": \"tx\", \"link\": " +
                             json_string(link_state_name(l)) + ", " +
                             counter("sent", l.sent) + counter("delivered", l.sent) + counter("full", l.full) +
-                            counter("dropped", l.dropped) + counter("deadline_miss", 0) + counter("errors", l.send_errors) +
-                            counter("high_water", ts.high_water) + counter("unsent", l.pending ? 1 : 0) +
-                            counter("beats", l.sink->beats, false) + "}";
+                            counter("dropped", l.dropped) + counter("errors", l.send_errors) +
+                            counter("high_water", ts.high_water) + counter("unsent", unsent) + counter("partial", partial) +
+                            counter("abandoned", unsent + partial) + counter("beats", l.sink->beats, false) + "}";
     }
+    if (abandoned_total != 0) fail("stop", std::to_string(abandoned_total) + " frame(s) abandoned at stop: " + abandoned_text);
 {% for i in d.instances %}
     protocol_errors += axil_{{ i.id }}.protocol_errors;
     if (axil_{{ i.id }}.protocol_errors) fail("registers", "instance {{ i.id }}: the RTL broke the AXI4-Lite handshake: " + axil_{{ i.id }}.first_error);
@@ -679,6 +738,7 @@ extern "C" int wf_main(int argc, char **argv) {
     if (!ok) result += ", \"failed_step\": " + json_string(failed_step) + ", \"error\": " + json_string(error);
     result += ", \"instances\": {" + instances_json + "}, \"connections\": {" + connections_json + "}, \"contexts\": {}, \"sim\": {" +
               counter("cycles", h.cycles) + counter("idle_sleeps", sleeps) + counter("protocol_errors", protocol_errors) +
+              counter("abandoned", abandoned_total) +
               counter("wall_ms", (wf_now_us() - t_start) / 1000ull, false) + "}}";
     std::printf("WF_RESULT %s\n", result.c_str());
     std::fflush(stdout);

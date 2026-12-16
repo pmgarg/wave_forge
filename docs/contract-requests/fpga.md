@@ -68,8 +68,14 @@ For the record, so that section 5 and 7 can name them. All of this is implemente
   `queue_depth` of the connection, `max_frame_bytes = 24 + max_wire_bytes` of the message. The
   sending side owns the ring.
 - `WF_RESULT` of the FPGA process: the keys of the native processes, plus per connection
-  `"role": "rx"|"tx"`, `"link": "up"|"down"|"mismatch"`, `beats`, `undelivered`/`unsent`, plus per
-  instance `status_register`, plus `"sim": {cycles, idle_sleeps, protocol_errors, wall_ms}`.
+  `"role": "rx"|"tx"`, `"link": "up"|"down"|"mismatch"`, `beats`, and the stop reconciliation
+  (review 05, F-03): rx `undelivered`, `ring_left`, `abandoned`; tx `unsent`, `partial`,
+  `abandoned`; plus per instance `status_register`, plus
+  `"sim": {cycles, idle_sleeps, protocol_errors, abandoned, wall_ms}`. Any abandoned frame makes
+  the status `failed` with `failed_step: "stop"`; `wf run` sums the counts per connection and as
+  `summary.abandoned_at_stop`. On rx, `delivered` counts packets the RTL accepted completely at
+  the AXI4-Stream handshake. The tx side has no `deadline_miss` (it was a constant 0): the
+  receiving process counts deadline misses of that direction.
 - `deadline_miss` on a connection into the Verilated FPGA is counted like the runtime counts it
   (frame taken from the ring later than `send_time_us + deadline_us`). On a loaded host a few
   frames of the reference run (deadline 2000 us on `c_mac_phy`) are late by 2 to 4 ms. That is

@@ -460,6 +460,17 @@ handler the runtime releases the block as usual when the handler returns), or th
 `stop` operation stops the component's timers. For C and D: `Resource::stop` on one component
 therefore does not stop traffic into it; `disconnectPort`/`wf_app_disconnect` does.
 
+Done in the native generator (S-01 of docs/review/05): every generated message and timer
+trampoline passes a per-instance stop gate before user code. The generated `stop` operation
+closes the gate, waits (at most 1 s) until no handler or timer hook of the instance is running,
+then calls `on_stop`; when `on_stop` fails or the wait times out the gate opens again, so the
+manager's rule "a failed stop leaves the component RUNNING and usable" holds for the user code
+too. `start` opens the gate after `on_start` succeeded; `releaseObject` closes it for good before
+`on_release`. Refused calls are counted per instance (`refused_while_stopped`,
+`timer_calls_skipped` in `WF_RESULT`); `<Component>_is_running()` combines the gate with
+`wf_component_running`. System test: `wf run OUT --cycle-component <instance>`
+(`tests/native/test_component_stop.py`).
+
 **R6 (timer period near UINT64_MAX)** is in `runtime/src/wf_context.c`, which belongs to the
 second runtime work package; nothing was changed for it here.
 

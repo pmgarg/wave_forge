@@ -11,6 +11,17 @@
  *
  * Only the host paths (a C test and the Verilated bridge) have been exercised; the MMIO
  * helper below has not been run on hardware.
+ *
+ * Byte order: read32/write32 carry register VALUES (bit 0 is bit 0 of the register), not
+ * bytes. AXI4-Lite registers are little-endian; the MMIO helper below is correct only on a
+ * little-endian CPU (the Arm cores of the Zynq UltraScale+, x86). On a big-endian CPU supply
+ * read32/write32 that swap bytes.
+ *
+ * Threads: the interface has no lock. Accessors in <Component>_regs.h that need more than one
+ * bus access (read-modify-write of CONTROL, both halves of a 64-bit property) are not atomic.
+ * Either serialise all register access to one component window in the caller, or define
+ * WF_REG_LOCK(io) and WF_REG_UNLOCK(io) before including the headers; those accessors call
+ * them around their bus accesses (default: nothing).
  */
 #ifndef WF_REG_IO_H
 #define WF_REG_IO_H
@@ -19,6 +30,13 @@
 
 #ifdef __cplusplus
 extern "C" {
+#endif
+
+#ifndef WF_REG_LOCK
+#define WF_REG_LOCK(io) ((void)(io))
+#endif
+#ifndef WF_REG_UNLOCK
+#define WF_REG_UNLOCK(io) ((void)(io))
 #endif
 
 typedef struct {

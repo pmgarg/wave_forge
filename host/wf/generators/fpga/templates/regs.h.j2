@@ -6,6 +6,10 @@
  *
  * The accessors take a wf_reg_io (see wf_reg_io.h); `off` values are byte offsets inside
  * this component's {{ 2 ** c.addr_bits }}-byte AXI4-Lite window. All registers are 32 bits wide.
+ *
+ * Use from one thread, or serialise: the accessors that make more than one bus access
+ * (enable, soft_reset, 64-bit properties) call WF_REG_LOCK(io) / WF_REG_UNLOCK(io), which do
+ * nothing unless defined before this header is included (see wf_reg_io.h, also for byte order).
  */
 #ifndef {{ U }}_REGS_H
 #define {{ U }}_REGS_H
@@ -91,15 +95,19 @@ static inline uint32_t {{ c.id }}_regs_read_status(const wf_reg_io *io)
 /* CONTROL.ENABLE: read-modify-write, the other CONTROL bits are kept. */
 static inline void {{ c.id }}_regs_enable(const wf_reg_io *io, bool on)
 {
+    WF_REG_LOCK(io);
     uint32_t v = {{ c.id }}_regs_read_control(io) & ~{{ U }}_CONTROL_ENABLE_MASK;
     {{ c.id }}_regs_write_control(io, on ? (v | {{ U }}_CONTROL_ENABLE_MASK) : v);
+    WF_REG_UNLOCK(io);
 }
 
 /* CONTROL.SOFT_RESET is a level: assert it, then release it. */
 static inline void {{ c.id }}_regs_soft_reset(const wf_reg_io *io, bool on)
 {
+    WF_REG_LOCK(io);
     uint32_t v = {{ c.id }}_regs_read_control(io) & ~{{ U }}_CONTROL_SOFT_RESET_MASK;
     {{ c.id }}_regs_write_control(io, on ? (v | {{ U }}_CONTROL_SOFT_RESET_MASK) : v);
+    WF_REG_UNLOCK(io);
 }
 {% if c.props %}
 
@@ -114,8 +122,10 @@ static inline {{ ct }} {{ c.id }}_regs_get_{{ p.id }}(const wf_reg_io *io)
 {
 {% if p.words == 2 %}
     /* LO first: for a read-only property that read captures the matching HI word. */
+    WF_REG_LOCK(io);
     uint64_t raw = (uint64_t){{ c.id }}_regs_read(io, {{ LO }});
     raw |= (uint64_t){{ c.id }}_regs_read(io, {{ U }}_REG_{{ p.reg_names[1] }}_OFFSET) << 32;
+    WF_REG_UNLOCK(io);
 {% else %}
     uint32_t raw = {{ c.id }}_regs_read(io, {{ LO }}) & {{ U }}_REG_{{ p.reg_names[0] }}_MASK;
 {% endif %}
@@ -141,8 +151,10 @@ static inline void {{ c.id }}_regs_set_{{ p.id }}(const wf_reg_io *io, {{ ct }} 
     raw = (uint64_t)value;
 {% endif %}
     /* Two independent 32-bit writes: the core sees the intermediate value. */
+    WF_REG_LOCK(io);
     {{ c.id }}_regs_write(io, {{ LO }}, (uint32_t)raw);
     {{ c.id }}_regs_write(io, {{ U }}_REG_{{ p.reg_names[1] }}_OFFSET, (uint32_t)(raw >> 32));
+    WF_REG_UNLOCK(io);
 {% else %}
     uint32_t raw;
 {% if p.type == 'f32' %}

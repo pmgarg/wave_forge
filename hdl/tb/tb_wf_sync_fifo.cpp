@@ -1,5 +1,6 @@
 // Verilator testbench for hdl/wf_sync_fifo.sv (WIDTH=24, DEPTH=8).
-// Random push/pop against a software queue; checks order, level, full/empty flags.
+// Random push/pop against a software queue; checks order, level, full/empty flags, and that
+// nothing is written or offered during a one-cycle reset.
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -25,7 +26,7 @@ int main(int argc, char **argv) {
     ctx->commandArgs(argc, argv);
     const std::unique_ptr<Vwf_sync_fifo> top{new Vwf_sync_fifo{ctx.get()}};
     std::deque<uint32_t> model;
-    unsigned long errors = 0, pushed = 0, popped = 0, saw_full = 0, saw_empty = 0;
+    unsigned long errors = 0, pushed = 0, popped = 0, saw_full = 0, saw_empty = 0, resets = 0;
 
     auto fail = [&](const char *what, unsigned long cycle) {
         if (errors < 10) std::printf("  error at cycle %lu: %s\n", cycle, what);
@@ -54,7 +55,20 @@ int main(int argc, char **argv) {
         top->s_valid = (rnd() % 100) < push_pct;
         top->s_data = data;
         top->m_ready = (rnd() % 100) < pop_pct;
+        // Now and then a reset of one cycle (review 05, F-01/F-04): nothing may be written or
+        // offered in it, and the FIFO is empty afterwards.
+        const bool in_reset = cycle > 100 && (rnd() % 1000) == 0;
+        top->rst_n = !in_reset;
         top->eval();
+        if (in_reset) {
+            if (top->s_ready) fail("s_ready high while rst_n is low", cycle);
+            if (top->m_valid) fail("m_valid high while rst_n is low", cycle);
+            resets++;
+            model.clear();
+            top->clk = 1; top->eval();
+            top->clk = 0; top->eval();
+            continue;
+        }
 
         if (top->level != model.size()) fail("level differs from the model", cycle);
         if (top->s_ready != (model.size() < kDepth)) fail("s_ready wrong", cycle);
@@ -73,8 +87,9 @@ int main(int argc, char **argv) {
     top->final();
 
     if (saw_full == 0 || saw_empty == 0) { std::printf("  error: full/empty never reached\n"); errors++; }
+    if (resets < 20) { std::printf("  error: only %lu resets during the run\n", resets); errors++; }
     const bool ok = errors == 0 && pushed > 1000 && popped > 1000;
-    std::printf("%s tb_wf_sync_fifo: pushed=%lu popped=%lu full_cycles=%lu empty_cycles=%lu errors=%lu\n",
-                ok ? "PASS" : "FAIL", pushed, popped, saw_full, saw_empty, errors);
+    std::printf("%s tb_wf_sync_fifo: pushed=%lu popped=%lu full_cycles=%lu empty_cycles=%lu one_cycle_resets=%lu errors=%lu\n",
+                ok ? "PASS" : "FAIL", pushed, popped, saw_full, saw_empty, resets, errors);
     return ok ? 0 : 1;
 }

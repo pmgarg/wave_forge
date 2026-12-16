@@ -144,13 +144,17 @@ def render(plan) -> str:
     ]
     lines += _table(["Model type", "IDL type in the any"], [
         ["`u8`", "`octet`"], ["`u16`", "`unsigned short`"], ["`u32`", "`unsigned long`"],
-        ["`u64`", "`unsigned long long`"], ["`i8`", "`short`, range -128..127 (classic IDL has no signed 8-bit integer)"],
-        ["`i16`", "`short`"], ["`i32`", "`long`"], ["`i64`", "`long long`"], ["`bool`", "`boolean`"],
+        ["`u64`", "`unsigned long long` (query); configure also accepts `unsigned long`, the PRF type"],
+        ["`i8`", "`short`, range -128..127 (classic IDL has no signed 8-bit integer)"],
+        ["`i16`", "`short`"], ["`i32`", "`long`"],
+        ["`i64`", "`long long` (query); configure also accepts `long`, the PRF type"], ["`bool`", "`boolean`"],
         ["`f32`", "`float`"], ["`f64`", "`double`"],
     ] + plan.nonscalar_rows())
     lines += [
         "",
-        "A value of another type is refused with `InvalidConfiguration`; there is no implicit conversion.",
+        "A value of another type is refused with `InvalidConfiguration`. The one conversion: the PRF declares a "
+        "`u64` / `i64` as `ulong` / `long` (the SCA 4.1 simple types have no 64-bit integer), so configure "
+        "accepts a value of that declared type and widens it, as well as the 64-bit type.",
         "",
         "## What is not there",
         "",

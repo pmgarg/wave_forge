@@ -159,6 +159,15 @@ calls are refused and counted and that nothing gets through, connects it again a
 traffic resumes. Use it on a connection that carries traffic all the time; the component must
 treat `WF_ERR_NOT_CONNECTED` as "try again later".
 
+`wf run OUT --cycle-component <instance>` is a system test of the per-component stop (what the
+SCA `Resource::stop` adapter calls): while the deployment runs it stops that instance three times
+(`wf_app_component_stop`), checks that none of its handlers or timer hooks runs while it is
+stopped (messages that arrive are refused and counted as `refused_while_stopped`, timer calls as
+`timer_calls_skipped`), starts it again (`wf_app_component_start`) and checks that it works. A
+stop that the instance's `on_stop` refuses must leave it started and working; that is checked
+instead. The rest of the process keeps running throughout, so traffic into the stopped instance
+is lost unless the senders retry.
+
 Each process prints one line `WF_RESULT {...}` with its status, the state and properties of its
 instances, the counters of its connections and contexts, and the number of heap violations. The
 exit code is 0 only when the status is `ok` and no strict context called the allocator after

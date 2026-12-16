@@ -131,9 +131,15 @@ bool anyToValue(const CORBA::Any &any, wf_prop_type type, WFCF::PropertyValue &o
         return true;
     }
     case WF_T_U64: {
+        // The PRF declares a u64 as ulong (no 64-bit simple type in SCA 4.1): accept that, widened, or 64 bits.
         CORBA::ULongLong v = 0;
-        if (!(any >>= v)) return false;
-        out.ulonglong_value = v;
+        CORBA::ULong narrow = 0;
+        if (any >>= v) {
+            out.ulonglong_value = v;
+            return true;
+        }
+        if (!(any >>= narrow)) return false;
+        out.ulonglong_value = narrow;
         return true;
     }
     case WF_T_I8: {
@@ -155,9 +161,15 @@ bool anyToValue(const CORBA::Any &any, wf_prop_type type, WFCF::PropertyValue &o
         return true;
     }
     case WF_T_I64: {
+        // Declared long in the PRF: accept that, widened, or a long long.
         CORBA::LongLong v = 0;
-        if (!(any >>= v)) return false;
-        out.longlong_value = v;
+        CORBA::Long narrow = 0;
+        if (any >>= v) {
+            out.longlong_value = v;
+            return true;
+        }
+        if (!(any >>= narrow)) return false;
+        out.longlong_value = narrow;
         return true;
     }
     case WF_T_BOOL: {

@@ -257,6 +257,17 @@ const wf_property_desc *findProperty(const wf_component &component, const char *
 wf_status configureProperty(wf_app &app, const wf_component &component, const char *prop,
                             CF::DataType &entry) noexcept {
     const wf_property_desc *desc = findProperty(component, prop);
+    // The PRF declares a model u64 / i64 as ulong / long (the SCA 4.1 simple types have no 64-bit integer):
+    // a value of the declared type is accepted and widened; a 64-bit value is accepted as well.
+    if (desc != nullptr && desc->type == WF_T_U64 && entry.type == CF::PropertyType::ULONG) {
+        const std::uint64_t widened = entry.value.ulong_value;
+        entry.value.ulonglong_value = widened;
+        entry.type = CF::PropertyType::ULONGLONG;
+    } else if (desc != nullptr && desc->type == WF_T_I64 && entry.type == CF::PropertyType::LONG) {
+        const std::int64_t widened = entry.value.long_value;
+        entry.value.longlong_value = widened;
+        entry.type = CF::PropertyType::LONGLONG;
+    }
     if (desc == nullptr || static_cast<int>(entry.type) != static_cast<int>(desc->type)) {
         return WF_INVALID;   // unknown id or wrong type: rejected without calling the component
     }

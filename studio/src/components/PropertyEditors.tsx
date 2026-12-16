@@ -70,7 +70,23 @@ export function KindsEditor({ property, onChange }: { property: Property; onChan
   );
 }
 
-function parseSequence(text: string, elem: Scalar, maxCount: number | undefined): { ok: true; value: PropertyValue[] } | { ok: false; error: string } {
+/** The declared range of a property, as a form message, or null when the number fits. */
+function rangeProblem(range: Property["range"], value: number): string | null {
+  if (!range) return null;
+  if (range.min !== undefined && value < range.min) return `below the range ${range.min} to ${range.max ?? "…"}`;
+  if (range.max !== undefined && value > range.max) return `above the range ${range.min ?? "…"} to ${range.max}`;
+  return null;
+}
+
+/** A scalar value checked against its type, then against the property's range. */
+function checkRanged(scalar: Scalar, range: Property["range"], text: string): { ok: true; value: number } | { ok: false; error: string } {
+  const checked = checkScalar(scalar, text);
+  if (!checked.ok) return checked;
+  const problem = rangeProblem(range, checked.value);
+  return problem ? { ok: false, error: problem } : checked;
+}
+
+function parseSequence(text: string, elem: Scalar, maxCount: number | undefined, range?: Property["range"]): { ok: true; value: PropertyValue[] } | { ok: false; error: string } {
   const parts = text.split(/[,\s]+/).filter((part) => part !== "");
   if (maxCount !== undefined && parts.length > maxCount) return { ok: false, error: `at most ${maxCount} elements` };
   const values: PropertyValue[] = [];
@@ -79,7 +95,7 @@ function parseSequence(text: string, elem: Scalar, maxCount: number | undefined)
       if (part !== "true" && part !== "false") return { ok: false, error: "elements are true or false" };
       values.push(part === "true");
     } else {
-      const checked = checkScalar(elem, part);
+      const checked = checkRanged(elem, range, part);
       if (!checked.ok) return { ok: false, error: `'${part}': ${checked.error}` };
       values.push(checked.value);
     }
@@ -131,9 +147,9 @@ export function ValueEditor({ property, value, onChange, testId, withDefaults }:
     const elem = property.elem ?? "u32";
     return <TextField value={Array.isArray(value) ? value.join(", ") : ""} placeholder={formatValue(property.default) || "comma-separated"} mono testId={testId}
       ariaLabel={`value of ${property.id}`}
-      check={(text) => { const parsed = parseSequence(text, elem, property.max_count); return parsed.ok ? null : parsed.error; }}
+      check={(text) => { const parsed = parseSequence(text, elem, property.max_count, property.range); return parsed.ok ? null : parsed.error; }}
       onCommit={(next) => {
-        const parsed = parseSequence(next, elem, property.max_count);
+        const parsed = parseSequence(next, elem, property.max_count, property.range);
         if (parsed.ok) onChange(next.trim() === "" ? undefined : parsed.value);
       }} />;
   }
@@ -159,5 +175,5 @@ export function ValueEditor({ property, value, onChange, testId, withDefaults }:
   }
   const scalar = property.type;
   return <NumberField value={typeof value === "number" ? value : undefined} optional placeholder={String(property.default ?? "")}
-    parse={(text) => checkScalar(scalar, text)} onCommit={onChange} ariaLabel={`override of ${property.id}`} testId={testId} />;
+    parse={(text) => checkRanged(scalar, property.range, text)} onCommit={onChange} ariaLabel={`override of ${property.id}`} testId={testId} />;
 }

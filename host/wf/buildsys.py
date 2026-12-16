@@ -772,7 +772,9 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
                     merged["connected"] = bool(conn["connected"])
             if role in ("local", "rx"):
                 merged["delivered"] = int(conn.get("delivered", 0) or 0)
-            for extra in ("malformed", "version_mismatch", "seq_gaps", "errors"):
+            # "abandoned": frames a process had taken on and could not pass on when it stopped
+            # (the Verilated FPGA bridge reconciles its links at stop and then reports failed).
+            for extra in ("malformed", "version_mismatch", "seq_gaps", "errors", "abandoned"):
                 if extra in conn:
                     merged[extra] = merged.get(extra, 0) + int(conn[extra] or 0)
     for conn in ir["connections"]:
@@ -795,6 +797,7 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
         "messages_moved": sum(max(c["sent"], c["delivered"]) for c in connections.values()),
         "model_connections": len(ir["connections"]),
         "deadline_miss": sum(c["deadline_miss"] for c in connections.values()),
+        "abandoned_at_stop": sum(c.get("abandoned", 0) for c in connections.values()),
         "instances": instances,
         "connections": connections,
         "contexts": contexts,
@@ -1195,6 +1198,8 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
                 if result.get("status") != "ok" and result.get("result") == "failed" and "failed_step" not in result:
                     why = [ln.split("run result failed:", 1)[1].strip() for ln in stdout.splitlines()
                            if "run result failed:" in ln]
+                    if result.get("result_reason"):
+                        why.append(str(result["result_reason"]))
                     problem = "a component declared the run failed" + (f": {why[-1]}" if why and why[-1] else "")
                 elif result.get("status") != "ok":
                     problem = f"status {result.get('status')}" + (
@@ -1282,7 +1287,8 @@ def print_run(report: dict, stream=None) -> None:
         print(f"  connection {cid:12} sent {conn['sent']}, delivered {conn['delivered']}, full {conn['full']}, "
               f"dropped {conn['dropped']}{' (' + conn['overflow'] + ': allowed)' if conn['dropped'] and conn.get('lossy') else ''}, "
               f"deadline misses {conn['deadline_miss']}"
-              + (f", refused while disconnected {conn['refused']}" if conn.get("refused") else ""), file=stream)
+              + (f", refused while disconnected {conn['refused']}" if conn.get("refused") else "")
+              + (f", ABANDONED at stop {conn['abandoned']}" if conn.get("abandoned") else ""), file=stream)
     test = s.get("connection_test")
     if test:
         if "passed" in test:

@@ -23,7 +23,7 @@ def arch(model: dict, dep: str, **thresholds) -> list:
 
 def test_rule_table_is_complete_and_stable() -> None:
     ids = sorted(checks.RULES)
-    assert ids == [f"A-ARCH-{n:02d}" for n in range(1, 18)] + [f"A-CODE-{n:02d}" for n in range(1, 11)]
+    assert ids == [f"A-ARCH-{n:02d}" for n in range(1, 18)] + [f"A-CODE-{n:02d}" for n in range(1, 12)]
     for row in checks.rule_table():
         assert row["severity"] in ("error", "warning", "info")
         assert row["rationale"] and "\n" not in row["rationale"]

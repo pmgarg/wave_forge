@@ -26,6 +26,16 @@
 // ApplicationFactory::create builds it, the application manager configures, starts, stops
 // and releases it. Every step is checked; the exit code is 1 when a step failed, else 0.
 // Output goes through wf_log, which does not allocate.
+//
+// Between create() and the application start the program also drives every component of the
+// process through its generated SCA adapter (gen/sca/components/<C>/<C>_sca.hpp), which it
+// obtains from @PROCESS@_ScaAssembly (gen/sca/processes/@PROCESS@/@PROCESS@_sca.hpp) and calls
+// only through the CF base classes: CF::ComponentIdentifier::identifier, CF::PropertySet::query
+// of all properties and configure of one configure property with its current value,
+// CF::TestableInterface::runTest, CF::ControllableInterface start / stop / start of one
+// component that is not the assembly controller, and CF::PortAccessor disconnectPorts /
+// connectUsesPorts of one of its connections. After the run it checks that traffic went
+// through the restarted component. Each call is one numbered step.
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -37,6 +47,7 @@ extern "C" {
 #include "wf_model.h"
 }
 #include "wf_sca/Framework.hpp"
+#include "@PROCESS@_sca.hpp"
 
 namespace fw = wf_sca::framework;
 
@@ -362,6 +373,377 @@ const char *switch_connection(fw::Application &application, const Options &opt) 
     return (off && on) ? "ok" : "failed";
 }
 
+// ---- the per-component SCA adapters --------------------------------------------------------
+// @PROCESS@_ScaAssembly owns one adapter per component instance of the process (<C>_Resource,
+// <C>_Device or <C>_Service) and a wf_sca::ApplicationManager over the same wf_app. It is built
+// in static storage after Node::boot, before the freeze point. The adapters are called only
+// through the CF base classes; each of them delegates to the runtime's application manager,
+// so the facade and the adapters see the same life-cycle and connection state.
+struct AdapterName {
+    const char *instance;
+    const char *cls;
+};
+const AdapterName k_adapter_names[] = {
+@ADAPTER_NAMES@
+    {nullptr, nullptr},
+};
+
+alignas(@PROCESS@_ScaAssembly) unsigned char g_assembly_storage[sizeof(@PROCESS@_ScaAssembly)];
+@PROCESS@_ScaAssembly *g_assembly = nullptr;
+
+// The component started, stopped and started again through its adapter, and the messages on
+// its connections when the application was started.
+wf_sca::Resource *g_restarted = nullptr;
+std::uint64_t g_restarted_sent_before = 0;
+
+const char *adapter_class(const char *instance) {
+    for (const AdapterName *n = k_adapter_names; n->instance != nullptr; n++) {
+        if (std::strcmp(n->instance, instance) == 0) {
+            return n->cls;
+        }
+    }
+    return "wf_sca::Resource";
+}
+
+// Room for the string, struct and sequence values of PropertySet::query (caller storage in the
+// C++ mapping of CF::DataType). Static; handed out from the start for each component.
+constexpr std::size_t VALUE_POOL_BYTES = 16384;
+alignas(8) unsigned char g_value_pool[VALUE_POOL_BYTES];
+std::size_t g_value_used = 0;
+
+void *take_value(std::size_t bytes) {
+    const std::size_t at = (g_value_used + 7u) & ~static_cast<std::size_t>(7u);
+    if (bytes == 0 || at + bytes > VALUE_POOL_BYTES) {
+        return nullptr;
+    }
+    g_value_used = at + bytes;
+    return g_value_pool + at;
+}
+
+// CF::PropertySet::query with the mapping's two-call protocol: an entry whose value is not a
+// scalar comes back INSUFFICIENT_CAPACITY with the size it needs; it gets room in the pool and
+// the query is asked again.
+CF::Status query_values(CF::PropertySet &set, CF::Properties &properties) {
+    const CF::Status first = set.query(properties);
+    if (first != CF::Status::INSUFFICIENT_CAPACITY) {
+        return first;
+    }
+    for (std::size_t i = 0; i < properties.length; i++) {
+        CF::DataType &item = properties.items[i];
+        if (item.invalid && item.data == nullptr && item.bytes > 0) {
+            item.data = take_value(item.bytes);
+            if (item.data == nullptr) {
+                return CF::Status::INSUFFICIENT_CAPACITY;
+            }
+        }
+    }
+    return set.query(properties);
+}
+
+bool is_scalar(CF::PropertyType type) {
+    return type != CF::PropertyType::STRING && type != CF::PropertyType::STRUCT && type != CF::PropertyType::SEQUENCE;
+}
+
+bool same_value(const CF::DataType &a, const CF::DataType &b) {
+    if (a.type != b.type) {
+        return false;
+    }
+    if (is_scalar(a.type)) {
+        return std::memcmp(&a.value, &b.value, sizeof a.value) == 0;   // both zeroed by query first
+    }
+    return a.data != nullptr && b.data != nullptr && a.bytes == b.bytes && std::memcmp(a.data, b.data, a.bytes) == 0;
+}
+
+void print_value(const char *instance, const CF::DataType &item) {
+    if (!g_trace) {
+        return;
+    }
+    char name[96];
+    (void)std::snprintf(name, sizeof name, "%s.%s", instance, item.id != nullptr ? item.id : "?");
+    switch (item.type) {
+    case CF::PropertyType::STRING:
+        wf_log("       %-40s = \"%s\"", name, item.data != nullptr ? static_cast<const char *>(item.data) : "");
+        break;
+    case CF::PropertyType::STRUCT:
+        wf_log("       %-40s = (struct, %u bytes)", name, static_cast<unsigned>(item.bytes));
+        break;
+    case CF::PropertyType::SEQUENCE: {
+        std::uint32_t count = 0;
+        if (item.data != nullptr && item.bytes >= sizeof count) {
+            std::memcpy(&count, item.data, sizeof count);
+        }
+        wf_log("       %-40s = (sequence, %u element(s))", name, static_cast<unsigned>(count));
+        break;
+    }
+    case CF::PropertyType::FLOAT:
+        wf_log("       %-40s = %g", name, static_cast<double>(item.value.float_value));
+        break;
+    case CF::PropertyType::DOUBLE:
+        wf_log("       %-40s = %g", name, item.value.double_value);
+        break;
+    case CF::PropertyType::INT8:
+    case CF::PropertyType::SHORT:
+    case CF::PropertyType::LONG:
+    case CF::PropertyType::LONGLONG:
+        wf_log("       %-40s = %lld", name, static_cast<long long>(as_u64(item)));
+        break;
+    default:
+        wf_log("       %-40s = %llu", name, static_cast<unsigned long long>(as_u64(item)));
+        break;
+    }
+}
+
+const char *type_name(CF::ComponentInfo::Type type) {
+    switch (type) {
+    case CF::ComponentInfo::MANAGEABLE_APPLICATION_COMPONENT: return "MANAGEABLE_APPLICATION_COMPONENT";
+    case CF::ComponentInfo::DEVICE_COMPONENT: return "DEVICE_COMPONENT";
+    case CF::ComponentInfo::MANAGEABLE_SERVICE_COMPONENT: return "MANAGEABLE_SERVICE_COMPONENT";
+    default: return "other component type";
+    }
+}
+
+void adapter_why(const wf_sca::Resource &resource) {
+    wf_log("       reason: %s: runtime status %s, state %s", resource.identifier(),
+           wf_status_str(resource.lastRuntimeStatus()), wf_lifecycle_state_str(resource.state()));
+}
+
+// A property of kind configure whose current value can be read (kind query); one that is not
+// also an allocation property when there is a choice. Read from the runtime's property table.
+const wf_property_desc *configure_property(const wf_component &component) {
+    const wf_property_desc *fallback = nullptr;
+    for (std::uint32_t k = 0; k < component.property_count; k++) {
+        const wf_property_desc &desc = component.properties[k];
+        const std::uint32_t kinds = desc.kinds != 0 ? desc.kinds
+                                                    : (desc.readonly ? WF_PK_QUERY : (WF_PK_CONFIGURE | WF_PK_QUERY));
+        if (desc.readonly || (kinds & WF_PK_CONFIGURE) == 0 || (kinds & WF_PK_QUERY) == 0) {
+            continue;
+        }
+        if ((kinds & WF_PK_ALLOCATION) == 0) {
+            return &desc;
+        }
+        if (fallback == nullptr) {
+            fallback = &desc;
+        }
+    }
+    return fallback;
+}
+
+// Messages sent so far on the connections of the runtime's table that have an end at `instance`
+// and their sending end in this process.
+std::uint64_t sent_at(const char *instance) {
+    std::uint64_t total = 0;
+    for (std::uint32_t i = 0; i < wf_assembly_app.connection_count; i++) {
+        const wf_connection &c = wf_assembly_app.connections[i];
+        if (c.conn != nullptr && (std::strcmp(c.from_instance, instance) == 0 || std::strcmp(c.to_instance, instance) == 0)) {
+            wf_conn_stats stats;
+            wf_conn_get_stats(c.conn, &stats);
+            total += stats.sent;
+        }
+    }
+    return total;
+}
+
+// A connection of the adapter's static table whose sending end is this component, in this process.
+const wf_sca::StaticConnection *sending_connection(const wf_sca::Resource &resource) {
+    for (std::size_t i = 0; i < resource.staticConnectionCount(); i++) {
+        const wf_sca::StaticConnection &s = resource.staticConnection(i);
+        const wf_connection *c = wf_app_find_connection(&wf_assembly_app, s.connection_id);
+        if (c != nullptr && c->conn != nullptr && std::strcmp(c->from_instance, resource.identifier()) == 0
+            && std::strcmp(c->from_port, s.port) == 0) {
+            return &s;
+        }
+    }
+    return nullptr;
+}
+
+// ComponentIdentifier, PropertySet (query all, configure one with its current value) and
+// TestableInterface of one component, through its adapter.
+void adapter_component_steps(wf_sca::Resource &resource, const char *instance) {
+    const char *cls = adapter_class(instance);
+
+    CF::ComponentIdentifier &identified = resource;
+    const char *identifier = identified.identifier();
+    if (!step(resource.bound() && identifier != nullptr && std::strcmp(identifier, instance) == 0,
+              "%s(%s).identifier -> %s", cls, instance, identifier != nullptr ? identifier : "(null)")) {
+        adapter_why(resource);
+    }
+    if (g_trace) {
+        wf_log("       %s %s: %s, profile %s, %u port(s), %u connection(s) in its static table", cls, instance,
+               type_name(resource.componentType()), resource.profile() != nullptr ? resource.profile() : "-",
+               static_cast<unsigned>(resource.portCount()), static_cast<unsigned>(resource.staticConnectionCount()));
+    }
+
+    CF::PropertySet &properties = resource;
+    constexpr std::size_t MAX_PROPERTIES = 64;
+    static CF::DataType all[MAX_PROPERTIES];
+    for (std::size_t i = 0; i < MAX_PROPERTIES; i++) {
+        all[i] = CF::DataType{};
+    }
+    g_value_used = 0;
+    CF::Properties every = {all, 0, MAX_PROPERTIES};
+    const CF::Status queried = query_values(properties, every);
+    unsigned non_scalar = 0;
+    for (std::size_t i = 0; i < every.length; i++) {
+        non_scalar += is_scalar(all[i].type) ? 0u : 1u;
+    }
+    if (!step(queried == CF::Status::OK, "%s(%s).query(all properties) -> %s: %u value(s), %u of them string, struct or sequence",
+              cls, instance, CF::to_string(queried), static_cast<unsigned>(every.length), non_scalar)) {
+        adapter_why(resource);
+    }
+    for (std::size_t i = 0; i < every.length; i++) {
+        print_value(instance, all[i]);
+    }
+
+    const wf_property_desc *desc = resource.component() != nullptr ? configure_property(*resource.component()) : nullptr;
+    if (desc == nullptr) {
+        step(true, "%s(%s).configure: the component has no property of kind configure", cls, instance);
+    } else {
+        CF::DataType current = {};
+        current.id = desc->id;
+        CF::Properties one = {&current, 1, 1};
+        const CF::Status read = query_values(properties, one);
+        CF::Status configured = CF::Status::INVALID_CONFIGURATION;
+        CF::Status read_back = CF::Status::UNKNOWN_PROPERTIES;
+        bool same = false;
+        if (read == CF::Status::OK) {
+            current.invalid = false;
+            CF::Properties apply = {&current, 1, 1};
+            configured = properties.configure(apply);
+            CF::DataType again = {};
+            again.id = desc->id;
+            CF::Properties check = {&again, 1, 1};
+            read_back = query_values(properties, check);
+            same = read_back == CF::Status::OK && same_value(current, again);
+        }
+        if (!step(read == CF::Status::OK && configured == CF::Status::OK && same,
+                  "%s(%s).configure(%s) with its current value -> %s, query -> %s, value %s", cls, instance, desc->id,
+                  CF::to_string(configured), CF::to_string(read_back), same ? "unchanged" : "DIFFERENT")) {
+            adapter_why(resource);
+        }
+    }
+
+    CF::TestableInterface &testable = resource;
+    CF::Properties no_values = {nullptr, 0, 0};
+    const CF::Status tested = testable.runTest(0, no_values);
+    const bool no_test = tested == CF::Status::UNKNOWN_TEST && resource.lastRuntimeStatus() == WF_UNAVAILABLE;
+    if (!step(tested == CF::Status::OK || no_test, "%s(%s).runTest(0) -> %s%s", cls, instance, CF::to_string(tested),
+              no_test ? ": the component has no test" : "")) {
+        adapter_why(resource);
+    }
+}
+
+// Start, stop and start of one component through CF::ControllableInterface. Called before the
+// application start: the timers are not armed yet, so no message is lost while it is stopped,
+// and the whole run of the waveform then goes through the restarted component.
+void adapter_restart(wf_sca::Resource &resource) {
+    const char *instance = resource.identifier();
+    const char *cls = adapter_class(instance);
+    CF::ControllableInterface &controllable = resource;
+    static const char *const k_operations[] = {"start", "stop", "start"};
+    for (const char *operation : k_operations) {
+        const bool starting = operation[2] == 'a';
+        const CF::Status status = starting ? controllable.start() : controllable.stop();
+        const bool ok = status == CF::Status::OK && controllable.started() == starting;
+        if (!step(ok, "%s(%s).%s -> %s: started %s, state %s", cls, instance, operation, CF::to_string(status),
+                  controllable.started() ? "true" : "false", wf_lifecycle_state_str(resource.state()))) {
+            adapter_why(resource);
+        }
+    }
+}
+
+// CF::PortAccessor of one component: disconnect one of its connections, see that a send is
+// refused, connect it again, see that a send is accepted. The sender is idle (before the start).
+void adapter_switch(wf_sca::Resource &resource, const wf_sca::StaticConnection &connection) {
+    const char *instance = resource.identifier();
+    const char *cls = adapter_class(instance);
+    CF::PortAccessor &ports = resource;
+    const CF::PortAccessor::ConnectionIdType id = {connection.connection_id, connection.port};
+
+    const CF::PortAccessor::Disconnections off_request = {&id, 1};
+    const CF::Status disconnected = ports.disconnectPorts(off_request);
+    const wf_status refused = probe_loan(connection.connection_id);
+    if (!step(disconnected == CF::Status::OK && !resource.connected(connection.connection_id)
+                  && refused == WF_ERR_NOT_CONNECTED,
+              "%s(%s).disconnectPorts(%s on %s) -> %s: a send is refused (%s)", cls, instance,
+              connection.connection_id, connection.port, CF::to_string(disconnected), wf_status_str(refused))) {
+        adapter_why(resource);
+    }
+
+    CF::PortAccessor::ConnectionType entry = {};
+    entry.portConnectionId = id;
+    const CF::PortAccessor::Connections on_request = {&entry, 1, 1};
+    const CF::Status connected = ports.connectUsesPorts(on_request);
+    const wf_status accepted = probe_loan(connection.connection_id);
+    if (!step(connected == CF::Status::OK && resource.connected(connection.connection_id)
+                  && (accepted == WF_OK || accepted == WF_FULL),
+              "%s(%s).connectUsesPorts(%s on %s) -> %s: a send is accepted again (%s)", cls, instance,
+              connection.connection_id, connection.port, CF::to_string(connected), wf_status_str(accepted))) {
+        adapter_why(resource);
+    }
+}
+
+// Every component of the process through its adapter. Runs after create() and before the start.
+void adapter_phase(const fw::Deployment &d) {
+    if (g_assembly == nullptr) {
+        step(false, "@PROCESS@_ScaAssembly: not built");
+        return;
+    }
+    wf_sca::ApplicationManager &manager = g_assembly->manager();
+    CF::ComponentInfo listed[@PROCESS@_ScaAssembly::COMPONENT_COUNT];
+    CF::Components components = {listed, 0, @PROCESS@_ScaAssembly::COMPONENT_COUNT};
+    const CF::Status got = manager.getComponents(components);
+    bool listed_ok = got == CF::Status::OK && components.length == g_assembly->componentCount() && g_assembly->bound();
+    for (std::size_t i = 0; listed_ok && i < components.length; i++) {
+        listed_ok = g_assembly->find(listed[i].identifier) != nullptr
+            && manager.adapter(listed[i].identifier) == g_assembly->find(listed[i].identifier);
+    }
+    step(listed_ok, "@PROCESS@_ScaAssembly: %u adapter(s) bound, wf_sca::ApplicationManager.getComponents -> %s, "
+         "assembly controller %s", static_cast<unsigned>(g_assembly->componentCount()), CF::to_string(got),
+         manager.assemblyController() != nullptr ? manager.assemblyController() : "-");
+
+    for (std::size_t i = 0; i < g_assembly->componentCount(); i++) {
+        wf_sca::Resource &resource = g_assembly->component(i);
+        adapter_component_steps(resource, resource.identifier());
+    }
+
+    // One component that is not the assembly controller: an application component if there is one.
+    wf_sca::Resource *chosen = nullptr;
+    for (int pass = 0; pass < 2 && chosen == nullptr; pass++) {
+        for (std::size_t i = 0; i < g_assembly->componentCount() && chosen == nullptr; i++) {
+            wf_sca::Resource &resource = g_assembly->component(i);
+            const bool controller = d.assemblyController != nullptr
+                && std::strcmp(resource.identifier(), d.assemblyController) == 0;
+            const bool application = resource.componentType() == CF::ComponentInfo::MANAGEABLE_APPLICATION_COMPONENT;
+            if (!controller && resource.bound() && (pass == 1 || application)) {
+                chosen = &resource;
+            }
+        }
+    }
+    if (chosen == nullptr) {
+        step(true, "ControllableInterface start/stop: the process has no component besides the assembly controller");
+    } else {
+        adapter_restart(*chosen);
+        g_restarted = chosen;
+    }
+
+    // PortAccessor: a connection of the restarted component, else of any component, with its
+    // sending end in this process.
+    wf_sca::Resource *owner = chosen;
+    const wf_sca::StaticConnection *connection = owner != nullptr ? sending_connection(*owner) : nullptr;
+    for (std::size_t i = 0; i < g_assembly->componentCount() && connection == nullptr; i++) {
+        owner = &g_assembly->component(i);
+        connection = sending_connection(*owner);
+    }
+    if (connection == nullptr) {
+        step(true, "PortAccessor: no connection of this process has its sending end here");
+    } else {
+        adapter_switch(*owner, *connection);
+    }
+    if (g_restarted != nullptr) {
+        g_restarted_sent_before = sent_at(g_restarted->identifier());
+    }
+}
+
 // ---- the sequence ------------------------------------------------------------------------
 // Steps that tear the domain down again; also run after a failed create().
 void tear_down(bool installed) {
@@ -447,6 +829,8 @@ int run(const Options &opt) {
             return finish(connection_switch);
         }
     }
+    // The per-component adapters over the wired assembly: static storage, before the freeze point.
+    g_assembly = new (g_assembly_storage) @PROCESS@_ScaAssembly(wf_assembly_app);
     if (opt.fail_initialize != nullptr) {
         if (!step(inject_initialize_failure(opt.fail_initialize),
                   "fault injection: LifeCycle::initialize of '%s' will fail", opt.fail_initialize)) {
@@ -611,6 +995,9 @@ int run(const Options &opt) {
         }
     }
 
+    // -- every component through its SCA adapter (CF base classes) ---------------------------
+    adapter_phase(d);
+
     // -- start, traffic ----------------------------------------------------------------------
     find_counters();
     (void)query_counters(*application);
@@ -659,6 +1046,17 @@ int run(const Options &opt) {
              static_cast<unsigned long long>(ran), static_cast<unsigned long long>(total_sent() - sent_before),
              CF::to_string(queried));
         print_counters();
+
+        // -- the component restarted through its adapter carried the traffic ----------------------
+        if (g_restarted != nullptr) {
+            const char *instance = g_restarted->identifier();
+            const CF::ControllableInterface &controllable = *g_restarted;
+            const std::uint64_t carried = sent_at(instance) - g_restarted_sent_before;
+            step(carried > 0 && controllable.started(),
+                 "%s(%s) after its stop and start: %llu message(s) on its connections during the run, started %s",
+                 adapter_class(instance), instance, static_cast<unsigned long long>(carried),
+                 controllable.started() ? "true" : "false");
+        }
 
         // -- disconnect and reconnect one connection ---------------------------------------------
         if (!opt.live_switch) {

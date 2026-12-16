@@ -10,6 +10,9 @@
 #              Default: the "user_dir" recorded in wf-manifest.json, else <out>/user.
 #   OBJ_DIR    build directory (default: obj_dir next to this file; the output tree is disposable)
 #   SEED, PACKETS, TB_ARGS   passed to the testbenches (TB_ARGS wins over the core's directive)
+#   VWARN      extra Verilator warning options for the testbench build. Default empty: a
+#              Verilator warning stops the build (the generated RTL is lint-clean with -Wall);
+#              VWARN=-Wno-fatal lets a core with warnings build while you work on it.
 #
 # The stream check of a testbench is selected by a directive line in the user core,
 # for example `// wf:tb stream-model=loopback packet-counter=loop_count`.
@@ -22,6 +25,7 @@ OBJ_DIR   ?= $(SIM)/obj_dir
 SEED      ?= 1
 PACKETS   ?= 200
 TB_ARGS   ?=
+VWARN     ?=
 USER_DIR  ?= $(shell python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['user_dir'])" "$(OUT)/wf-manifest.json" 2>/dev/null)
 ifeq ($(strip $(USER_DIR)),)
 USER_DIR  := $(OUT)/user
@@ -34,7 +38,7 @@ USER_CORES := {% for c in d.components %}$(USER_DIR)/{{ c.id }}/{{ c.id }}_core.
 
 USER_INC   := {% for c in d.components %}-y $(USER_DIR)/{{ c.id }}{{ ' ' if not loop.last }}{% endfor %}
 
-VBUILD     := --cc --exe --build -j 0 --assert -Wno-fatal -CFLAGS "-O1 -std=c++17 -I$(SIM)"
+VBUILD     := --cc --exe --build -j 0 --assert $(VWARN) -CFLAGS "-O1 -std=c++17 -I$(SIM)"
 
 .PHONY: all test lint clean $(addprefix test-,$(COMPONENTS))
 all: test

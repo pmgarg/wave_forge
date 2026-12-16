@@ -171,7 +171,8 @@ def test_shared_state_acknowledgement_on_the_command_line(with_user: Path, make_
     shown = capsys.readouterr().out
     assert "WARNING A-CODE-11" in shown and "--accept-shared-state" in shown
     assert cli.main(["agent", "apply", str(with_user), pid, "--approve", "--by", "Reviewer"]) != 0
-    assert "needs_acknowledgement" in capsys.readouterr().err or True
+    err = capsys.readouterr().err
+    assert "state field 'tx'" in err and "--accept-shared-state" in err, err
     assert impl_of(load(with_user), "MacScheduler", "linux_c")["handlers"][0]["context"] == "sched"
     assert cli.main(["agent", "apply", str(with_user), pid, "--approve", "--by", "Reviewer",
                      "--accept-shared-state", "--json"]) == 0

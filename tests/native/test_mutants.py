@@ -9,7 +9,8 @@ candidate test, and the calls of the user hooks through the hook spies (linker -
 The first twelve mutants are the reviewer's (docs/review/assets/02/mutate.py) with the
 patterns moved to today's generated text; M03 became "published before the hook is asked",
 which is what a missing restore turned into when configure stopped storing the candidate.
-M13 to M16 were added with the property descriptor and index checks. The generated checks
+M13 to M16 were added with the property descriptor and index checks, M17 and M18 with the
+stop gate of the per-component stop (review 05, S-01). The generated checks
 caught 3 of the reviewer's twelve when the review was written.
 
 Also runs by hand, to print the table with and without the user's tests:
@@ -55,14 +56,14 @@ MUTANTS = [
     ("M05", "decode bound on payload_len removed",
      [(CODEC, "if (m->payload_len > 256u || left < m->payload_len) {", "if (left < m->payload_len) {")]),
     ("M06", "provides-port handler drops the message",
-     [(GEN_C, "    AppSource_on_rx((AppSource *)instance, (const Pdu *)msg);", "    (void)instance; (void)msg;")]),
+     [(GEN_C, "    AppSource_on_rx(self, (const Pdu *)msg);", "    (void)msg;")]),
     ("M07", "commit cancels instead of sending",
      [(GEN_C, "wf_conn_commit(self->port_tx, msg) : WF_UNAVAILABLE;", "wf_conn_cancel(self->port_tx, msg) : WF_UNAVAILABLE;")]),
     ("M08", "timer handler passes 0 for now_us",
-     [(GEN_C, "    AppSource_on_timer_tick((AppSource *)instance, now_us);",
-       "    (void)now_us; AppSource_on_timer_tick((AppSource *)instance, 0u);")]),
+     [(GEN_C, "    AppSource_on_timer_tick(self, now_us);",
+       "    (void)now_us; AppSource_on_timer_tick(self, 0u);")]),
     ("M09", "stop operation calls the start hook",
-     [(GEN_C, "    return AppSource_on_stop((AppSource *)instance);", "    return AppSource_on_start((AppSource *)instance);")]),
+     [(GEN_C, "    st = AppSource_on_stop(self);", "    st = AppSource_on_start(self);")]),
     ("M10", "configure skips the user hook",
      [(GEN_C, "    return AppSource_on_configure(&view, prop_index);", "    (void)view; return WF_OK;")]),
     ("M11", "encode writes dst big-endian",
@@ -79,6 +80,11 @@ MUTANTS = [
      [(GEN_C, '{.id = "pdus_ok", .type = WF_T_U32, .readonly = true,', '{.id = "pdus_ok", .type = WF_T_U32, .readonly = false,')]),
     ("M16", "decode accepts any byte as a bool or reads a field at the wrong offset",
      [(CODEC, "    m->seq = wf_rd_u32le(p);\n    p += 4;", "    m->seq = wf_rd_u32le(p);\n    p += 2;")]),
+    ("M17", "a stopped component still runs its handler (no stop gate on the provides port)",
+     [(GEN_C, "    (void)arg;\n    if (!gate_enter(self)) {", "    (void)arg;\n    if (!gate_enter(self) && false) {")]),
+    ("M18", "stop does not wait for the running calls and leaves the gate open",
+     [(GEN_C, "    atomic_store_explicit(&self->d->gate_closed, true, memory_order_seq_cst);",
+       "    (void)self;")]),
 ]
 
 def sh(cmd) -> subprocess.CompletedProcess:
