@@ -1,0 +1,1 @@
+DTD writers ready 19:35Z: SYSTEM DOCTYPE + standalone="no" (sca/xmlw.py, sca/descriptors.py, framework/descriptors.py), componenttype = MANAGEABLE_APPLICATION_COMPONENT/DEVICE_COMPONENT/MANAGEABLE_SERVICE_COMPONENT (sca/common.py COMPONENT_TYPE, same as code.py); 114/114 valid vs official DTDs.

@@ -276,22 +276,22 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
     w("")
     w("How they were checked:")
     w("")
-    w(f"- Element and attribute structure: against the DTD text of SCA 4.1 Appendix D-1 in a third-party copy, "
-      f"{reference}. The files there carry the JTNC release header (version 4.1, 20 August 2015); they were not "
-      "fetched from JTNC and have not been compared with the official files.")
+    w("- Element and attribute structure: against the DTD text of the official SCA 4.1 release (Appendix D-1), as "
+      "reconstructed from its PDF files by `third_party/import_sca41_official.sh`; the third-party copy "
+      f"{reference} has the same declarations (one content model there is corrupted by page text).")
     w("- Meaning: the reading of `channel`, `deploymentoption`, the `domainmanagerconfiguration` attributes and the "
       "hardware registration is WaveForge's and has not been reviewed against the specification text.")
     w("- Each file declares a `DOCTYPE` that names its DTD file (`<name>.4.1.dtd`, not shipped with this output), "
-      "like the other descriptors of this directory. The DPD, DMD and SPD carry the public identifier "
-      "`-//JTRS//DTD SCA V4.1 <kind>//EN` as that copy's catalog lists it; the PDD and ADD name the DTD by system "
-      "identifier only, because the catalog of the copy states no identifier of their own for them.")
+      "like the other descriptors of this directory: a SYSTEM identifier only, after an XML declaration with "
+      "`standalone=\"no\"`, as in the example of Appendix D-1 D-1.1 (SCA502); the official text defines no "
+      "public identifiers.")
     w("- The other descriptors of this directory point at these files where the DTDs have a place for it: the "
       "software assembly descriptor through `deploymentprefs` (the ADD), the device configuration descriptors "
       "through `devicemanagersoftpkg` (`framework/DeviceManager.spd.xml`), `devicepkgfile` (the DPD) and "
       "`domainmanager` (the name of the DMD's domain).")
     w("")
     w("`idl/CF_framework.idl` holds the framework control interfaces in IDL, written for WaveForge and compared "
-      f"with the Appendix C IDL of the same third-party copy; it is also {DRAFT}."
+      f"with the official Appendix C IDL; it is also {DRAFT}."
       + (f" Left out because the IDL files in `../idl/` already define them: {', '.join('`' + s + '`' for s in skipped_idl)}."
          if skipped_idl else ""))
     w("")
