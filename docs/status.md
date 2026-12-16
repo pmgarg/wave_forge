@@ -1,43 +1,124 @@
 # WaveForge v0.2 status
 
-Updated 16 December 2026, 16:10 UTC. This page says what exists, what was run and the result.
-"Reported" means the result comes from the work package's own test run; "run at integration"
-means it was repeated on the assembled repository.
+Updated 16 December 2026, 18:05 UTC. This page says what exists, what was run and the result.
+Every result below was run on the working tree on that day; the time is given where it matters.
+The tree was still changing while these runs were made. The state that is presented is the tag
+`showcase-final`; its verification on a clean checkout is recorded in
+`docs/plan/freeze-verification.md`.
+
+The answers to the four independent reviews are in `docs/review/responses.md`. The plan tracker
+(`python3 scripts/verify_plan.py`, output in `docs/plan/tracker.md`) decides the state of every
+plan item by a check it runs, not by hand.
 
 ## Works
 
+### Reference waveform (`examples/ref_waveform`)
+
+Run at 18:01 UTC with `wf generate`, then `wf test OUT --strict`.
+
+| Deployment | Result |
+|---|---|
+| `host_linux`: application, MAC and PHY model in one Linux process | PASS. 2000 of 2000 PDUs returned intact (`app.pdus_ok=2000`); dropped 0; deadline misses 0; heap violations 0. Component tests: 3 programs, 49 tests, 783 checks, 0 failed |
+| `host_split`: MAC as FreeRTOS tasks on the POSIX simulator, connected by shared-memory rings | PASS. 2000 of 2000 PDUs; dropped 0; heap violations 0. Deadline misses 26 in this run: host timing, reported as informational |
+| `host_full`: application on Linux, MAC on the FreeRTOS simulator, PHY as generated RTL in Verilator | PASS. 2000 of 2000 PDUs; `loop_count` read back from the simulated FPGA register is 2000; dropped 0; heap violations 0 |
+| `zcu102`: cross-build | `wf build`: the Linux process is built with `aarch64-linux-gnu-gcc`; the RTOS sources are compiled with `arm-none-eabi-gcc -mcpu=cortex-r5` (compile check only, nothing linked or run); the FPGA part is skipped (vendor flow). Nothing has run on a board |
+| Showcase script `scripts/demo.sh` | Exit code 0, `RESULT: PASS` |
+
+Deadline misses are wall-clock checks on a shared development machine. They say nothing about
+the timing of a target and the run report labels them "host timing, informational". Late
+messages do occur under load; dropped messages did not occur in these runs.
+
+### SCA showcase (`examples/sca_showcase`)
+
+Three components: `RadioDevice` (a device), `Modem` and `Controller`. Two deployments:
+`host_linux` and `host_split`. All three interface styles are used: `push` (FramePush),
+`request_reply` (RadioControl) and `operations` (ModemMgmt). The properties include string,
+struct and sequence types.
+
+Run at 18:00 UTC, deployment `host_linux`:
+
+| Check | Command | Result |
+|---|---|---|
+| Strict test | `wf test OUT --strict` | PASS. 3 component test programs (62 tests, 1259 checks, 0 failed); system run with `modem.frames_ok=400`, dropped 0, heap violations 0 |
+| SCA life cycle in the running program | `OUT/build/sca/framework/sca_demo --quiet` | 23 of 23 steps OK; `SCA_DEMO_RESULT {"status": "ok", "steps": 23, "failed": 0, ...}`, heap violations 0 |
+| CORBA server and client | see below | client `RESULT ok` after 24 steps; server `WF_RESULT` with `"status": "ok"`, `"transfer": "corba"`, heap violations 0 |
+
+`sca_demo` is built by `wf build` from `gen/sca/framework`. It links the generated SCA adapters
+(`wf_sca::ApplicationManager` and one `<Component>_Resource` or `_Device` per instance) into one
+process with the real waveform, and drives install, create, initialize, configure, start, run-time
+disconnect and connect, stop, release and uninstall through the CF-style C++ interfaces.
+
+The CORBA backend writes `gen/sca_corba`. It was built with omniORB 4.3.2:
+
+```
+cmake -S OUT/gen/sca_corba -B OUT/build-corba -G Ninja -DWF_RUNTIME_DIR=$PWD/runtime \
+      -DWF_USER_DIR=$PWD/examples/sca_showcase/user -DWF_STRICT=ON
+cmake --build OUT/build-corba --target scashowcase_corba_server sca_corba_client
+```
+
+The server publishes its object references in a file; `sca_corba_client --ior-file <file>
+--expect modem.frames_ok=400` runs the same life cycle over CORBA and ends with `RESULT ok` in
+24 steps. The server ends with status ok, transfer `corba`, heap guard on and 0 violations. The
+messages of the waveform itself still travel over the WaveForge transports, not over CORBA.
+
+### Other parts
+
 | Item | Evidence | Result |
 |---|---|---|
-| Compiler core: schema, semantic rules, resolution, artifact writer | `python3 -m pytest tests/core -q`, run at integration | 34 passed |
-| Reference waveform on Linux, one process (`host_linux`) | `wf test OUT --strict`, run at integration | PASS. 2000 of 2000 PDUs returned intact; no full, dropped or late messages; heap violations 0 |
-| Generated component tests on Linux | Part of `wf test`, run at integration | 3 of 3 test programs pass: 36 tests (20 written for the reference components), 504 checks, heap violations 0 |
-| Showcase script | `scripts/demo.sh`, run at integration | Exit code 0 |
-| Linux + RTOS split (`host_split`): MAC as FreeRTOS tasks on the POSIX simulator, four shared-memory rings | `wf build --strict`, `wf run`, run at integration | 2000 of 2000 PDUs; no full, dropped or late messages; heap violations 0 |
-| Three domains on the host (`host_full`): application on Linux, MAC on the FreeRTOS simulator, PHY as generated RTL in Verilator | `wf build --strict`, `wf run`, run at integration | 2000 of 2000 PDUs; `loop_count` read back from the FPGA register is 2000; no full, dropped or late messages; heap violations 0 |
-| FPGA backend: AXI4-Lite register block, AXI4-Stream ports, wrapper, top level, register headers, testbenches | `python3 -m pytest tests/fpga -q`, reported | 63 passed; generated RTL is lint-clean in Verilator. The Vivado script has never been run |
-| Cross-build for `zcu102` | `wf build`, run at integration | Linux process built with `aarch64-linux-gnu-gcc`; RTOS sources compile with `arm-none-eabi-gcc` (compile check only); nothing run |
-| Runtime: POSIX/Linux and FreeRTOS simulator platforms, transports, heap guard | Runtime tests, reported | 14 of 14 test programs; 8 of 8 under AddressSanitizer + UBSan; 8 of 8 under ThreadSanitizer; AArch64 build passes its tests under QEMU; Cortex-R5 compile check |
-| SCA backend: SPD, SCD, PRF, SAD, DCD, IDL, C++ base interfaces, component adapters; documentation backend | `python3 -m pytest tests/sca tests/docs -q`, reported | 181 passed, 4 skipped (official DTDs not available) |
-| Studio: canvas, inspectors, deployment view, diagnostics, generate, build, run | `python3 -m pytest tests/studio -q`, reported, includes a browser test | 41 passed |
-| Agent layer: analysers, tool kernel, MCP server, assistant with the mock provider | `python3 -m pytest tests/agent -q`, reported | 149 passed |
-| Board-pack SDK: list, show, validate, new, import, test; packs `zcu111` and `linux_fpga_generic` | `python3 -m pytest tests/packs -q`, reported | 184 passed, 1 skipped |
+| Compiler core: schema, semantic rules, resolution, artifact writer | `python3 -m pytest tests/core -q`, 18:00 UTC | 343 passed |
+| Test packages | `python3 -m pytest tests/<package> -q`, one package at a time, 18:00 to 18:40 UTC | See "Test runs" below |
+| SCA descriptors | Tests in `tests/sca` and `tests/sca_framework` validate every generated descriptor with `xmllint`/`lxml` | Checked against a third-party copy of the SCA 4.1 DTDs (Geontech/sca-jtnc, commit 9059fc29fb333d81d2e39a83995ff13c7460b431, fetched by `third_party/fetch_sca41_reference.sh`), not the official distribution |
+| Generated IDL | omniidl in the tests | Compiles for the reference waveform and the showcase |
+| FPGA backend: AXI4-Lite register block, AXI4-Stream ports, wrapper, top level, register headers, testbenches | `tests/fpga` | Generated RTL is lint-clean in Verilator. The Vivado script has never been run |
+| Board-pack SDK: list, show, validate, new, import, test | `tests/packs` | 26 of the 27 tests in `tests/packs/test_acceptance.py` use fake backends or a stubbed command line; the end-to-end test runs only with `WF_PACK_E2E=1` |
+
+### Test runs
+
+One package at a time on the working tree, `python3 -m pytest tests/<package> -q -p no:cacheprovider`:
+
+| Package | Result |
+|---|---|
+| core | 343 passed |
+
+Many tests skip with a reason when a tool is missing (Verilator, cross compilers, QEMU, omniORB,
+cppcheck, `lxml`, the FreeRTOS checkout). On a machine without those tools the suite can pass
+while testing less. `lxml` is declared as a test dependency in `pyproject.toml`. There is no CI
+configuration in the repository.
+
+## Limits of what is claimed
+
+- **SCA.** The output is SCA 4.1-aligned. It is not a compliance claim, and it has not been
+  validated against the official SCA 4.1 DTDs, IDL or requirement list, which were not reachable
+  from the build environment. The descriptors were checked against a third-party copy of the SCA
+  4.1 DTDs (Geontech/sca-jtnc), not the official distribution. The SPDs say `sca_non_compliant`
+  and `aep_non_compliant` on purpose. The core framework is an in-process facade with static
+  tables, not a core framework product; deployment is static (all components of a process are
+  one executable, the connections are those of the model). Per-component `stop` under traffic,
+  64-bit PRF values and the FPGA device proxy are tracked as review 05 findings S-01 to S-03.
+- **Heap.** The heap guard is a link-time `--wrap` of the allocator functions. It sees calls made
+  through the linked symbols by WaveForge code and user code; it does not see calls made inside
+  shared libraries on their own behalf (for example `fopen` or `pthread_create` inside glibc),
+  nor `mmap` or `brk`. A run built without `--strict` has no guard and reports the heap as "not
+  measured".
+- **Host timing.** Host simulation shows function, not timing.
 
 ## In progress
 
 | Item | State |
 |---|---|
-| Whole-repository test run | 740 passed, 2 failed, 5 skipped on the last full run; both failures are a helper-module name clash in the native generator's tests. Being fixed |
+| Review findings | Each finding of reviews 01, 02, 04 and 05 has a status in `docs/review/responses.md`; open items are listed there |
+| Freeze | Tag `showcase-final` and its clean-checkout verification (`docs/plan/freeze-verification.md`) |
 
 ## Not done and not claimed
 
 - Nothing has run on hardware. The `zcu102` and `zcu111` packs are illustrative.
-- SCA output is SCA-targeting. It has not been validated against the official SCA 4.1 DTDs, IDL or
-  requirement list, which were not reachable from the build environment. The four descriptors new
-  in SCA 4.1 (platform deployment, application deployment, domain manager configuration, device
-  package) are not generated.
+- Bare-metal components: the v0.2 schema has no bare-metal target kind.
+- PMR for STL containers: C++ user code is accepted and built, but the framework provides no
+  memory resource; the v0.2 component API is C11.
+- IRSA: not started.
 - The hardware-export and device-tree importers have only been run on synthetic fixtures.
-- The hosted and local LLM providers of the assistant have not been run against a live endpoint.
-- The RTOS domain is FreeRTOS on its host simulator. There is no Cortex-R5 port yet.
-- C++ components and polymorphic memory resources are deferred; the v0.2 component API is C11.
+- The hosted and local LLM providers have been run against a fake transport in the tests;
+  the cost of a live assistant session has not been measured.
+- The RTOS domain is FreeRTOS on its host simulator. There is no Cortex-R5 port and no RPMsg
+  transport.
 - The first RTOS is FreeRTOS, because its simulator runs as a host process. Zephyr is a later port.
-- Host simulation shows function, not timing.

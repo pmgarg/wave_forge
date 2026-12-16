@@ -984,8 +984,12 @@
      "type": "grep",
      "patterns": [
       {
-       "file": "host/wf/commands/run.py",
-       "pattern": "(?i)truncat|max_.*bytes|cap"
+       "file": "host/wf/buildsys.py",
+       "pattern": "^REPORT_LOG_BYTES = .*per process and stream"
+      },
+      {
+       "file": "tests/tooling/test_tooling_run.py",
+       "pattern": "def test_run_report_stays_bounded_when_a_process_floods_its_output"
       }
      ]
     }

@@ -10,6 +10,8 @@
 
 #define MAX_OVERRIDES 32
 #define WF_CYCLE_WAIT_MS 5000u   /* --cycle-connection: longest wait for each of its three steps */
+#define WF_CYCLE_ROUNDS 3u        /* --cycle-component: stop / start rounds */
+#define WF_CYCLE_STOPPED_MS 20u   /* --cycle-component: how long the instance stays stopped in each round */
 
 typedef struct {
     uint64_t duration_ms;                   /* 0 = until a component requests stop or SIGTERM */
@@ -18,6 +20,7 @@ typedef struct {
     const char *overrides[MAX_OVERRIDES];   /* point into argv */
     size_t override_count;
     const char *cycle_connection;           /* --cycle-connection <id>, or NULL */
+    const char *cycle_component;            /* --cycle-component <instance>, or NULL */
 } options;
 
 /* Outcome of --cycle-connection, printed in WF_RESULT as "connection_test". */
@@ -28,6 +31,16 @@ static struct {
     bool passed;
     uint64_t sent_before, refused, sent_while_disconnected, sent_after;
 } g_cycle;
+
+/* Outcome of --cycle-component, printed in WF_RESULT as "component_test". */
+static struct {
+    const char *id;
+    bool here;                              /* the instance lives in this process and the test ran */
+    bool passed;
+    uint32_t rounds, stops, stops_refused;
+    uint64_t calls_while_stopped;           /* must stay 0: user code of a stopped instance ran */
+    uint64_t refused_while_stopped;         /* messages and timer calls the stop gate kept out */
+} g_comp;
 
 static char g_result[WF_RESULT_BYTES];      /* the WF_RESULT line is built here, not on the heap */
 static const char *g_failed_step;           /* first lifecycle step that failed, or NULL */
@@ -46,7 +59,7 @@ static bool step(const char *name, wf_status st)
 static void usage(void)
 {
     wf_log("usage: {{ p.exe }} [--duration-ms N] [--linger-ms N] [--set <instance>.<property>=<value>]... "
-           "[--cycle-connection <connection>] [--quiet] [--help]");
+           "[--cycle-connection <connection>] [--cycle-component <instance>] [--quiet] [--help]");
     wf_log("  numbers are decimal, or hexadecimal with 0x; WF_RUN_ID in the environment names the run");
 }
 
@@ -84,6 +97,8 @@ static wf_status parse_arguments(int argc, char **argv, options *opt)
             opt->overrides[opt->override_count++] = argv[++i];
         } else if (strcmp(arg, "--cycle-connection") == 0 && i + 1 < argc) {
             opt->cycle_connection = argv[++i];
+        } else if (strcmp(arg, "--cycle-component") == 0 && i + 1 < argc) {
+            opt->cycle_component = argv[++i];
         } else {
             wf_log("wf: %s: unknown or incomplete option '%s'", WF_PROCESS_ID, arg);
             usage();
@@ -181,6 +196,111 @@ static wf_status cycle_connection(const char *id)
     return WF_OK;
 }
 
+static uint64_t calls_of(const char *id)
+{
+    wf_assembly_calls c;
+
+    memset(&c, 0, sizeof c);
+    (void)wf_assembly_instance_calls(id, &c);
+    return c.calls;
+}
+
+static uint64_t kept_out_of(const char *id)
+{
+    wf_assembly_calls c;
+
+    memset(&c, 0, sizeof c);
+    (void)wf_assembly_instance_calls(id, &c);
+    return c.refused_messages + c.skipped_timer_calls;
+}
+
+/* Wait until user code of the instance has run more than `floor` calls. */
+static bool wait_calls(const char *id, uint64_t floor, uint32_t timeout_ms)
+{
+    for (uint32_t waited = 0; waited <= timeout_ms; waited++) {
+        if (calls_of(id) > floor) {
+            return true;
+        }
+        (void)wf_app_wait(&wf_assembly_app, 1u);
+        if (wf_app_stop_requested(&wf_assembly_app)) {
+            return false;
+        }
+    }
+    return false;
+}
+
+/* --cycle-component: a system test of the per-component stop (ControllableInterface) on the
+ * running assembly, with the traffic of every other component going on. Each round waits for
+ * calls into the instance, stops it through the manager (wf_app_component_stop, what the SCA
+ * adapter of Resource::stop calls), checks for WF_CYCLE_STOPPED_MS that none of its handlers or
+ * timer hooks runs, starts it again and waits for its calls to resume. A stop that the
+ * instance's on_stop refuses must leave it RUNNING and working: that is checked instead. */
+static wf_status cycle_component(const char *id)
+{
+    wf_component *component = wf_app_find(&wf_assembly_app, id);
+
+    g_comp.id = id;
+    if (component == NULL) {
+        return WF_OK;   /* the instance lives in another process of the deployment */
+    }
+    g_comp.here = true;
+    for (uint32_t round = 0; round < WF_CYCLE_ROUNDS; round++) {
+        uint64_t calls;
+        uint64_t kept;
+        wf_status st;
+
+        if (!wait_calls(id, calls_of(id), WF_CYCLE_WAIT_MS)) {
+            wf_log("wf: %s: --cycle-component %s: no call reached the instance", WF_PROCESS_ID, id);
+            return WF_TIMEOUT;
+        }
+        g_comp.rounds++;
+        st = wf_app_component_stop(&wf_assembly_app, id);
+        if (st != WF_OK) {
+            g_comp.stops_refused++;
+            if (wf_component_state(component) != WF_STATE_RUNNING) {
+                wf_log("wf: %s: --cycle-component %s: a refused stop (%s) left the instance %s", WF_PROCESS_ID, id,
+                       wf_status_str(st), wfgen_state_str(wf_component_state(component)));
+                return WF_STATE;
+            }
+            if (!wait_calls(id, calls_of(id), WF_CYCLE_WAIT_MS)) {
+                wf_log("wf: %s: --cycle-component %s: the instance stopped working after a refused stop", WF_PROCESS_ID,
+                       id);
+                return WF_TIMEOUT;
+            }
+            continue;
+        }
+        g_comp.stops++;
+        calls = calls_of(id);
+        kept = kept_out_of(id);
+        for (uint32_t waited = 0; waited < WF_CYCLE_STOPPED_MS; waited++) {
+            (void)wf_app_wait(&wf_assembly_app, 1u);
+        }
+        g_comp.calls_while_stopped += calls_of(id) - calls;
+        g_comp.refused_while_stopped += kept_out_of(id) - kept;
+        if (wf_component_state(component) != WF_STATE_STOPPED) {
+            wf_log("wf: %s: --cycle-component %s: stopped instance reads %s", WF_PROCESS_ID, id,
+                   wfgen_state_str(wf_component_state(component)));
+            return WF_STATE;
+        }
+        st = wf_app_component_start(&wf_assembly_app, id);
+        if (st != WF_OK) {
+            wf_log("wf: %s: --cycle-component %s: start after stop failed: %s", WF_PROCESS_ID, id, wf_status_str(st));
+            return st;
+        }
+        if (!wait_calls(id, calls_of(id), WF_CYCLE_WAIT_MS)) {
+            wf_log("wf: %s: --cycle-component %s: no call reached the instance after start", WF_PROCESS_ID, id);
+            return WF_TIMEOUT;
+        }
+    }
+    if (g_comp.calls_while_stopped != 0u) {
+        wf_log("wf: %s: --cycle-component %s: %lu call(s) reached user code while stopped", WF_PROCESS_ID, id,
+               (unsigned long)g_comp.calls_while_stopped);
+        return WF_IO;
+    }
+    g_comp.passed = true;
+    return WF_OK;
+}
+
 /* Build and print the single result line. Returns true when the run counts as passed. */
 static bool report(const char *run_id, bool runtime_up)
 {
@@ -240,6 +360,29 @@ static bool report(const char *run_id, bool runtime_up)
             wfgen_json_u64(&json, g_cycle.sent_while_disconnected);
             wfgen_json_key(&json, "sent_after");
             wfgen_json_u64(&json, g_cycle.sent_after);
+        }
+        wfgen_json_close(&json);
+    }
+    if (g_comp.id != NULL) {
+        wfgen_json_key(&json, "component_test");
+        wfgen_json_open(&json);
+        wfgen_json_key(&json, "instance");
+        wfgen_json_string(&json, g_comp.id);
+        wfgen_json_key(&json, "here");
+        wfgen_json_bool(&json, g_comp.here);
+        if (g_comp.here) {
+            wfgen_json_key(&json, "passed");
+            wfgen_json_bool(&json, g_comp.passed);
+            wfgen_json_key(&json, "rounds");
+            wfgen_json_u64(&json, g_comp.rounds);
+            wfgen_json_key(&json, "stops");
+            wfgen_json_u64(&json, g_comp.stops);
+            wfgen_json_key(&json, "stops_refused");
+            wfgen_json_u64(&json, g_comp.stops_refused);
+            wfgen_json_key(&json, "calls_while_stopped");
+            wfgen_json_u64(&json, g_comp.calls_while_stopped);
+            wfgen_json_key(&json, "refused_while_stopped");
+            wfgen_json_u64(&json, g_comp.refused_while_stopped);
         }
         wfgen_json_close(&json);
     }
@@ -309,6 +452,9 @@ int wf_main(int argc, char **argv)
     ok = ok && step("activate", wf_assembly_activate());
     if (ok && opt.cycle_connection != NULL) {
         (void)step("connection_test", cycle_connection(opt.cycle_connection));   /* the run goes on either way */
+    }
+    if (ok && opt.cycle_component != NULL) {
+        (void)step("component_test", cycle_component(opt.cycle_component));      /* the run goes on either way */
     }
     if (ok) {
         const wf_status st = wf_app_wait(&wf_assembly_app, opt.duration_ms);

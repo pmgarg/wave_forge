@@ -403,6 +403,47 @@ def test_process_output_in_the_report_is_capped(tmp_path):
     assert cut and len("".join(huge)) < buildsys.REPORT_LOG_BYTES + 512
 
 
+def test_run_report_stays_bounded_when_a_process_floods_its_output(tmp_path):
+    """REV-S6 (security review L-4): a process that writes far more than REPORT_LOG_BYTES to stdout and stderr
+    gives a report.json whose captured output is capped per stream and says that it was truncated; the full
+    output stays in the run directory."""
+    from wf import buildsys
+    need_runtime()
+    user = tmp_path / "user"
+    shutil.copytree(RELAY_USER, user)
+    source = user / "Relay" / "Relay_linux_c.c"
+    text = source.read_text()
+    marker = "wf_status Relay_on_stop(Relay *self)\n{\n"
+    assert marker in text
+    flood = ("    {\n"
+             "        static char big[8193];\n"
+             "        memset(big, 'x', sizeof big - 1u);\n"
+             "        for (int i = 0; i < 160; i++) {\n"
+             "            fputs(big, stdout); fputc('\\n', stdout);\n"
+             "            fputs(big, stderr); fputc('\\n', stderr);\n"
+             "        }\n"
+             "        fflush(stdout);\n"
+             "    }\n")
+    text = text.replace("#include <string.h>\n", "#include <stdio.h>\n#include <string.h>\n", 1)
+    source.write_text(text.replace(marker, marker + flood, 1))
+    out = built(tmp_path, RELAY_MODEL, "one", user, strict=False)
+    proc = wf("run", out, "--json")
+    report = json.loads(proc.stdout)
+    written = 160 * 8193
+    assert written > 4 * buildsys.REPORT_LOG_BYTES
+    stored = json.loads((out / "run" / report["run_id"] / "report.json").read_text())
+    flooded = [p for p in stored["processes"].values() if Path(p["stdout_file"]).stat().st_size >= written]
+    assert flooded, "the flooding process was not found"
+    for p in flooded:
+        assert p["log_truncated"] is True
+        for stream in ("log", "stderr"):
+            assert sum(len(line.encode()) + 1 for line in p[stream]) <= buildsys.REPORT_LOG_BYTES + 512
+            assert p[stream][0].startswith("[output truncated")
+        assert Path(p["stderr_file"]).stat().st_size >= written     # the full text stays on disk
+    assert len((out / "run" / report["run_id"] / "report.json").read_bytes()) < 4 * buildsys.REPORT_LOG_BYTES * len(
+        stored["processes"])
+
+
 # --------------------------------------------------------------------------- demo script (F-34)
 
 def test_demo_script_leaves_no_temporary_directory(tmp_path):
