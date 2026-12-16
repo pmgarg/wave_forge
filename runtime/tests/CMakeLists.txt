@@ -24,7 +24,7 @@ if(WF_HAVE_FREERTOS AND WF_SANITIZE STREQUAL "")
 endif()
 
 # name, timing-sensitive?
-set(WF_PORTABLE_TESTS test_pool test_context test_conn test_ingress test_app)
+set(WF_PORTABLE_TESTS test_pool test_context test_conn test_ingress test_app test_sca)
 set(WF_TIMING_TESTS test_context test_conn)
 
 foreach(t IN LISTS WF_PORTABLE_TESTS)
@@ -49,7 +49,7 @@ foreach(t IN LISTS WF_PORTABLE_TESTS)
 endforeach()
 
 if(WF_PLATFORM STREQUAL "posix")
-    foreach(t test_shm_ring test_unix_socket)
+    foreach(t test_shm_ring test_unix_socket test_sca_remote)
         if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${t}.c)
             wf_test_target(${t} ${t}.c wf_platform_posix)
             wf_register_test(${t} ${t})

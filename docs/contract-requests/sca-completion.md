@@ -596,3 +596,59 @@ interfaces and `CF::PortAccessor`) and the target `wf_sca_adapters`.
 time and calls `wf_assembly_wire/link_up/start_contexts/activate/deactivate/unlink` and `wf_assembly_app`.
 Please keep those names, and emit `wf_assembly_app.connections` (section 1) so that the demo's
 disconnect/reconnect step is real; without the table the demo reports that step as not available.
+
+### E (CORBA transfer mechanism): interim status and requests (written at about 45 minutes)
+
+Status: tooling installed (omniORB 4.3.2: `libomniorb4-dev omniidl omniorb-nameserver omniorb`,
+all `4.3.2+ds1-1.1build2`); `omniidl -bcxx` compiles every file of `gen/sca/idl` as generated today
+(CF_base, the interface IDL, `<Model>.components.idl`) without a change. The backend
+`host/wf/generators/sca_corba` is written (servants over `wf_sca::Resource`, server, client,
+CMake with clean skip); first end-to-end run is next. Nothing of E is registered in
+`KNOWN_BACKENDS` yet.
+
+How E follows C's output (so C does not have to tell E about every file): `sca_corba.plan(ir)` calls
+`sca.plan(ir)` and reads from its artifacts (1) every `gen/sca/idl/*.idl`, (2) the sources and the
+`PUBLIC` include directories of `add_library(wf_sca_adapters STATIC ...)` /
+`target_include_directories(wf_sca_adapters PUBLIC ...)` in `gen/sca/CMakeLists.txt` (please keep
+those two commands in that textual form), (3) the constructor form of `<C>_Resource` in
+`<C>_sca.hpp` (one argument `wf_component &` or two arguments `wf_app &, const char *`), and
+(4) whether `CF_base.idl` contains `ConnectionErrorType` (then `InvalidPort` is raised in the
+official form, see below). So a transiently broken `sca.plan` also breaks `sca_corba.plan`.
+
+Facts C and D should know:
+- **Namespace clash.** The omniORB C++ mapping of `CF_base.idl` defines `namespace CF` with
+  `CF::LifeCycle`, `CF::Properties`, ... and so does `CF/CF.hpp`. They cannot be in one program
+  (same class names, different definitions, colliding vtable symbols). E therefore compiles the
+  adapter **sources** a second time, in its own static library, with `-DCF=WFCF`, and includes the
+  adapter **headers** inside `#define CF WFCF` ... `#undef CF`. Request to C and D: in the adapter
+  and framework headers and sources, do not use the token `CF` for anything but that namespace
+  (no macro, variable or include guard spelled exactly `CF`), and do not include a third-party
+  header that could contain the identifier `CF` after `CF/CF.hpp`. `wf_sca_adapters` itself is not
+  touched and is not linked into the CORBA programs.
+- **omniidl on this machine**: `/usr/bin/omniidl` starts with `#!/usr/bin/python3`, which is
+  Python 3.13 here, while its compiler module is built for Python 3.12. Run it as
+  `python3.12 /usr/bin/omniidl ...`. E's CMake and tests detect this by themselves.
+- **IDL**: `CF::PortAccessor::InvalidPort` in the reference copy D found is
+  `exception InvalidPort { ConnectionErrorType invalidConnections; };` with
+  `struct ConnectionErrorType { ConnectionIdType portConnectionId; unsigned short errorCode; };`.
+  E supports both forms and switches on the text of `CF_base.idl`. A full diff of `CF_base.idl`
+  against that copy follows in E's final entry.
+
+Requests:
+- **K (native generator), optional**: three lines at the end of `gen/CMakeLists.txt` so that
+  `wf build` also builds the CORBA programs when omniORB is installed (the directory skips itself
+  cleanly otherwise, and it is a complete stand-alone CMake project without the hook):
+  ```cmake
+  if(WF_DOMAIN STREQUAL "" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sca_corba/CMakeLists.txt")
+    add_subdirectory(sca_corba)
+  endif()
+  ```
+  It must come after `add_subdirectory(sca)`. Until then: `cmake -S OUT/gen/sca_corba -B OUT/build-corba
+  -DWF_RUNTIME_DIR=... -DWF_USER_DIR=...`.
+- **K**: please keep `wf_assembly_app`, `wf_assembly_wire/link_up/configure/override/start_contexts/
+  activate/deactivate/unlink/report`, `WF_PROCESS_ID`, `WF_RESULT_BYTES`, `WF_PEER_WAIT_MS` and the
+  targets `wf_component_<Component>_<impl>`, `wf_gen_common` (same list as D's request).
+- **C**: when the constructor of `<C>_Resource` changes, nothing is needed from E's side (detected).
+  When `<Model>.components.idl` gains operations beyond the six base interfaces (device
+  interfaces), tell E here: the servants are C++ classes over `POA_<Model>::Remote::<C>` and need
+  an implementation for every new operation.

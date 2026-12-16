@@ -41,7 +41,7 @@ function Workspace() {
     studio.toast(`Inserted ${Object.keys(done.instances).length} blocks from "${template.title}". Undo removes them in one step.`);
     if (done.conflicts.length > 0) studio.note("info", `Inserted "${template.title}" with existing definitions`, done.conflicts);
   };
-  const [bottomHeight, setBottomHeight] = useState(248);
+  const [bottomHeight, setBottomHeight] = useState(272);
   const drag = useRef<{ startY: number; startHeight: number } | null>(null);
 
   useEffect(() => {

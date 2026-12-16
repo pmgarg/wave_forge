@@ -192,6 +192,7 @@ export function ChecksPanel() {
       {report && report.findings.length > 0 ? (
         <div className="table-wrap">
           <table className="table checks" data-testid="checks-table">
+            <colgroup><col style={{ width: 84 }} /><col style={{ width: 104 }} /><col style={{ width: 200 }} /><col /><col style={{ width: 250 }} /></colgroup>
             <thead><tr><th>severity</th><th>rule</th><th>subject</th><th>finding</th><th>actions</th></tr></thead>
             <tbody>
               {report.findings.map((finding, index) => (

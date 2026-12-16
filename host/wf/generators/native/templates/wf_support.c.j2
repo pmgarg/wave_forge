@@ -167,6 +167,125 @@ void wfgen_json_property(wfgen_json *j, wf_prop_type type, const void *value)
     }
 }
 
+{% if m.shapes %}
+/* ---- shapes of the string, struct and sequence properties ---------------- */
+/* The value of such a property is one fixed block of bytes (wf_property_desc.bytes). These
+ * tables say what is inside, so that the report and --set need no code per component. The
+ * offsets are checked against the compiler's layout in each <Component>_gen.c. */
+
+typedef struct {
+    const char *id;
+    wf_prop_type type;      /* a scalar type or WF_T_STRING */
+    uint32_t offset;
+    uint32_t bytes;         /* string: the size of the character array */
+} wfgen_field;
+
+typedef struct {
+    const char *component_type;
+    const char *property;
+    wf_prop_type elem;      /* sequence: element type */
+    uint32_t elem_bytes;
+    uint32_t items_offset;
+    const wfgen_field *fields;   /* struct */
+    uint32_t field_count;
+} wfgen_shape;
+
+{% for c in m.shapes %}
+{% for p in c.properties if p.shape == "struct" %}
+static const wfgen_field k_fields_{{ c.id }}_{{ p.id }}[] = {
+{% for f in p.fields %}
+    {"{{ f.id }}", {{ f.wf_type }}, {{ f.offset }}u, {{ f.bytes }}u},
+{% endfor %}
+};
+{% endfor %}
+{% endfor %}
+
+static const wfgen_shape k_shapes[] = {
+{% for c in m.shapes %}
+{% for p in c.properties %}
+{% if p.shape == "struct" %}
+    {"{{ c.id }}", "{{ p.id }}", WF_T_U8, 0u, 0u, k_fields_{{ c.id }}_{{ p.id }}, {{ p.fields | length }}u},
+{% elif p.shape == "sequence" %}
+    {"{{ c.id }}", "{{ p.id }}", {{ p.elem_wf_type }}, {{ p.elem_bytes }}u, {{ p.items_offset }}u, NULL, 0u},
+{% else %}
+    {"{{ c.id }}", "{{ p.id }}", WF_T_U8, 0u, 0u, NULL, 0u},
+{% endif %}
+{% endfor %}
+{% endfor %}
+};
+
+/* Room for the largest property value of the model. Used by the control thread only. */
+#define WFGEN_PROPERTY_BYTES_MAX {{ m.property_bytes_max }}u
+static WF_ALIGNAS(16) uint8_t report_value[WFGEN_PROPERTY_BYTES_MAX];
+static WF_ALIGNAS(16) uint8_t override_value[WFGEN_PROPERTY_BYTES_MAX];
+
+static const wfgen_shape *find_shape(const wf_component *component, const wf_property_desc *desc)
+{
+    for (size_t i = 0; i < sizeof k_shapes / sizeof k_shapes[0]; i++) {
+        if (strcmp(k_shapes[i].component_type, component->component_type) == 0
+            && strcmp(k_shapes[i].property, desc->id) == 0) {
+            return &k_shapes[i];
+        }
+    }
+    return NULL;
+}
+
+static void json_text(wfgen_json *j, const uint8_t *text, uint32_t cap)
+{
+    /* Never read past the array, also when the terminator is missing. */
+    separate(j);
+    put(j, "\"", 1);
+    for (uint32_t i = 0; i < cap && text[i] != 0u; i++) {
+        const char c = (char)text[i];
+
+        if (c == '"' || c == '\\') {
+            put(j, "\\", 1);
+            put(j, &c, 1);
+        } else if (text[i] < 0x20u || text[i] > 0x7eu) {
+            put(j, "?", 1);
+        } else {
+            put(j, &c, 1);
+        }
+    }
+    put(j, "\"", 1);
+}
+
+static void json_shaped(wfgen_json *j, const wfgen_shape *shape, const wf_property_desc *desc, const uint8_t *value)
+{
+    if (desc->type == WF_T_STRING) {
+        json_text(j, value, desc->bytes);
+    } else if (desc->type == WF_T_SEQUENCE) {
+        uint32_t count = 0;
+
+        memcpy(&count, value, sizeof count);
+        if (count > desc->max_count) {
+            count = desc->max_count;
+        }
+        separate(j);
+        put(j, "[", 1);
+        j->comma = false;
+        for (uint32_t i = 0; i < count; i++) {
+            wfgen_json_property(j, shape->elem, value + shape->items_offset + (size_t)i * shape->elem_bytes);
+        }
+        put(j, "]", 1);
+        j->comma = true;
+    } else {
+        wfgen_json_open(j);
+        for (uint32_t i = 0; i < shape->field_count; i++) {
+            const wfgen_field *f = &shape->fields[i];
+
+            wfgen_json_key(j, f->id);
+            if (f->type == WF_T_STRING) {
+                json_text(j, value + f->offset, f->bytes);
+            } else {
+                wfgen_json_property(j, f->type, value + f->offset);
+            }
+        }
+        wfgen_json_close(j);
+    }
+}
+
+{% endif %}
 /* ---- report sections --------------------------------------------------- */
 
 const char *wfgen_state_str(wf_lifecycle_state state)
@@ -198,6 +317,21 @@ void wfgen_report_component(wfgen_json *j, const wf_component *component)
 
         memset(&value, 0, sizeof value);
         wfgen_json_key(j, component->properties[i].id);
+{% if m.shapes %}
+        if (component->properties[i].type >= WF_T_STRING) {
+            const wfgen_shape *shape = find_shape(component, &component->properties[i]);
+
+            memset(report_value, 0, sizeof report_value);
+            if (shape != NULL && component->properties[i].bytes <= sizeof report_value
+                && component->ops->query(component->self, i, report_value, sizeof report_value, &bytes) == WF_OK) {
+                json_shaped(j, shape, &component->properties[i], report_value);
+            } else {
+                wfgen_json_raw(j, "null");
+                j->comma = true;
+            }
+            continue;
+        }
+{% endif %}
         if (component->ops->query(component->self, i, &value, sizeof value, &bytes) == WF_OK) {
             wfgen_json_property(j, component->properties[i].type, &value);
         } else {
@@ -232,6 +366,9 @@ void wfgen_report_conn(wfgen_json *j, const char *id, const char *role, const wf
     counter(j, "deadline_miss", s.deadline_miss);
     counter(j, "errors", s.errors);
     counter(j, "high_water", s.high_water);
+    counter(j, "refused", s.refused);   /* loan / commit / send while the connection was disconnected */
+    wfgen_json_key(j, "connected");
+    wfgen_json_bool(j, wf_conn_enabled(conn));
     wfgen_json_close(j);
 }
 
@@ -362,6 +499,183 @@ wf_status wfgen_parse_value(wf_prop_type type, const char *text, wfgen_value *ou
     return ok ? WF_OK : WF_INVALID;
 }
 
+{% if m.shapes %}
+/* ---- string, struct and sequence values for --set ------------------------- */
+
+static void skip_space(const char **p)
+{
+    while (**p == ' ' || **p == '\t' || **p == '\r' || **p == '\n') {
+        (*p)++;
+    }
+}
+
+/* A JSON string into out[cap]; the rest of out is cleared. False when it does not fit. */
+static bool parse_text(const char **p, uint8_t *out, uint32_t cap)
+{
+    const char *c = *p;
+    uint32_t n = 0;
+
+    if (*c != '"') {
+        return false;
+    }
+    c++;
+    while (*c != '"') {
+        char ch = *c;
+
+        if ((unsigned char)ch < 0x20u || (unsigned char)ch > 0x7eu) {
+            return false;   /* also the end of the text */
+        }
+        if (ch == '\\') {
+            c++;
+            ch = *c;
+            if (ch != '"' && ch != '\\' && ch != '/') {
+                return false;
+            }
+        }
+        if (n + 1u >= cap) {
+            return false;
+        }
+        out[n++] = (uint8_t)ch;
+        c++;
+    }
+    memset(out + n, 0, cap - n);
+    *p = c + 1;
+    return true;
+}
+
+/* One number or true / false, up to the next separator. */
+static bool parse_item(const char **p, wf_prop_type type, uint8_t *out, uint32_t out_bytes)
+{
+    char token[48];
+    size_t n = 0;
+    const char *c = *p;
+    wfgen_value v;
+    size_t bytes = 0;
+
+    while (*c != '\0' && *c != ',' && *c != ']' && *c != '}' && *c != ' ' && *c != '\t' && *c != '\r' && *c != '\n') {
+        if (n + 1u >= sizeof token) {
+            return false;
+        }
+        token[n++] = *c++;
+    }
+    token[n] = '\0';
+    if (wfgen_parse_value(type, token, &v, &bytes) != WF_OK || bytes != out_bytes) {
+        return false;
+    }
+    memcpy(out, &v, bytes);
+    *p = c;
+    return true;
+}
+
+/* `value` holds the current value on entry (a struct keeps the fields that are not named). */
+static bool parse_shaped(const wfgen_shape *shape, const wf_property_desc *desc, const char *text, uint8_t *value)
+{
+    const char *p = text;
+
+    if (desc->type == WF_T_STRING) {
+        const size_t n = strlen(text);
+
+        if (text[0] == '"') {
+            if (!parse_text(&p, value, desc->bytes)) {
+                return false;
+            }
+            skip_space(&p);
+            return *p == '\0';
+        }
+        if (n >= desc->bytes) {
+            return false;
+        }
+        memset(value, 0, desc->bytes);
+        memcpy(value, text, n);
+        return true;
+    }
+    if (desc->type == WF_T_SEQUENCE) {
+        uint32_t count = 0;
+
+        memset(value, 0, desc->bytes);
+        skip_space(&p);
+        if (*p != '[') {
+            return false;
+        }
+        p++;
+        skip_space(&p);
+        if (*p == ']') {
+            p++;
+        } else {
+            for (;;) {
+                skip_space(&p);
+                if (count >= desc->max_count
+                    || !parse_item(&p, shape->elem, value + shape->items_offset + (size_t)count * shape->elem_bytes,
+                                   shape->elem_bytes)) {
+                    return false;
+                }
+                count++;
+                skip_space(&p);
+                if (*p == ',') {
+                    p++;
+                } else if (*p == ']') {
+                    p++;
+                    break;
+                } else {
+                    return false;
+                }
+            }
+        }
+        skip_space(&p);
+        memcpy(value, &count, sizeof count);
+        return *p == '\0';
+    }
+    skip_space(&p);
+    if (*p != '{') {
+        return false;
+    }
+    p++;
+    skip_space(&p);
+    if (*p == '}') {
+        p++;
+    } else {
+        for (;;) {
+            uint8_t key[72];
+            const wfgen_field *field = NULL;
+
+            skip_space(&p);
+            if (!parse_text(&p, key, sizeof key)) {
+                return false;
+            }
+            for (uint32_t i = 0; i < shape->field_count; i++) {
+                if (strcmp(shape->fields[i].id, (const char *)key) == 0) {
+                    field = &shape->fields[i];
+                }
+            }
+            skip_space(&p);
+            if (field == NULL || *p != ':') {
+                return false;
+            }
+            p++;
+            skip_space(&p);
+            if (field->type == WF_T_STRING) {
+                if (!parse_text(&p, value + field->offset, field->bytes)) {
+                    return false;
+                }
+            } else if (!parse_item(&p, field->type, value + field->offset, field->bytes)) {
+                return false;
+            }
+            skip_space(&p);
+            if (*p == ',') {
+                p++;
+            } else if (*p == '}') {
+                p++;
+                break;
+            } else {
+                return false;
+            }
+        }
+    }
+    skip_space(&p);
+    return *p == '\0';
+}
+
+{% endif %}
 wf_status wfgen_apply_override(wf_app *app, const char *spec, const char *const *elsewhere, size_t elsewhere_count)
 {
     char instance[72];
@@ -408,6 +722,29 @@ wf_status wfgen_apply_override(wf_app *app, const char *spec, const char *const 
             wf_log("wf: --set %s: property '%s' is read-only", spec, property);
             return WF_INVALID;
         }
+        if ((desc->kinds != 0u) && (desc->kinds & WF_PK_CONFIGURE) == 0u) {
+            wf_log("wf: --set %s: property '%s' is not of the kind 'configure'", spec, property);
+            return WF_INVALID;
+        }
+{% if m.shapes %}
+        if (desc->type >= WF_T_STRING) {
+            const wfgen_shape *shape = find_shape(component, desc);
+            size_t got = 0;
+
+            memset(override_value, 0, sizeof override_value);
+            if (shape == NULL || desc->bytes > sizeof override_value
+                || component->ops->query(component->self, i, override_value, sizeof override_value, &got) != WF_OK
+                || !parse_shaped(shape, desc, eq + 1, override_value)) {
+                wf_log("wf: --set %s: '%s' is not a valid value for this property", spec, eq + 1);
+                return WF_INVALID;
+            }
+            st = wf_app_configure(app, instance, property, override_value, desc->bytes);
+            if (st != WF_OK) {
+                wf_log("wf: --set %s: rejected by the component: %s", spec, wf_status_str(st));
+            }
+            return st;
+        }
+{% endif %}
         if (wfgen_parse_value(desc->type, eq + 1, &value, &bytes) != WF_OK) {
             wf_log("wf: --set %s: '%s' is not a valid value for this property", spec, eq + 1);
             return WF_INVALID;

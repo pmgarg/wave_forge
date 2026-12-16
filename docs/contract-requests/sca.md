@@ -3,7 +3,7 @@
 None of these blocks package C: the backends and their tests work with the contract as written.
 Each request says what was done in the meantime.
 
-## C-1: `lxml` as a test dependency
+## C-1: `lxml` as a test dependency (RESOLVED: declared under the `test` extra in pyproject.toml)
 
 **What.** `tests/sca` parses the generated descriptors with `lxml` (entity resolution and DTD
 loading disabled) and validates them against DTD files. `pyproject.toml` lists only `jsonschema`
@@ -40,7 +40,7 @@ process. The native backend currently emits `extern wf_app wf_assembly_app;` and
 directory (native output + runtime + adapters + a driver program) and skips with a reason when the
 names above are not in the generated output.
 
-## C-3: per-component lifecycle functions in the runtime
+## C-3: per-component lifecycle functions in the runtime (IN PROGRESS: `wf_app_component_*`, see sca-completion.md)
 
 **What.** `wf.h` says `wf_component.state` is owned by the application manager, and only offers
 whole-assembly lifecycle calls (`wf_app_initialize`, `wf_app_start`, ...). A caller that drives one

@@ -117,10 +117,24 @@ void {{ c.id }}_on_timer_{{ t.id }}({{ c.id }} *self, uint64_t now_us)
 {% endfor %}
 {% for p in c.properties %}
  *
+{% if p.shape == "scalar" %}
 {% if p.readonly %}
  *   Publish status property `{{ p.id }}`:   {{ c.id }}_set_{{ p.id }}(self, value);
 {% else %}
  *   Read property `{{ p.id }}`:   {{ p.c_type }} v = {{ c.id }}_get_{{ p.id }}(self);
+{% endif %}
+{% elif p.shape == "string" %}
+{% if p.readonly %}
+ *   Publish status text `{{ p.id }}`:   {{ c.id }}_set_{{ p.id }}(self, "text");   // cut at {{ p.macro_max }} characters
+{% else %}
+ *   Read text property `{{ p.id }}`:   char v[{{ p.macro_max }} + 1u]; {{ c.id }}_get_{{ p.id }}(self, v);
+{% endif %}
+{% else %}
+{% if p.readonly %}
+ *   Publish status {{ p.shape }} `{{ p.id }}`:   {{ p.c_type }} v = ...; {{ c.id }}_set_{{ p.id }}(self, &v);
+{% else %}
+ *   Read {{ p.shape }} property `{{ p.id }}`:   {{ p.c_type }} v; {{ c.id }}_get_{{ p.id }}(self, &v);{{ "   // v.count, v.items[i]" if p.shape == "sequence" }}
+{% endif %}
 {% endif %}
 {% endfor %}
  *

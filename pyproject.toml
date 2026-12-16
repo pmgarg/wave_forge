@@ -8,6 +8,7 @@ version = "0.2.0"
 description = "WaveForge: model-driven SCA-targeting waveform framework for heterogeneous SoCs"
 requires-python = ">=3.11"
 dependencies = ["jsonschema>=4.20", "jinja2>=3.1"]
+optional-dependencies = { test = ["pytest>=7", "lxml>=4.9"], agent = ["mcp>=1.0"] }
 
 [project.scripts]
 wf = "wf.cli:main"

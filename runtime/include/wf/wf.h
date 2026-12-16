@@ -142,9 +142,10 @@ typedef struct { WF_ALIGNAS(16) unsigned char opaque[WF_TIMER_OPAQUE_BYTES]; } w
 typedef struct {
     const char *name;
     uint64_t period_us;
-    wf_overrun overrun;   /* skip: missed periods are dropped. coalesce: one extra call stands for all
-                           * missed periods, directly before the call for the current period. The
-                           * handler gets no count; wf_timer_missed() returns the running total. */
+    wf_overrun overrun;   /* skip: missed periods are dropped, one call is made. coalesce: one extra
+                           * call stands for all missed periods, directly before the call for the
+                           * current period. Inside the handler wf_timer_call_missed() tells how many
+                           * periods the running call stands for; wf_timer_missed() is the total. */
     wf_handler_fn fn;     /* called as fn(instance, NULL, now_us) in the owning context */
     void *instance;
 } wf_timer_config;
@@ -208,6 +209,13 @@ extern const wf_transport_v1 wf_transport_unix_socket;  /* SOCK_SEQPACKET, Linux
 
 /* ---- connections (the sending side of a model connection) ------------- */
 typedef enum { WF_OVF_RETURN_FULL = 0, WF_OVF_DROP_NEW, WF_OVF_DROP_OLDEST, WF_OVF_KEEP_LATEST } wf_overflow;
+/* DIRECT: wf_conn_commit calls the destination handler itself, in the thread of the caller,
+ * nested inside commit, and returns when the handler has returned. No context is involved
+ * (dst_ctx is ignored), so the handler is NOT serialised with the other handlers and timers
+ * of the receiving component: use it only into a component that has no context of its own
+ * and a single caller. A handler that sends back over a DIRECT connection to its caller
+ * recurses; each nesting level holds one loan of each connection until it returns.
+ * LOCAL_QUEUE: the handler runs later in dst_ctx. REMOTE: the frame goes to a transport. */
 typedef enum { WF_CONN_DIRECT = 0, WF_CONN_LOCAL_QUEUE, WF_CONN_REMOTE } wf_conn_kind;
 
 #define WF_CONN_OPAQUE_BYTES 640u
@@ -235,6 +243,29 @@ typedef struct {
     uint8_t *frame_scratch;      /* WF_FRAME_HEADER_BYTES + max_wire_bytes */
 } wf_conn_config;
 
+/* One definition for every kind of connection:
+ *   sent       messages the connection accepted: wf_conn_commit / wf_conn_send returned WF_OK
+ *   delivered  accepted messages that left the connection: the destination handler has
+ *              returned (DIRECT, LOCAL_QUEUE) or the transport took the frame (REMOTE; the
+ *              receiving process counts its side in wf_ingress_stats)
+ *   dropped    messages discarded by the overflow policy: a new one that was not accepted
+ *              (drop_new: WF_DROPPED, not in `sent`) or an accepted one that was evicted
+ *              before it left (drop_oldest, keep_latest: in `sent`, never in `delivered`)
+ *   full       calls that returned WF_FULL (return_full back-pressure); nothing was lost
+ *   errors     messages lost to an encode or transport error, and invalid commits
+ *   refused    calls that returned WF_ERR_NOT_CONNECTED
+ * At any time: sent == delivered + evicted + still waiting (wf_conn_pending) [+ errors after
+ * acceptance, REMOTE only]. With return_full nothing is evicted, so sent == delivered once
+ * the connection has drained.
+ *
+ * Depth. A local connection holds at most queue_depth messages (on loan, waiting or in the
+ * handler). A remote link has three stages, each bounded by its own queue_depth: the
+ * sending connection (frames the transport could not take yet), the transport (shm_ring:
+ * queue_depth frames in the ring; unix_socket: the kernel socket buffer instead) and the
+ * receiving wf_ingress (messages waiting for the destination context). With return_full a
+ * sender therefore sees WF_FULL only after up to three times queue_depth messages are
+ * under way, and where a dropping policy discards (connection or ingress) depends on which
+ * stage fills first. */
 typedef struct {
     uint64_t sent, delivered, full, dropped, deadline_miss, errors;
     uint32_t high_water;
@@ -351,6 +382,8 @@ typedef struct {
 } wf_component;
 
 /* ---- application manager (the in-house lightweight core) -------------- */
+#define WF_RESULT_REASON_MAX 96u   /* bytes kept of a reported reason, including the NUL */
+
 /* One model connection that has at least one end in this process. The table is static,
  * writable storage; the manager owns `connected`. */
 typedef struct {
@@ -368,6 +401,9 @@ typedef struct {
     /* appended; zero (no table) in code written before these fields existed */
     wf_connection *connections;
     uint32_t connection_count;
+    /* owned by the manager: the verdict of the run, see wf_app_report_result */
+    uint32_t result;
+    char result_reason[WF_RESULT_REASON_MAX];
 } wf_app;
 
 wf_status wf_app_initialize(wf_app *app);  /* initialize all; on failure release what was initialized, in reverse */
@@ -502,6 +538,62 @@ wf_status wf_app_set_admin_state(wf_app *app, const char *identifier, wf_admin_s
 /* DISABLED when the component is FAILED or was set DISABLED, and for an unknown component. */
 wf_operational_state wf_app_operational_state(wf_app *app, const char *identifier);
 wf_status wf_app_set_operational_state(wf_app *app, const char *identifier, wf_operational_state state);
+
+/* ---- timers: the missed count of the running call ---------------------- */
+/* Callable from inside a timer handler: how many missed periods the running call accounts
+ * for. 0 for a call that is on time. skip: the one call returns the number of periods that
+ * were dropped before it. coalesce: the catch-up call returns the number of missed periods
+ * it stands for, the call for the current period that follows returns 0.
+ * 0 outside a timer handler. */
+uint64_t wf_timer_call_missed(void);
+
+/* ---- contexts: requested and effective scheduling ---------------------- */
+/* A priority or CPU affinity that cannot be applied does not stop a context from
+ * starting. What was asked for and what is in effect can be read here, per context. */
+typedef enum { WF_SCHED_OTHER = 0, WF_SCHED_FIFO = 1, WF_SCHED_RR = 2, WF_SCHED_RTOS = 3 } wf_sched_policy;
+typedef enum {
+    WF_SCHED_APPLIED = 0,      /* in effect as requested (also: nothing was requested) */
+    WF_SCHED_NOT_ENABLED = 1,  /* Linux: real-time scheduling is opt-in, WF_RT_SCHED=1 was not set */
+    WF_SCHED_DENIED = 2,       /* the operating system refused (no permission) */
+    WF_SCHED_UNSUPPORTED = 3,  /* not possible here: no such CPU, or a single-core RTOS configuration */
+    WF_SCHED_PARTIAL = 4,      /* affinity: only some of the requested CPUs exist */
+    WF_SCHED_NOT_STARTED = 5   /* the context has never been started */
+} wf_sched_result;
+typedef struct {
+    bool started;                     /* false: only the requested_* fields are meaningful */
+    wf_sched_policy requested_policy; /* Linux: FIFO when priority > 0, else OTHER. RTOS: RTOS */
+    wf_sched_policy effective_policy;
+    uint32_t requested_priority;      /* wf_context_config.priority, 0..99 */
+    uint32_t effective_priority;      /* priority in effect in the unit of the OS: SCHED_FIFO/RR
+                                       * priority (0 with OTHER), or the RTOS task priority */
+    wf_sched_result priority_result;
+    uint32_t requested_cpus;          /* wf_context_config.affinity_count; 0 = no affinity asked */
+    uint32_t effective_cpus;          /* CPUs the context may run on; 0 = unknown */
+    wf_sched_result affinity_result;
+} wf_context_sched;
+wf_status wf_context_get_sched(const wf_context *ctx, wf_context_sched *out);
+/* One line for a run report, without a newline, e.g.
+ *   "rx: requested FIFO 99, got OTHER 0 (WF_RT_SCHED not set); affinity 1 cpu requested, not applied (no such CPU), runs on 4"
+ * Returns the length written (truncated to cap - 1); 0 for an invalid argument. */
+size_t wf_context_sched_str(const wf_context *ctx, char *buf, size_t cap);
+const char *wf_sched_policy_str(wf_sched_policy policy);   /* "OTHER", "FIFO", "RR", "RTOS" */
+const char *wf_sched_result_str(wf_sched_result result);   /* "applied", "not enabled", ... */
+
+/* ---- the functional verdict of a run ----------------------------------- */
+/* A component declares whether the run did what it should, from any hook or handler,
+ * without returning an error from a life-cycle operation. Rules: a failure is final (a
+ * later ok does not clear it) and the first failure keeps its reason; without a failure
+ * the result is OK once anybody reported ok, with the first reason given. `reason` may be
+ * NULL; at most WF_RESULT_REASON_MAX - 1 bytes are kept. Any thread, no allocation.
+ * wf_app_result copies the reason (always terminated when cap > 0; reason may be NULL).
+ * The verdict also reaches the exit status: the platform entry point returns
+ * wf_exit_code(wf_main(...)), which is 1 when wf_main returned 0 but a component of any
+ * application in the process reported a failure. A report line that states the verdict
+ * is the business of the generated wf_main (wf_app_result gives it the data). */
+typedef enum { WF_RESULT_NONE = 0, WF_RESULT_OK = 1, WF_RESULT_FAILED = 2 } wf_run_result;
+void wf_app_report_result(wf_app *app, bool ok, const char *reason);
+wf_run_result wf_app_result(wf_app *app, char *reason, size_t cap);
+int wf_exit_code(int wf_main_result);
 
 #ifdef __cplusplus
 }

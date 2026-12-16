@@ -28,7 +28,7 @@ static volatile int g_exit_code = 1;
 static void main_task(void *arg)
 {
     (void)arg;
-    g_exit_code = wf_main(g_argc, g_argv);
+    g_exit_code = wf_exit_code(wf_main(g_argc, g_argv));
     vTaskEndScheduler(); /* hands control back to main(); does not return on this port */
     for (;;) {
         vTaskSuspend(NULL);

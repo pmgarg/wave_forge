@@ -6,7 +6,7 @@ parts of it to the RTOS and the FPGA. Every command here was run against the ref
 
 ## 1. Install
 
-You need Python 3.11 or later, GCC or Clang, CMake 3.20 or later and Ninja. Verilator 5 is needed
+You need Python 3.11 or later, GCC or Clang, CMake 3.16 or later and Ninja. Verilator 5 is needed
 only for FPGA parts, Node only to rebuild the studio.
 
 ```

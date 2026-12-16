@@ -120,8 +120,7 @@ static void remote_flush_locked(wf_conn_impl *c)
         (void)wf_mq_pop_locked_(&c->mq);
         wf_pool_release_any_(&c->mq.pool, block);
         if (st == WF_OK) {
-            atomic_fetch_add_explicit(&c->sent, 1u, memory_order_relaxed);
-            atomic_fetch_add_explicit(&c->delivered, 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(&c->delivered, 1u, memory_order_relaxed); /* counted as sent at commit */
         } else {
             atomic_fetch_add_explicit(&c->errors, 1u, memory_order_relaxed);
         }
@@ -150,6 +149,7 @@ static wf_status remote_commit(wf_conn_impl *c, void *msg)
             release = true;
         } else {
             wf_mq_push_locked_(&c->mq, msg, now);
+            atomic_fetch_add_explicit(&c->sent, 1u, memory_order_relaxed); /* accepted; leaves later */
             st = WF_OK;
         }
     } else {
@@ -158,6 +158,7 @@ static wf_status remote_commit(wf_conn_impl *c, void *msg)
             replaced = wf_mq_pop_locked_(&c->mq);
         }
         wf_mq_push_locked_(&c->mq, msg, now);
+        atomic_fetch_add_explicit(&c->sent, 1u, memory_order_relaxed);
         remote_flush_locked(c);
     }
     if (c->mq.count > 0u && !c->flush_registered) {

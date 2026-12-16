@@ -1,0 +1,666 @@
+{
+  "schema_version": "0.2.0",
+  "id": "ScaShowcase",
+  "description": "Small radio that shows the SCA-targeting features: a device with an allocation property and a struct property, a modem with string, struct and sequence properties, and a controller that uses a request/reply interface and an operations interface. No RF and no real modem algorithm; the user logic is a placeholder.",
+  "standard": {
+    "name": "sca",
+    "version": "4.1",
+    "profile": "lightweight"
+  },
+  "messages": [
+    {
+      "id": "Frame",
+      "version": "1.0.0",
+      "description": "One frame between modem and radio",
+      "fields": [
+        {
+          "id": "seq",
+          "type": "u32"
+        },
+        {
+          "id": "freq_khz",
+          "type": "u32"
+        },
+        {
+          "id": "rssi_dbm",
+          "type": "i16"
+        },
+        {
+          "id": "payload",
+          "type": "bytes",
+          "max_bytes": 64
+        }
+      ]
+    },
+    {
+      "id": "TuneReq",
+      "version": "1.0.0",
+      "description": "Tune the radio",
+      "fields": [
+        {
+          "id": "id",
+          "type": "u32"
+        },
+        {
+          "id": "freq_khz",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "id": "TuneAck",
+      "version": "1.0.0",
+      "description": "Answer to TuneReq",
+      "fields": [
+        {
+          "id": "id",
+          "type": "u32"
+        },
+        {
+          "id": "freq_khz",
+          "type": "u32"
+        },
+        {
+          "id": "power_dbm",
+          "type": "i8"
+        },
+        {
+          "id": "ok",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "id": "ModeReq",
+      "version": "1.0.0",
+      "description": "Set the modem mode (0 idle, 1 transmit)",
+      "fields": [
+        {
+          "id": "id",
+          "type": "u32"
+        },
+        {
+          "id": "mode",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "id": "ModeAck",
+      "version": "1.0.0",
+      "description": "Answer to ModeReq",
+      "fields": [
+        {
+          "id": "id",
+          "type": "u32"
+        },
+        {
+          "id": "mode",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "id": "ResetCmd",
+      "version": "1.0.0",
+      "description": "Clear the modem counters",
+      "fields": [
+        {
+          "id": "reason",
+          "type": "u8"
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "id": "FramePush",
+      "version": "1.0.0",
+      "style": "push",
+      "message": "Frame"
+    },
+    {
+      "id": "RadioControl",
+      "version": "1.0.0",
+      "style": "request_reply",
+      "request": "TuneReq",
+      "reply": "TuneAck",
+      "description": "Tune the radio and wait for the acknowledgement"
+    },
+    {
+      "id": "ModemMgmt",
+      "version": "1.0.0",
+      "style": "operations",
+      "description": "Modem management: one operation with a reply, one without",
+      "operations": [
+        {
+          "id": "set_mode",
+          "request": "ModeReq",
+          "reply": "ModeAck"
+        },
+        {
+          "id": "reset_stats",
+          "request": "ResetCmd"
+        }
+      ]
+    }
+  ],
+  "components": [
+    {
+      "id": "RadioDevice",
+      "kind": "device",
+      "description": "Software model of a radio front end: loops frames back once it is tuned.",
+      "ports": [
+        {
+          "id": "tx",
+          "direction": "provides",
+          "interface": "FramePush"
+        },
+        {
+          "id": "rx",
+          "direction": "uses",
+          "interface": "FramePush"
+        },
+        {
+          "id": "ctl",
+          "direction": "provides",
+          "interface": "RadioControl"
+        }
+      ],
+      "properties": [
+        {
+          "id": "tx_channels",
+          "type": "u8",
+          "default": 2,
+          "access": "readonly",
+          "kinds": [
+            "allocation",
+            "query"
+          ],
+          "description": "Transmit channels that can be allocated"
+        },
+        {
+          "id": "channel",
+          "type": "struct",
+          "access": "readwrite",
+          "description": "Channel settings",
+          "fields": [
+            {
+              "id": "center_khz",
+              "type": "u32",
+              "default": 433920
+            },
+            {
+              "id": "bandwidth_khz",
+              "type": "u32",
+              "default": 2000
+            },
+            {
+              "id": "gain_db",
+              "type": "f32",
+              "default": -3.5
+            },
+            {
+              "id": "label",
+              "type": "string",
+              "max_length": 15,
+              "default": "ISM-433"
+            }
+          ]
+        },
+        {
+          "id": "tx_power_dbm",
+          "type": "i8",
+          "default": 10,
+          "access": "readwrite",
+          "units": "dBm",
+          "range": {
+            "min": -20,
+            "max": 30
+          },
+          "description": "Transmit power"
+        },
+        {
+          "id": "tuned_khz",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "units": "kHz",
+          "description": "Frequency of the last accepted tune request, 0 before the first"
+        },
+        {
+          "id": "frames_looped",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly"
+        }
+      ],
+      "implementations": [
+        {
+          "id": "linux_c",
+          "target_kind": "linux",
+          "language": "c",
+          "memory_profile": "STATIC_ONLY",
+          "contexts": [
+            {
+              "id": "io",
+              "priority": 60,
+              "stack_bytes": 65536
+            }
+          ],
+          "timers": [],
+          "handlers": [
+            {
+              "port": "tx",
+              "context": "io"
+            },
+            {
+              "port": "ctl_call",
+              "context": "io"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Modem",
+      "kind": "application",
+      "description": "Sends frames on the frequencies of its hop set and checks the frames that come back.",
+      "ports": [
+        {
+          "id": "to_radio",
+          "direction": "uses",
+          "interface": "FramePush"
+        },
+        {
+          "id": "from_radio",
+          "direction": "provides",
+          "interface": "FramePush"
+        },
+        {
+          "id": "mgmt",
+          "direction": "provides",
+          "interface": "ModemMgmt"
+        }
+      ],
+      "properties": [
+        {
+          "id": "waveform_name",
+          "type": "string",
+          "max_length": 31,
+          "default": "DEMO-FSK",
+          "access": "readwrite",
+          "description": "Name written into every frame"
+        },
+        {
+          "id": "framing",
+          "type": "struct",
+          "access": "readwrite",
+          "description": "Frame layout",
+          "fields": [
+            {
+              "id": "preamble_len",
+              "type": "u16",
+              "default": 4
+            },
+            {
+              "id": "sync_word",
+              "type": "u32",
+              "default": 2596069104
+            },
+            {
+              "id": "crc",
+              "type": "bool",
+              "default": true
+            }
+          ]
+        },
+        {
+          "id": "hop_set",
+          "type": "sequence",
+          "elem": "u32",
+          "max_count": 8,
+          "default": [
+            433050,
+            433450,
+            434050
+          ],
+          "access": "readwrite",
+          "units": "kHz",
+          "range": {
+            "min": 400000,
+            "max": 470000
+          },
+          "description": "Frequencies used in turn, one per frame"
+        },
+        {
+          "id": "total_frames",
+          "type": "u32",
+          "default": 200,
+          "access": "readwrite",
+          "description": "Frames to send before stopping"
+        },
+        {
+          "id": "mode",
+          "type": "u8",
+          "default": 0,
+          "access": "readonly",
+          "description": "0 idle, 1 transmit"
+        },
+        {
+          "id": "frames_ok",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "Frames received back intact"
+        },
+        {
+          "id": "resets",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly",
+          "description": "reset_stats operations received"
+        },
+        {
+          "id": "status_text",
+          "type": "string",
+          "max_length": 23,
+          "default": "idle",
+          "access": "readonly"
+        }
+      ],
+      "implementations": [
+        {
+          "id": "linux_c",
+          "target_kind": "linux",
+          "language": "c",
+          "memory_profile": "NO_HEAP",
+          "contexts": [
+            {
+              "id": "main",
+              "priority": 50,
+              "stack_bytes": 65536
+            }
+          ],
+          "timers": [
+            {
+              "id": "tick",
+              "period_us": 500,
+              "overrun": "coalesce",
+              "context": "main"
+            }
+          ],
+          "handlers": [
+            {
+              "port": "from_radio",
+              "context": "main"
+            },
+            {
+              "port": "mgmt_set_mode",
+              "context": "main"
+            },
+            {
+              "port": "mgmt_reset_stats",
+              "context": "main"
+            }
+          ]
+        },
+        {
+          "id": "rtos_c",
+          "target_kind": "rtos",
+          "language": "c",
+          "memory_profile": "NO_HEAP",
+          "contexts": [
+            {
+              "id": "main",
+              "priority": 5,
+              "stack_bytes": 8192
+            }
+          ],
+          "timers": [
+            {
+              "id": "tick",
+              "period_us": 1000,
+              "overrun": "coalesce",
+              "context": "main"
+            }
+          ],
+          "handlers": [
+            {
+              "port": "from_radio",
+              "context": "main"
+            },
+            {
+              "port": "mgmt_set_mode",
+              "context": "main"
+            },
+            {
+              "port": "mgmt_reset_stats",
+              "context": "main"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Controller",
+      "kind": "application",
+      "description": "Tunes the radio, then switches the modem to transmit.",
+      "ports": [
+        {
+          "id": "radio",
+          "direction": "uses",
+          "interface": "RadioControl"
+        },
+        {
+          "id": "modem",
+          "direction": "uses",
+          "interface": "ModemMgmt"
+        }
+      ],
+      "properties": [
+        {
+          "id": "tune_khz",
+          "type": "u32",
+          "default": 433920,
+          "access": "readwrite",
+          "units": "kHz"
+        },
+        {
+          "id": "tunes_acked",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly"
+        },
+        {
+          "id": "modes_acked",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly"
+        }
+      ],
+      "implementations": [
+        {
+          "id": "linux_c",
+          "target_kind": "linux",
+          "language": "c",
+          "memory_profile": "NO_HEAP",
+          "contexts": [
+            {
+              "id": "ctl",
+              "priority": 40,
+              "stack_bytes": 65536
+            }
+          ],
+          "timers": [
+            {
+              "id": "step",
+              "period_us": 2000,
+              "overrun": "coalesce",
+              "context": "ctl"
+            }
+          ],
+          "handlers": [
+            {
+              "port": "radio_call_reply",
+              "context": "ctl"
+            },
+            {
+              "port": "modem_set_mode_reply",
+              "context": "ctl"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "assembly": {
+    "instances": [
+      {
+        "id": "radio",
+        "component": "RadioDevice",
+        "properties": {
+          "channel": {
+            "label": "CH-A",
+            "gain_db": -1.5
+          },
+          "tx_power_dbm": 14
+        }
+      },
+      {
+        "id": "modem",
+        "component": "Modem",
+        "properties": {
+          "waveform_name": "SHOWCASE-1",
+          "hop_set": [
+            433050,
+            433450,
+            434050,
+            434450
+          ],
+          "total_frames": 400
+        }
+      },
+      {
+        "id": "ctl",
+        "component": "Controller"
+      }
+    ],
+    "connections": [
+      {
+        "id": "c_tx",
+        "from": "modem.to_radio",
+        "to": "radio.tx",
+        "class": "data",
+        "queue_depth": 32,
+        "overflow": "return_full"
+      },
+      {
+        "id": "c_rx",
+        "from": "radio.rx",
+        "to": "modem.from_radio",
+        "class": "data",
+        "queue_depth": 32,
+        "overflow": "return_full"
+      },
+      {
+        "id": "c_radio",
+        "from": "ctl.radio",
+        "to": "radio.ctl",
+        "class": "control",
+        "queue_depth": 4,
+        "overflow": "return_full"
+      },
+      {
+        "id": "c_mgmt",
+        "from": "ctl.modem",
+        "to": "modem.mgmt",
+        "class": "control",
+        "queue_depth": 4,
+        "overflow": "return_full"
+      }
+    ]
+  },
+  "deployments": [
+    {
+      "id": "host_linux",
+      "board": "host_sim",
+      "description": "Everything in one Linux process, in-process queues.",
+      "placements": [
+        {
+          "instance": "radio",
+          "domain": "apu",
+          "implementation": "linux_c"
+        },
+        {
+          "instance": "modem",
+          "domain": "apu",
+          "implementation": "linux_c"
+        },
+        {
+          "instance": "ctl",
+          "domain": "apu",
+          "implementation": "linux_c"
+        }
+      ],
+      "bindings": [
+        {
+          "connection": "c_tx",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_rx",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_radio",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_mgmt",
+          "transport": "local_queue"
+        }
+      ]
+    },
+    {
+      "id": "host_split",
+      "board": "host_sim",
+      "description": "Radio device and controller on Linux, modem on the RTOS simulator; shared-memory rings between the two processes.",
+      "placements": [
+        {
+          "instance": "radio",
+          "domain": "apu",
+          "implementation": "linux_c"
+        },
+        {
+          "instance": "modem",
+          "domain": "rpu",
+          "implementation": "rtos_c"
+        },
+        {
+          "instance": "ctl",
+          "domain": "apu",
+          "implementation": "linux_c"
+        }
+      ],
+      "bindings": [
+        {
+          "connection": "c_tx",
+          "transport": "shm_ring"
+        },
+        {
+          "connection": "c_rx",
+          "transport": "shm_ring"
+        },
+        {
+          "connection": "c_radio",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_mgmt",
+          "transport": "shm_ring"
+        }
+      ]
+    }
+  ]
+}

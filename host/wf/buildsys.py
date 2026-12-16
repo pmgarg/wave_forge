@@ -447,14 +447,25 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
                 merged["full"] = int(conn.get("full", 0) or 0)
             if role in ("local", "rx"):
                 merged["delivered"] = int(conn.get("delivered", 0) or 0)
-            for extra in ("malformed", "version_mismatch", "seq_gaps", "errors"):
+            if "connected" in conn:
+                merged["connected"] = bool(conn["connected"])
+            for extra in ("malformed", "version_mismatch", "seq_gaps", "errors", "refused"):
                 if extra in conn:
                     merged[extra] = merged.get(extra, 0) + int(conn[extra] or 0)
     for conn in ir["connections"]:
         if conn["id"] in connections:
             connections[conn["id"]]["scope"] = conn["scope"]
             connections[conn["id"]]["transport"] = conn["transport"]["id"]
+    # --cycle-connection: the verdict comes from the process that holds the sending end.
+    cycle = None
+    for pid, rep in reports.items():
+        test = (rep.get("result") or {}).get("connection_test")
+        if test and (cycle is None or "passed" in test):
+            cycle = {**test, "process": pid}
+    if cycle is not None and "passed" not in cycle:
+        cycle["passed"] = False   # no process ran it: the process with the sending end did not report
     return {
+        **({"connection_test": cycle} if cycle is not None else {}),
         "heap_violations": violations,
         "heap_guard": bool(guard) and all(guard),
         "dropped": sum(c["dropped"] for c in connections.values()),
@@ -492,15 +503,22 @@ def check_overrides(ir: dict, overrides: list[str] | None) -> None:
                                 EXIT_USAGE)
         if prop["access"] != "readwrite":
             raise BuildsysError(f"--set {spec}: property '{pid}' of '{iid}' is read-only", EXIT_USAGE)
+        if "configure" not in prop.get("kinds", ["configure"]):
+            raise BuildsysError(f"--set {spec}: property '{pid}' of '{iid}' is not of the kind 'configure' "
+                                f"(kinds: {', '.join(prop['kinds'])})", EXIT_USAGE)
 
 
 def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: list[str] | None = None,
-        quiet: bool = True) -> tuple[int, dict]:
+        quiet: bool = True, cycle_connection: str | None = None) -> tuple[int, dict]:
     """Launch every process of a host deployment and aggregate the WF_RESULT lines."""
     reason = host_runnable(o)
     if reason:
         raise BuildsysError(reason + "; `wf run` only runs host deployments", EXIT_MISSING)
     check_overrides(o.ir, overrides)
+    if cycle_connection is not None and cycle_connection not in {c["id"] for c in o.ir["connections"]}:
+        raise BuildsysError(f"--cycle-connection {cycle_connection}: no such connection in deployment "
+                            f"'{o.ir['deployment']}' (connections: "
+                            f"{', '.join(c['id'] for c in o.ir['connections'])})", EXIT_USAGE)
     exes, missing = _find_executables(o)
     if missing:
         raise BuildsysError(f"no executable for process(es) {', '.join(missing)} in {o.build}; "
@@ -520,6 +538,9 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
         args += ["--duration-ms", str(int(duration_ms))]
     for spec in overrides or []:
         args += ["--set", spec]
+    if cycle_connection is not None:
+        # Every process gets it; the one that holds the sending end runs the test.
+        args += ["--cycle-connection", cycle_connection]
     if quiet:
         args.append("--quiet")
 
@@ -636,7 +657,17 @@ def print_run(report: dict, stream=None) -> None:
         print(f"  instance {iid:11} {inst.get('state', '?'):11} {props}", file=stream)
     for cid, conn in s["connections"].items():
         print(f"  connection {cid:12} sent {conn['sent']}, delivered {conn['delivered']}, full {conn['full']}, "
-              f"dropped {conn['dropped']}, deadline misses {conn['deadline_miss']}", file=stream)
+              f"dropped {conn['dropped']}, deadline misses {conn['deadline_miss']}"
+              + (f", refused while disconnected {conn['refused']}" if conn.get("refused") else ""), file=stream)
+    cycle = s.get("connection_test")
+    if cycle:
+        if cycle.get("passed"):
+            print(f"  connection test {cycle['connection']}: passed in process {cycle['process']}: "
+                  f"{cycle['sent_before']} sent, disconnected, {cycle['refused']} send(s) refused and "
+                  f"{cycle['sent_while_disconnected']} sent, reconnected, {cycle['sent_after']} sent", file=stream)
+        else:
+            print(f"  connection test {cycle['connection']}: FAILED (see the log of process {cycle['process']})",
+                  file=stream)
     print(f"  heap guard {'on' if s['heap_guard'] else 'off'}, heap violations {s['heap_violations']}", file=stream)
 
 

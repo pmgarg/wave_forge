@@ -33,14 +33,26 @@ def _component_summary(comp: dict) -> dict:
         "component": comp.get("id"),
         "component_kind": comp.get("kind"),
         "description": comp.get("description", ""),
-        "ports": [{"id": p["id"], "direction": p["direction"], "interface": p["interface"],
+        "ports": [{"id": p.get("id"), "direction": p.get("direction"), "interface": p.get("interface"),
                    **({"optional": True} if p.get("optional") else {})} for p in comp.get("ports", [])],
-        "properties": [{"id": p["id"], "type": p["type"], "access": p["access"], "default": p["default"]}
-                       for p in comp.get("properties", [])],
-        "implementations": [{"id": i["id"], "target_kind": i["target_kind"], "language": i["language"],
-                             "memory_profile": i["memory_profile"]} for i in impls],
-        "target_kinds": sorted({i["target_kind"] for i in impls}),
+        "properties": [_property_summary(p) for p in comp.get("properties", [])],
+        "implementations": [{"id": i.get("id"), "target_kind": i.get("target_kind"), "language": i.get("language"),
+                             "memory_profile": i.get("memory_profile")} for i in impls],
+        "target_kinds": sorted({i["target_kind"] for i in impls if i.get("target_kind")}),
     }
+
+
+_PROPERTY_KEYS = ("default", "kinds", "units", "range", "max_length", "elem", "max_count")
+
+
+def _property_summary(prop: dict) -> dict:
+    """Id, type and access of a property plus the keys its type has (scalar, string, struct or sequence)."""
+    out = {"id": prop.get("id"), "type": prop.get("type"), "access": prop.get("access")}
+    out.update({key: prop[key] for key in _PROPERTY_KEYS if key in prop})
+    if isinstance(prop.get("fields"), list):
+        out["fields"] = [{key: f[key] for key in ("id", "type", "default", "max_length") if key in f}
+                         for f in prop["fields"] if isinstance(f, dict)]
+    return out
 
 
 def _read_library_file(path: Path) -> list[dict]:

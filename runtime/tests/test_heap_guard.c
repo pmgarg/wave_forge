@@ -79,6 +79,87 @@ static void on_tick(void *instance, void *msg, uint64_t now_us)
     }
 }
 
+/* ---- a small device for the control operations (connect, life cycle, capacity) ---- */
+static uint32_t g_dev_total = 4u;
+static char g_dev_name[8] = "dev0";
+
+static wf_status dev_configure(void *self, uint32_t index, const void *value, size_t bytes)
+{
+    (void)self;
+    if (index != 1u || bytes != sizeof(g_dev_name)) {
+        return WF_INVALID;
+    }
+    memcpy(g_dev_name, value, bytes);
+    return WF_OK;
+}
+
+static wf_status dev_query(void *self, uint32_t index, void *value, size_t cap, size_t *bytes)
+{
+    (void)self;
+    const void *src = (index == 0u) ? (const void *)&g_dev_total : (const void *)g_dev_name;
+    size_t n = (index == 0u) ? sizeof(g_dev_total) : sizeof(g_dev_name);
+    if (index > 1u || cap < n) {
+        return WF_INVALID;
+    }
+    memcpy(value, src, n);
+    *bytes = n;
+    return WF_OK;
+}
+
+static const wf_component_ops g_dev_ops = { .configure = dev_configure, .query = dev_query };
+static const wf_property_desc g_dev_props[] = {
+    { .id = "channels", .type = WF_T_U32, .readonly = true, .bytes = 4, .kinds = WF_PK_ALLOCATION | WF_PK_QUERY },
+    { .id = "name", .type = WF_T_STRING, .readonly = false, .bytes = 8, .kinds = WF_PK_CONFIGURE | WF_PK_QUERY },
+};
+static wf_component g_dev = { .identifier = "dev", .component_type = "Dev", .kind = WF_KIND_DEVICE,
+                              .ops = &g_dev_ops, .properties = g_dev_props, .property_count = 2 };
+static wf_component *g_dev_table[] = { &g_dev };
+static wf_connection g_dev_links[] = {
+    { .id = "c_direct", .from_instance = "dev", .from_port = "out", .to_instance = "dev", .to_port = "in",
+      .conn = &g_direct },
+    { .id = "c_remote", .from_instance = "dev", .from_port = "tx", .to_instance = "far", .to_port = "rx",
+      .conn = &g_remote },
+};
+static wf_app g_dev_app = { .name = "guard", .components = g_dev_table, .count = 1,
+                            .connections = g_dev_links, .connection_count = 2 };
+
+/* Everything the SCA-shaped control interface offers, called by a strict thread after the freeze. */
+static void control_operations(void)
+{
+    test_msg m;
+    char name[8] = "radio";
+    size_t got = 0u;
+    test_msg_fill(&m, 1u);
+    CHECK_ST(wf_app_initialize(&g_dev_app), WF_OK); /* connects the table */
+    CHECK(g_dev_links[0].connected && g_dev_links[1].connected);
+    for (uint32_t i = 0; i < 100u; i++) {
+        CHECK_ST(wf_app_disconnect(&g_dev_app, "c_direct"), WF_OK);
+        CHECK_ST(wf_conn_send(&g_direct, &m), WF_ERR_NOT_CONNECTED);
+        CHECK_ST(wf_app_connect(&g_dev_app, "c_direct"), WF_OK);
+        CHECK_ST(wf_app_disconnect(&g_dev_app, "c_remote"), WF_OK);
+        CHECK_ST(wf_conn_send(&g_remote, &m), WF_ERR_NOT_CONNECTED);
+        CHECK_ST(wf_app_connect(&g_dev_app, "c_remote"), WF_OK);
+        CHECK_ST(wf_app_allocate_capacity(&g_dev_app, "dev", "channels", 4u), WF_OK);
+        CHECK_ST(wf_app_allocate_capacity(&g_dev_app, "dev", "channels", 1u), WF_ERR_CAPACITY);
+        CHECK_EQ(wf_app_usage_state(&g_dev_app, "dev"), WF_USAGE_BUSY);
+        CHECK_ST(wf_app_set_admin_state(&g_dev_app, "dev", WF_ADMIN_LOCKED), WF_OK);
+        CHECK_ST(wf_app_deallocate_capacity(&g_dev_app, "dev", "channels", 4u), WF_OK);
+        CHECK_EQ(wf_app_admin_state(&g_dev_app, "dev"), WF_ADMIN_LOCKED);
+        CHECK_ST(wf_app_set_admin_state(&g_dev_app, "dev", WF_ADMIN_UNLOCKED), WF_OK);
+        CHECK_EQ(wf_app_operational_state(&g_dev_app, "dev"), WF_OPER_ENABLED);
+        CHECK_ST(wf_app_component_start(&g_dev_app, "dev"), WF_OK);
+        CHECK_ST(wf_app_component_run_test(&g_dev_app, "dev", 1u), WF_UNAVAILABLE);
+        CHECK_ST(wf_app_configure(&g_dev_app, "dev", "name", name, sizeof(name)), WF_OK);
+        CHECK_ST(wf_app_query(&g_dev_app, "dev", "name", name, sizeof(name), &got), WF_OK);
+        CHECK_ST(wf_app_component_stop(&g_dev_app, "dev"), WF_OK);
+    }
+    CHECK_ST(wf_app_release(&g_dev_app), WF_OK);
+    CHECK(!g_dev_links[0].connected && !g_dev_links[1].connected);
+    /* the storm contexts keep using these connections */
+    CHECK_ST(wf_conn_set_enabled(&g_direct, true), WF_OK);
+    CHECK_ST(wf_conn_set_enabled(&g_remote, true), WF_OK);
+}
+
 int wf_main(int argc, char **argv)
 {
     (void)argc;
@@ -189,6 +270,11 @@ int wf_main(int argc, char **argv)
     CHECK_EQ(is.delivered, STORM);
     CHECK(atomic_load(&g_ticks) > 0u);
     CHECK_EQ(wf_heap_alloc_count() - frozen_at, 0); /* not one allocator call from anywhere */
+    CHECK_EQ(wf_heap_violations(), 0);
+
+    /* ---- connect / disconnect, life cycle and capacity are allocation-free as well ---- */
+    control_operations();
+    CHECK_EQ(wf_heap_alloc_count() - frozen_at, 0);
     CHECK_EQ(wf_heap_violations(), 0);
 
     /* ---- an allocation in a strict context after the freeze is a violation ---- */

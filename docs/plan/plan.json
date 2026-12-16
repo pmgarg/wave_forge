@@ -1179,6 +1179,612 @@
      ]
     }
    ]
+  },
+  {
+   "id": "REV-01-F01",
+   "group": "REV",
+   "title": "Blocker: direct transport ran the receiver's handler in the sender's thread; now refused unless safe",
+   "source": "review 01",
+   "owner": "rules",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "python3 -m wf validate docs/review/assets/01/models/direct_demo.json --deployment half >/dev/null 2>&1; test $? -eq 2",
+     "timeout": 120
+    },
+    {
+     "type": "cmd",
+     "run": "python3 -m wf validate docs/review/assets/01/models/direct_demo.json --deployment queued",
+     "timeout": 120,
+     "expect": "0 error"
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F02",
+   "group": "REV",
+   "title": "wf test and wf run agree; lossy links and shutdown order do not fail a correct multi-process run",
+   "source": "review 01",
+   "owner": "tooling",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "d=$(mktemp -d) && cp -r docs/review/assets/01/tacnet $d/t && python3 -m wf generate $d/t/model.json --deployment two_proc --out $d/t/out >/dev/null && python3 -m wf test $d/t/out --strict; rc=$?; rm -rf $d; exit $rc",
+     "timeout": 900,
+     "expect": "RESULT: PASS",
+     "slow": true
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F03",
+   "group": "REV",
+   "title": "Ids that collide by case or after name derivation are refused by validate",
+   "source": "review 01",
+   "owner": "rules",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "{ python3 -m wf validate docs/review/assets/01/models/n03_msg_case.json  >/dev/null 2>&1; test $? -eq 2; } && { python3 -m wf validate docs/review/assets/01/models/n04_inst_case.json  >/dev/null 2>&1; test $? -eq 2; } && { python3 -m wf validate docs/review/assets/01/models/n21_comp_state_suffix.json  >/dev/null 2>&1; test $? -eq 2; } && { python3 -m wf validate docs/review/assets/01/models/n12_proc_names.json  >/dev/null 2>&1; test $? -eq 2; } && { python3 -m wf validate docs/review/assets/01/models/n13_proc_gen_test.json  >/dev/null 2>&1; test $? -eq 2; } && { python3 -m wf validate docs/review/assets/01/models/n14_inst_wf_io.json  >/dev/null 2>&1; test $? -eq 2; } && { python3 -m wf validate docs/review/assets/01/models/tacnet_case_collision.json  >/dev/null 2>&1; test $? -eq 2; }",
+     "timeout": 120
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F04",
+   "group": "REV",
+   "title": "Model changes after user code exists: generate lists missing and dead hooks and offers the new hook text",
+   "source": "review 01",
+   "owner": "tooling",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/tooling/*.py",
+       "pattern": "(?i)missing.*hook|hook.*missing"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F05",
+   "group": "REV",
+   "title": "Ctrl+C or SIGTERM on wf run stops all processes, removes shared memory, no traceback",
+   "source": "review 01",
+   "owner": "tooling",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/tooling/*.py",
+       "pattern": "SIGINT"
+      },
+      {
+       "file": "tests/tooling/*.py",
+       "pattern": "SIGTERM"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F06",
+   "group": "REV",
+   "title": "Names that generate refuses are refused by validate, all in one pass",
+   "source": "review 01",
+   "owner": "rules",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "{ python3 -m wf validate docs/review/assets/01/models/n01_port_default.json  >/dev/null 2>&1; test $? -eq 2; } && { python3 -m wf validate docs/review/assets/01/models/n06_port_initialize.json  >/dev/null 2>&1; test $? -eq 2; } && { python3 -m wf validate docs/review/assets/01/models/n08_component_wf_prefix.json  >/dev/null 2>&1; test $? -eq 2; } && { python3 -m wf validate docs/review/assets/01/models/n09_message_int.json  >/dev/null 2>&1; test $? -eq 2; } && { python3 -m wf validate docs/review/assets/01/models/n10_field_class.json  >/dev/null 2>&1; test $? -eq 2; } && { python3 -m wf validate docs/review/assets/01/models/n11_comp_eq_msg.json  >/dev/null 2>&1; test $? -eq 2; } && { python3 -m wf validate docs/review/assets/01/models/c14_f32_overflow.json  >/dev/null 2>&1; test $? -eq 2; }",
+     "timeout": 120
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F10",
+   "group": "REV",
+   "title": "Generated IDL parses for every valid model; tests compile it with an IDL compiler",
+   "source": "review 01",
+   "owner": "sca",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/sca/*.py",
+       "pattern": "omniidl"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F12",
+   "group": "REV",
+   "title": "Shared logic across implementations of one component is supported and documented",
+   "source": "review 01",
+   "owner": "native + docs",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/user-guide.md",
+       "pattern": "_logic\\.h"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F13",
+   "group": "REV",
+   "title": "Exit codes: one table, implemented and documented (including run or test failed, build failed)",
+   "source": "review 01",
+   "owner": "tooling + docs",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/user-guide.md",
+       "pattern": "(?i)build failed"
+      },
+      {
+       "file": "tests/tooling/*.py",
+       "pattern": "(?i)exit"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F14",
+   "group": "REV",
+   "title": "wf validate reports the errors of all deployments",
+   "source": "review 01",
+   "owner": "rules",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "python3 -m wf validate docs/review/assets/01/models/c33_binding_errors.json 2>&1",
+     "timeout": 120,
+     "expect": "/deployments/2"
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F15",
+   "group": "REV",
+   "title": "NaN and Infinity defaults, deep nesting and BOM give a clean parse diagnostic",
+   "source": "review 01",
+   "owner": "rules",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "{ python3 -m wf validate docs/review/assets/01/models/c13b_nan_f64.json  >/dev/null 2>&1; test $? -eq 2; }",
+     "timeout": 120
+    },
+    {
+     "type": "cmd",
+     "run": "t=$(mktemp) && python3 -c \"print('['*100000+']'*100000)\" > $t && python3 -m wf validate $t >/dev/null 2>&1; rc=$?; rm -f $t; test $rc -eq 2",
+     "timeout": 120
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F17",
+   "group": "REV",
+   "title": "Bad output directory, damaged manifest and backend subsets handled without tracebacks or silent deletion",
+   "source": "review 01",
+   "owner": "tooling",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/tooling/*.py",
+       "pattern": "(?i)manifest"
+      },
+      {
+       "file": "tests/tooling/*.py",
+       "pattern": "(?i)backends"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F22",
+   "group": "REV",
+   "title": "A deployment with only FPGA instances gets a clear diagnostic; FPGA model limits are resolver rules",
+   "source": "review 01",
+   "owner": "rules",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "python3 -m wf validate docs/review/assets/01/models/f07_fpga_only.json 2>&1",
+     "timeout": 120,
+     "expect": "(E|W)-[A-Z]+-\\d+"
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F23",
+   "group": "REV",
+   "title": "wf run checks option ranges and --set values before starting any process",
+   "source": "review 01",
+   "owner": "tooling",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/tooling/*.py",
+       "pattern": "duration"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F24",
+   "group": "REV",
+   "title": "A component can declare the verdict of a run without failing the life-cycle test",
+   "source": "review 01",
+   "owner": "runtime + tooling",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "runtime/include/wf/wf.h",
+       "pattern": "report_result"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F25",
+   "group": "REV",
+   "title": "A run in which no message moved is not reported as a pass",
+   "source": "review 01",
+   "owner": "tooling",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/*.py",
+       "pattern": "no message crossed"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F26",
+   "group": "REV",
+   "title": "Timer missed count available to handlers; priority and affinity results reported; counters defined once",
+   "source": "review 01",
+   "owner": "runtime",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "runtime/include/wf/wf.h",
+       "pattern": "wf_timer_missed\\w*\\s*\\("
+      },
+      {
+       "file": "runtime/tests/*.c",
+       "pattern": "wf_timer_missed"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F29",
+   "group": "REV",
+   "title": "Analyser: no false positive on a result used in a conditional; rule for the direct transport",
+   "source": "review 01",
+   "owner": "agent",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/agent/*.py",
+       "pattern": "(?i)conditional"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-01-F40",
+   "group": "REV",
+   "title": "Ordinary prose in descriptions is accepted again (escaped at output instead of refused)",
+   "source": "review 01",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/core/test_compiler.py",
+       "pattern": "frame size < 64"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-01-DOC",
+   "group": "REV",
+   "title": "Guide fixes: compiling example, start from an empty folder, install without repointing, complete tree, model evolution, Ctrl+C",
+   "source": "review 01",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/user-guide.md",
+       "pattern": "WF_HOME"
+      },
+      {
+       "file": "docs/user-guide.md",
+       "pattern": "(?i)template gallery"
+      },
+      {
+       "file": "docs/user-guide.md",
+       "pattern": "(?i)changing (a|the) model"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-01-MIN",
+   "group": "REV",
+   "title": "Remaining minors and notes of review 01 each fixed or answered in the review response",
+   "source": "review 01",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/responses.md"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/review/responses.md",
+       "pattern": "F-38"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-04-B1",
+   "group": "REV",
+   "title": "Truthful SCA wording everywhere; the demo executable really links the SCA adapters",
+   "source": "review 04",
+   "owner": "integrator + framework",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "README.md",
+       "pattern": "(?i)SCA 4\\.1-aligned|SCA-targeting"
+      },
+      {
+       "file": "docs/status.md",
+       "pattern": "(?i)not a compliance claim|not validated against the official"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-04-B2",
+   "group": "REV",
+   "title": "Frozen tag verified on a clean checkout: full suite, showcase script, studio walk-through; presented from that tag",
+   "source": "review 04",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "git tag -l showcase-final | grep -q showcase-final",
+     "timeout": 120
+    },
+    {
+     "type": "file",
+     "paths": [
+      "docs/plan/freeze-verification.md"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-04-M1",
+   "group": "REV",
+   "title": "A drawn or template waveform runs to a clear result; templates and library components carry working logic",
+   "source": "review 04",
+   "owner": "studio",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/studio/*.py",
+       "pattern": "(?i)duration"
+      },
+      {
+       "file": "tests/studio/*.py",
+       "pattern": "(?i)template"
+      }
+     ]
+    },
+    {
+     "type": "file",
+     "paths": [
+      "library/templates/**/*.c"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-04-M2",
+   "group": "REV",
+   "title": "Empty folder to running waveform through the Studio walked end to end and documented",
+   "source": "review 04",
+   "owner": "studio + docs",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/user-guide.md",
+       "pattern": "(?i)template gallery"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-04-M4",
+   "group": "REV",
+   "title": "Heap result says not measured when the guard is off; zero-allocation wording states the guard's limit",
+   "source": "review 04",
+   "owner": "tooling + docs",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/*.py",
+       "pattern": "not measured"
+      },
+      {
+       "file": "docs/status.md",
+       "pattern": "(?i)shared librar"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-04-M5",
+   "group": "REV",
+   "title": "Studio label no longer suggests PMR is delivered",
+   "source": "review 04",
+   "owner": "studio",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "studio/src/**/*.tsx",
+       "pattern": "\\(pmr\\)",
+       "absent": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-04-M7",
+   "group": "REV",
+   "title": "Agent apply keeps key order and formatting; token usage reported",
+   "source": "review 04",
+   "owner": "agent",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/agent/*.py",
+       "pattern": "(?i)key order|order of (the )?keys|keeps.*order"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-04-M9",
+   "group": "REV",
+   "title": "Licence file and licence of generated code",
+   "source": "review 04",
+   "owner": "user decision",
+   "state": "BLOCKED",
+   "reason": "Choosing a licence is the owner's decision. Nothing is added until the owner names one."
+  },
+  {
+   "id": "REV-04-M10",
+   "group": "REV",
+   "title": "Dependencies declared (lxml); thin evidence stated in the status page",
+   "source": "review 04",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "pyproject.toml",
+       "pattern": "lxml"
+      },
+      {
+       "file": "docs/status.md",
+       "pattern": "(?i)fake backends|WF_PACK_E2E"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-04-MIN",
+   "group": "REV",
+   "title": "Minor findings m1 to m13 each fixed or answered in the review response",
+   "source": "review 04",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/review/responses.md",
+       "pattern": "m13"
+      }
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "README.md",
+       "pattern": "CMake 3\\.20",
+       "absent": true
+      },
+      {
+       "file": "docs/status.md",
+       "pattern": "(?i)no full, dropped or late",
+       "absent": true
+      }
+     ]
+    }
+   ]
   }
  ]
 }

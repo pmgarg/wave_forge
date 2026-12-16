@@ -118,6 +118,16 @@ def _out(properties: dict, required: tuple = ()) -> dict:
     return {"type": "object", "properties": {**properties, **PAGE_OUT}, "required": list(required)}
 
 
+# An instance override: scalar, string, sequence (list of scalars) or struct (object of scalars and strings).
+# The compiler checks it against the property's declaration; the schema only bounds its size and shape.
+PROPERTY_VALUE = {"anyOf": [
+    {"type": ["number", "boolean", "null"]},
+    {"type": "string", "maxLength": 255},
+    {"type": "array", "maxItems": 256, "items": {"type": ["number", "boolean"]}},
+    {"type": "object", "maxProperties": 32, "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"},
+     "additionalProperties": {"anyOf": [{"type": ["number", "boolean"]}, {"type": "string", "maxLength": 255}]}},
+]}
+
 PROPOSAL_OUT = _out({
     "id": PROPOSAL_ID, "kind": {"enum": ["model_edit", "user_patch"]}, "target": {"type": "string"},
     "base_model_digest": {"type": "string"},
@@ -914,8 +924,10 @@ _PROPOSE_SPECS = {
         "Propose removing a connection and its transport bindings.",
         _in({"connection_id": ID, **EXTEND}, ("connection_id",))),
     "set_property": (
-        "Propose an instance override of a read-write component property (value null removes the override).",
-        _in({"instance_id": ID, "property": ID, "value": {"type": ["number", "boolean", "null"]}, **EXTEND},
+        "Propose an instance override of a read-write component property (value null removes the override). "
+        "A scalar property takes a number or boolean, a string property text, a sequence property a list, and a "
+        "struct property an object with the fields to override.",
+        _in({"instance_id": ID, "property": ID, "value": PROPERTY_VALUE, **EXTEND},
             ("instance_id", "property", "value"))),
     "set_connection_qos": (
         "Propose new delivery settings for a connection: queue depth, overflow policy, deadline (null removes it) "

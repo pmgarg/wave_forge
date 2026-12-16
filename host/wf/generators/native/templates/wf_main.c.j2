@@ -7,13 +7,24 @@
 #include "wf_model.h"
 
 #define MAX_OVERRIDES 32
+#define WF_CYCLE_WAIT_MS 5000u   /* --cycle-connection: longest wait for each of its three steps */
 
 typedef struct {
     uint64_t duration_ms;                   /* 0 = until a component requests stop or SIGTERM */
     bool quiet;
     const char *overrides[MAX_OVERRIDES];   /* point into argv */
     size_t override_count;
+    const char *cycle_connection;           /* --cycle-connection <id>, or NULL */
 } options;
+
+/* Outcome of --cycle-connection, printed in WF_RESULT as "connection_test". */
+static struct {
+    const char *id;
+    const char *role;                       /* "tx": the sending end is here and the test ran */
+    bool ran;
+    bool passed;
+    uint64_t sent_before, refused, sent_while_disconnected, sent_after;
+} g_cycle;
 
 static char g_result[WF_RESULT_BYTES];      /* the WF_RESULT line is built here, not on the heap */
 static const char *g_failed_step;           /* first lifecycle step that failed, or NULL */
@@ -52,9 +63,12 @@ static wf_status parse_arguments(int argc, char **argv, options *opt)
                 return WF_INVALID;
             }
             opt->overrides[opt->override_count++] = argv[++i];
+        } else if (strcmp(arg, "--cycle-connection") == 0 && i + 1 < argc) {
+            opt->cycle_connection = argv[++i];
         } else {
             wf_log("wf: %s: unknown or incomplete option '%s'", WF_PROCESS_ID, arg);
-            wf_log("usage: {{ p.exe }} [--duration-ms N] [--set <instance>.<property>=<value>]... [--quiet]");
+            wf_log("usage: {{ p.exe }} [--duration-ms N] [--set <instance>.<property>=<value>]... "
+                   "[--cycle-connection <connection>] [--quiet]");
             return WF_INVALID;
         }
     }
@@ -70,6 +84,81 @@ static wf_status apply_overrides(const options *opt)
             return st;
         }
     }
+    return WF_OK;
+}
+
+/* Poll until `sent` (or `refused`) of the connection passes `floor`, the application asks to
+ * stop, or the time is up. */
+static bool wait_counter(const wf_conn *conn, bool refused, uint64_t floor, uint32_t timeout_ms)
+{
+    for (uint32_t waited = 0; waited <= timeout_ms; waited++) {
+        wf_conn_stats s;
+
+        memset(&s, 0, sizeof s);
+        wf_conn_get_stats(conn, &s);
+        if ((refused ? s.refused : s.sent) > floor) {
+            return true;
+        }
+        if (wf_app_stop_requested(&wf_assembly_app)) {
+            return false;
+        }
+        wf_sleep_us(1000u);
+    }
+    return false;
+}
+
+/* --cycle-connection: a system test of the connection table on the running assembly.
+ * Wait for traffic, disconnect, see sends refused and counted while nothing more is sent,
+ * connect again, see traffic resume. Runs on the control thread; the components keep
+ * running. A process that does not hold the sending end only notes that. */
+static wf_status cycle_connection(const char *id)
+{
+    wf_connection *entry = wf_app_find_connection(&wf_assembly_app, id);
+    wf_conn_stats s;
+    wf_status st;
+
+    g_cycle.id = id;
+    g_cycle.role = (entry == NULL) ? "none" : (entry->conn == NULL) ? "rx" : "tx";
+    if (entry == NULL || entry->conn == NULL) {
+        return WF_OK;   /* the sending end lives in another process of the deployment */
+    }
+    g_cycle.ran = true;
+    if (!wait_counter(entry->conn, false, 0u, WF_CYCLE_WAIT_MS)) {
+        wf_log("wf: %s: --cycle-connection %s: nothing was sent on the connection", WF_PROCESS_ID, id);
+        return WF_TIMEOUT;
+    }
+    st = wf_app_disconnect(&wf_assembly_app, id);
+    if (st != WF_OK) {
+        return st;
+    }
+    wf_sleep_us(2000u);   /* a send that was past the check when the connection was cut finishes */
+    memset(&s, 0, sizeof s);
+    wf_conn_get_stats(entry->conn, &s);
+    g_cycle.sent_before = s.sent;
+    if (!wait_counter(entry->conn, true, s.refused, WF_CYCLE_WAIT_MS)) {
+        wf_log("wf: %s: --cycle-connection %s: no send was refused while disconnected", WF_PROCESS_ID, id);
+        (void)wf_app_connect(&wf_assembly_app, id);
+        return WF_TIMEOUT;
+    }
+    wf_conn_get_stats(entry->conn, &s);
+    g_cycle.refused = s.refused;
+    g_cycle.sent_while_disconnected = s.sent - g_cycle.sent_before;
+    st = wf_app_connect(&wf_assembly_app, id);
+    if (st != WF_OK) {
+        return st;
+    }
+    if (!wait_counter(entry->conn, false, s.sent, WF_CYCLE_WAIT_MS)) {
+        wf_log("wf: %s: --cycle-connection %s: traffic did not resume after reconnecting", WF_PROCESS_ID, id);
+        return WF_TIMEOUT;
+    }
+    wf_conn_get_stats(entry->conn, &s);
+    g_cycle.sent_after = s.sent;
+    if (g_cycle.sent_while_disconnected != 0u) {
+        wf_log("wf: %s: --cycle-connection %s: %lu message(s) were sent while disconnected", WF_PROCESS_ID, id,
+               (unsigned long)g_cycle.sent_while_disconnected);
+        return WF_IO;
+    }
+    g_cycle.passed = true;
     return WF_OK;
 }
 
@@ -104,6 +193,27 @@ static bool report(const char *run_id, bool runtime_up)
         wfgen_json_string(&json, g_failed_step);
         wfgen_json_key(&json, "error");
         wfgen_json_string(&json, wf_status_str(g_failed_status));
+    }
+    if (g_cycle.id != NULL) {
+        wfgen_json_key(&json, "connection_test");
+        wfgen_json_open(&json);
+        wfgen_json_key(&json, "connection");
+        wfgen_json_string(&json, g_cycle.id);
+        wfgen_json_key(&json, "role");
+        wfgen_json_string(&json, g_cycle.role);
+        if (g_cycle.ran) {
+            wfgen_json_key(&json, "passed");
+            wfgen_json_bool(&json, g_cycle.passed);
+            wfgen_json_key(&json, "sent_before");
+            wfgen_json_u64(&json, g_cycle.sent_before);
+            wfgen_json_key(&json, "refused");
+            wfgen_json_u64(&json, g_cycle.refused);
+            wfgen_json_key(&json, "sent_while_disconnected");
+            wfgen_json_u64(&json, g_cycle.sent_while_disconnected);
+            wfgen_json_key(&json, "sent_after");
+            wfgen_json_u64(&json, g_cycle.sent_after);
+        }
+        wfgen_json_close(&json);
     }
     if (runtime_up) {
         wf_assembly_report(&json);
@@ -163,6 +273,9 @@ int wf_main(int argc, char **argv)
         started = ok;
     }
     ok = ok && step("activate", wf_assembly_activate());
+    if (ok && opt.cycle_connection != NULL) {
+        (void)step("connection_test", cycle_connection(opt.cycle_connection));   /* the run goes on either way */
+    }
     if (ok) {
         const wf_status st = wf_app_wait(&wf_assembly_app, opt.duration_ms);
 

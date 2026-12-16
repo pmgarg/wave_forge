@@ -199,7 +199,7 @@ def scan_calls(text: str, is_cpp: bool = False) -> tuple[dict[str, list[tuple[in
         local = _locals(fn)
         body = fn.body
         for name, idx in cscan.calls_in(body):
-            if name in local or name == fn.name and False:
+            if name in local:
                 continue
             if is_cpp and idx and body[idx - 1].text == "::":
                 continue

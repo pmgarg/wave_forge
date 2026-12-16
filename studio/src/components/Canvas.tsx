@@ -24,7 +24,7 @@ const nodeTypes = { instance: InstanceNode, lane: LaneNode };
 const edgeTypes = { connection: ConnectionEdge };
 const DELETE_KEYS = ["Backspace", "Delete"];
 const NODE_WIDTH = 236;
-const LANE_LEFT = 150;
+const LANE_LEFT = 24;
 
 interface Lane { id: string; kind: TargetKind | "none"; os: string }
 interface MenuItem { label: string; hint?: string; danger?: boolean; disabled?: boolean; action: () => void }
@@ -146,7 +146,7 @@ export function Canvas() {
         return node;
       });
       if (layoutMode !== "lanes") return instances;
-      const right = Math.max(1500, ...Object.values(positions).map((p) => p.x + NODE_WIDTH + 320));
+      const right = Math.max(1060, ...Object.values(positions).map((p) => p.x + NODE_WIDTH + 70));
       const bands: LaneFlowNode[] = lanes.map((lane, index) => ({
         id: `lane:${lane.id || "none"}`,
         type: "lane",
@@ -416,7 +416,10 @@ export function Canvas() {
     if (current.length === 0) return;
     const bounds = flow.getNodesBounds(current);
     // Leave room for the return links that run around and below the nodes.
-    void flow.fitBounds({ x: bounds.x - 48, y: bounds.y - 28, width: bounds.width + 96, height: bounds.height + 150 }, { padding: 0.02, duration: 200 });
+    const lanesShown = current.some((n) => n.type === "lane");
+    void flow.fitBounds(lanesShown
+      ? { x: bounds.x - 14, y: bounds.y - 12, width: bounds.width + 28, height: bounds.height + 64 }
+      : { x: bounds.x - 48, y: bounds.y - 28, width: bounds.width + 96, height: bounds.height + 150 }, { padding: 0.02, duration: 200 });
   }, [flow]);
   const fitSoon = useCallback(() => window.setTimeout(fit, 120), [fit]);
   const fitted = useRef(false);

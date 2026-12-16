@@ -3,5 +3,5 @@
 
 int main(int argc, char **argv)
 {
-    return wf_main(argc, argv);
+    return wf_exit_code(wf_main(argc, argv));
 }

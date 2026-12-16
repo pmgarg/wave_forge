@@ -10,6 +10,9 @@
 static wf_osal_event g_stop_event;
 static _Atomic bool g_stop_event_ready;
 static _Atomic int g_wait_reason;
+static wf_osal_lock g_result_lock;        /* guards wf_app.result and wf_app.result_reason */
+static _Atomic bool g_result_lock_ready;
+static _Atomic bool g_any_failed;         /* a component of any application reported a failure */
 
 void wf_app_runtime_init_(void)
 {
@@ -18,6 +21,84 @@ void wf_app_runtime_init_(void)
             atomic_store_explicit(&g_stop_event_ready, true, memory_order_release);
         }
     }
+    if (!atomic_load_explicit(&g_result_lock_ready, memory_order_acquire)) {
+        if (wf_osal_lock_init(&g_result_lock) == WF_OK) {
+            atomic_store_explicit(&g_result_lock_ready, true, memory_order_release);
+        }
+    }
+}
+
+/* ---- the verdict of the run -------------------------------------------------- */
+
+static bool result_lock(void)
+{
+    bool ready = atomic_load_explicit(&g_result_lock_ready, memory_order_acquire);
+    if (ready) {
+        wf_osal_lock_acquire(&g_result_lock);
+    }
+    return ready; /* before wf_runtime_init there is one thread and nothing to guard */
+}
+
+static void result_unlock(bool locked)
+{
+    if (locked) {
+        wf_osal_lock_release(&g_result_lock);
+    }
+}
+
+void wf_app_report_result(wf_app *app, bool ok, const char *reason)
+{
+    if (app == NULL) {
+        return;
+    }
+    if (!ok) {
+        atomic_store_explicit(&g_any_failed, true, memory_order_release);
+    }
+    bool locked = result_lock();
+    /* A failure is final and keeps its first reason; ok only fills an empty verdict. */
+    bool take = ok ? (app->result == (uint32_t)WF_RESULT_NONE) : (app->result != (uint32_t)WF_RESULT_FAILED);
+    if (take) {
+        size_t n = 0u;
+        if (reason != NULL) {
+            while (n < WF_RESULT_REASON_MAX - 1u && reason[n] != '\0') {
+                app->result_reason[n] = reason[n];
+                n++;
+            }
+        }
+        app->result_reason[n] = '\0';
+        app->result = (uint32_t)(ok ? WF_RESULT_OK : WF_RESULT_FAILED);
+    }
+    result_unlock(locked);
+}
+
+wf_run_result wf_app_result(wf_app *app, char *reason, size_t cap)
+{
+    if (reason != NULL && cap > 0u) {
+        reason[0] = '\0';
+    }
+    if (app == NULL) {
+        return WF_RESULT_NONE;
+    }
+    bool locked = result_lock();
+    wf_run_result r = (wf_run_result)app->result;
+    if (reason != NULL && cap > 0u) {
+        size_t n = 0u;
+        while (n < cap - 1u && n < WF_RESULT_REASON_MAX - 1u && app->result_reason[n] != '\0') {
+            reason[n] = app->result_reason[n];
+            n++;
+        }
+        reason[n] = '\0';
+    }
+    result_unlock(locked);
+    return r;
+}
+
+int wf_exit_code(int wf_main_result)
+{
+    if (wf_main_result == 0 && atomic_load_explicit(&g_any_failed, memory_order_acquire)) {
+        return 1;
+    }
+    return wf_main_result;
 }
 
 /* wf_app.stop_requested is a plain `volatile int` in the public struct (it must stay

@@ -308,12 +308,27 @@ def test_axi_lite_message_binding_is_flagged(tmp_path: Path, ref: dict) -> None:
     "line one\nline two",
     "<script>alert(1)</script>",
     "${CMAKE_COMMAND}",
-    'quote " breaks a string',
-    "back\\slash",
+    "$(touch x)",
+    "</b> closing tag",
 ])
 def test_hostile_description_is_rejected(tmp_path: Path, ref: dict, text: str) -> None:
     ref["messages"][0]["description"] = text
     assert "E-SCHEMA-01" in _check(tmp_path, ref)
+
+
+@pytest.mark.parametrize("text", [
+    "frame size < 64 bytes",
+    'the "fast" path',
+    "costs $5 per unit",
+    "path C:\\temp",
+    "a -> b, 3 > 2, `code`",
+])
+def test_ordinary_prose_is_accepted_and_neutralised_in_the_ir(tmp_path: Path, ref: dict, text: str) -> None:
+    from wf.resolve import safe_text
+    ref["messages"][0]["description"] = text
+    assert _check(tmp_path, ref) == []
+    out = safe_text(text)
+    assert '"' not in out and "\\" not in out and "<" not in out and "$" not in out
 
 
 def test_ir_text_is_neutralised_even_without_the_schema(ref: dict) -> None:

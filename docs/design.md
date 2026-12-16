@@ -91,7 +91,8 @@ carries several deployments, so the same waveform runs in one Linux process for 
 across Linux and RTOS, or on a board.
 
 **Deterministic generation.** A backend is a pure function from the resolved IR to a list of files.
-The same model and pack always produce the same bytes. No timestamps or host paths are written.
+The same model and pack always produce the same bytes under `gen/`. No timestamps or host paths are
+written there; the manifest beside it records where the user directory is.
 
 **Generated and user code never share a file.** Generated code lives in `OUT/gen` and is replaced
 on every run. Your code lives in the user directory, is created once from a template and is never
@@ -141,10 +142,13 @@ this class of message, does the message fit the payload limit. A new board is a 
 | CPU and FPGA | `axi_stream` for data, `axi_lite` for registers | Processor to programmable logic |
 
 RPMsg is offered for control and events only. Its payload limit and latency make it a poor data
-path, and the compiler warns when a data link is bound to it.
+path. The delivered packs do not offer it for data at all, so binding a data link to it is the error
+`E-LINK-01`; a pack that does offer it gets the warning `W-LINK-01`. No RPMsg transport is implemented
+in the runtime yet: target builds get a transport stub.
 
 Packs delivered: `host_sim` (all three domains simulated on the development machine,
-experimental) and `zcu102` (illustrative). The pack SDK (`wf pack new | validate | import | test`)
+experimental), `zcu102`, `zcu111` and `linux_fpga_generic` (all three illustrative: no address in
+them comes from a vendor export). The pack SDK (`wf pack new | validate | import | test`)
 scaffolds further boards from a SoC family template and runs the acceptance suite against them.
 
 ## 5. Compiler
@@ -248,11 +252,11 @@ contexts, not about the whole process.
 
 ## 8. Linux, RTOS and FPGA on the host and on the board
 
-| Domain | On the host board (`host_sim`) | On a Zynq UltraScale+ board |
+| Domain | On the host board (`host_sim`): built, run and tested | On a Zynq UltraScale+ board: design intent, nothing has run on a board |
 |---|---|---|
-| Linux | A normal process | The same code cross-compiled for AArch64 |
-| RTOS | A process running the FreeRTOS kernel on its POSIX simulator port; tasks, queues and timers are real FreeRTOS objects, statically allocated | The same code built for the Cortex-R5 with the board's FreeRTOS port |
-| FPGA | The generated RTL compiled with Verilator into a process that bridges shared-memory rings to AXI4-Stream | The same RTL in Vivado, with AXI DMA and UIO or memory-mapped access on the CPU side |
+| Linux | A normal process | The same code cross-compiled for AArch64 (done: it builds) |
+| RTOS | A process running the FreeRTOS kernel on its POSIX simulator port; tasks, queues and timers are real FreeRTOS objects, statically allocated | Planned: the same code for the Cortex-R5 with the board's FreeRTOS port (today: compile check of the sources only, no R5 port linked) |
+| FPGA | The generated RTL compiled with Verilator into a process that bridges shared-memory rings to AXI4-Stream | Planned: the same RTL in Vivado, with AXI DMA and UIO or memory-mapped access on the CPU side (today: an untested project script, no CPU-side driver code) |
 
 The OS abstraction inside the runtime is small (thread or task, mutex, semaphore, clock, sleep), so
 the core is identical on both operating systems. Zephyr is a further port of the same abstraction.

@@ -73,6 +73,10 @@ wf_status wf_osal_thread_create(wf_osal_thread *thread, const wf_osal_thread_con
                                 wf_osal_thread_fn fn, void *arg);
 /* Waits for fn to return. WF_TIMEOUT leaves the thread running (it is stuck in user code). */
 wf_status wf_osal_thread_join(wf_osal_thread *thread, uint64_t timeout_us);
+/* What wf_osal_thread_create asked the OS for and what it got: fills requested_policy,
+ * effective_policy, effective_priority, priority_result, effective_cpus, affinity_result.
+ * Valid after a successful create, also after the join. */
+void wf_osal_thread_sched(const wf_osal_thread *thread, wf_context_sched *out);
 
 /* ---- per-thread slots -------------------------------------------------- */
 #define WF_OSAL_TLS_CONTEXT 0u     /* the wf_context the thread runs, or NULL */

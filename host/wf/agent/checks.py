@@ -18,9 +18,10 @@ import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from wf.agent import cscan
+from wf.agent import aep, cscan
 from wf.agent.project import validate_model_obj
 from wf.diagnostics import Diagnostics
+from wf.lower import is_lowered, lower_model, needs_lowering, operations_of
 from wf.model import load_json, load_pack
 from wf.resolve import message_layout
 
@@ -95,6 +96,24 @@ RULES: dict[str, Rule] = {r.id: r for r in [
     Rule("A-ARCH-13", "architecture", "warning", "Missing implementation for a target kind a deployment needs",
          "A deployment places an instance on a domain kind the component has no implementation for.",
          "Add an implementation with that target_kind, or change the placement."),
+    Rule("A-ARCH-14", "architecture", "warning", "Allocation property on a component that is not a device",
+         "An allocation property states a capacity that a device grants and takes back (SCA CapacityManagement); "
+         "on an application or service component nothing ever allocates against it.",
+         "Move the property to the device component that owns the capacity, or drop 'allocation' from its kinds."),
+    Rule("A-ARCH-15", "architecture", "warning", "Request with a reply but no reply handler on the client",
+         "An operation with a reply is lowered to a request connection and a reply connection; the client "
+         "implementation must handle the reply port or the reply has nowhere to go (the compiler reports E-EXEC-03).",
+         "Add a handler for the reply port (<port>_<operation>_reply) to the client implementation, or remove the "
+         "reply from the operation if the call is one-way."),
+    Rule("A-ARCH-16", "architecture", "info", "Reply cannot be matched to its request",
+         "A reply is correlated with its request by a field of the user's messages; when request and reply share "
+         "no integer field, a late or repeated reply cannot be told apart from the current one.",
+         "Give the request and the reply message a common integer field (for example a sequence number) and echo it."),
+    Rule("A-ARCH-17", "architecture", "error", "Unsafe use of the direct transport",
+         "direct calls the receiver's handler in the sender's thread, inside the sender's send or commit. That keeps "
+         "the rule 'one context is serialised, no lock needed' only when the receiver has no timers, all its inputs "
+         "are direct from one sender that has a single context, and the direct connections form no cycle.",
+         "Bind the connection to local_queue: the handler then runs in the receiver's own context."),
     Rule("A-CODE-01", "code", "error", "Heap allocation in user code",
          "malloc/calloc/realloc/free/strdup and new/delete are forbidden after start-up in every profile but MANAGED.",
          "Use the generated loan API, a static pool, or allocate in on_initialize when the profile is INIT_ONLY."),
@@ -122,6 +141,13 @@ RULES: dict[str, Rule] = {r.id: r for r in [
     Rule("A-CODE-09", "code", "warning", "cppcheck finding",
          "Second opinion from cppcheck when it is installed; run without the generated headers, so treat it as advisory.",
          "Read the cppcheck message; fix or suppress with a justification."),
+    Rule("A-CODE-10", "code", "warning", "Call outside the SCA 4.1 AEP function list (indicative)",
+         "An SCA application component is limited to the operating-system functions of its Application Environment "
+         "Profile: the Lightweight AEP on an RTOS domain, the AEP on a Linux domain. The lists used here are "
+         + aep.LABEL + ".",
+         "Look the function up in SCA 4.1 Appendix B. If it is outside the profile, use a wf_ runtime service or move "
+         "the call into a device or service component; if the list is wrong, correct aep_profiles.json; to check a "
+         "domain against another profile pass --aep DOMAIN=PROFILE."),
 ]}
 
 COMPILER_RULES: dict[str, tuple[str, str]] = {
@@ -169,6 +195,32 @@ COMPILER_RULES: dict[str, tuple[str, str]] = {
                   "Use local_queue or direct inside a process, shm_ring between processes, AXI to the FPGA."),
     "E-LINK-03": ("The message is larger than the transport's payload limit.", "Shrink the message or change transport."),
     "W-LINK-01": ("RPMsg is bound to a data link.", "Bind data links to shm_ring."),
+    "W-LINK-02": ("A message connection is bound to axi_lite, which carries properties only; it is carried as a stream.",
+                  "Bind data connections to axi_stream."),
+    "E-PROP-03": ("A property declaration has a key that its type needs and lacks, or a key that does not apply "
+                  "(max_length, fields, elem, max_count, range, default).",
+                  "A string needs max_length, a sequence elem and max_count, a struct fields; scalars need default."),
+    "E-PROP-04": ("A property value is outside the declared range.", "Change the value or the range."),
+    "E-PROP-05": ("A property kind does not fit: allocation needs an integer scalar, configure needs a readwrite property.",
+                  "Change the type or access, or remove the kind."),
+    "E-PROP-06": ("A component with an FPGA implementation has a string, struct or sequence property.",
+                  "Keep the property scalar (it becomes a register) or use software implementations only."),
+    "E-IFACE-01": ("An interface has a key that does not belong to its style, or lacks one the style needs.",
+                   "push: message. request_reply: request and reply. operations: operations."),
+    "E-IFACE-02": ("An operation names an unknown request or reply message.", "Use a message id from the model."),
+    "E-IFACE-03": ("An operation id is used twice in one interface.", "Rename one of the operations."),
+    "E-IFACE-04": ("An id is declared twice, or an id generated by lowering is already in use.", "Rename one of them."),
+    "E-IFACE-05": ("An id generated by lowering is too long.", "Shorten the interface, operation, port or connection id."),
+    "E-IFACE-06": ("A connection joins a request/reply or operations port and a push port.",
+                   "Both ports of a connection have the same interface."),
+    "E-IFACE-07": ("A request/reply connection does not go from a uses (client) port to a provides (server) port.",
+                   "Write the client port in 'from' and the server port in 'to'."),
+    "E-IFACE-08": ("The two ports of a request/reply connection have different interfaces.",
+                   "Both ports of a connection have the same interface."),
+    "E-IFACE-09": ("A client port, or a server port that replies, is connected more than once.",
+                   "A client has one server; fan-out needs an explicit splitter component."),
+    "E-IFACE-10": ("A hand-written model carries source_interfaces or lowered_from, or they do not match.",
+                   "Remove them: they are written by the tool."),
     "I-QUAL-01": ("The transport is illustrative on this board.", "Generated code is not evidence of a working link."),
     "I-QUAL-02": ("The board pack is illustrative.", "It has not been run on hardware."),
 }
@@ -246,6 +298,23 @@ def _link_transports(pack: dict, dom_a: str, dom_b: str) -> list[dict]:
 def _split_endpoint(endpoint: str) -> tuple[str, str]:
     inst, _, port = str(endpoint).partition(".")
     return inst, port
+
+
+def lowered_view(model: dict) -> dict:
+    """The push-only form the compiler works on (request/reply and operations interfaces lowered).
+
+    The rules read ports, handlers and connections, which exist per operation only after lowering.
+    A push-only or already lowered model is returned as it is; a model that cannot be lowered (the
+    compiler reports why) is returned as written, and the rules say what they can about it.
+    """
+    try:
+        if isinstance(model, dict) and needs_lowering(model) and not is_lowered(model):
+            lowered = lower_model(model, Diagnostics())
+            if lowered is not None:
+                return lowered
+    except (KeyError, TypeError, AttributeError, ValueError):
+        pass
+    return model
 
 
 def build_view(model: dict, dep: dict, pack: dict | None) -> dict:
@@ -491,6 +560,72 @@ def _arch_deployment_rules(view: dict, th: dict) -> list[Finding]:
                         f"instance '{inst_id}' (MANAGED) feeds '{nxt}' ({profile}) through "
                         f"{' -> '.join(seen[nxt])}",
                         {"deployment": dep, "path": seen[nxt], "strict_instance": nxt, "strict_profile": profile}))
+    # A-ARCH-17 direct is safe only into a component without timers whose inputs are all direct from one
+    # single-context sender, and only when the direct connections form no cycle.
+    direct = [c for c in view["conns"] if (c["binding"] or {}).get("transport") == "direct"]
+    edges: dict[str, set[str]] = {}
+    for c in direct:
+        edges.setdefault(c["from_inst"], set()).add(c["to_inst"])
+
+    def reaches(start: str, goal: str) -> list[str] | None:
+        paths, queue = {start: [start]}, [start]
+        while queue:
+            cur = queue.pop(0)
+            for nxt in sorted(edges.get(cur, ())):
+                if nxt == goal:
+                    return paths[cur] + [nxt]
+                if nxt not in paths:
+                    paths[nxt] = paths[cur] + [nxt]
+                    queue.append(nxt)
+        return None
+
+    for c in direct:
+        sender, receiver = c["from_inst"], c["to_inst"]
+        r_impl = (c["to"] or {}).get("impl") or {}
+        s_impl = (c["from"] or {}).get("impl") or {}
+        inputs = [x for x in view["conns"] if x["to_inst"] == receiver]
+        reasons: list[str] = []
+        timers = sorted(str(t.get("id")) for t in r_impl.get("timers", []))
+        if timers:
+            reasons.append(f"receiver '{receiver}' has timer(s) {', '.join(timers)}: its own context and the thread "
+                           f"of '{sender}' would both run in its state")
+        queued = sorted(f"{x['id']} ({(x['binding'] or {}).get('transport') or 'unbound'})" for x in inputs
+                        if (x["binding"] or {}).get("transport") != "direct")
+        if queued:
+            reasons.append(f"other input(s) of '{receiver}' are not direct: {', '.join(queued)}; their handlers run "
+                           "in the receiver's context while this one runs in the sender's thread")
+        senders = sorted({x["from_inst"] for x in inputs})
+        if len(senders) > 1:
+            reasons.append(f"'{receiver}' has inputs from several senders ({', '.join(senders)}), which run in "
+                           "different threads")
+        n_ctx = len(s_impl.get("contexts", [])) if s_impl else None
+        if n_ctx is not None and n_ctx != 1:
+            reasons.append(f"sender '{sender}' has {n_ctx} contexts, so calls can arrive from more than one thread")
+        cycle = [sender, sender] if sender == receiver else None
+        if cycle is None:
+            back = reaches(receiver, sender)
+            cycle = [sender] + back if back else None
+        if cycle:
+            reasons.append(f"the direct connections form a cycle ({' -> '.join(cycle)}): a handler would run nested "
+                           "inside the sender's own send")
+        if not reasons:
+            continue
+        offered_queue = any(t.get("id") == "local_queue" for t in c["candidates"]) or not c["candidates"]
+        proposal = {"tool": "bind_transport", "arguments": {"deployment": dep, "connection_id": c["id"],
+                                                           "transport": "local_queue"}}
+        out.append(_finding(
+            "A-ARCH-17", f"connection:{c['id']}",
+            f"connection '{c['id']}' is bound to direct, which runs the handler of '{receiver}.{c['to_port']}' "
+            f"in the thread of '{sender}': {reasons[0]}",
+            {"deployment": dep, "transport": "direct", "from": f"{sender}.{c['from_port']}",
+             "to": f"{receiver}.{c['to_port']}", "reasons": reasons, "receiver_timers": timers,
+             "receiver_inputs": sorted(x["id"] for x in inputs), "senders": senders, "sender_contexts": n_ctx,
+             "cycle": cycle or [], **({"proposal": proposal} if offered_queue else {})},
+            suggestion=(f"Bind '{c['id']}' to local_queue in deployment '{dep}' (tool bind_transport with "
+                        f"deployment={dep}, connection_id={c['id']}, transport=local_queue): the handler then "
+                        "runs in the receiver's own context."
+                        if offered_queue else RULES["A-ARCH-17"].fix)))
+
     return out
 
 
@@ -499,19 +634,79 @@ def _arch_model_rules(model: dict, packs: dict[str, dict | None], selected: list
     comps = {c["id"]: c for c in model.get("components", [])}
     insts = {i["id"]: i for i in model.get("assembly", {}).get("instances", [])}
 
-    # A-ARCH-10 unused definitions
+    # A-ARCH-10 unused definitions. Request/reply and operations interfaces count through every message they
+    # name, and their lowered (hidden) interfaces are reported once, under the interface as written.
+    sources = [i for i in model.get("source_interfaces", []) if isinstance(i, dict)]
     used_msgs = {i.get("message") for i in model.get("interfaces", [])}
+    for iface in [*model.get("interfaces", []), *sources]:
+        if iface.get("style") in ("request_reply", "operations"):
+            for op in operations_of(iface):
+                used_msgs.update((op.get("request"), op.get("reply")))
     used_ifaces = {p.get("interface") for c in comps.values() for p in c.get("ports", [])}
+    used_ifaces |= {(p.get("lowered_from") or {}).get("interface") for c in comps.values() for p in c.get("ports", [])}
     used_comps = {i.get("component") for i in insts.values()}
+    written_ifaces = [i for i in model.get("interfaces", []) if not i.get("lowered_from")] + sources
     for kind, items, used in (("message", model.get("messages", []), used_msgs),
-                              ("interface", model.get("interfaces", []), used_ifaces),
+                              ("interface", written_ifaces, used_ifaces),
                               ("component", model.get("components", []), used_comps)):
         for item in items:
-            if item["id"] not in used:
+            if item.get("id") not in used:
                 what = {"message": "no interface carries it", "interface": "no port uses it",
                         "component": "it has no instance"}[kind]
-                out.append(_finding("A-ARCH-10", f"{kind}:{item['id']}",
-                                    f"{kind} '{item['id']}' is unused: {what}", {"kind": kind}))
+                out.append(_finding("A-ARCH-10", f"{kind}:{item.get('id')}",
+                                    f"{kind} '{item.get('id')}' is unused: {what}", {"kind": kind}))
+
+    # A-ARCH-14 allocation property on a component that is not a device
+    for comp in comps.values():
+        if comp.get("kind") == "device":
+            continue
+        for prop in comp.get("properties", []):
+            if "allocation" in (prop.get("kinds") or []):
+                out.append(_finding(
+                    "A-ARCH-14", f"component:{comp['id']}/property:{prop.get('id')}",
+                    f"property '{prop.get('id')}' of {comp.get('kind', 'component')} component '{comp['id']}' has kind "
+                    "'allocation', which only a device component grants",
+                    {"component": comp["id"], "component_kind": comp.get("kind"), "property": prop.get("id"),
+                     "kinds": sorted(prop.get("kinds") or [])}))
+
+    # A-ARCH-15 an operation with a reply whose client implementation has no handler for the reply port
+    for comp in comps.values():
+        for port in comp.get("ports", []):
+            origin = port.get("lowered_from") or {}
+            if origin.get("role") != "reply" or port.get("direction") != "provides":
+                continue
+            for impl in comp.get("implementations", []):
+                if impl.get("target_kind") == "fpga":
+                    continue
+                if not any(h.get("port") == port.get("id") for h in impl.get("handlers", [])):
+                    out.append(_finding(
+                        "A-ARCH-15", f"component:{comp['id']}/{impl.get('id')}",
+                        f"operation '{origin.get('operation')}' on port '{origin.get('port')}' of '{comp['id']}' "
+                        f"({origin.get('interface')}) returns a reply, but implementation '{impl.get('id')}' has no "
+                        f"handler for '{port.get('id')}'",
+                        {"component": comp["id"], "implementation": impl.get("id"), "port": origin.get("port"),
+                         "interface": origin.get("interface"), "operation": origin.get("operation"),
+                         "reply_port": port.get("id")},
+                        suggestion=f"Add {{\"port\": \"{port.get('id')}\", \"context\": ...}} to the handlers of "
+                                   f"'{impl.get('id')}', or remove the reply from the operation if the call is one-way."))
+
+    # A-ARCH-16 request and reply share no integer field to correlate on
+    msgs = {m.get("id"): m for m in model.get("messages", [])}
+    int_types = {"u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"}
+    for iface in sources or [i for i in model.get("interfaces", []) if i.get("style") in ("request_reply", "operations")]:
+        for op in operations_of(iface):
+            req, rep = msgs.get(op.get("request")), msgs.get(op.get("reply"))
+            if not req or not rep:
+                continue
+            req_fields = {f.get("id"): f.get("type") for f in req.get("fields", []) if f.get("type") in int_types}
+            common = sorted(f.get("id") for f in rep.get("fields", []) if req_fields.get(f.get("id")) == f.get("type"))
+            if not common:
+                label = iface.get("id") if iface.get("style") == "request_reply" else f"{iface.get('id')}.{op.get('id')}"
+                out.append(_finding(
+                    "A-ARCH-16", f"interface:{label}",
+                    f"request '{req['id']}' and reply '{rep['id']}' of '{label}' share no integer field, so a reply "
+                    "cannot be matched to its request",
+                    {"interface": iface.get("id"), "operation": op.get("id"), "request": req["id"], "reply": rep["id"]}))
 
     # A-ARCH-13 a deployment needs a target kind the component does not implement
     single = selected[0] if len(selected) == 1 else None
@@ -543,6 +738,7 @@ def check_architecture(model: dict, deployments: list[str] | None = None, pack_d
                        thresholds: dict | None = None) -> list[Finding]:
     """Architecture findings for the named deployments (all when None)."""
     th = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
+    model = lowered_view(model)
     all_deps = model.get("deployments", [])
     selected = [d for d in all_deps if deployments is None or d["id"] in deployments]
     packs: dict[str, dict | None] = {}
@@ -586,6 +782,7 @@ def file_context(model: dict | None, component_dir: str | None, file_name: str) 
     is_cpp = file_name.lower().endswith(CPP_SUFFIXES)
     if not model:
         return FileContext(is_cpp=is_cpp)
+    model = lowered_view(model)          # hooks are named after the lowered ports (<port>_<operation>)
     pointer_fields = frozenset(f["id"] for m in model.get("messages", []) for f in m.get("fields", [])
                                if f.get("type") in ("bytes", "array"))
     comp = next((c for c in model.get("components", []) if c["id"] == component_dir), None)
@@ -688,6 +885,39 @@ def _local_names(fn: cscan.Function) -> set[str]:
         if len(words) >= 2 and words[0].text not in _TYPE_STOPWORDS and not any(t.text in ("->", ".") for t in head):
             names.add(words[-1].text)
     return names
+
+
+_ASSIGN_OPS = frozenset({"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="})
+
+
+def _conditional_value_used(body: list[cscan.Token], idx: int) -> bool:
+    """True when the call at ``idx`` (preceded by ':') is an arm of a ``?:`` whose value is used.
+
+    Walks back to the start of the statement. The call is an arm of a conditional expression when a
+    '?' is met at the same nesting depth; the value is used when the expression is assigned,
+    returned, or sits inside parentheses (an argument, a condition, or an explicit cast to void).
+    A label (``case X:``, ``name:``) has no '?' and is not a conditional expression.
+    """
+    depth, seen_question = 0, False
+    k = idx - 1
+    while k >= 0:
+        tok = body[k]
+        text = tok.text
+        if tok.kind == "punct" and text in (")", "]"):
+            depth += 1
+        elif tok.kind == "punct" and text in ("(", "["):
+            if depth == 0:
+                return seen_question          # the whole conditional is inside parentheses
+            depth -= 1
+        elif depth == 0:
+            if tok.kind == "punct" and text in (";", "{", "}"):
+                break
+            if text == "?":
+                seen_question = True
+            elif seen_question and (text in _ASSIGN_OPS or text == "return"):
+                return True
+        k -= 1
+    return False
 
 
 def scan_source(text: str, label: str, ctx: FileContext) -> tuple[list[Finding], dict]:
@@ -882,6 +1112,8 @@ def scan_source(text: str, label: str, ctx: FileContext) -> tuple[list[Finding],
             if close == -1 or close + 1 >= len(body) or body[close + 1].text != ";":
                 continue
             prev = body[idx - 1].text if idx else "{"
+            if prev == ":" and _conditional_value_used(body, idx):
+                continue        # rc = cond ? A_commit(...) : B_commit(...);  the result is used through the '?:'
             if prev in (";", "{", "}", "else", "do", ":"):
                 discarded = False
             elif prev == ")":
@@ -1042,12 +1274,144 @@ def run_cppcheck(files: list[Path], user_dir: Path, include_dirs: list[Path], ti
     return out, "ran"
 
 
+def _read_source(path: Path) -> str | None:
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_SOURCE_BYTES:
+            return None
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _generated_sources(out_dir: Path | None, *parts: str) -> list[Path]:
+    """C/C++ files directly inside one directory of the generated tree (never followed through links)."""
+    if not out_dir:
+        return []
+    folder = Path(out_dir).joinpath("gen", *parts)
+    if not folder.is_dir() or folder.is_symlink():
+        return []
+    return sorted(p for p in folder.iterdir() if p.name.lower().endswith(SOURCE_SUFFIXES) and not p.is_symlink())[:200]
+
+
+def check_aep(model: dict | None, user_dir: Path, files: list[Path], out_dir: Path | None = None,
+              deployments: list[str] | None = None, selection: dict | None = None) -> tuple[list[Finding], dict]:
+    """A-CODE-10: calls outside the applicable SCA 4.1 AEP function list, per component.
+
+    Reads the user-owned sources of each component and, when a generated tree is given, the
+    generated sources of the component (``gen/components/<Component>``). Findings are warnings and
+    carry the label of the data file: the lists are indicative.
+    """
+    stats: dict = {"status": "skipped", "label": aep.LABEL, "data_file": aep.DATA_PATH.name, "files": 0,
+                   "generated_files": 0, "shared_files": 0, "calls": 0, "profiles": {}, "skipped_tests": 0}
+    if not model:
+        stats["reason"] = "no valid model: the component and domain of a file are unknown"
+        return [], stats
+    try:
+        data = aep.load_profiles()
+        selection = aep.check_selection(selection, data)
+    except (aep.AepDataError, ValueError) as exc:
+        stats.update(status="unavailable", reason=str(exc)[:300])
+        return [], stats
+    stats["selection"] = dict(sorted(selection.items()))
+    comps = {c["id"]: c for c in model.get("components", []) if isinstance(c.get("id"), str)}
+    message_prefixes = tuple(f"{m['id']}_" for m in model.get("messages", []) if isinstance(m.get("id"), str))
+    user_dir = Path(user_dir)
+    by_comp: dict[str, list[tuple[str, str, str, bool]]] = {}       # component -> (label, file name, text, generated)
+    shared_sources: list[tuple[str, str, str, bool]] = []           # user code outside any component directory
+    for path in files:
+        rel = path.relative_to(user_dir)
+        text = _read_source(path)
+        if text is None:
+            continue
+        entry = (f"user/{rel.as_posix()}", path.name, text, False)
+        if len(rel.parts) < 2 or rel.parts[0] not in comps:
+            shared_sources.append(entry)
+        else:
+            by_comp.setdefault(rel.parts[0], []).append(entry)
+    for comp_id in comps:
+        for path in _generated_sources(out_dir, "components", comp_id):
+            text = _read_source(path)
+            if text is not None:
+                by_comp.setdefault(comp_id, []).append((f"gen/components/{comp_id}/{path.name}", path.name, text, True))
+    shared: set[str] = set()                # message codecs and other generated headers every component may call
+    for path in _generated_sources(out_dir, "common"):
+        if aep.is_header(path.name):
+            text = _read_source(path)
+            if text is not None:
+                shared |= aep.declared_names(text)
+    for _, _, text, _ in shared_sources:      # shared user code may be called from any component
+        shared |= aep.declared_names(text)
+    # Shared user code can be linked into any component, so it has to fit every profile in use.
+    shared_profiles: dict[str, list[str]] = {}
+    for comp in comps.values():
+        for pid, why in aep.component_profiles(model, comp, None, deployments, selection, data).items():
+            shared_profiles.setdefault(pid, []).extend(f"component '{comp['id']}': {w}" for w in why[:1])
+    all_prefixes = tuple(f"{cid}_" for cid in comps) + message_prefixes
+    findings: list[Finding] = []
+    used: dict[str, str] = {}
+    work = [(None, shared_sources)] + [(comp_id, by_comp[comp_id]) for comp_id in sorted(by_comp)]
+    for comp_id, sources in work:
+        comp = comps.get(comp_id) if comp_id else None
+        own = set(shared)
+        for _, _, text, _ in sources:
+            own |= aep.declared_names(text)
+        impl_ids = {i.get("id") for i in comp.get("implementations", [])} if comp else set()
+        owner = f"'{comp_id}'" if comp_id else "the user code"
+        for label, name, text, generated in sources:
+            stem = name.rsplit(".", 1)[0]
+            if stem.startswith("test_"):
+                stats["skipped_tests"] += 1          # host-side unit tests are not deployed component code
+                continue
+            if comp is None:
+                profiles = {pid: why[:3] for pid, why in shared_profiles.items()}
+                prefixes = all_prefixes
+                stats["shared_files"] += 1
+            else:
+                impl_id = stem[len(comp_id) + 1:] if stem.startswith(comp_id + "_") else None
+                profiles = aep.component_profiles(model, comp, impl_id if impl_id in impl_ids else None, deployments,
+                                                  selection, data)
+                prefixes = (comp_id + "_",) + message_prefixes
+            if not profiles:
+                continue
+            items, n_calls = aep.check_file(text, label, own, prefixes, profiles, data,
+                                            is_cpp=aep.is_cpp_file(name), generated=generated)
+            stats["files"] += 1
+            stats["generated_files"] += int(generated)
+            stats["calls"] += n_calls
+            for pid in profiles:
+                used[pid] = data["profiles"][pid]["title"]
+            for item in items:
+                titles = " and ".join(data["profiles"][pid]["title"] for pid in item["outside"])
+                if item["kind"] == "outside_profile":
+                    message = (f"{item['name']}() ({', '.join(item['groups'])}) is outside the {titles} function "
+                               f"list [indicative]")
+                else:
+                    message = (f"{item['name']}() is not in the {titles} function list and is not a function of "
+                               f"{owner} or of the wf_ runtime [indicative]")
+                findings.append(_finding(
+                    "A-CODE-10", f"{label}:{item['line']}", message,
+                    {"file": label, "line": item["line"], "lines": item["lines"], "function": item["function"],
+                     "call": item["name"], "kind": item["kind"], "posix_groups": item["groups"],
+                     "component": comp_id or "", "profiles_checked": item["checked"], "outside": item["outside"],
+                     "applies_because": item["why"], "generated": generated, "basis": aep.LABEL}))
+    stats["status"] = "ran"
+    stats["profiles"] = dict(sorted(used.items()))
+    return findings, stats
+
+
 def check_code(model: dict | None, user_dir: Path, out_dir: Path | None = None,
                deployments: list[str] | None = None, pack_dirs: list[Path] | None = None,
-               cppcheck: str = "auto", thresholds: dict | None = None) -> tuple[list[Finding], dict]:
-    """Code findings on user-owned sources under ``user_dir``."""
+               cppcheck: str = "auto", thresholds: dict | None = None,
+               aep_selection: dict | None = None) -> tuple[list[Finding], dict]:
+    """Code findings on user-owned sources under ``user_dir``.
+
+    ``aep_selection`` overrides the AEP profile of rule A-CODE-10 per board domain or target kind,
+    for example ``{"rpu": "sca_aep"}`` or ``{"*": "off"}``.
+    """
     th = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
     user_dir = Path(user_dir)
+    if model:
+        model = lowered_view(model)
     files, skipped = list_user_sources(user_dir, out_dir)
     findings: list[Finding] = []
     defined: dict[str, dict[str, set[str]]] = {}     # component dir -> file name -> defined functions
@@ -1123,8 +1487,10 @@ def check_code(model: dict | None, user_dir: Path, out_dir: Path | None = None,
         cpp_findings, status = run_cppcheck([f for f in files if not f.name.lower().endswith((".h", ".hpp", ".hh", ".hxx"))],
                                             user_dir, includes, th["cppcheck_timeout_s"], th["cppcheck_max_findings"])
         findings.extend(cpp_findings)
+    aep_findings, aep_stats = check_aep(model, user_dir, files, out_dir, deployments, aep_selection)
+    findings.extend(aep_findings)
     stats = {"user_dir": str(user_dir), "user_dir_exists": user_dir.is_dir(), "files": len(files),
-             "functions": n_functions, "skipped": skipped, "cppcheck": status}
+             "functions": n_functions, "skipped": skipped, "cppcheck": status, "aep": aep_stats}
     return findings, stats
 
 
@@ -1152,7 +1518,7 @@ def merge_findings(findings: list[Finding]) -> list[dict]:
 
 def run_checks(model_path: Path, deployment: str | None = None, out_dir: Path | None = None,
                user_dir: Path | None = None, pack_dirs: list[Path] | None = None, scope: str = "all",
-               cppcheck: str = "auto", thresholds: dict | None = None) -> dict:
+               cppcheck: str = "auto", thresholds: dict | None = None, aep_selection: dict | None = None) -> dict:
     """Run the analysers and return a JSON-serialisable report. Never raises on a bad model."""
     model_path = Path(model_path)
     user_dir = Path(user_dir) if user_dir else model_path.resolve().parent / "user"
@@ -1191,7 +1557,7 @@ def run_checks(model_path: Path, deployment: str | None = None, out_dir: Path | 
              "skipped": [], "cppcheck": "disabled"}
     if scope in ("all", "code"):
         code_findings, stats = check_code(model if schema_ok else None, user_dir, out_dir, dep_ids, pack_dirs,
-                                          cppcheck, thresholds)
+                                          cppcheck, thresholds, aep_selection)
         findings.extend(code_findings)
     merged = merge_findings(findings)
     by_rule: dict[str, int] = {}
@@ -1227,6 +1593,13 @@ def format_report(report: dict) -> str:
         if scan.get("user_dir_exists"):
             lines.append(f"code scan: {scan.get('files', 0)} user file(s), {scan.get('functions', 0)} function(s), "
                          f"cppcheck {scan.get('cppcheck')}")
+            aep_scan = scan.get("aep") or {}
+            if aep_scan.get("status") == "ran" and aep_scan.get("files"):
+                lines.append(f"AEP check (A-CODE-10): {aep_scan['files']} file(s), {aep_scan.get('calls', 0)} call(s) "
+                             f"against {', '.join(aep_scan.get('profiles', {}).values()) or 'no profile'}; "
+                             f"{aep_scan.get('label', aep.LABEL)}")
+            elif aep_scan.get("status") == "unavailable":
+                lines.append(f"AEP check (A-CODE-10) did not run: {aep_scan.get('reason', '')}")
         else:
             lines.append("code scan: no user directory yet (nothing to scan)")
     s = report.get("summary", {})
@@ -1236,4 +1609,5 @@ def format_report(report: dict) -> str:
 
 __all__ = ["RULES", "COMPILER_RULES", "DEFAULT_THRESHOLDS", "Finding", "FileContext", "rule_table", "explain_rule",
            "build_view", "check_architecture", "check_code", "scan_source", "file_context", "component_hooks",
-           "run_checks", "format_report", "merge_findings", "list_user_sources", "run_cppcheck"]
+           "run_checks", "format_report", "merge_findings", "list_user_sources", "run_cppcheck", "check_aep",
+           "lowered_view"]

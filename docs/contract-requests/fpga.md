@@ -3,7 +3,7 @@
 None of these blocks package F: the backend, the Verilated process and their tests work with the
 contract and the other packages as they are. Each request says what was done in the meantime.
 
-## F-1: `wf run --set` for an instance in a Verilated FPGA process
+## F-1: `wf run --set` for an instance in a Verilated FPGA process (RESOLVED: `wf run OUT --set phy.gain=3` works)
 
 **What.** The process contract (section 7) gives every process `--set <instance>.<property>=<value>`.
 `wf_<process>` of a `verilated_process` implements it: the value is range checked and written to

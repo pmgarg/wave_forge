@@ -174,6 +174,7 @@ typedef struct {
     void *arg;
     wf_osal_event done;
     bool joinable;
+    wf_context_sched sched;   /* only the fields the platform knows, see wf_osal_thread_sched */
 } thread_impl;
 _Static_assert(sizeof(thread_impl) <= sizeof(wf_osal_thread), "thread storage");
 _Static_assert(_Alignof(thread_impl) <= _Alignof(wf_osal_thread), "thread alignment");
@@ -252,6 +253,10 @@ wf_status wf_osal_thread_create(wf_osal_thread *thread, const wf_osal_thread_con
         name[n] = '\0';
         (void)pthread_setname_np(t->thread, name);
     }
+    /* Affinity and priority are applied when the OS allows it. A request that cannot be
+     * met does not stop the thread; what happened is recorded for wf_context_get_sched. */
+    cpu_set_t now_set;
+    t->sched.affinity_result = WF_SCHED_APPLIED;
     if (cfg->affinity != NULL && cfg->affinity_count > 0u) {
         cpu_set_t set;
         CPU_ZERO(&set);
@@ -260,20 +265,62 @@ wf_status wf_osal_thread_create(wf_osal_thread *thread, const wf_osal_thread_con
                 CPU_SET((size_t)cfg->affinity[i], &set);
             }
         }
-        (void)pthread_setaffinity_np(t->thread, sizeof(set), &set); /* best effort */
+        int arc = pthread_setaffinity_np(t->thread, sizeof(set), &set);
+        if (arc != 0) {
+            t->sched.affinity_result = (arc == EPERM) ? WF_SCHED_DENIED : WF_SCHED_UNSUPPORTED;
+        } else if (pthread_getaffinity_np(t->thread, sizeof(now_set), &now_set) == 0) {
+            for (uint32_t i = 0; i < cfg->affinity_count; i++) {
+                if (cfg->affinity[i] < 0 || cfg->affinity[i] >= CPU_SETSIZE ||
+                    !CPU_ISSET((size_t)cfg->affinity[i], &now_set)) {
+                    t->sched.affinity_result = WF_SCHED_PARTIAL; /* a requested CPU does not exist here */
+                }
+            }
+        }
+    }
+    if (pthread_getaffinity_np(t->thread, sizeof(now_set), &now_set) == 0) {
+        int n = CPU_COUNT(&now_set);
+        t->sched.effective_cpus = (n > 0) ? (uint32_t)n : 0u;
     }
     /* Real-time scheduling needs privileges, so it is opt-in: WF_RT_SCHED=1 maps
      * model priority 1..99 onto SCHED_FIFO 1..99. Priority 0 stays SCHED_OTHER. */
-    if (cfg->priority > 0u && env_enabled("WF_RT_SCHED")) {
-        struct sched_param sp;
-        memset(&sp, 0, sizeof(sp));
-        int lo = sched_get_priority_min(SCHED_FIFO);
-        int hi = sched_get_priority_max(SCHED_FIFO);
-        int p = (int)cfg->priority;
-        sp.sched_priority = (p < lo) ? lo : (p > hi) ? hi : p;
-        (void)pthread_setschedparam(t->thread, SCHED_FIFO, &sp); /* best effort */
+    t->sched.requested_policy = (cfg->priority > 0u) ? WF_SCHED_FIFO : WF_SCHED_OTHER;
+    t->sched.priority_result = WF_SCHED_APPLIED;
+    if (cfg->priority > 0u) {
+        if (!env_enabled("WF_RT_SCHED")) {
+            t->sched.priority_result = WF_SCHED_NOT_ENABLED;
+        } else {
+            struct sched_param sp;
+            memset(&sp, 0, sizeof(sp));
+            int lo = sched_get_priority_min(SCHED_FIFO);
+            int hi = sched_get_priority_max(SCHED_FIFO);
+            int p = (int)cfg->priority;
+            sp.sched_priority = (p < lo) ? lo : (p > hi) ? hi : p;
+            int src = pthread_setschedparam(t->thread, SCHED_FIFO, &sp);
+            if (src != 0) {
+                t->sched.priority_result = (src == EPERM) ? WF_SCHED_DENIED : WF_SCHED_UNSUPPORTED;
+            }
+        }
+    }
+    struct sched_param got;
+    int policy = SCHED_OTHER;
+    memset(&got, 0, sizeof(got));
+    if (pthread_getschedparam(t->thread, &policy, &got) == 0) {
+        t->sched.effective_policy = (policy == SCHED_FIFO) ? WF_SCHED_FIFO
+                                    : (policy == SCHED_RR) ? WF_SCHED_RR : WF_SCHED_OTHER;
+        t->sched.effective_priority = (got.sched_priority > 0) ? (uint32_t)got.sched_priority : 0u;
     }
     return WF_OK;
+}
+
+void wf_osal_thread_sched(const wf_osal_thread *thread, wf_context_sched *out)
+{
+    const thread_impl *t = (const thread_impl *)(const void *)thread;
+    out->requested_policy = t->sched.requested_policy;
+    out->effective_policy = t->sched.effective_policy;
+    out->effective_priority = t->sched.effective_priority;
+    out->priority_result = t->sched.priority_result;
+    out->effective_cpus = t->sched.effective_cpus;
+    out->affinity_result = t->sched.affinity_result;
 }
 
 wf_status wf_osal_thread_join(wf_osal_thread *thread, uint64_t timeout_us)

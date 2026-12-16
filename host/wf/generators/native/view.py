@@ -616,7 +616,7 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
 
     n_props = sum(len(i["properties"]) for i in inst_views)
     extra_json = sum(json_value_bytes(p) for i in local for p in i["properties"] if p["type"] not in SCALAR_BYTES)
-    result_bytes = (512 + 96 * len(inst_views) + 112 * n_props + extra_json + 320 * (len(senders) + len(ingresses))
+    result_bytes = (768 + 96 * len(inst_views) + 112 * n_props + extra_json + 384 * (len(senders) + len(ingresses))
                     + 224 * (len(contexts) + 1))
     result_bytes = (result_bytes + 255) // 256 * 256
 

@@ -409,6 +409,7 @@ export function StudioProvider({ session: initialSession, children }: { session:
       setFilesVersion((v) => v + 1);
       return result.ok;
     } catch (err) {
+      record("generate", false);
       push({ kind: "note", status: "fail", title: `Generate failed: ${failureText(err)}` });
       return false;
     } finally {
@@ -445,6 +446,7 @@ export function StudioProvider({ session: initialSession, children }: { session:
       setFilesVersion((v) => v + 1);
       return status === "ok";
     } catch (err) {
+      record(kind, false);
       push({ kind: "note", status: "fail", title: `${label} failed: ${failureText(err)}` });
       return false;
     } finally {

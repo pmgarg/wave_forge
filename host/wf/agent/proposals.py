@@ -18,8 +18,9 @@ from wf.agent.catalogue import Catalogue
 from wf.agent.project import (MAX_USER_FILE_BYTES, Project, atomic_write, digest, pretty_json, sha256_bytes,
                               sorted_json_lines, validate_model_obj)
 from wf.diagnostics import Diagnostics
+from wf.lower import operations_of
 from wf.model import canonical_json, load_pack
-from wf.resolve import FPGA_TRANSPORTS, IN_PROCESS_TRANSPORTS
+from wf.resolve import FPGA_TRANSPORTS, IN_PROCESS_TRANSPORTS, message_layout
 
 PROPOSAL_ID_RE = re.compile(r"^p[0-9a-f]{12}$")
 MAX_PROPOSALS = 500
@@ -54,6 +55,27 @@ def _find(items: list[dict], key: str, value) -> tuple[int, dict | None]:
     return -1, None
 
 
+def _operation_message_sizes(model: dict, conn: dict) -> dict[str, int]:
+    """Wire sizes of the request and reply messages of a connection between request/reply or operations ports."""
+    inst_id, _, port_id = str(conn.get("from", "")).partition(".")
+    _, inst = _find(model.get("assembly", {}).get("instances", []), "id", inst_id)
+    _, comp = _find(model.get("components", []), "id", (inst or {}).get("component"))
+    _, port = _find((comp or {}).get("ports", []), "id", port_id)
+    _, iface = _find(model.get("interfaces", []), "id", (port or {}).get("interface"))
+    if not iface or iface.get("style") not in ("request_reply", "operations"):
+        return {}
+    sizes: dict[str, int] = {}
+    for op in operations_of(iface):
+        for key in ("request", "reply"):
+            _, msg = _find(model.get("messages", []), "id", op.get(key))
+            if msg:
+                try:
+                    sizes[msg["id"]] = message_layout(msg)["max_wire_bytes"]
+                except (KeyError, TypeError, ValueError):
+                    pass
+    return sizes
+
+
 def evaluate_transports(model: dict, deployment_id: str, connection_id: str,
                         pack_dirs: list[Path] | None = None) -> dict:
     """Which transports the board offers for a connection and whether each compiles.
@@ -79,6 +101,13 @@ def evaluate_transports(model: dict, deployment_id: str, connection_id: str,
         "message_max_wire_bytes": (vc["layout"] or {}).get("max_wire_bytes"),
         "current": current, "recommended": None, "candidates": [],
     }
+    if vc["layout"] is None:
+        # A request/reply or operations connection carries several messages (it is lowered to one push
+        # connection per request and reply, all with this binding): report them and the largest.
+        sizes = _operation_message_sizes(model, conn)
+        if sizes:
+            info["messages"] = sorted(sizes)
+            info["message_max_wire_bytes"] = max(sizes.values())
     bi, _ = _find(dep["bindings"], "connection", connection_id)
     for offered in vc["candidates"]:
         trial = copy.deepcopy(model)

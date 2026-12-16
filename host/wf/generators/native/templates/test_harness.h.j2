@@ -72,7 +72,13 @@ void {{ c.id }}_harness_{{ p.id }}_set_full(bool full);
  * Set a read-write property the way the application manager does (through configure,
  * so on_configure runs). Read any property with {{ c.id }}_get_<property>({{ c.id }}_harness_self()). */
 {% for p in c.properties if not p.readonly %}
+{% if p.shape == "scalar" %}
 wf_status {{ c.id }}_harness_configure_{{ p.id }}({{ p.c_type }} value);
+{% elif p.shape == "string" %}
+wf_status {{ c.id }}_harness_configure_{{ p.id }}(const char *text);   /* WF_INVALID when longer than {{ p.macro_max }} */
+{% else %}
+wf_status {{ c.id }}_harness_configure_{{ p.id }}(const {{ p.c_type }} *value);
+{% endif %}
 {% endfor %}
 {% endif %}
 

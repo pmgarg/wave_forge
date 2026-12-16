@@ -1,10 +1,10 @@
 {
   "manifest_version": 2,
   "modules": {
-    "catalogue.py": "f1adf0c8fb6b09cfe6a5aeebf99ae3ca0e8fd924cb0203c1559310a0131fffe5",
+    "catalogue.py": "7fc3e592aedac6b6faa232c6e67233bf6af510a87f4990f215d1b5acd625754e",
     "project.py": "fc69e10473b7de9ded2b2b99ea4009704abdf99f93f6560cf42b6e48e4e9be00",
-    "proposals.py": "bc43872f21340a298011fca1a5a5c0ca9ad377163de54dca345f415ad2ffad87",
-    "tools.py": "78b141bab56a89d3acf87dd52ac129b2c81fa500d22b6e9fa5034903030cc649"
+    "proposals.py": "3d4b2611bdf1b6a15feddf241c3fc97d840f9dc1acc97a33e36f6f72bbad26b0",
+    "tools.py": "c426cba8ba3c81f3485a8266b4e0e875127954efdc2ab16835edfce0adecdb81"
   },
   "note": "Pinned sha256 of each tool's definition (name, effect, description, input and output schema) and of the source files that hold the handlers. Regenerate with `wf agent manifest --write` after a reviewed change.",
   "tools": {
@@ -118,7 +118,7 @@
     },
     "set_property": {
       "effect": "propose",
-      "sha256": "e43c8d24833133a720d058bc7d9e7c2666855a8066432479884812e9e9b0886e"
+      "sha256": "6ec61a7ec31ba947abc59aeccca5a200573230acfc170c9b61af5a375b2957b7"
     },
     "validate": {
       "effect": "compute",

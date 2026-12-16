@@ -497,7 +497,7 @@ export function laneLayout(instances: Instance[], connections: Connection[], lan
     const key = `${laneOf(inst.id)}|${r}`;
     const n = taken.get(key) ?? 0;
     taken.set(key, n + 1);
-    positions[inst.id] = { x: 150 + r * NODE_PITCH_X, y: LANE_PAD + n * LANE_SLOT };
+    positions[inst.id] = { x: 44 + r * 330, y: LANE_PAD + n * LANE_SLOT };
   }
   return positions;
 }

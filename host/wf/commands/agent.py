@@ -66,9 +66,11 @@ def cmd_check(args) -> int:
     if not Path(args.model).is_file():
         print(f"error: model file not found: {args.model}", file=sys.stderr)
         return 2
+    from wf.agent import aep
+    selection = aep.parse_selection(args.aep)          # a bad value is a ValueError: message and exit code 2
     report = checks.run_checks(Path(args.model), args.deployment, Path(args.out) if args.out else None,
                                Path(args.user_dir) if args.user_dir else None, _pack_dirs(args), args.scope,
-                               "off" if args.no_cppcheck else "auto")
+                               "off" if args.no_cppcheck else "auto", aep_selection=selection)
     if args.json:
         _print_json(report)
     else:
@@ -93,6 +95,37 @@ def cmd_rules(args) -> int:
         print(f"{r['rule_id']:11} {label[r['severity']]:8} {r['scope']:13} {r['title']}")
         if r["rationale"] and r["rationale"] != r["title"]:
             print(f"{'':34} {r['rationale']}")
+    return 0
+
+
+@_guarded
+def cmd_aep(args) -> int:
+    """Print the function lists rule A-CODE-10 checks against."""
+    from wf.agent import aep
+    doc = aep.describe()
+    if args.profile and args.profile not in doc["profiles"]:
+        print(f"error: unknown profile '{args.profile}' (use one of: {', '.join(doc['profiles'])})", file=sys.stderr)
+        return 2
+    if args.json:
+        _print_json(doc)
+        return 0
+    print(doc["label"])
+    for note in doc["notes"]:
+        print(f"  {note}")
+    for pid, profile in doc["profiles"].items():
+        if args.profile and pid != args.profile:
+            continue
+        print(f"\n{pid}: {profile['title']} (default for target kind: {', '.join(profile['default_for']) or 'none'}; "
+              f"{profile['functions']} functions)")
+        for group in profile["groups"]:
+            print(f"  {group}: {' '.join(doc['groups'][group])}" if args.profile else f"  {group}")
+        for group, names in profile["partial"].items():
+            print(f"  {group} (partly): {' '.join(names)}")
+        if args.profile:
+            missing = sorted(g for g in doc["groups"] if g not in profile["groups"] and g not in profile["partial"])
+            print(f"  not included: {' '.join(missing)}")
+    print(f"\nalways allowed: names starting with {', '.join(doc['always_allowed']['prefixes'])}, the component's own "
+          "functions, and C language macros; dynamic memory is reported by A-CODE-01")
     return 0
 
 
@@ -326,6 +359,10 @@ def register(subparsers) -> None:
     p.add_argument("--user-dir", help="directory of user-owned code (default: <model dir>/user)")
     p.add_argument("--scope", choices=["all", "architecture", "code"], default="all")
     p.add_argument("--no-cppcheck", action="store_true", help="skip the optional cppcheck pass")
+    p.add_argument("--aep", action="append", metavar="DOMAIN=PROFILE",
+                   help="AEP profile for rule A-CODE-10 per board domain or target kind (sca_aep, lw_aep or off), "
+                        "for example --aep rpu=sca_aep; a bare `--aep off` turns the rule off. Default: lw_aep for "
+                        "rtos, sca_aep for linux (repeatable)")
     p.add_argument("--strict", action="store_true", help="exit 2 on warnings as well as errors")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_check)
@@ -334,6 +371,11 @@ def register(subparsers) -> None:
     p.add_argument("--all", action="store_true", help="include the compiler's diagnostic rules")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_rules)
+
+    p = sub.add_parser("aep", help="print the indicative SCA 4.1 AEP function lists used by rule A-CODE-10")
+    p.add_argument("--profile", help="list the functions of one profile (sca_aep or lw_aep)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_aep)
 
     p = sub.add_parser("manifest", help="verify the pinned tool manifest, or rewrite it with --write")
     p.add_argument("--write", action="store_true", help="pin the current tool definitions")

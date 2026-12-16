@@ -1,15 +1,15 @@
 # Review 04: requirements and claims
 
 Independent review for the product owner. I did not write any of WaveForge. Every verdict below
-rests on something I ran or opened myself on 16 December 2026 between 16:15 and 16:50 UTC; a
+rests on something I ran or opened myself on 16 December 2026 between 16:15 and 16:56 UTC; a
 sentence in a project document was never taken as evidence. Experiments are listed in section 9
 (E01 to E30) and were run on copies under `/tmp/claude-0/s/343991668916/scratchpad/review4/`.
 I changed nothing in the repository except this file, `assets/04/rtm-reviewed.csv` and the
 screenshots under `assets/04/`.
 
 **The repository moved during the review.** Commits `5c0036d`, `030f94f`, `12b4398`, `813b70c`,
-`4fa8028`, `fcf9b72`, `719965f` and `613749d` landed while I worked, and at 16:48 the working tree
-again held uncommitted changes to the runtime and the native generator. Each result names the
+`4fa8028`, `fcf9b72`, `719965f`, `613749d` and `73a3dd1` landed while I worked, and from 16:48 the
+working tree again held uncommitted changes to the runtime and the generators. Each result names the
 time it was measured. Finding B2 is about this.
 
 Not done by me: no call to a hosted LLM (no key, and project data must not leave the machine), no
@@ -17,29 +17,19 @@ hardware, no Vivado, no official SCA files. Security depth is in `03-security.md
 
 ## 1. Executive summary
 
-1. **Can be shown with confidence:** the reference waveform on Linux. `scripts/demo.sh` passed at
-   16:19, 16:39 and 16:48 (validate, generate 67 files, strict build, 36 component tests, 2000 of
-   2000 PDUs, heap violations 0), and also with the network removed.
-2. Also solid: the same model on Linux + FreeRTOS simulator (`host_split`) and with the PHY as
-   RTL in Verilator (`host_full`); cross-build for `zcu102`; the studio on the reference model for
-   all four deployments; adding a board with `wf pack new`; the agent checks, proposals with
-   approval, and the MCP tool server.
-3. **Must not be claimed:** "SCA compliant". The output is SCA-shaped descriptors, IDL and C++
-   adapters, never validated against the official files, with no core framework and no standard
-   transfer mechanism; the running waveform contains no SCA symbol at all.
-4. Must not be claimed: anything on a real Zynq board, bare metal, PMR for STL as a delivered
-   feature, an LLM assistant that has been run live, or a proof of zero allocation (the guard does
-   not see allocations made inside the C library).
-5. **Fix first:** freeze the tree. In 30 minutes I saw the demo script fail once (16:31), the test
-   suite go from 0 to 2 failures, then to a different failure caused by a runtime change in
-   progress. Tag a commit, run the suite and the demo on it, present only from that.
-6. Fix second: do not draw a new waveform live. A freshly drawn waveform builds, then "Run" waits
-   60 s and shows a red "failed", and library components carry no logic (0 messages).
-7. Fix third: rebuild the document zip. It was built at 15:50 and says the studio, agent, RTOS,
-   FPGA and tests are "being implemented"; its traceability matrix says NOT_RUN for all 121 rows.
-8. Owner's 27 requirements: 14 met, 10 partial, 2 not met (bare metal, IRSA), 1 not verifiable
-   here (live LLM). Traceability matrix: 81 PASS, 28 PARTIAL, 9 NOT_RUN, 3 BLOCKED, 0 FAIL.
-9. Findings: 2 blockers, 10 major, 13 minor, 9 notes.
+- **Show:** the reference waveform on Linux with `scripts/demo.sh`: 36 tests, 2000 of 2000 PDUs, heap violations 0.
+- **Show:** the same model on Linux + FreeRTOS simulator + Verilator PHY; `zcu102` cross-build; `wf pack new`.
+- **Show:** the studio on the reference model (four deployments); agent checks, proposals, MCP server.
+- **Do not claim** "SCA compliant": the output is SCA-shaped and unvalidated; the running waveform holds no SCA symbol.
+- **Do not claim** anything on a real board, bare metal, IRSA, or an LLM assistant that has run live.
+- **Do not claim** PMR for STL as delivered, or a proof of zero allocation (calls inside the C library are unseen).
+- **Fix 1:** freeze the tree. In 40 minutes the demo script failed twice (still failing at 16:56) and the suite went from 0 to 2 failures.
+- **Fix 2:** do not draw a new waveform live: Run waits 60 s, then shows "failed"; library components have no logic.
+- **Fix 3:** rebuild the document zip: built at 15:50, calls most parts "being implemented", matrix all NOT_RUN.
+- **Fix 4:** walk the new-model path of the studio after the freeze: error page at 16:42, gallery at 16:52, Generate crashed.
+- Owner's 27 requirements: 14 met, 10 partial, 2 not met (bare metal, IRSA), 1 not verifiable here (live LLM).
+- Traceability matrix, 121 rows: 81 PASS, 28 PARTIAL, 9 NOT_RUN, 3 BLOCKED, 0 FAIL.
+- Findings: 2 blockers, 10 major, 13 minor, 9 notes. Last all-green state I saw: 16:18 to 16:19 (`5c0036d`).
 
 ## 2. The owner's requirements
 
@@ -61,14 +51,14 @@ Status values: MET, PARTIAL, NOT MET, NOT VERIFIABLE HERE.
 | 12 | Agent analyses doubtful things and verifies code structure | MET | E17: 22 rules; seeded `malloc`, `usleep`, stored message pointer, unchecked send all reported with file and line |
 | 13 | Agent corrects | PARTIAL | E18: model edits as proposals with diff, approval, backup, audit. No correction is produced without an LLM; code patches need a caller-supplied diff (M7) |
 | 14 | Meaningful LLM integration when a key is available | NOT VERIFIABLE HERE | Only the mock provider ran (E20). The hosted providers were never called by anyone, by the project's own statement and by this review |
-| 15 | Known components as tools and MCP tools | MET | `wf agent call ... catalogue` returns the library; MCP stdio round trip test passes; `wf agent manifest` reports "manifest matches" |
+| 15 | Known components as tools and MCP tools | MET | Catalogue search returns the reference components (test I ran); the mock-driven draft built a model from library ids (E20); MCP stdio round-trip test passes; `wf agent manifest` reports "manifest matches" |
 | 16 | Up-to-date security of the agent layer | PARTIAL | Verified: tools pinned by manifest, apply impossible without `--allow-apply` and `--approve`, stale and tampered proposals refused, injection test with the mock. Not done (deferred in the SRS): isolated tool runner, tamper-evident audit, no self-approval |
 | 17 | Budget-friendly and robust | PARTIAL | Step, token, time and tool-result budgets are enforced in tests I ran. No live cost figure exists; with the mock the assistant reported about 10,000 input tokens per step (m13) |
 | 18 | SCA first | PARTIAL | E11: SPD, SCD, PRF, SAD, DCD, IDL, C++ base interfaces and adapters are generated for every component. Not validated, not used by the running waveform (B1) |
 | 19 | IRSA second | NOT MET | Nothing in the repository; planned for gate 6 (WF-SCA-09) |
 | 20 | Multiple addable boards | MET | E21: `wf pack new myboard --family zynqmp` then `wf pack test myboard --retarget zcu102` passes; four packs load |
 | 21 | Zynq UltraScale+ first | PARTIAL | E05: A53 process cross-built, R5 sources compile-checked, PL skipped. Packs `zcu102` and `zcu111` are labelled illustrative; no address came from a vendor export |
-| 22 | Demo minimum: complete code structures, files, SCA interfaces, how-to-use guide and tests, at minimum for Linux | MET | E01: generated tree with `gen/sca`, `gen/docs/README.md`, component tests; all pass |
+| 22 | Demo minimum: complete code structures, files, SCA interfaces, how-to-use guide and tests, at minimum for Linux | MET | E01: generated tree with `gen/sca`, `gen/docs/README.md`, component tests; all pass at 16:19, 16:39 and 16:48. Not at 16:31 and 16:53 (B2) |
 | 23 | Showcase a code structure for an "SCA compliant" SDR | PARTIAL | The structure exists (row 18). The word "compliant" has no support (B1) |
 | 24 | Design document | MET | `docs/design.md` exists; inaccuracies listed in m7 |
 | 25 | Colourful block design diagrams | MET | E28: `design-diagrams.html` renders nine colour SVG diagrams without error (`diagrams-html-top.png`); diagram 05 lists the 15 functions that are in the generated `MacScheduler.h` |
@@ -94,10 +84,10 @@ The owner's wording for the showcase is "an SCA compliant SDR".
   2. Every SPD says `type="sca_non_compliant"` and `aepcompliance="aep_non_compliant"`.
   3. There is no core framework: the DCD points at a placeholder
      `EXTERNAL_core_framework_DeviceManager.spd.xml`; nothing can install or launch the SAD.
-  4. All three SPDs name the same executable `wf_apu_main`; SCA expects one loadable or
-     executable per component implementation.
-  5. `CF_base.idl` and `include/CF/CF.hpp` are transcribed by hand, the C++ is not the CORBA
-     mapping and raises no exceptions; `connectUsesPorts` returns `STATICALLY_CONNECTED`.
+  4. All three SPDs name the same executable `wf_apu_main`; a reviewer will ask how three
+     components are launched and addressed from one file.
+  5. `CF_base.idl` and `include/CF/CF.hpp` were written from knowledge of the specification, not
+     taken from the official IDL; the C++ is not the CORBA mapping and raises no exceptions; `connectUsesPorts` returns `STATICALLY_CONNECTED`.
   6. Messages travel in WaveForge's own 24-byte frame, not through a standard transfer mechanism.
   7. The four descriptors new in SCA 4.1 (PDD, ADD, DMD, DPD) are not generated.
   8. `Resource.cpp` writes `component_->state` directly although `wf.h` says the manager owns it
@@ -127,8 +117,9 @@ The owner's wording for the showcase is "an SCA compliant SDR".
   | 16:42 | `719965f` | `wf studio NEW/model.json` prints "the Studio offers the template gallery" but the committed `studio/dist` (built 15:50) shows "The model file could not be opened" (`studio-E-01-new-model-start.png`) |
   | 16:47 | `613749d` + uncommitted runtime change | agent + sca + studio + core: 413 passed, **1 failed**: `tests/sca/test_sca_code.py::test_adapter_drives_a_fake_component_through_the_sca_interfaces` no longer compiles (`missing initializer for member 'wf_property_desc::kinds'`), caused by new fields in `runtime/include/wf/wf.h` |
   | 16:48 | same | demo exit 0 |
+  | 16:52 to 16:55 | `73a3dd1` + uncommitted edit of `host/wf/generators/sca/cpp_text.py` | `wf generate` crashes for every model with `standard: sca`: `AttributeError: module 'wf.generators.sca.cpp_text' has no attribute 'RESOURCE_HPP'`; `scripts/demo.sh` **exit 1**; the studio shows "Generate failed: internal error: AttributeError" (`studio-F-linux_chain-btn-generate.png`). Still so at my last run, 16:56 |
 
-- Consequence: the demo worked at three of four points in half an hour, and each failure had a
+- Consequence: the demo worked at three of six runs in 40 minutes, and each failure had a
   different cause. `docs/status.md` (16:05) describes none of these states.
 - Suggested fix: stop feature work at a fixed hour; tag a commit; on a clean checkout of that tag
   run `python3 -m pytest tests -q`, `scripts/demo.sh`, the studio walk-through; rebuild
@@ -149,17 +140,25 @@ The owner's wording for the showcase is "an SCA compliant SDR".
 - Library components (`library/components/*.json`, seven files) are definitions only. Dragging
   `TrafficGenerator` and `StatsSink` gives empty skeletons: `pdus_sent=0`, every new connection
   shows 0 messages (`studio-B-08-btn-run.png`).
+- The same holds for the new templates: "Linux-only processing chain" created from the gallery at
+  16:52, generated with the native backend, built and run for 800 ms gives `pdus_sent=0` and 0
+  messages on both connections, although its source is configured with `total_pdus=2000`.
 - Suggested fix: for tomorrow, run only the reference waveform; when showing drag and drop, stop
   at Generate and open the skeleton. Later: default duration in the studio Run dialog, a message
   on timeout, and reference logic shipped with library components.
 
-**M2. Starting from an empty folder does not work as the user guide says.**
+**M2. Starting from an empty folder did not work for most of the review and is not verified end to end.**
 - Reproduce: `wf studio my_waveform/model.json` in an empty directory (user guide, section 2).
 - Evidence: at `5c0036d`: "model file not found", exit 2, and there is no `wf new` or `wf init`.
   At `719965f` (16:42): the server starts and announces a template gallery, the browser shows
   "The model file could not be opened … Fix the file in a text editor" because `studio/dist` was
-  not rebuilt (E16). The plan tracker marks this item (DEMO-04) DONE.
-- Suggested fix: rebuild `studio/dist`, walk the path in a browser, then update the guide.
+  not rebuilt (E16). The plan tracker marked this item (DEMO-04) DONE at 16:45.
+  At 16:52 `studio/dist` was rebuilt (uncommitted): the page now offers four templates
+  (`studio-E-02-new-model-start-1652.png`) and "Create model" writes `model.json` and opens the
+  canvas (`studio-F-linux_chain-01-created.png`). I could not complete Generate, Build, Run from
+  there because of the generator crash in B2; with the native backend alone on the command line
+  the template builds and runs but sends nothing (M1).
+- Suggested fix: after the freeze, walk the whole path in a browser, then update the guide.
 
 **M3. The document package and its zip are stale and contradict the status page.**
 - Evidence (E29): `baseline/WaveForge_Engineering_Baseline_v0.2.zip` and
@@ -302,15 +301,15 @@ and check `third_party/freertos` is present on the demo machine.
 | design.md | Compiler warns on RPMsg data links | Error with the delivered pack | m7 |
 | design.md | Generated tree holds no host paths | `gen/` holds none; the manifest does | m7 |
 | design.md | Memory profile semantics | Consistent with 07-Runtime-memory.md and the diagram; STATIC_ONLY equals NO_HEAP in enforcement | M4 |
-| user-guide.md | `wf studio my_waveform/model.json` "from an empty folder" | Did not work at any point I tested | M2 |
+| user-guide.md | `wf studio my_waveform/model.json` "from an empty folder" | Failed at 16:20 and 16:42; opens a template gallery from 16:52; not completed end to end | M2 |
 | user-guide.md | Exit codes 0, 2, 3, 4, 5 | 1 also occurs | m6 |
-| user-guide.md | validate, plan, generate, build, run, test, deployments, packs, pack list/show/new/test, agent check/ask/call/apply/draft/manifest | All executed as written on the reference model | E01 to E22 |
+| user-guide.md | The commands validate, plan, generate, build, run, test, deployments, packs, pack list/show/new/test, agent check/ask/call/apply/draft/manifest exist and work | Holds on the reference model | E01 to E22 |
 | baseline STATUS.md, README | Studio, agent, RTOS, FPGA "being implemented"; "33 passing tests" | Stale, understates | M3 |
 | baseline 09-SCA-conformance.md | "Not a compliance claim"; negative SPD attributes on purpose | Accurate, matches the generated files | E11 |
 | baseline 07-Runtime-memory.md | Heap guard limits (shared libraries, `operator new`) | Accurate; confirmed by E08 | M4 |
 | agent README | Apply keeps "original key order" | False | M7 |
 | studio label | "C++ (pmr)" | Over-suggests | M5 |
-| plan tracker | DEMO-04 studio templates DONE | The built UI did not contain it at 16:42 | M2 |
+| plan tracker | DEMO-04 studio templates DONE (16:45) | The built UI did not contain it at 16:42; it did at 16:52 | M2 |
 
 ## 5. Contract requests
 
@@ -318,7 +317,7 @@ and check `third_party/freertos` is present on the demo machine.
 |---|---|---|
 | sca C-1: declare `lxml` | Open | Tests skip without it; descriptors are then not parsed in tests on a clean machine |
 | sca C-2: build adapters from `gen/CMakeLists.txt` | Item 3 resolved by `030f94f`; library built, not linked into any executable | B1 |
-| sca C-3: per-component life-cycle functions | Open at 16:46 (adapter writes `component_->state`); in progress in the uncommitted runtime change | Adapter and manager can disagree on state |
+| sca C-3: per-component life-cycle functions | Open at 16:46 (adapter writes `component_->state`); a runtime API for it is specified in `sca-completion.md` | Adapter and manager can disagree on state |
 | sca C-4: version and author in the model | Open | SPD has no version; author is a generator note |
 | sca C-5: FPGA proxy placement in the IR | Not verified by me | WF-SCA-04 PARTIAL |
 | native K-1: line writer | Resolved (`wf_write_line` exists and is tested) | none |
@@ -355,9 +354,9 @@ native 82 + 1 skipped / same; packs 184 + 1 skipped / same; runtime 10 / 10 (pyt
 around 14 C test programs, 8 POSIX and 6 FreeRTOS simulator, plus ASan/UBSan, TSan, AArch64 under
 QEMU and a Cortex-R5 compile); sca 133 + 4 skipped / 132 + 1 failed + 4 skipped; studio 41 / 51.
 
-Each package also ran alone at about 16:25 with the same pass counts as run 1, except the studio
-package, which hung on a test that another agent was editing at that moment; I stopped my own
-pytest process. No order dependence seen between the full run and the separate runs.
+Each package also ran alone at about 16:25 with the same pass counts as run 1, except core (35:
+one test had been added) and studio (one failure, then a hang, on a test another agent was
+editing at that moment; I stopped my own pytest process). No order dependence seen between the full run and the separate runs.
 
 Skips (the same 6 every time): 1 native (the missing-simulator path cannot be shown when the
 simulator is present), 1 packs (`WF_PACK_E2E` not set), 4 sca (official DTDs not available).
@@ -377,7 +376,7 @@ PASS 81, PARTIAL 28, NOT_RUN 9, BLOCKED 3, FAIL 0. For priority P0 at gate 1: 51
 
 ## 8. Verified and holds
 
-- The showcase script, end to end, on Linux, three times, and once with no network.
+- The showcase script, end to end, on Linux, three times (it failed twice, B2), and once with no network.
 - One model, four deployments, the same user files; user code is never overwritten; an edited
   generated file is refused; deleting the output and regenerating leaves user files identical.
 - Generation is deterministic (two trees byte-identical); diagnostics are deterministic.
@@ -409,7 +408,7 @@ All under `/tmp/claude-0/s/343991668916/scratchpad/review4/` unless a repository
 
 | Id | What I ran | Result |
 |---|---|---|
-| E01 | `scripts/demo.sh host_linux <dir>` at 16:19, 16:31, 16:39, 16:48 | exit 0, 2, 0, 0 (B2) |
+| E01 | `scripts/demo.sh host_linux <dir>` at 16:19, 16:31, 16:39, 16:48, 16:53, 16:56 | exit 0, 2, 0, 0, 1, 1 (B2) |
 | E02 | `unshare -n bash scripts/demo.sh host_linux <dir>` | exit 0, RESULT: PASS |
 | E03 | `wf generate/test --strict` for `host_split` | PASS, 2 executables, 2000 of 2000, deadline misses 12 |
 | E04 | same for `host_full` | PASS, 3 executables, `loop_count` 2000, about 11 s |
@@ -424,7 +423,7 @@ All under `/tmp/claude-0/s/343991668916/scratchpad/review4/` unless a repository
 | E13 | studio, new component + library components | `studio-B-*.png` |
 | E14 | studio, types, RTOS and C++ implementation, move to `rpu`, `zcu102` | `studio-C-*.png` |
 | E15 | studio, skeleton project, Run | `studio-D-*.png` |
-| E16 | `wf studio` on a path that does not exist, 16:42 | `studio-E-01-new-model-start.png` |
+| E16 | `wf studio` on a path that does not exist, 16:42 and 16:52; create from template, Generate, Build, Run | `studio-E-01-new-model-start.png`, `studio-E-02-new-model-start-1652.png`, `studio-F-linux_chain-*.png` |
 | E17 | `wf agent check` on seeded user code | A-CODE-01, -04, -05, -06 found; static-local case missed |
 | E18 | `wf agent call … set_connection_qos`, `wf agent apply` with and without `--approve` | refused, then applied; backup and audit written; file reformatted |
 | E19 | agent job tools with and without `--allow-apply` | unknown_tool, then real generate/build/run |

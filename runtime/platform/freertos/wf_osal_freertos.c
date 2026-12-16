@@ -195,6 +195,8 @@ typedef struct {
     wf_osal_thread_fn fn;
     void *arg;
     wf_osal_event done;
+    uint32_t task_priority;
+    bool affinity_asked;
 } thread_impl;
 _Static_assert(sizeof(thread_impl) <= sizeof(wf_osal_thread), "thread storage");
 _Static_assert(_Alignof(thread_impl) <= _Alignof(wf_osal_thread), "thread alignment");
@@ -246,7 +248,20 @@ wf_status wf_osal_thread_create(wf_osal_thread *thread, const wf_osal_thread_con
         wf_osal_event_destroy(&t->done);
         return WF_INVALID;
     }
+    t->task_priority = (uint32_t)map_priority(cfg->priority);
+    t->affinity_asked = (cfg->affinity != NULL && cfg->affinity_count > 0u);
     return WF_OK; /* affinity: single-core kernel configuration, nothing to do */
+}
+
+void wf_osal_thread_sched(const wf_osal_thread *thread, wf_context_sched *out)
+{
+    const thread_impl *t = (const thread_impl *)(const void *)thread;
+    out->requested_policy = WF_SCHED_RTOS;
+    out->effective_policy = WF_SCHED_RTOS;
+    out->effective_priority = t->task_priority;
+    out->priority_result = WF_SCHED_APPLIED;
+    out->effective_cpus = 1u;
+    out->affinity_result = t->affinity_asked ? WF_SCHED_UNSUPPORTED : WF_SCHED_APPLIED;
 }
 
 wf_status wf_osal_thread_join(wf_osal_thread *thread, uint64_t timeout_us)

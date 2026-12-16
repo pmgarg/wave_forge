@@ -14,7 +14,7 @@ descriptors and documents. You write the logic: scheduler, routing, application.
 
 ## Quick start
 
-Requirements: Python 3.11+, GCC or Clang, CMake 3.20+, Ninja. Verilator 5 for the FPGA domain.
+Requirements: Python 3.11+, GCC or Clang, CMake 3.16+, Ninja. Verilator 5 for the FPGA domain.
 Node is only needed to rebuild the studio.
 
 ```

@@ -20,8 +20,8 @@ REPO = Path(__file__).resolve().parents[2]
 RUNTIME = REPO / "runtime"
 FREERTOS = REPO / "third_party" / "freertos"
 
-PORTABLE_TESTS = {"test_pool", "test_context", "test_conn", "test_ingress", "test_app"}
-POSIX_TESTS = PORTABLE_TESTS | {"test_shm_ring", "test_unix_socket", "test_heap_guard"}
+PORTABLE_TESTS = {"test_pool", "test_context", "test_conn", "test_ingress", "test_app", "test_sca"}
+POSIX_TESTS = PORTABLE_TESTS | {"test_shm_ring", "test_unix_socket", "test_sca_remote", "test_heap_guard"}
 FREERTOS_TESTS = {f"{name}_freertos" for name in PORTABLE_TESTS} | {"test_freertos_sim"}
 
 ALLOCATORS = ("malloc", "calloc", "realloc", "free", "aligned_alloc", "posix_memalign", "memalign", "valloc",
@@ -168,6 +168,85 @@ def test_runtime_sources_do_not_call_the_allocator() -> None:
             for match in pattern.finditer(text):
                 offenders.append(f"{path.relative_to(REPO)}: {match.group(1)}")
     assert not offenders, offenders
+
+
+# ---------------------------------------------------------------------------------------
+# backward compatibility of wf.h: code written before fields were appended
+# ---------------------------------------------------------------------------------------
+OLD_STYLE_C = """\
+#include "wf/wf.h"
+/* Written against the header as it was before kinds, the connection table and the device
+ * state fields were appended: positional property rows, no new field anywhere. */
+static wf_status q(void *self, uint32_t i, void *v, size_t cap, size_t *n)
+{ (void)self; (void)i; if (cap < 4u) return WF_INVALID; *(uint32_t *)v = 7u; *n = 4u; return WF_OK; }
+static wf_status c(void *self, uint32_t i, const void *v, size_t n)
+{ (void)self; (void)i; (void)v; (void)n; return WF_OK; }
+static const wf_component_ops ops = { .configure = c, .query = q };
+static const wf_property_desc props[2] = {
+    {"gain", WF_T_U32, false, (uint32_t)sizeof(uint32_t)},
+    {"count", WF_T_U32, true, (uint32_t)sizeof(uint32_t)},
+};
+static wf_component comp = {
+    .identifier = "a", .component_type = "A", .kind = WF_KIND_APPLICATION, .ops = &ops, .self = 0,
+    .properties = props, .property_count = 2, .state = WF_STATE_NEW,
+};
+static wf_component *comps[] = { &comp };
+wf_app app = { .name = "old", .components = comps, .count = 1, .stop_requested = 0 };
+
+int wf_main(int argc, char **argv)
+{
+    uint32_t v = 3u;
+    size_t n = 0u;
+    wf_conn_stats cs = {0};
+    (void)argc; (void)argv; (void)cs;
+    if (wf_runtime_init() != WF_OK) return 2;
+    if (wf_app_initialize(&app) != WF_OK) return 3;
+    if (wf_app_configure(&app, "a", "gain", &v, sizeof v) != WF_OK) return 4;
+    if (wf_app_configure(&app, "a", "count", &v, sizeof v) != WF_INVALID) return 5;   /* read-only */
+    if (wf_app_query(&app, "a", "count", &v, sizeof v, &n) != WF_OK || v != 7u) return 6;
+    if (wf_app_start(&app) != WF_OK || comp.state != WF_STATE_RUNNING) return 7;
+    if (wf_app_stop(&app) != WF_OK) return 8;
+    if (wf_app_release(&app) != WF_OK || comp.state != WF_STATE_RELEASED) return 9;
+    if (wf_app_query(&app, "a", "count", &v, sizeof v, &n) != WF_OK) return 10;        /* still readable */
+    wf_write_line("OLD_STYLE ok", 12);
+    wf_runtime_shutdown();
+    return 0;
+}
+"""
+
+OLD_STYLE_CPP = """\
+#include "wf/wf.h"
+static const wf_property_desc props[] = { {"gain", WF_T_U32, false, 4u}, {"count", WF_T_U32, true, 4u} };
+static wf_component comp = { "a", "A", WF_KIND_APPLICATION, nullptr, nullptr, props, 2, WF_STATE_NEW };
+static wf_component *comps[] = { &comp };
+static wf_app app = { "old", comps, 1, 0 };
+int use() { return static_cast<int>(app.count + comp.property_count + props[0].bytes); }
+"""
+
+
+def test_tables_written_before_the_appended_fields_compile_and_behave_the_same(default_build: Path, build_root: Path) -> None:
+    """Generated code of earlier versions: -Wextra -Werror, positional rows, no new field."""
+    need_tools("gcc")
+    work = build_root / "old_style"
+    work.mkdir(parents=True, exist_ok=True)
+    src = work / "old_style.c"
+    src.write_text(OLD_STYLE_C)
+    flags = ["-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-I", RUNTIME / "include"]
+    posix_objects = [p for p in (default_build / "CMakeFiles").rglob("*.o")
+                     if "wf_osal_posix_obj" in str(p) or "wf_main_posix_obj" in str(p)]
+    assert len(posix_objects) == 2, posix_objects
+    exe = work / "old_style"
+    proc = run(["gcc", *flags, src, *posix_objects, default_build / "libwf_runtime.a", "-pthread", "-lrt", "-o", exe])
+    assert proc.returncode == 0, tail(proc)
+    proc = run([exe], timeout=60)
+    assert proc.returncode == 0, f"exit code {proc.returncode}\n{tail(proc)}"
+    assert "OLD_STYLE ok\n" in proc.stdout
+    if shutil.which("g++"):
+        cpp = work / "old_style.cpp"
+        cpp.write_text(OLD_STYLE_CPP)
+        proc = run(["g++", "-std=c++17", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-I", RUNTIME / "include",
+                    "-c", cpp, "-o", work / "old_style_cpp.o"])
+        assert proc.returncode == 0, tail(proc)
 
 
 # ---------------------------------------------------------------------------------------

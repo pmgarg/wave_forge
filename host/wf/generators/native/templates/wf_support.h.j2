@@ -31,7 +31,7 @@ void wfgen_json_bool(wfgen_json *j, bool value);
 void wfgen_json_u64(wfgen_json *j, uint64_t value);
 void wfgen_json_i64(wfgen_json *j, int64_t value);
 void wfgen_json_f64(wfgen_json *j, double value, int digits);   /* null when not finite */
-/* One property value of the given type, read from `value`. */
+/* One scalar property value of the given type, read from `value`. */
 void wfgen_json_property(wfgen_json *j, wf_prop_type type, const void *value);
 
 /* ---- report sections --------------------------------------------------- */
@@ -56,6 +56,15 @@ typedef union {
  * value outside the range of the type. On success *bytes is the size of the type. */
 wf_status wfgen_parse_value(wf_prop_type type, const char *text, wfgen_value *out, size_t *bytes);
 
+{% if m.shapes %}
+/* String, struct and sequence values (see wf_support.c for the shapes of this model):
+ *   string     text as it is, or a JSON string        --set modem.waveform_name=DEMO-1
+ *   sequence   a JSON array                           --set modem.hop_set=[1,5,9]
+ *   struct     a JSON object; fields that are left out keep their current value
+ *                                                     --set radio.channel={"gain_db":-3.5}
+ * The report prints them in the same JSON forms. */
+
+{% endif %}
 /* Apply one "--set <instance>.<property>=<value>" override through wf_app_configure.
  * Instances listed in `elsewhere` live in another process of the deployment and are
  * skipped, so one command line can be given to every process. */

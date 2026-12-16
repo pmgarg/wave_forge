@@ -119,6 +119,35 @@ static void test_lifecycle(void)
 }
 
 /* ---- properties ----------------------------------------------------------------- */
+{% for p in c.properties if p.shape != "scalar" %}
+
+/* Two values of `{{ p.id }}` are the same when what they mean is the same (not the padding). */
+{% if p.shape == "string" %}
+static bool same_{{ p.id }}(const char *a, const char *b)
+{
+    return memchr(a, '\0', {{ p.cap }}u) != NULL && memchr(b, '\0', {{ p.cap }}u) != NULL && strcmp(a, b) == 0;
+}
+{% elif p.shape == "struct" %}
+static bool same_{{ p.id }}(const {{ p.c_type }} *a, const {{ p.c_type }} *b)
+{
+    return {% for f in p.fields %}{% if f.string %}strcmp(a->{{ f.id }}, b->{{ f.id }}) == 0{% else %}a->{{ f.id }} == b->{{ f.id }}{% endif %}{{ "
+        && " if not loop.last }}{% endfor %};
+}
+{% else %}
+static bool same_{{ p.id }}(const {{ p.c_type }} *a, const {{ p.c_type }} *b)
+{
+    if (a->count != b->count || a->count > {{ p.macro_max }}) {
+        return false;
+    }
+    for (uint32_t i = 0; i < a->count; i++) {
+        if (a->items[i] != b->items[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+{% endif %}
+{% endfor %}
 
 /* configure/query round trip, access mode and size checks, through the operations table. */
 static void test_properties(void)
@@ -136,6 +165,71 @@ static void test_properties(void)
     WF_TEST_STATUS(ops->query(self, {{ c.upper }}_PROPERTY_COUNT, scratch, sizeof scratch, &bytes), WF_INVALID);
 {% for p in c.properties %}
 
+{% if p.shape != "scalar" %}
+{% set ref = "" if p.shape == "string" else "&" %}
+    {   /* {{ p.id }}: {{ p.type }}, {{ "read-only" if p.readonly else "read-write" }} */
+        static const {{ p.decl_fmt | format("initial") }} = {{ p.default }};
+        static const {{ p.decl_fmt | format("other") }} = {{ p.alternate }};
+        static {{ p.decl_fmt | format("got") }};
+        static {{ p.decl_fmt | format("now") }};
+
+        memcpy(&got, &other, sizeof got);
+        WF_TEST_CHECK(strcmp({{ c.id }}_harness_component()->properties[{{ p.macro }}].id, "{{ p.id }}") == 0);
+        WF_TEST_CHECK({{ c.id }}_harness_component()->properties[{{ p.macro }}].bytes == sizeof got);
+        WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got, &bytes), WF_OK);
+        WF_TEST_CHECK(bytes == sizeof got && same_{{ p.id }}({{ ref }}got, {{ ref }}initial));   /* the model default */
+        WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got - 1u, &bytes), WF_TOO_SMALL);
+{% if p.readonly %}
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &other, sizeof other), WF_INVALID);   /* read-only */
+        {{ c.id }}_get_{{ p.id }}(self, {{ ref }}now);
+        WF_TEST_CHECK(same_{{ p.id }}({{ ref }}now, {{ ref }}initial));
+        {{ c.id }}_set_{{ p.id }}(self, {{ ref }}other);                          /* the component's own setter */
+        WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got, &bytes), WF_OK);
+        {{ c.id }}_get_{{ p.id }}(self, {{ ref }}now);
+        WF_TEST_CHECK(same_{{ p.id }}({{ ref }}got, {{ ref }}other) && same_{{ p.id }}({{ ref }}now, {{ ref }}other));
+        {{ c.id }}_set_{{ p.id }}(self, {{ ref }}initial);
+        {{ c.id }}_get_{{ p.id }}(self, {{ ref }}now);
+        WF_TEST_CHECK(same_{{ p.id }}({{ ref }}now, {{ ref }}initial));
+{% else %}
+        wf_status st;
+
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &initial, sizeof initial), WF_OK);
+        {{ c.id }}_get_{{ p.id }}(self, {{ ref }}now);
+        WF_TEST_CHECK(same_{{ p.id }}({{ ref }}now, {{ ref }}initial));
+        st = ops->configure(self, {{ p.macro }}, &other, sizeof other);
+        WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got, &bytes), WF_OK);
+        /* Either accepted and visible as a whole, or rejected by on_configure and the old value restored. */
+        WF_TEST_CHECK(same_{{ p.id }}({{ ref }}got, (st == WF_OK) ? {{ ref }}other : {{ ref }}initial));
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &initial, sizeof initial + 1u), WF_INVALID);   /* wrong size */
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &initial, sizeof initial - 1u), WF_INVALID);
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, NULL, sizeof initial), WF_INVALID);
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &initial, sizeof initial), WF_OK);
+{% if p.shape == "string" %}
+        memset(now, 'x', sizeof now);                                             /* no terminator */
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, now, sizeof now), WF_INVALID);
+{% elif p.shape == "sequence" %}
+        memset(&now, 0, sizeof now);
+        now.count = {{ p.macro_max }} + 1u;                                       /* more than fits */
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &now, sizeof now), WF_INVALID);
+{% else %}
+{% for f in p.fields if f.string %}
+        memcpy(&now, &initial, sizeof now);
+        memset(now.{{ f.id }}, 'x', sizeof now.{{ f.id }});                       /* no terminator */
+        WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &now, sizeof now), WF_INVALID);
+{% endfor %}
+{% endif %}
+        {{ c.id }}_get_{{ p.id }}(self, {{ ref }}now);
+        WF_TEST_CHECK(same_{{ p.id }}({{ ref }}now, {{ ref }}initial));           /* a refused value changes nothing */
+{% if p.configured %}
+        WF_TEST_STATUS({{ c.id }}_harness_configure_{{ p.id }}({{ ref }}initial), WF_OK);   /* by name, as the application manager does */
+{% else %}
+        WF_TEST_STATUS({{ c.id }}_harness_configure_{{ p.id }}({{ ref }}initial), WF_INVALID);   /* not of the kind `configure` */
+{% endif %}
+        {{ c.id }}_get_{{ p.id }}(self, {{ ref }}now);
+        WF_TEST_CHECK(same_{{ p.id }}({{ ref }}now, {{ ref }}initial));
+{% endif %}
+    }
+{% else %}
     {   /* {{ p.id }}: {{ p.type }}, {{ "read-only" if p.readonly else "read-write" }} */
         const {{ p.c_type }} initial = {{ p.default }};
         const {{ p.c_type }} other = {{ p.alternate }};
@@ -169,10 +263,15 @@ static void test_properties(void)
         WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, scratch, 1u), WF_INVALID);   /* a bool is 0 or 1 */
         scratch[0] = 0u;
 {% endif %}
+{% if p.configured %}
         WF_TEST_STATUS({{ c.id }}_harness_configure_{{ p.id }}(initial), WF_OK);   /* by name, as the application manager does */
+{% else %}
+        WF_TEST_STATUS({{ c.id }}_harness_configure_{{ p.id }}(initial), WF_INVALID);   /* not of the kind `configure` */
+{% endif %}
         WF_TEST_CHECK({{ c.id }}_get_{{ p.id }}(self) == initial);
 {% endif %}
     }
+{% endif %}
 {% endfor %}
 }
 

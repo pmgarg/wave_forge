@@ -4,6 +4,8 @@
  * queued events, then it sleeps until the next timer deadline or a post. The
  * event queue is a ring in caller-provided storage guarded by a short lock, so
  * any thread may post without blocking. */
+#include <stdio.h>
+
 #include "wf_internal.h"
 
 #define WF_CONTEXT_MAGIC 0x57464358u /* "WFCX" */
@@ -39,6 +41,8 @@ typedef struct wf_context_impl {
     _Atomic uint64_t stop_deadline;
     wf_timer_impl *timers;        /* append-only list (guarded by lock) */
     struct wf_conn_impl *flush_list; /* touched only by the context thread */
+    uint64_t call_missed;         /* missed periods of the timer call in progress (context thread only) */
+    bool ever_started;            /* the thread storage holds scheduling results */
     _Atomic uint64_t dispatched, posted, post_full, timer_fired, timer_overruns, max_handler_us;
     _Atomic uint32_t queue_high_water;
 } wf_context_impl;
@@ -84,11 +88,15 @@ static uint64_t run_timers(wf_context_impl *c)
             }
             wf_osal_lock_release(&c->lock);
             for (unsigned i = 0; i < calls; i++) {
+                /* skip: the one call accounts for the dropped periods. coalesce: the
+                 * catch-up call does, the call for the current period is on time. */
+                c->call_missed = (i == 0u) ? missed : 0u;
                 uint64_t t0 = wf_osal_now_us();
                 fn(instance, NULL, t0);
                 note_handler_time(c, t0, wf_osal_now_us());
                 atomic_fetch_add_explicit(&c->timer_fired, 1u, memory_order_relaxed);
             }
+            c->call_missed = 0u;
             wf_osal_lock_acquire(&c->lock);
         }
         if (t->active && t->deadline < earliest) {
@@ -264,8 +272,100 @@ wf_status wf_context_start(wf_context *ctx)
     wf_status st = wf_osal_thread_create(&c->thread, &tc, context_main, c);
     if (st != WF_OK) {
         atomic_store_explicit(&c->state, state, memory_order_release);
+    } else {
+        c->ever_started = true;
     }
     return st;
+}
+
+uint64_t wf_timer_call_missed(void)
+{
+    const wf_context_impl *c = (const wf_context_impl *)wf_osal_tls_get(WF_OSAL_TLS_CONTEXT);
+    return (c != NULL) ? c->call_missed : 0u;
+}
+
+/* ---- requested and effective scheduling ----------------------------------- */
+
+wf_status wf_context_get_sched(const wf_context *ctx, wf_context_sched *out)
+{
+    if (out == NULL) {
+        return WF_INVALID;
+    }
+    memset(out, 0, sizeof(*out));
+    const wf_context_impl *c = (const wf_context_impl *)(const void *)ctx;
+    if (ctx == NULL || c->magic != WF_CONTEXT_MAGIC) {
+        return WF_INVALID;
+    }
+    out->requested_priority = c->cfg.priority;
+    out->requested_cpus = (c->cfg.affinity != NULL) ? c->cfg.affinity_count : 0u;
+    if (!c->ever_started) {
+        out->priority_result = WF_SCHED_NOT_STARTED;
+        out->affinity_result = WF_SCHED_NOT_STARTED;
+        return WF_OK;
+    }
+    out->started = true;
+    wf_osal_thread_sched(&c->thread, out);
+    return WF_OK;
+}
+
+const char *wf_sched_policy_str(wf_sched_policy policy)
+{
+    switch (policy) {
+    case WF_SCHED_OTHER: return "OTHER";
+    case WF_SCHED_FIFO: return "FIFO";
+    case WF_SCHED_RR: return "RR";
+    case WF_SCHED_RTOS: return "RTOS";
+    default: return "?";
+    }
+}
+
+const char *wf_sched_result_str(wf_sched_result result)
+{
+    switch (result) {
+    case WF_SCHED_APPLIED: return "applied";
+    case WF_SCHED_NOT_ENABLED: return "WF_RT_SCHED not set";
+    case WF_SCHED_DENIED: return "not permitted";
+    case WF_SCHED_UNSUPPORTED: return "not possible on this target";
+    case WF_SCHED_PARTIAL: return "only some of the CPUs exist";
+    case WF_SCHED_NOT_STARTED: return "not started";
+    default: return "?";
+    }
+}
+
+size_t wf_context_sched_str(const wf_context *ctx, char *buf, size_t cap)
+{
+    wf_context_sched s;
+    if (buf == NULL || cap == 0u || wf_context_get_sched(ctx, &s) != WF_OK) {
+        return 0u;
+    }
+    const wf_context_impl *c = (const wf_context_impl *)(const void *)ctx;
+    int n;
+    if (!s.started) {
+        n = snprintf(buf, cap, "%s: requested priority %u, %u cpu(s); not started", c->cfg.name,
+                     (unsigned)s.requested_priority, (unsigned)s.requested_cpus);
+    } else {
+        char prio[64] = "", aff[96];
+        if (s.priority_result != WF_SCHED_APPLIED) {
+            (void)snprintf(prio, sizeof(prio), " (%s)", wf_sched_result_str(s.priority_result));
+        }
+        if (s.requested_cpus == 0u) {
+            (void)snprintf(aff, sizeof(aff), "no affinity requested");
+        } else if (s.affinity_result == WF_SCHED_APPLIED) {
+            (void)snprintf(aff, sizeof(aff), "affinity %u cpu(s) requested, applied", (unsigned)s.requested_cpus);
+        } else {
+            (void)snprintf(aff, sizeof(aff), "affinity %u cpu(s) requested, not applied (%s)",
+                           (unsigned)s.requested_cpus, wf_sched_result_str(s.affinity_result));
+        }
+        n = snprintf(buf, cap, "%s: requested %s %u, got %s %u%s; %s, runs on %u cpu(s)", c->cfg.name,
+                     wf_sched_policy_str(s.requested_policy), (unsigned)s.requested_priority,
+                     wf_sched_policy_str(s.effective_policy), (unsigned)s.effective_priority, prio, aff,
+                     (unsigned)s.effective_cpus);
+    }
+    if (n < 0) {
+        buf[0] = '\0';
+        return 0u;
+    }
+    return ((size_t)n < cap) ? (size_t)n : cap - 1u;
 }
 
 wf_status wf_context_post(wf_context *ctx, const wf_event *event)

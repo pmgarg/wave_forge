@@ -421,10 +421,12 @@ def test_job_tools_generate_build_and_run_the_reference_waveform(tmp_path: Path,
     assert not (root / "out").exists()
 
     k = ToolKernel(model, allow_apply=True, approval_source="cli", library_dirs=[library], cppcheck="off", caller="cli")
-    generated = k.call("generate", {"deployment": "host_linux"})
-    assert generated["ok"] is True
-    if not generated["backends"]:
-        pytest.skip("no generator backend is installed in this checkout")
+    from wf import generators
+    if "native" not in generators.available_backends():
+        pytest.skip("the native generator backend is not installed in this checkout")
+    # Only the backend that `wf build` and `wf run` need: the test is about the job tools, not the SCA output.
+    generated = k.call("generate", {"deployment": "host_linux", "backends": ["native"]})
+    assert generated["ok"] is True and generated["backends"] == ["native"]
     assert generated["out_dir"] == "out/host_linux" and generated["written"] > 0
     assert (root / "out" / "host_linux" / "wf-manifest.json").is_file()
 

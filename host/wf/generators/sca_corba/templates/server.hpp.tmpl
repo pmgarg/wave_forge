@@ -26,7 +26,9 @@ public:
 
     bool ok() const { return ok_; }
 
-    // The runtime object of one instance of the assembly (aborts the start-up when missing).
+    // The application manager object of the assembly, and the runtime object of one of its
+    // instances (throws std::runtime_error when the instance is not in this process).
+    wf_app &application();
     wf_component &component(const char *instance);
 
     // Activate the servant of one component. Call in start order. The server keeps one
@@ -36,6 +38,9 @@ public:
     {
         addServant(servant, servant->core(), kind);
     }
+
+    // Give up during start-up (a servant could not be created). run() then only reports.
+    void fail(const char *what);
 
     // Activate the application object, publish the references, serve until the application
     // is released or the process is told to end, print WF_RESULT. Returns the exit code.

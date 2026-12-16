@@ -530,15 +530,15 @@ main.center { text-align: left; }
 .table-wrap { flex: 1; overflow: auto; min-height: 0; }
 .table.checks th { position: sticky; top: 0; background: var(--panel); z-index: 1; padding: 5px 10px; }
 .table.checks td { padding: 5px 10px; vertical-align: top; }
-.table.checks td:nth-child(1), .table.checks td:nth-child(2), .table.checks td:nth-child(3) { white-space: nowrap; }
-.table.checks td:nth-child(4) { width: 100%; }
-.finding-evidence { color: #6b7686; font-size: 11px; max-width: 900px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.finding-actions { white-space: nowrap; }
+.table.checks { table-layout: fixed; width: 100%; }
+.table.checks td { overflow-wrap: anywhere; }
+.table.checks td:nth-child(3) .link-btn { overflow-wrap: anywhere; text-align: left; }
+.finding-evidence { color: #6b7686; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .finding-actions .link-btn { margin-right: 12px; }
 .link-btn.strong { font-weight: 650; }
 .finding-extra td { background: var(--panel-alt); padding: 8px 12px 10px 16px !important; }
-.finding-explain { white-space: pre-wrap; font-size: 12px; color: #334155; max-width: 980px; margin-bottom: 6px; }
-.proposal { border: 1px solid var(--border-strong); border-left: 3px solid var(--accent); border-radius: 6px; padding: 8px 10px; display: grid; gap: 6px; background: var(--panel); max-width: 1100px; }
+.finding-explain { white-space: pre-wrap; font-size: 12px; color: #334155; margin-bottom: 6px; }
+.proposal { border: 1px solid var(--border-strong); border-left: 3px solid var(--accent); border-radius: 6px; padding: 8px 10px; display: grid; gap: 6px; background: var(--panel); min-width: 0; }
 .proposal.stale { border-left-color: #d97706; }
 .proposal-head, .proposal-check, .proposal-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; }
 .proposal-summary { color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -566,5 +566,6 @@ main.center { text-align: left; }
 .log.answer { max-height: none; font-size: 12px; }
 .assistant-usage { font-size: 11.5px; }
 .textarea { height: auto; padding: 6px 7px; resize: vertical; font-family: var(--sans); }
-.link-legend { display: flex; gap: 14px; align-items: center; background: rgba(255, 255, 255, 0.92); border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; font-size: 11.5px; margin-bottom: 8px !important; }
+.link-legend { display: flex; flex-direction: row !important; white-space: nowrap; width: max-content; gap: 14px; align-items: center; background: rgba(255, 255, 255, 0.92); border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; font-size: 11.5px; margin-bottom: 8px !important; }
 .toasts { bottom: 46px; }
+.log.diff { white-space: pre; overflow: auto; }
