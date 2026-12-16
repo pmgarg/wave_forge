@@ -9,6 +9,7 @@
 #include "wf_model.h"
 {% if p.kind != 'linux' %}#include "wf/wf_ctl.h"   /* WP-F hook: control agent (--control) */
 {% endif %}
+
 #define MAX_OVERRIDES 32
 #define WF_CYCLE_WAIT_MS 5000u   /* --cycle-connection: longest wait for each of its three steps */
 #define WF_CYCLE_ROUNDS 3u        /* --cycle-component: stop / start rounds */
@@ -498,6 +499,7 @@ int wf_main(int argc, char **argv)
     ok = ok && step("link_up", wf_assembly_link_up(WF_PEER_WAIT_MS));
 {% if p.kind != 'linux' %}    ok = ok && (!g_ctl_on || step("control_link", ctl_open()));   /* WP-F hook */
 {% endif %}
+
     /* initialize -> configure: the last point where a component may allocate. */
     if (ok) {
         ok = step("initialize", wf_app_initialize(&wf_assembly_app));
@@ -529,6 +531,7 @@ int wf_main(int argc, char **argv)
 {% if p.kind != 'linux' %}        const wf_status st = g_ctl_on ? ctl_serve(opt.duration_ms) : wf_app_wait(&wf_assembly_app, opt.duration_ms);   /* WP-F hook */
 {% else %}        const wf_status st = wf_app_wait(&wf_assembly_app, opt.duration_ms);
 {% endif %}
+
         (void)step("wait", (st == WF_TIMEOUT) ? WF_OK : st);   /* the duration elapsing is a normal end */
 
         /* Orderly stop under `wf run` (--linger-ms N): a process that decides to stop says so
@@ -558,6 +561,7 @@ int wf_main(int argc, char **argv)
     }
 {% if p.kind != 'linux' %}    wf_ctl_link_close(&g_ctl.link);   /* WP-F hook: nothing when --control was not given */
 {% endif %}
+
     passed = report(run_id, runtime_up);
     if (runtime_up) {
         wf_runtime_shutdown();

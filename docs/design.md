@@ -162,7 +162,8 @@ Every finding is a diagnostic with a stable rule id, a severity, a path into the
 Examples: `E-PORT-04` a required uses port is not connected, `E-DEP-04` the implementation's target
 kind does not match the domain, `E-LINK-01` the board offers no such transport between these
 domains, `E-LINK-03` the message does not fit the transport's payload limit, `W-LINK-01` RPMsg is
-bound to a data link, `I-QUAL-02` the board pack is illustrative.
+bound to a data link, `W-TIME-01` a connection with a deadline crosses domains that share no
+timebase in the pack's `timebases[]`, `I-QUAL-02` the board pack is illustrative.
 
 The resolved IR is the contract between the compiler and every backend. It lists processes,
 instances with their contexts, timers and handlers, connections with their scope (within a process,
