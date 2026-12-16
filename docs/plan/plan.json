@@ -1023,11 +1023,26 @@
     {
      "type": "grep",
      "patterns": [
-      {"file": "host/wf/rules_deploy.py", "pattern": "E-FPGA-01"},
-      {"file": "host/wf/rules_deploy.py", "pattern": "E-FPGA-02"},
-      {"file": "host/wf/rules_deploy.py", "pattern": "E-FPGA-03"},
-      {"file": "host/wf/rules_deploy.py", "pattern": "E-FPGA-04"},
-      {"file": "tests/fpga/test_fpga_generate.py", "pattern": "def only_error"}
+      {
+       "file": "host/wf/rules_deploy.py",
+       "pattern": "E-FPGA-01"
+      },
+      {
+       "file": "host/wf/rules_deploy.py",
+       "pattern": "E-FPGA-02"
+      },
+      {
+       "file": "host/wf/rules_deploy.py",
+       "pattern": "E-FPGA-03"
+      },
+      {
+       "file": "host/wf/rules_deploy.py",
+       "pattern": "E-FPGA-04"
+      },
+      {
+       "file": "tests/fpga/test_fpga_generate.py",
+       "pattern": "def only_error"
+      }
      ]
     },
     {
@@ -1066,11 +1081,26 @@
     {
      "type": "grep",
      "patterns": [
-      {"file": "schemas/board-pack.schema.json", "pattern": "\"hardware\": \\{"},
-      {"file": "schemas/board-pack.schema.json", "pattern": "\"imports\": \\{"},
-      {"file": "schemas/board-pack.schema.json", "pattern": "\"soc_family_version\""},
-      {"file": "docs/contract-requests/packs.md", "pattern": "(?s)## P-1.*\\*\\*Answer \\(integrator.*## P-2.*## P-3.*\\*\\*Answer \\(integrator"},
-      {"file": "tests/packs/test_validate.py", "pattern": "def test_pack_schema_p1_p3_fields_are_checked"}
+      {
+       "file": "schemas/board-pack.schema.json",
+       "pattern": "\"hardware\": \\{"
+      },
+      {
+       "file": "schemas/board-pack.schema.json",
+       "pattern": "\"imports\": \\{"
+      },
+      {
+       "file": "schemas/board-pack.schema.json",
+       "pattern": "\"soc_family_version\""
+      },
+      {
+       "file": "docs/contract-requests/packs.md",
+       "pattern": "(?s)## P-1.*\\*\\*Answer \\(integrator.*## P-2.*## P-3.*\\*\\*Answer \\(integrator"
+      },
+      {
+       "file": "tests/packs/test_validate.py",
+       "pattern": "def test_pack_schema_p1_p3_fields_are_checked"
+      }
      ]
     },
     {
@@ -2278,6 +2308,85 @@
       {
        "file": "docs/review/responses.md",
        "pattern": "F-13"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "DEL-09",
+   "group": "DEL",
+   "title": "Showcase video: waveform design in Studio, its code, the complete generated flow, with captions and a narration script",
+   "source": "user request",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "scripts/showcase_video/make_video.sh"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/showcase/video.md",
+       "pattern": "sha256"
+      },
+      {
+       "file": "docs/showcase/video.md",
+       "pattern": "showcase-final"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "DEL-10",
+   "group": "DEL",
+   "title": "Illustrated user guide (Markdown, HTML and PDF) with screenshots and real captured output",
+   "source": "user request",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "scripts/make_illustrated_guide.sh",
+      "docs/guide/user-guide-illustrated.md"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/guide/user-guide-illustrated.md",
+       "pattern": "images/"
+      },
+      {
+       "file": "docs/guide/user-guide-illustrated.md",
+       "pattern": "(?i)troubleshooting"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-RR",
+   "group": "REV",
+   "title": "Independent re-check of the frozen tag: every finding marked FIXED is confirmed against code and tests, and the verdict is recorded",
+   "source": "user request",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/review/recheck.md",
+       "pattern": "(?i)verdict"
+      },
+      {
+       "file": "docs/review/recheck.md",
+       "pattern": "showcase-final"
       }
      ]
     }
