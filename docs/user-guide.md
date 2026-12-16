@@ -151,15 +151,19 @@ The other hooks of the component (`on_start`, `on_stop`, `on_release`, `on_confi
 
 ### Logic shared by several implementations
 
-A component placed on Linux in one deployment and on the RTOS in another has one implementation
-file per target kind (`MacScheduler_linux_c.c`, `MacScheduler_rtos_c.c`). Put the logic they share
-in a header of your own in the same user directory, for example `MacScheduler_logic.h`, with
-`static inline` functions, and let each implementation file forward its hooks to it. The reference
-waveform does this: both files of `MacScheduler` are a few lines that call `mac_initialize`,
-`mac_from_app`, `mac_slot` and so on from `user/MacScheduler/MacScheduler_logic.h`. Every file of
-`user/<Component>/` is on the include path of that component's build.
+There is one hook file per implementation of a component (`MacScheduler_linux_c.c`,
+`MacScheduler_rtos_c.c`), so that what really differs between targets (a driver call, a section
+attribute) has a place. Write the logic once, in `user/<Component>/<Component>_logic.h`: the
+template creates it next to the first hook file, every hook file created from the template
+includes it, and `wf generate` never overwrites it. Put `static inline` functions there that take
+the instance and call them from the hooks of each implementation;
+`examples/ref_waveform/user/MacScheduler/MacScheduler_logic.h` and
+`examples/sca_showcase/user/Modem/Modem_logic.h` are complete examples. Larger shared code can go
+into further `.c` files in `user/<Component>/`: the build compiles every `.c` file there into the
+component, except `test_*.c` (tests) and the files of other implementations (those that define
+`<Component>_on_initialize`).
 
-Rules for hooks:
+### Rules for hooks
 
 - Do not allocate. Keep state in your state struct with fixed sizes.
 - Do not block or sleep. Return quickly; use a timer for periodic work.
@@ -176,18 +180,6 @@ Rules for hooks:
 
 Whether `to_phy` is a function call, a queue to another thread, a shared-memory ring to the RTOS
 or an AXI stream to the FPGA is decided by the deployment, not by your code.
-
-There is one hook file per implementation of a component (`MacScheduler_linux_c.c`,
-`MacScheduler_rtos_c.c`), so that what really differs between targets (a driver call, a section
-attribute) has a place. Write the logic once, in `user/<Component>/<Component>_logic.h`: the
-template creates it next to the first hook file, every hook file created from the template
-includes it, and `wf generate` never overwrites it. Put `static inline` functions there that take
-the instance and call them from the hooks of each implementation;
-`examples/ref_waveform/user/MacScheduler/MacScheduler_logic.h` and
-`examples/sca_showcase/user/Modem/Modem_logic.h` are complete examples. Larger shared code can go
-into further `.c` files in `user/<Component>/`: the build compiles every `.c` file there into the
-component, except `test_*.c` (tests) and the files of other implementations (those that define
-`<Component>_on_initialize`).
 
 ## 5. Test
 

@@ -251,9 +251,18 @@ Each software process in the IR becomes one executable `wf_<process>` (for examp
 - Sequence: `wf_runtime_init` -> static wiring -> `wf_app_initialize` -> configure properties ->
   `wf_heap_freeze` -> `wf_app_start` -> `wf_app_wait` -> `wf_app_stop` -> `wf_app_release` -> print result.
 - Result: exactly one line on stdout starting with `WF_RESULT ` followed by a JSON object:
-  `{"process": "...", "status": "ok"|"failed", "heap_guard": bool, "heap_violations": n,
-  "instances": {id: {"state": "...", "properties": {id: value}}}, "connections": {id: {sent, delivered, full, dropped, deadline_miss}},
-  "contexts": {name: {dispatched, queue_high_water, timer_overruns}}}`.
+  `{"process": "...", "status": "ok"|"failed", "heap_guard": bool, "heap_violations": n, "heap_allocs": n,
+  "result": "ok"|"failed"|"none", "result_reason"?: "...",
+  "instances": {id: {"state": "...", "refused_while_stopped": n, "timer_calls_skipped": n, "properties": {id: value}}},
+  "connections": {id: {sent, delivered, full, dropped, deadline_miss}},
+  "contexts": {name: {dispatched, queue_high_water, timer_overruns, sched, sched_as_requested}}}`.
+  `result` / `result_reason` are the verdict components declared with `<Component>_report_result`
+  (`wf_app_result`); a failed verdict makes `status` "failed". `heap_allocs` and `heap_violations`
+  count what the heap guard sees: allocator calls of code linked into the executable, not calls
+  inside shared libraries, `mmap` or `brk` (runtime/README.md, "Heap guard").
+  `refused_while_stopped` / `timer_calls_skipped`: calls the stop gate of a stopped instance kept
+  from its user code. `--cycle-connection` and `--cycle-component` add `connection_test` /
+  `component_test`.
 - Exit code 0 when status is ok and there are no heap violations in strict contexts, else 1.
 
 Multi-process deployments are started by `wf run OUT`, which launches every process with one

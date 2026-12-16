@@ -51,13 +51,18 @@ export function ProposalCard({ proposal, onDone }: { proposal: Card; onDone: (ou
   const studio = useStudio();
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [accepted, setAccepted] = useState(false);
   const pending = proposal.status === "pending";
-  const blocked = studio.dirty ? "Save or undo the unsaved changes first: a proposal is applied to the model file." : proposal.stale ? "The model changed since this proposal was made." : null;
+  const shared = proposal.shared_state ?? [];
+  const needsAck = proposal.needs_acknowledgement === "shared_state" || shared.length > 0;
+  const blocked = studio.dirty ? "Save or undo the unsaved changes first: a proposal is applied to the model file."
+    : proposal.stale ? "The model changed since this proposal was made."
+    : needsAck && !accepted ? "Tick the box above first: this change makes callbacks that share state run concurrently." : null;
   const apply = async () => {
     setWorking(true);
     setError(null);
     try {
-      const result = await api.agentApply(proposal.id);
+      const result = await api.agentApply(proposal.id, needsAck && accepted);
       if (!result.applied) {
         setError(result.message ?? "The proposal was not applied.");
         return;
@@ -98,6 +103,24 @@ export function ProposalCard({ proposal, onDone }: { proposal: Card; onDone: (ou
       </div>
       {(proposal.new_diagnostics ?? []).length > 0 ? (
         <ul className="out-lines">{(proposal.new_diagnostics ?? []).slice(0, 8).map((d, i) => <li key={i}><span className="mono">{d.rule_id}</span> {d.message}</li>)}</ul>
+      ) : null}
+      {needsAck ? (
+        <div className="proposal-shared" role="alert" data-testid="proposal-shared-state">
+          <div className="problem"><strong>Warning:</strong> {proposal.warning?.replace(/^WARNING:?\s*/, "")
+            ?? "this change puts callbacks that share user state on different contexts; they will then run concurrently."}</div>
+          <ul className="out-lines" data-testid="shared-state-list">
+            {shared.map((item, i) => (
+              <li key={i}><span className="mono">{item.rule_id}</span> {item.message}
+                {item.lines && item.lines.length ? <span className="muted small mono"> ({item.lines.slice(0, 3).join("; ")})</span> : null}</li>
+            ))}
+          </ul>
+          {pending ? (
+            <label className="check">
+              <input type="checkbox" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} data-testid="proposal-accept-shared" />
+              <span>I have made this state safe or accept the risk</span>
+            </label>
+          ) : null}
+        </div>
       ) : null}
       {error ? <div className="problem" data-testid="proposal-error">{error}</div> : null}
       {pending ? (

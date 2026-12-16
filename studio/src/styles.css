@@ -548,7 +548,7 @@ main.center { text-align: left; }
 .proposal { border: 1px solid var(--border-strong); border-left: 3px solid var(--accent); border-radius: 6px; padding: 8px 10px; display: grid; gap: 6px; background: var(--panel); min-width: 0; }
 .proposal.stale { border-left-color: #d97706; }
 .proposal-head, .proposal-check, .proposal-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; }
-.proposal-summary { color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.proposal-summary { color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 100%; }
 .proposal-counts { display: inline-flex; align-items: center; gap: 4px; }
 .log.diff { max-height: 180px; }
 .log.diff span { display: block; }
@@ -610,3 +610,5 @@ tr.struct-head > td { border-bottom: none; }
 .react-flow__edgelabel-renderer { z-index: 3; }
 .edge-count-main { font-weight: 600; }
 .edge-count-sub { display: inline-flex; gap: 6px; color: #5b6676; }
+.proposal-shared { min-width: 0; overflow-wrap: anywhere; display: grid; gap: 4px; margin: 6px 0; padding: 6px 8px; border: 1px solid #fcd34d; background: #fffbeb; border-radius: 4px; }
+.proposals-list > * { min-width: 0; max-width: 100%; }

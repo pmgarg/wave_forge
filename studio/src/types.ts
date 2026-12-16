@@ -147,8 +147,12 @@ export interface ChecksResponse {
   deployment: string; findings: Finding[]; counts: Record<string, number>; notes: string[]; compiler: { error: number; warning: number; info: number };
 }
 export interface ProposalSummary { id: string; status: string; kind?: string; summary?: string; created?: string; caller?: string; stale?: boolean; new_errors?: number }
+/** Rule A-CODE-11: user state that callbacks moved onto different contexts would share. */
+export interface SharedState { rule_id: string; message: string; what?: string; state?: string; contexts?: Record<string, string[]>; lines?: string[] }
 export interface Proposal extends ProposalSummary {
-  diff: string; operations?: { op: string; args: Record<string, unknown>; notes?: string[] }[];
+  diff: string;
+  /** Present when applying needs the person's explicit acknowledgement (`accept_shared_state`). */
+  shared_state?: SharedState[]; needs_acknowledgement?: "shared_state"; warning?: string | null; operations?: { op: string; args: Record<string, unknown>; notes?: string[] }[];
   diagnostics_before?: Diagnostic[]; diagnostics_after?: Diagnostic[]; new_error_list?: Diagnostic[];
 }
 export interface AssistantReply {
