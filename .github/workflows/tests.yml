@@ -20,9 +20,12 @@ on:
 permissions:
   contents: read
 
+# A run in progress always finishes, so every push gets a complete result in turn;
+# GitHub keeps at most one waiting run per branch (the newest), so a burst of pushes
+# costs two runs, not one per push.
 concurrency:
   group: tests-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   suite:
@@ -76,7 +79,16 @@ jobs:
           arm-none-eabi-gcc --version | head -1; java -version 2>&1 | head -1; node --version
 
       - name: Test suite
-        run: python -m pytest tests -q -rs -p no:cacheprovider
+        run: python -m pytest tests -q -rfEs -p no:cacheprovider --junitxml=test-results.xml
+
+      - name: Keep the test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: test-results.xml
+          if-no-files-found: ignore
+          retention-days: 14
 
       # Informational: items such as the video or the frozen-tag check stay OPEN between releases,
       # and the slow checks only run with --full, so this step never fails the workflow.

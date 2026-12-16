@@ -12,3 +12,4 @@ third_party/sca41/
 .wf/
 *.bak
 third_party/sca41-official/
+test-results.xml
