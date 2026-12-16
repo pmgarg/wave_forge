@@ -577,8 +577,19 @@ static void test_handlers(void)
 {% endfor %}
 
     WF_TEST_CHECK({{ c.id }}_harness_component()->state == WF_STATE_RUNNING);
-    (void){{ c.id }}_harness_shut_down();   /* the result depends on your logic; only the state is checked */
-    WF_TEST_CHECK({{ c.id }}_harness_component()->state != WF_STATE_RUNNING);
+    /* Whether stop succeeds depends on your logic (an on_stop that judges the run may refuse it).
+     * Only consistency is checked: a stop that succeeded leaves the component not running; a
+     * refused stop leaves it as it was, still usable, or marks it failed. */
+    {
+        const wf_status shut = {{ c.id }}_harness_shut_down();
+        const wf_lifecycle_state after = {{ c.id }}_harness_component()->state;
+
+        if (shut == WF_OK) {
+            WF_TEST_CHECK(after != WF_STATE_RUNNING);
+        } else {
+            WF_TEST_CHECK(after == WF_STATE_RUNNING || after == WF_STATE_FAILED);
+        }
+    }
 }
 
 {% if c.uses %}
