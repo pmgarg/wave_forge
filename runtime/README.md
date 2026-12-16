@@ -281,8 +281,8 @@ static memory of the process.
   a target.
 - **Offset and rate between two timebases** (`wf_time_sync_estimate`, `wf_time_sync_apply`):
   least squares over paired reads (terminal before, other counter, terminal after); reads with
-  a window above twice the smallest (+100 ns) are dropped; uncertainty = half the smallest
-  window + the largest residual; the rate needs three samples. `wf_time_sim_domain_set` /
+  a window above twice the smallest (+100 ns) are dropped; uncertainty = half the window of
+  the last read used + the largest residual; the rate needs three samples. `wf_time_sim_domain_set` /
   `wf_time_sim_sample` simulate another domain's counter (offset, drift in ppb, read latency,
   jitter) to test it on the host. The software half of a PS-PL or APU-RPU synchronisation;
   reading the PL counter (`hdl/wf_time_counter.sv`) over MMIO and its latency need the board.

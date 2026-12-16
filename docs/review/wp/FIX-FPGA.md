@@ -115,6 +115,15 @@ unaligned transfers, write strobes, read/write response structure and the AXI4-L
   (no -Wno-fatal); new library variants lint clean with -Wall; the stand-alone register-block
   build of `tb_regs64` waives only UNUSEDPARAM (stream constants used by the wrapper, not by the block).
 
+## Work-arounds for other packages' in-flight changes (marked `FIX-FPGA hook`)
+
+- `tests/fpga/twoproc/wf_standin_runtime.c`: the Verilated process now calls `wf_time_now`
+  (FPGA-XCVR); the stand-in runtime got a stub that returns WF_UNAVAILABLE, so the process uses
+  its `wf_now_us()` fallback. Without it 9 tests of `test_fpga_process.py` failed to link.
+- `tests/fpga/test_fpga_sca_device.py`: the generated `host_sim_platform.cpp` now uses
+  `ExecParams`/`ObjectReferences` (SCA-REST, `gen/sca/src/ExecParams.cpp`); that file is added to
+  the test's link line when it exists.
+
 ## What remains
 
 - Hardware: block-RAM inference shown with Yosys only; no Vivado synthesis, timing or board run.

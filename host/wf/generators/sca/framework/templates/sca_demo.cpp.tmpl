@@ -713,6 +713,7 @@ void adapter_switch(wf_sca::Resource &resource, const wf_sca::StaticConnection &
 }
 
 void adapter_runtime_connection();   // FIX-SCA S-08: sca_demo_ports.inc
+void adapter_model_tests();          // FIX-SCA S-09: sca_demo_tests.inc
 
 // Every component of the process through its adapter. Runs after create() and before the start.
 void adapter_phase(const fw::Deployment &d) {
@@ -772,6 +773,7 @@ void adapter_phase(const fw::Deployment &d) {
         adapter_switch(*owner, *connection);
     }
     adapter_runtime_connection();   // FIX-SCA S-08 hook: sca_demo_ports.inc
+    adapter_model_tests();          // FIX-SCA S-09 hook: sca_demo_tests.inc
     if (g_restarted != nullptr) {
         g_restarted_sent_before = sent_at(g_restarted->instanceId());   // FIX-SCA S-13
     }
@@ -795,6 +797,8 @@ void adapter_phase(const fw::Deployment &d) {
 #include "sca_demo_time.inc"
 // FIX-SCA S-08 hook: a connection made at run time through CF::PortAccessor (SCA7).
 #include "sca_demo_ports.inc"
+// FIX-SCA S-09 hook: runTest of the tests the model declares (SCA19-SCA25).
+#include "sca_demo_tests.inc"
 
 // ---- the sequence ------------------------------------------------------------------------
 // Steps that tear the domain down again; also run after a failed create().

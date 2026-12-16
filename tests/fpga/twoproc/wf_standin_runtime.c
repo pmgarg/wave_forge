@@ -41,6 +41,15 @@ void wf_sleep_us(uint64_t us)
     nanosleep(&ts, NULL);
 }
 
+/* FIX-FPGA hook: the Verilated process reads the terminal time (FPGA-XCVR); the stand-in has
+ * no time service, so it reports none and the process falls back to wf_now_us(). */
+wf_status wf_time_now(wf_timebase tb, wf_time *out)
+{
+    (void)tb;
+    (void)out;
+    return WF_UNAVAILABLE;
+}
+
 wf_status wf_runtime_init(void) { return WF_OK; }
 void wf_runtime_shutdown(void) {}
 bool wf_heap_guard_active(void) { return false; }

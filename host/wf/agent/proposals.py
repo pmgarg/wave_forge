@@ -30,6 +30,8 @@ MAX_DIFF_BYTES = 256 * 1024
 # Operations that change which context runs a callback: after them, user state that two callbacks shared on
 # one context may be used from two threads (REQ-09c, rule A-CODE-11).
 CONTEXT_OPERATIONS = ("add_context", "set_handler_context", "set_timer_context", "remove_context")
+# PMR hook (REQ-07): bounds and default of memory.pmr_bytes, as in schemas/model.schema.json and the generator.
+PMR_BYTES_MIN, PMR_BYTES_MAX, PMR_DEFAULT_BYTES = 256, 268435456, 16384
 
 TRANSPORT_PREFERENCE = {
     "data": ["local_queue", "shm_ring", "axi_stream", "direct", "unix_socket", "rpmsg", "axi_lite"],
@@ -557,6 +559,69 @@ class Editor:
         del contexts[index]
         return [self._scope_note(component, implementation)]
 
+    # -- PMR hook (REQ-07): C++ API and pmr arena of one implementation ------
+    def set_cpp_memory(self, component: str, implementation: str, changes: dict) -> list[str]:
+        """Set ``cpp_api`` and ``memory`` (pmr_bytes, pmr_resource) of a language 'cpp' implementation. A key
+        given as None is removed (its default applies); a key not given is left as it is."""
+        comp = self._component(component)
+        _, impl = _find(comp.get("implementations", []), "id", implementation)
+        if impl is None:
+            have = ", ".join(i.get("id", "?") for i in comp.get("implementations", [])) or "none"
+            raise OpError("not_found", f"component '{component}' has no implementation '{implementation}' (it has: {have})")
+        if not changes:
+            raise OpError("invalid_input", "give at least one of cpp_api, pmr_bytes and pmr_resource")
+        if impl.get("language") != "cpp":
+            raise OpError("conflict", f"'{component}/{implementation}' is a language '{impl.get('language')}' "
+                                      "implementation: cpp_api and memory apply to language 'cpp' only, and the "
+                                      "language of an implementation cannot be changed with the proposal tools")
+        api, size, kind = changes.get("cpp_api"), changes.get("pmr_bytes"), changes.get("pmr_resource")
+        if api not in (None, "hooks", "class"):
+            raise OpError("invalid_input", f"cpp_api must be 'hooks' or 'class', not {api!r}")
+        if size is not None and (isinstance(size, bool) or not isinstance(size, int)
+                                 or not PMR_BYTES_MIN <= size <= PMR_BYTES_MAX):
+            raise OpError("invalid_input", f"pmr_bytes must be an integer from {PMR_BYTES_MIN} to {PMR_BYTES_MAX}, "
+                                           f"not {size!r}")
+        if kind not in (None, "pool", "monotonic"):
+            raise OpError("invalid_input", f"pmr_resource must be 'pool' or 'monotonic', not {kind!r}")
+        notes = [self._scope_note(component, implementation)]
+        before = impl.get("cpp_api", "hooks")
+        if "cpp_api" in changes:
+            if api is None:
+                impl.pop("cpp_api", None)
+            else:
+                impl["cpp_api"] = api
+        after = impl.get("cpp_api", "hooks")
+        memory = dict(impl.get("memory") or {})
+        for key in ("pmr_bytes", "pmr_resource"):
+            if key in changes:
+                if changes[key] is None:
+                    memory.pop(key, None)
+                else:
+                    memory[key] = changes[key]
+        if after != "class":
+            if size is not None or kind is not None:
+                raise OpError("conflict", "memory (pmr_bytes, pmr_resource) applies to cpp_api 'class' only: "
+                                          f"'{component}/{implementation}' would use cpp_api '{after}'; pass "
+                                          "cpp_api 'class' in the same step")
+            if memory:
+                notes.append("cpp_api 'hooks' has no pmr arena: memory ("
+                             + ", ".join(f"{k} {v}" for k, v in sorted(memory.items())) + ") was removed")
+            memory = {}
+        if memory:
+            impl["memory"] = memory
+        else:
+            impl.pop("memory", None)
+        if before != after:
+            notes.append(f"cpp_api changes from '{before}' to '{after}': the user code of '{component}/"
+                         f"{implementation}' must be rewritten to match ("
+                         + ("a class deriving from the generated wf_gen::" + component + "_base, registered with "
+                            + component + "_COMPONENT" if after == "class" else "extern \"C\" hook functions")
+                         + "); `wf generate` writes a new skeleton only for files that do not exist yet")
+        if after == "class":
+            notes.append(f"pmr arena: {memory.get('pmr_bytes', PMR_DEFAULT_BYTES)} bytes of static memory per "
+                         f"instance, {memory.get('pmr_resource', 'pool')} resource")
+        return notes
+
 
 def apply_operation(model: dict, op: str, args: dict, catalogue: Catalogue,
                     pack_dirs: list[Path] | None = None) -> list[str]:
@@ -601,6 +666,9 @@ def apply_operation(model: dict, op: str, args: dict, catalogue: Catalogue,
                                         a.get("create_context"))
         if op == "remove_context":
             return ed.remove_context(a["component"], a["implementation"], a["id"])
+        if op == "set_cpp_memory":   # PMR hook (REQ-07)
+            return ed.set_cpp_memory(a["component"], a["implementation"],
+                                     {k: a[k] for k in ("cpp_api", "pmr_bytes", "pmr_resource") if k in a})
     except (KeyError, TypeError, AttributeError, StopIteration) as exc:
         raise OpError("invalid_model", "the model is not well-formed enough to edit; fix its schema errors first "
                                        f"({type(exc).__name__}: {exc})") from exc
@@ -609,7 +677,8 @@ def apply_operation(model: dict, op: str, args: dict, catalogue: Catalogue,
 
 MODEL_OPERATIONS = ("add_instance", "remove_instance", "connect_ports", "disconnect", "set_property",
                     "set_connection_qos", "place_instance", "bind_transport", "add_component_from_library",
-                    "add_deployment", "add_context", "set_handler_context", "set_timer_context", "remove_context")
+                    "add_deployment", "add_context", "set_handler_context", "set_timer_context", "remove_context",
+                    "set_cpp_memory")   # PMR hook (REQ-07): set_cpp_memory
 
 
 # ---------------------------------------------------------------------------

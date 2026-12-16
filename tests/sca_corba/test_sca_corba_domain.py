@@ -9,16 +9,20 @@ install, the file systems of the DeviceManagers through CF::FileManager and Devi
 ODM_Channel through CosEventChannelAdmin, every refused request, and DeviceManager.shutdown, which
 ends the server.
 
-Generation tests need no ORB; the others build the reference waveform (host_linux) once.
+Generation tests need no ORB; the others build the reference waveform once for host_linux and
+once for host_split, where the domain server drives the RTOS-simulator process rpu_main over the
+control link.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import signal
 import socket
 import subprocess
+import sys
 import time
 
 import pytest
@@ -150,6 +154,11 @@ def test_domain_scenario_through_the_framework_interfaces(domain_build, tmp_path
     assert detail["FileManager.open /host_sim_apu/../escape"].startswith("refused as expected: CF::InvalidFileName")
     assert (fs_root / "host_sim_apu").is_dir() and list((fs_root / "host_sim_apu").iterdir()) == []
     assert not (fs_root / "escape").exists() and not (tmp_path / "escape").exists()
+
+    # the channels: ODM_Channel through CosEventChannelAdmin, IDM_Channel through the DomainManager's registry
+    assert detail["ODM_Channel connect_push_consumer"] == ("CosEventChannelAdmin: for_consumers, obtain_push_supplier, "
+                                                           "connect_push_consumer")
+    assert detail["DomainManager.registerWithEventChannel"].startswith("IDM_Channel through the DomainManager")
 
     # create: refused requests, then initConfiguration from --set
     assert detail["create with an unknown initConfiguration"].startswith(
@@ -320,6 +329,7 @@ def test_domain_server_fails_cleanly(domain_build, tmp_path):
     assert run.returncode == 1, run.stdout
     assert "--naming: the naming service could not be used" in run.stdout
     assert '"failed_step": "publish"' in run.stdout
+    assert not ior.exists(), "the reference file of objects that are not served is removed"
 
 
 def test_domain_server_in_the_naming_service(domain_build, tmp_path):
@@ -359,3 +369,69 @@ def test_domain_server_in_the_naming_service(domain_build, tmp_path):
     assert steps(client.stdout)["DeviceManager.shutdown"][1] == "host_sim_apu: the server ends"
     assert code == 0 and "and in the naming service" in server.output()
     assert server.result()["status"] == "ok"
+
+
+# --------------------------------------------------------------------------- with an RTOS-simulator process
+
+@pytest.fixture(scope="module")
+def split_build(tmp_path_factory):
+    """host_split: the domain server (process apu_main) plus the native RTOS-simulator process
+    rpu_main, which the facade drives over the control link (attachRemoteProcesses)."""
+    reason = missing_build_tools()
+    if reason:
+        pytest.skip(reason)
+    root = tmp_path_factory.mktemp("sca_corba_domain_split")
+    out, build = root / "out", root / "build"
+    done = generate(REF_MODEL, "host_split", out)
+    assert done.returncode == 0, done.stdout + done.stderr
+    if not (out / ROOT / "src/domain.cpp").is_file():
+        pytest.skip("the sca backend generated no application manager for host_split")
+    native = subprocess.run([sys.executable, "-m", "wf", "build", str(out), "--strict", "--jobs", "2"],
+                            capture_output=True, text=True, timeout=1800)
+    assert native.returncode == 0, native.stdout[-3000:] + native.stderr[-6000:]
+    rpu = out / "build" / "wf_rpu_main"
+    assert rpu.is_file(), sorted(p.name for p in (out / "build").iterdir())
+    conf = configure(out, build, REF_USER, strict=True)
+    assert conf.returncode == 0, conf.stdout[-4000:] + conf.stderr[-4000:]
+    made = build_targets(build, [DOMAIN, CLIENT])
+    assert made.returncode == 0, made.stdout[-8000:] + made.stderr[-4000:]
+    return {"domain": build / DOMAIN, "client": build / CLIENT, "rpu": rpu}
+
+
+def test_domain_server_drives_the_remote_process(split_build, tmp_path):
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    env = dict(os.environ, WF_RUN_ID=f"corba{os.getpid()}_{workdir.name}")   # the run id Server uses
+    remote = subprocess.Popen([str(split_build["rpu"]), "--control"], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, env=env, cwd=workdir)
+    server = None
+    try:
+        time.sleep(0.2)
+        server = Server(split_build["domain"], workdir)
+        server.wait_ready(timeout=60)
+        assert _ior_names(server) == ["domainManager", "deviceManager:host_sim_apu", "deviceManager:host_sim_rpu",
+                                      *PUBLISHED[2:]]
+        client = run_client(split_build["client"], server, ["--scenario", "domain", "--expect", f"app.pdus_ok={PDUS}"])
+        code = server.wait_exit()
+        remote_out, _ = remote.communicate(timeout=60)
+    finally:
+        if server is not None:
+            server.close()
+        if remote.poll() is None:
+            remote.kill()
+            remote.communicate()
+    assert client.returncode == 0, client.stdout + client.stderr + server.output()
+    detail = {name: text for name, (_, text) in steps(client.stdout).items()}
+    assert re.fullmatch(r"host_sim_apu \(DCE:[0-9a-f-]{36}\), host_sim_rpu \(DCE:[0-9a-f-]{36}\)",
+                        detail["DomainManager.managers"])
+    assert detail["DomainManager.fileMgr.getMounts"] == "/domain, /host_sim_apu, /host_sim_rpu"
+    assert re.fullmatch(r"1 value\(s\) reached after \d+ ms", detail["wait for traffic"])
+    output = server.output()
+    assert "SCA attachRemoteProcesses: ok" in output
+    assert code == 0, output
+    result = server.result()
+    assert result["status"] == "ok" and result["heap_violations"] == 0, result
+    remote_result = json.loads(next(line for line in remote_out.splitlines()
+                                    if line.startswith("WF_RESULT "))[len("WF_RESULT "):])
+    assert remote.returncode == 0 and remote_result["status"] == "ok", remote_out[-3000:]
+    assert remote_result["heap_violations"] == 0

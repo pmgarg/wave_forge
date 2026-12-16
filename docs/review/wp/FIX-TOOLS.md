@@ -98,9 +98,21 @@ studio/dist/assets/studio.js.
 
 Note: `tests/compiler` did not exist before; it now holds the n1 and n6 tests.
 
-## Tests
+## Tests (final runs, 21:40-21:55 UTC)
 
-See the final section below (filled in at the end).
+- `pytest tests/compiler -q`: 64 passed (n1: 37 in test_migrate.py, n6: 27 in test_library_versions.py).
+- `pytest tests/tooling/test_tooling_shm_leak.py -q`: 6 passed (R25: leak rule, SIGINT and SIGTERM
+  interrupted runs, planted object fails `wf run` and `wf test`, SIGKILL is not a leak).
+- `pytest tests/studio/test_studio_v2.py tests/tooling -q`: 99 passed, 1 skipped, 7 failed in one run
+  where `wf build` exited 6 while other packages were editing the runtime; the failed tests
+  (`-k "dragged or linux_chain or heap_guard"`) passed when re-run.
+- `pytest tests/agent tests/compiler tests/docs -q`: 466 passed.
+- `pytest tests/core tests/studio/test_studio_library.py tests/studio/test_studio_library_record.py
+  tests/studio/test_studio_service.py -q`: 463 passed.
+- Earlier full runs showed agent ManifestError failures while other packages were editing
+  host/wf/agent/tools.py and its pinned manifest; they passed after those packages re-pinned.
+- The transceiver package has since bumped library/components/transceiver.json to 1.1.0 and
+  re-stamped it with `wf library stamp`, which is the intended workflow.
 
 ## User-guide text (for docs/user-guide.md)
 

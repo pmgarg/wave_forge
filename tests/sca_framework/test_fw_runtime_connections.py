@@ -6,6 +6,9 @@ whose connection is in the process, disconnects the model connection, connects t
 another provides port of the same interface, shows the refusals with the errorCode values of
 SCA 4.1 section 3.1.3.2.1.2.3.6, ends the connection from the provides end and makes the model
 connection again before the start, so the run of the waveform is unchanged (heap guard included).
+
+The same demo build also checks framework/demo/sca_demo_tests.inc (S-09): runTest of the tests the
+model declares, with their inputs in testValues, and an unknown testValues id refused.
 """
 from __future__ import annotations
 
@@ -92,3 +95,30 @@ def test_sca_demo_connects_a_uses_port_at_run_time(showcase):
         assert re.fullmatch(pattern, title), (title, pattern)
     # before the application start, after the components' own PortAccessor steps
     assert start < next(i for i, t in enumerate(titles) if "start" in t.lower() and "Application" in t)
+
+
+# ---- S-09: the tests the model declares ------------------------------------------------------------
+TESTS_INC = "framework/demo/sca_demo_tests.inc"
+
+
+def test_the_tests_include_lists_the_declared_tests():
+    ref = plan_files(REF_MODEL, "host_linux")[TESTS_INC]
+    assert "    {nullptr, 0u, nullptr, {nullptr}, 0u}   // terminator\n};" in ref
+    assert ref.count("u}},") == 0   # the reference waveform declares no test
+    assert "the model declares no test besides 0 and 1" in ref
+    assert TESTS_INC not in plan_files(REF_MODEL, "host_split")
+    if SHOWCASE_MODEL.is_file():
+        inc = plan_files(SHOWCASE_MODEL, "host_linux")[TESTS_INC]
+        assert '    {"ctl", 2u, "tune_in_band", {"tune_khz", nullptr}, 1u},' in inc
+        demo = plan_files(SHOWCASE_MODEL, "host_linux")["framework/demo/sca_demo.cpp"]
+        assert '#include "sca_demo_tests.inc"' in demo
+        assert demo.index("    adapter_runtime_connection();   //") < demo.index("    adapter_model_tests();   ")
+
+
+def test_sca_demo_runs_the_declared_tests(showcase):
+    found, _result = _steps(showcase)
+    titles = [title for _n, title, _ok in found]
+    start = titles.index("TestableInterface: ctl is in this process (test 2 'tune_in_band')")
+    assert titles[start + 1] == "Controller_Resource(ctl).runTest(2 'tune_in_band', 1 input(s), 0 result(s)) -> OK: passed"
+    assert titles[start + 2] == ("Controller_Resource(ctl).runTest(2, testValues wf_no_such_property) -> "
+                                 "UNKNOWN_PROPERTIES: the entry is flagged, the test does not run")

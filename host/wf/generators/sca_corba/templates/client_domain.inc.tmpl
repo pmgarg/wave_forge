@@ -148,6 +148,7 @@ struct DomainClient {
     CF::FileManager_var files;
     EventSink *odm = nullptr;
     CosEventChannelAdmin::ProxyPushSupplier_var odm_proxy;
+    bool odm_connected = false;
     EventSink *idm = nullptr;
     CosEventComm::PushConsumer_var idm_ref;
     bool idm_registered = false;
@@ -239,7 +240,7 @@ void domFiles(DomainClient &dc)
 
 void domEvents(CORBA::ORB_ptr orb, const Options &opt, DomainClient &dc)
 {
-    step("ODM_Channel connect_push_consumer", [&]() {
+    dc.odm_connected = step("ODM_Channel connect_push_consumer", [&]() {
         CORBA::Object_var poa_object = orb->resolve_initial_references("RootPOA");
         PortableServer::POA_var poa = PortableServer::POA::_narrow(poa_object);
         PortableServer::POAManager_var manager = poa->the_POAManager();
@@ -257,13 +258,12 @@ void domEvents(CORBA::ORB_ptr orb, const Options &opt, DomainClient &dc)
         dc.odm_proxy = admin->obtain_push_supplier();
         CosEventComm::PushConsumer_var consumer = CosEventComm::PushConsumer::_narrow(odm_object);
         dc.odm_proxy->connect_push_consumer(consumer.in());
-        return std::string("CosEventChannelAdmin: for_consumers, obtain_push_supplier");
+        return std::string("CosEventChannelAdmin: for_consumers, obtain_push_supplier, connect_push_consumer");
     });
     dc.idm_registered = step("DomainManager.registerWithEventChannel", [&]() {
         dc.domain->registerWithEventChannel(dc.idm_ref.in(), "sca_corba_client_domain", "IDM_Channel");
         return std::string("IDM_Channel through the DomainManager's CF::EventChannelRegistry");
     });
-    (void)opt;
 }
 
 void domCreateRefused(DomainClient &dc)
@@ -415,6 +415,9 @@ void scenarioDomain(CORBA::ORB_ptr orb, const Options &opt)
     }
     step("ODM_Channel event ADDED", [&]() {
         std::string id;
+        if (!dc.odm_connected) {
+            throw Failure("no consumer on ODM_Channel");
+        }
         if (!domChange(*dc.odm, opt.timeout_ms, StandardEvent::ADDED, CF::APPLICATION_MANAGER_COMPONENT, id)) {
             throw Failure("no ComponentChangeEventType ADDED of an application");
         }
@@ -546,6 +549,9 @@ void scenarioDomain(CORBA::ORB_ptr orb, const Options &opt)
     });
     step("ODM_Channel event REMOVED", [&]() {
         std::string id;
+        if (!dc.odm_connected) {
+            throw Failure("no consumer on ODM_Channel");
+        }
         if (!domChange(*dc.odm, opt.timeout_ms, StandardEvent::REMOVED, CF::APPLICATION_MANAGER_COMPONENT, id)) {
             throw Failure("no ComponentChangeEventType REMOVED of an application");
         }
@@ -595,11 +601,13 @@ void scenarioDomain(CORBA::ORB_ptr orb, const Options &opt)
     });
 
     // ---- leave the channels, shut the device managers down: the server ends ----
-    step("ODM_Channel disconnect_push_supplier", [&]() {
-        const std::size_t received = dc.odm->received();
-        dc.odm_proxy->disconnect_push_supplier();
-        return std::to_string(received) + " event(s) received";
-    });
+    if (dc.odm_connected) {
+        step("ODM_Channel disconnect_push_supplier", [&]() {
+            const std::size_t received = dc.odm->received();
+            dc.odm_proxy->disconnect_push_supplier();
+            return std::to_string(received) + " event(s) received";
+        });
+    }
     if (dc.idm_registered) {
         step("DomainManager.unregisterFromEventChannel", [&]() {
             dc.domain->unregisterFromEventChannel("sca_corba_client_domain", "IDM_Channel");

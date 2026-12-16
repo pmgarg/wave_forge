@@ -684,9 +684,25 @@ bool ComponentCore::queryRaw(const wf_property_desc &desc, unsigned char *value)
     return resource_.query(span) == WFCF::Status::OK && !item.invalid;
 }
 
+// FIX-SCA S-08: configure, query and runTest need a component between initialize and
+// releaseObject (the adapter returns INVALID_STATE otherwise). The IDL operations have no
+// exception for that, so the CORBA system exceptions say it: BAD_INV_ORDER before initialize,
+// OBJECT_NOT_EXIST after releaseObject. Not UnknownProperties: the ids may all be valid.
+void ComponentCore::requireLive()
+{
+    const wf_lifecycle_state state = resource_.state();
+    if (state == WF_STATE_NEW) {
+        throw CORBA::BAD_INV_ORDER(0, CORBA::COMPLETED_NO);
+    }
+    if (state == WF_STATE_RELEASED) {
+        throw CORBA::OBJECT_NOT_EXIST(0, CORBA::COMPLETED_NO);
+    }
+}
+
 void ComponentCore::configure(const CF::Properties &configProperties)
 {
     Guard guard(host_.mutex());
+    requireLive();   // FIX-SCA S-08
     const CORBA::ULong count = configProperties.length();
     std::vector<WFCF::DataType> items;                  // the entries handed to the adapter
     std::vector<CORBA::ULong> origin;                   // their index in configProperties
@@ -772,6 +788,7 @@ void ComponentCore::configure(const CF::Properties &configProperties)
 void ComponentCore::query(CF::Properties &configProperties)
 {
     Guard guard(host_.mutex());
+    requireLive();   // FIX-SCA S-08
     const wf_component &c = *resource_.component();
     const bool all = configProperties.length() == 0;
     std::vector<const char *> ids;
@@ -852,6 +869,10 @@ bool ComponentCore::runTestQuiet(CORBA::ULong testid, std::string &reason, bool 
 
 void ComponentCore::runTest(CORBA::ULong testid, CF::Properties &testValues)
 {
+    {
+        Guard guard(host_.mutex());
+        requireLive();   // FIX-SCA S-08: the test cannot run, it did not fail
+    }
     std::string reason;
     bool unknown = false;
     (void)runTestQuiet(testid, reason, unknown);

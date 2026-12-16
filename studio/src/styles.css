@@ -602,6 +602,9 @@ tr.struct-head > td { border-bottom: none; }
 .prop-extra-line { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
 .prop-extra-line label.inline { display: inline-flex; gap: 4px; align-items: center; }
 .prop-extra-line label.inline input, .prop-extra-line label.inline select { width: 76px; }
+/* PMR hook (REQ-07): C++ API and pmr arena row of an implementation card */
+.impl-cpp label.inline input { width: 100px; }
+.impl-cpp label.inline select { width: auto; }
 .struct-fields { display: flex; flex-direction: column; gap: 3px; margin: 4px 0 2px 10px; padding-left: 8px; border-left: 2px solid var(--line, #d7dde6); }
 .struct-field-line { display: grid; grid-template-columns: minmax(0, 1fr) 84px minmax(0, 1fr) 70px 20px; gap: 4px; align-items: center; }
 .props-table .prop-default { word-break: break-word; }

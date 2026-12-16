@@ -1,6 +1,6 @@
 # FIX-RT: runtime review findings R14, R20, R11, F-27, n4, n5
 
-Status: implemented; test results at the end of this file.
+Status: implemented and tested; results at the end of this file.
 
 ## R14 loan ownership (review 02): FIXED
 
@@ -124,12 +124,36 @@ Tests: new `tests/native/test_fix_rt.py`, `tests/docs/test_ledger_stats.py`.
 Docs: `docs/user-guide.md` (section 4 "Debugging your logic" and a hook rule on tagged loans,
 section 5 "Reading the run statistics").
 
+## User-facing documentation
+
+Already in docs/user-guide.md (no paste needed): section 4 "Debugging your logic" and the hook rule
+on tagged loans; section 5 "Reading the run statistics"; the log line format and `--log-level` /
+`WF_LOG_LEVEL` next to `wf_logl` in the SCA services part. Runtime details are in runtime/README.md
+("Pool", "Heap guard", "Trust model", "Tests").
+
 ## Notes
 
-- `test_review02_local_baremetal` (bare-metal simulator, another package) timed out in my build:
-  the R7 case parks a handler in a sleep loop waiting for the test thread, which the
-  run-to-completion superloop cannot provide. It does not involve the code changed here.
+- `tests/runtime/test_runtime.py` lists the test names each configuration may run. I added
+  `test_loan_tag` (portable), `test_peer_liveness` and `test_log_console` (POSIX). At the time of
+  the last run, `test_posix_only_configuration`, `test_address_and_undefined_sanitizers` and
+  `test_thread_sanitizer` still failed only on that list: `test_ctl` and `test_conn_retarget`
+  (from other packages) are not in it. Every ctest test in those builds passed, including mine
+  under ASan/UBSan and TSan.
+- In one earlier run, `test_conn` failed on the frame `flags` word (work in progress on time
+  stamps in another package) and `test_baremetal` failed once on a timing check under load. Both
+  passed on later runs and do not involve this package's code.
+- During the work, the control-plane package also ticks the link watches from `ctl_serve`
+  (wf_main.c.j2), using the liveness API added here.
 
-## Test results
+## Test results (last runs)
 
-(filled in below)
+- `pytest tests/native tests/tooling tests/docs -q`: 433 passed, 2 skipped (includes
+  `tests/native/test_fix_rt.py`, 10 tests, and `tests/docs/test_ledger_stats.py`).
+- `pytest tests/runtime -q`: 8 passed, 3 failed only on the test-name list (see Notes); all ctest
+  tests passed in the default, ASan/UBSan and TSan builds.
+- Runtime ctest (own build, -Werror): `test_loan_tag` (+ `_freertos`, `_baremetal`),
+  `test_peer_liveness`, `test_log_console`, `test_shm_ring`, `test_pool`, `test_conn`,
+  `test_review02_*` passed; the ASan and TSan subsets of these passed with no report.
+- `wf test --strict`: sca_showcase host_linux ok, sca_showcase host_split ok (10 links, 0 lost),
+  ref_waveform host_split ok (8 links, 0 lost); heap violations 0 in all three.
+- Manual: gdb, Debug, ASan, TSan and ASan+strict builds of ref_waveform host_linux (see n4).

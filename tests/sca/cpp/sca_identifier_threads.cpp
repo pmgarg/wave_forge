@@ -184,6 +184,21 @@ int main() {
     CHECK(std::strcmp(items[0].identifier, "dev") == 0 && std::strcmp(items[1].identifier, "modem:Radio_1") == 0);
     std::printf("identifier\n");
 
+    // ---- S-08: configure, query and runTest before initialize: the state, not the ids --------
+    {
+        CF::DataType one = {};
+        one.id = "gain";
+        one.type = CF::PropertyType::ULONG;
+        one.value.ulong_value = 3u;
+        CF::Properties list{&one, 1, 1};
+        CHECK(modem.query(list) == CF::Status::INVALID_STATE && !one.invalid && modem.lastRuntimeStatus() == WF_STATE);
+        CHECK(modem.configure(list) == CF::Status::INVALID_STATE && !one.invalid);
+        CF::Properties none{nullptr, 0, 0};
+        CHECK(modem.runTest(1u, none) == CF::Status::INVALID_STATE && modem.lastRuntimeStatus() == WF_STATE);
+        CHECK(modem.runTest(99u, none) == CF::Status::INVALID_STATE);   // the state is checked first
+    }
+    std::printf("state\n");
+
     // ---- S-09: runTest carries testValues (SCA19, SCA21, SCA24) -----------------------------
     CHECK(modem.initialize() == CF::Status::OK);
     {
@@ -215,6 +230,18 @@ int main() {
     CHECK(g_state[1].overlap == 0 && g_state[1].inside == 0);
     CHECK(modem.lifecycleCalls().start == 2u * k_rounds && modem.lifecycleCalls().stop == 2u * k_rounds);
     CHECK(modem.releaseObject() == CF::Status::OK);
+    {   // S-08: after releaseObject the object is gone; the runtime still holds the last value
+        CF::DataType one = {};
+        one.id = "gain";
+        one.type = CF::PropertyType::ULONG;
+        CF::Properties list{&one, 1, 1};
+        CHECK(modem.query(list) == CF::Status::INVALID_STATE && !one.invalid);
+        CHECK(modem.configure(list) == CF::Status::INVALID_STATE);
+        CF::Properties none{nullptr, 0, 0};
+        CHECK(modem.runTest(1u, none) == CF::Status::INVALID_STATE);
+        std::uint32_t raw = 0;
+        CHECK(wf_app_query(&g_app, "modem", "gain", &raw, sizeof raw, nullptr) == WF_OK);
+    }
     std::printf("threads %d\n", 2 * k_rounds);
 
     std::printf("RESULT %s\n", g_failures.load() == 0 ? "ok" : "failed");

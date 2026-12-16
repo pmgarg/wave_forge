@@ -125,7 +125,8 @@ EDIT_SCOPE = (
     "placement and transport binding per deployment (place_instance, bind_transport); a new deployment "
     "(add_deployment); a component copied from the catalogue (add_component_from_library); the contexts of an "
     "implementation and which context runs each port handler and timer (add_context, set_handler_context, "
-    "set_timer_context, remove_context); and a user source file by patch (propose_user_patch). "
+    "set_timer_context, remove_context); the C++ API and pmr arena of a language 'cpp' implementation "
+    "(set_cpp_memory); and a user source file by patch (propose_user_patch). "
     "What they cannot change: messages, interfaces, the ports and property declarations of a component, timer "
     "periods and overrun policy, adding or removing timers, memory profile and language of an implementation, "
     "removing a component or a deployment, board packs, generated code, and anything outside this project. "
@@ -521,7 +522,9 @@ def _project_summary(k: ToolKernel, args: dict, caller: str) -> dict:
                   | {"instances": len(asm.get("instances", [])), "connections": len(asm.get("connections", []))},
         "components": [{"id": c.get("id"), "kind": c.get("kind"),
                         "implementations": [{"id": i.get("id"), "target_kind": i.get("target_kind"),
-                                             "memory_profile": i.get("memory_profile")}
+                                             "memory_profile": i.get("memory_profile"),
+                                             # PMR hook (REQ-07): the C++ API and arena, when set
+                                             **{k: i[k] for k in ("cpp_api", "memory") if k in i}}
                                             for i in c.get("implementations", [])]}
                        for c in model.get("components", [])],
         "instances": [{"id": i.get("id"), "component": i.get("component")} for i in asm.get("instances", [])],
@@ -810,7 +813,7 @@ def _interface_diff(k: ToolKernel, args: dict, caller: str) -> dict:
     field_delta = _delta(("type", "max_bytes", "max_items", "element"))
     port_delta = _delta(("direction", "interface", "optional"))
     prop_delta = _delta(("type", "access"))
-    impl_delta = _delta(("target_kind", "language", "memory_profile"))
+    impl_delta = _delta(("target_kind", "language", "memory_profile", "cpp_api"))   # PMR hook: cpp_api
 
     def msg_change(a: dict, b: dict) -> dict:
         try:
@@ -1036,6 +1039,18 @@ _PROPOSE_SPECS = {
         "with the list of its users.",
         _in({**_IMPL_ARGS, "id": {**ID, "description": "Id of the context to remove."}, **EXTEND},
             ("component", "implementation", "id"))),
+    # PMR hook (REQ-07)
+    "set_cpp_memory": (
+        "Propose the C++ API and the pmr arena of a language 'cpp' implementation (other languages are refused). "
+        "cpp_api 'class' gives the user code a generated base class and a std::pmr memory resource over a static "
+        "arena of pmr_bytes per instance (pool or monotonic resource); 'hooks' uses extern \"C\" hook functions and "
+        "has no arena, so its memory settings are removed. A value null removes the setting (its default "
+        "applies: hooks, 16384 bytes, pool). Changing cpp_api means rewriting the user code of the implementation.",
+        _in({**_IMPL_ARGS, "cpp_api": {"enum": ["hooks", "class", None]},
+             "pmr_bytes": {"type": ["integer", "null"], "minimum": 256, "maximum": 268435456,
+                           "description": "Bytes of the static arena per instance."},
+             "pmr_resource": {"enum": ["pool", "monotonic", None]}, **EXTEND},
+            ("component", "implementation"))),
 }
 assert tuple(_PROPOSE_SPECS) == MODEL_OPERATIONS
 for _op, (_desc, _schema) in _PROPOSE_SPECS.items():

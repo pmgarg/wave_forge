@@ -602,7 +602,7 @@ def source(fw, devices: list[dict], placements: list[dict]) -> str:
     else:
         pl = "nullptr, 0"
     lines += [f"const platform::Tables k_tables = {{{dev}, {pl}}};", "", "}  // namespace"]
-    return "\n".join(lines) + SOURCE
+    return "\n".join(lines) + "\n" + SOURCE
 
 
 def device_capacity(fw) -> int:

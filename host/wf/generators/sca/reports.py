@@ -266,12 +266,14 @@ OPERATION_ROWS = [
      "`UnknownProperties`"],
     ["`TestableInterface::runTest`", "`runTest(testid, CF::Properties &)`", "`wf_app_component_run_test`",
      "`UnknownTest`, `UnknownProperties`"],
-    ["`PortAccessor::connectUsesPorts`", "`connectUsesPorts(...)`", "`wf_app_connect` for each named connection of the model",
-     "`InvalidPort`"],
-    ["`PortAccessor::disconnectPorts`", "`disconnectPorts(...)`", "`wf_app_disconnect`; zero length disconnects all of the component",
-     "`InvalidPort`"],
-    ["`PortAccessor::getProvidesPorts`", "`getProvidesPorts(...)`", "the generated port table (name, repository id)",
-     "`InvalidPort`"],
+    ["`PortAccessor::connectUsesPorts`", "`connectUsesPorts(...)`",
+     "`wf_app_connect` for a connection of the model; `wf_app_connect_ports` for a new connectionId with a provides "
+     "port reference (FIX-SCA S-08); all entries or none (SCA519)", "`InvalidPort`"],
+    ["`PortAccessor::disconnectPorts`", "`disconnectPorts(...)`",
+     "`wf_app_disconnect`, or `wf_app_disconnect_port` for a run-time connection (from either end); zero length "
+     "disconnects all of the component", "`InvalidPort`"],
+    ["`PortAccessor::getProvidesPorts`", "`getProvidesPorts(...)`",
+     "the generated port table: name, repository id and the reference `connectUsesPorts` takes", "`InvalidPort`"],
 ]
 
 DEVICE_ROWS = [
@@ -351,9 +353,29 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
         "",
         "`connectUsesPorts` and `disconnectPorts` are real: a disconnected connection refuses the sender's "
         "loan, commit and send, and counts each refusal (`wf_conn_stats.refused`); a connected one carries "
-        "traffic again. The set of connections that can be made is the model's (static storage); a connection "
-        "to an object that the model does not name cannot be made. Ports and connections are named as written "
-        "in the model, or by their runtime ids.",
+        "traffic again. Ports and connections are named as written in the model, or by their runtime ids.",
+        "",
+        "Connections made at run time (FIX-SCA S-08, SCA7): `connectUsesPorts` with a connectionId the model does "
+        "not have and the `portReference` that `getProvidesPorts` of another adapter returned connects the uses port "
+        "to that provides port, if it has the same interface and is in the same process. The runtime points the "
+        "uses port's own sending connection at the new port (`wf_app_connect_ports`) once its queued messages are "
+        "delivered; the context queues were sized for it at generation time. A uses port carries one connection at "
+        "a time, so its model connection is disconnected first. The connections are recorded in a static table of "
+        "`WF_SCA_RUNTIME_CONNECTIONS` slots (generated: the number of uses ports that can take one; a CMake cache "
+        "variable). Both ends report the connection (`connected`, `getProvidesPorts` with its id) and either end "
+        "can disconnect it; releasing either component ends it. `InvalidPort::errorCode` follows SCA 4.1 section "
+        "3.1.3.2.1.2.3.6: 1 invalid port reference (none, another interface, not in this process), 2 invalid "
+        "connectionId, 3 no such port, 4 maximum connections (the port is connected, or the table is full); "
+        "WaveForge adds 5 refused by the runtime (messages still queued after `WF_SCA_DRAIN_TIMEOUT_US`) and 6 bad "
+        "argument. `lastInvalidReason()` says which rule refused. A request/reply port, a port whose sending end is "
+        "in another process, and a remote connection take only the connections of the model.",
+        "",
+        "Behaviour an SCA user may not expect (FIX-SCA S-08, review finding): `disconnectPorts` at the provides "
+        "end of a connection, and a zero-length `disconnectPorts` (SCA11), also end the model connections into the "
+        "component; `connectUsesPorts` makes a connection at its uses end only (SCA7), so it is made again there. "
+        "`configure`, `query` and `runTest` before `initialize` or after `releaseObject` return `INVALID_STATE` "
+        "with no entry flagged (the ids may be valid; over CORBA `BAD_INV_ORDER` / `OBJECT_NOT_EXIST`); the "
+        "runtime keeps the last values after the release for the process report.",
         "",
         "Rules of the runtime that these operations inherit:",
         "",
@@ -530,7 +552,9 @@ def uof_rows(view: View) -> list[list[str]]:
         ["BaseComponent: Controllable", "SCA 4.1-aligned", res, "`start`, `stop`, `started`"],
         ["BaseComponent: Configurable", "SCA 4.1-aligned", res,
          "`configure`, `query`; values are typed scalars or fixed-size storage, not a CORBA `any`"],
-        ["BaseComponent: Connectable", "partly SCA 4.1-aligned", res, "only the connections of the model"],
+        ["BaseComponent: Connectable", "partly SCA 4.1-aligned", res,
+         "the connections of the model, and at run time a uses port to any provides port of its interface in the "
+         "process (FIX-SCA S-08); one connection per uses port; not across processes"],
         ["BaseComponent: Testable", "partly SCA 4.1-aligned", res,
          "built-in tests 0 and 1, and the model's `tests` (user hook `<Component>_test`); `testValues` are "
          "configured before and queried after the test"],
@@ -605,12 +629,15 @@ def coverage_rows(view: View) -> list[list[str]]:
          "configured before the test, every one is queried after it; an unknown one is `UnknownProperties`. Inputs "
          "and results are scalar or string properties only"],
         ["Base application", "`CF::PortAccessor` (`connectUsesPorts`, `disconnectPorts`)", "Partial", res,
-         "connects and disconnects the model's connections through `wf_app_connect` / `_disconnect`; a "
-         "connection to an object reference outside the model cannot be made; a connection whose sending end "
-         "is in another process is only recorded here (status `STATICALLY_CONNECTED`) and is cut by the same "
-         "request in the sending process"],
+         "connects and disconnects the model's connections through `wf_app_connect` / `_disconnect`; at run time "
+         "a uses port can be connected to any provides port of its interface in the same process with the "
+         "reference from `getProvidesPorts` (FIX-SCA S-08: static table of `WF_SCA_RUNTIME_CONNECTIONS` slots, "
+         "`errorCode` values of section 3.1.3.2.1.2.3.6, all or nothing per SCA519); not across processes; a "
+         "connection whose sending end is in another process is only recorded here (status "
+         "`STATICALLY_CONNECTED`) and is cut by the same request in the sending process"],
         ["Base application", "`CF::PortAccessor::getProvidesPorts`", "Partial", res,
-         "returns port name and repository id; the handle is a pointer to the port record, not an object reference"],
+         "returns port name, repository id and a reference (component handle and port) that `connectUsesPorts` "
+         "of another adapter in the process takes; over CORBA a `WFRemote::ProvidesPort` object"],
         # WP-A (quick win 9) and FIX-SCA (review finding S-04): the component interface inherits the six base
         # application interfaces one by one; CF::ResourceComponent is WaveForge's name, not an SCA 4.1 type.
         ["Base application", "Per-component interface (`<Module>::Components::<Component>`)", "Supported",

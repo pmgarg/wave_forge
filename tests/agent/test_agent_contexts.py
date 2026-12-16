@@ -257,7 +257,7 @@ def test_assistant_fixes_arch06_with_set_handler_context_in_two_tool_steps(proje
 
 def test_edit_scope_names_every_proposal_tool_and_says_what_is_out_of_reach() -> None:
     propose = sorted(t.name for t in tools.all_tools() if t.effect == "propose")
-    assert len(propose) == 15
+    assert len(propose) == 16   # PMR hook (REQ-07): set_cpp_memory
     for name in propose:
         assert name in EDIT_SCOPE, name
     for phrase in ("cannot change", "messages, interfaces", "timer periods", "memory profile",

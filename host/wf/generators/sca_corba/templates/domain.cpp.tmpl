@@ -372,7 +372,12 @@ public:
         {
             Lock lock(facadeMutex());
             fw::Application &a = live();
-            if (a.initialize() == WFCF::Status::OK) {
+            WFCF::Status st;
+            {
+                Strict strict;
+                st = a.initialize();
+            }
+            if (st == WFCF::Status::OK) {
                 return;
             }
             why = describe(a.lastError());
@@ -384,6 +389,7 @@ public:
     {
         WFCF::Status st;
         fw::ErrorInfo error;
+        bool gone;
         {
             Lock lock(facadeMutex());
             fw::Application &a = live();
@@ -392,18 +398,24 @@ public:
                 st = a.releaseObject();
             }
             error = a.lastError();
-            if (st == WFCF::Status::OK) {
+            if (st != WFCF::Status::OK) {
+                d_.noteFailure("ApplicationManager.releaseObject", error);
+            }
+            // A release that failed part way can still end the application in the facade: the
+            // object goes with it either way.
+            gone = g_domain.application() != app_;
+            if (gone) {
                 d_.application = nullptr;
                 d_.application_ref = CORBA::Object::_nil();
                 app_ = nullptr;
-            } else {
-                d_.noteFailure("ApplicationManager.releaseObject", error);
             }
+        }
+        if (gone) {
+            d_.deactivate(this);   // the POA lets go of this servant after the call
         }
         if (st != WFCF::Status::OK) {
             throw CF::LifeCycle::ReleaseError(messages(describe(error)));
         }
-        d_.deactivate(this);   // the POA lets go of this servant after the call
     }
 
     CORBA::Boolean started() override
@@ -1238,6 +1250,13 @@ int DomainServer::run()
 {
     Impl &d = *impl_;
     bool serving = false;
+    {   // before anything is published: a signal from then on ends the server through the loop below
+        struct sigaction action;
+        std::memset(&action, 0, sizeof action);
+        action.sa_handler = onSignal;
+        (void)sigaction(SIGINT, &action, nullptr);
+        (void)sigaction(SIGTERM, &action, nullptr);
+    }
     if (d.ok && d.boot()) {
         try {
             d.framework = new FrameworkServices(d.orb, d.poa);
@@ -1269,7 +1288,11 @@ int DomainServer::run()
             }
             PortableServer::POAManager_var manager = d.poa->the_POAManager();
             manager->activate();
-            serving = d.writeIorFile() && (!d.use_naming || d.bindNames());
+            const bool written = d.writeIorFile();
+            serving = written && (!d.use_naming || d.bindNames());
+            if (written && !serving) {
+                (void)std::remove(d.ior_file.c_str());   // nobody is told about objects that are not served
+            }
         } catch (const CORBA::Exception &e) {
             wf_log("wf: %s: the objects could not be activated: %s", WF_PROCESS_ID, e._name());
         }
@@ -1278,11 +1301,6 @@ int DomainServer::run()
         }
     }
     if (serving) {
-        struct sigaction action;
-        std::memset(&action, 0, sizeof action);
-        action.sa_handler = onSignal;
-        (void)sigaction(SIGINT, &action, nullptr);
-        (void)sigaction(SIGTERM, &action, nullptr);
         if (!d.quiet) {
             wf_log("wf: %s: serving %lu CORBA object(s); references in %s%s", WF_PROCESS_ID,
                    static_cast<unsigned long>(d.published.size()), d.ior_file.c_str(),

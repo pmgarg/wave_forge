@@ -1085,6 +1085,21 @@
               "context": "xcvr"
             }
           ]
+        },
+        {
+          "id": "fpga_sv",
+          "target_kind": "fpga",
+          "language": "sv",
+          "memory_profile": "STATIC_ONLY",
+          "fpga_time": {
+            "input": true,
+            "stamp_ports": [
+              "rx0",
+              "events",
+              "errors",
+              "gain"
+            ]
+          }
         }
       ]
     },
@@ -1508,6 +1523,61 @@
         {
           "connection": "c_gain",
           "transport": "shm_ring"
+        }
+      ]
+    },
+    {
+      "id": "host_fpga",
+      "board": "host_sim",
+      "description": "The transceiver in the FPGA domain (fpga_sv, RTL simulated with Verilator), the application on Linux. Burst, tuning, management and time requests and their replies travel through the AXI4-Lite command mailbox; samples, events, errors and gain reports on AXI4-Stream, with the PL time as TUSER stamp. The transceiver time is the PL time counter, coupled to the platform terminal time.",
+      "placements": [
+        {
+          "instance": "xcvr",
+          "domain": "pl",
+          "implementation": "fpga_sv"
+        },
+        {
+          "instance": "app",
+          "domain": "apu",
+          "implementation": "linux_c"
+        }
+      ],
+      "bindings": [
+        {
+          "connection": "c_tx0",
+          "transport": "axi_stream"
+        },
+        {
+          "connection": "c_rx0",
+          "transport": "axi_stream"
+        },
+        {
+          "connection": "c_burst",
+          "transport": "axi_lite"
+        },
+        {
+          "connection": "c_tuning",
+          "transport": "axi_lite"
+        },
+        {
+          "connection": "c_mgmt",
+          "transport": "axi_lite"
+        },
+        {
+          "connection": "c_time",
+          "transport": "axi_lite"
+        },
+        {
+          "connection": "c_events",
+          "transport": "axi_stream"
+        },
+        {
+          "connection": "c_errors",
+          "transport": "axi_stream"
+        },
+        {
+          "connection": "c_gain",
+          "transport": "axi_stream"
         }
       ]
     }

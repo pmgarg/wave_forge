@@ -1013,6 +1013,14 @@ void scenarioFull(WFRemote::WaveformApplication_ptr app, std::vector<Component> 
 void scenarioPerComponent(WFRemote::WaveformApplication_ptr app, std::vector<Component> &components, const Options &opt)
 {
     bool ok = true;
+    if (!components.empty()) {   // FIX-SCA S-08: the state is wrong, not the property or the test
+        Component &first = components[0];
+        refused("query " + first.id + " before initialize", "CORBA::BAD_INV_ORDER", [&]() { (void)queryAll(first); });
+        refused("runTest(1) on " + first.id + " before initialize", "CORBA::BAD_INV_ORDER", [&]() {
+            CF::Properties values;
+            first.testable->runTest(1, values);
+        });
+    }
     for (Component &c : components) {   // start order
         ok = step(c.id + ".initialize", [&]() { c.life_cycle->initialize(); return std::string(); }) && ok;
     }
@@ -1042,6 +1050,10 @@ void scenarioPerComponent(WFRemote::WaveformApplication_ptr app, std::vector<Com
     for (std::size_t n = components.size(); n-- > 0;) {
         Component &c = components[n];
         step(c.id + ".releaseObject", [&]() { c.life_cycle->releaseObject(); return std::string(); });
+    }
+    if (!components.empty()) {   // FIX-SCA S-08: the released object does not answer with old values
+        Component &first = components[0];
+        refused("query " + first.id + " after releaseObject", "CORBA::OBJECT_NOT_EXIST", [&]() { (void)queryAll(first); });
     }
     step("application.releaseObject", [&]() { app->releaseObject(); return std::string("the server ends"); });
 }

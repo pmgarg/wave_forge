@@ -1,7 +1,7 @@
 // Pure edit operations on a model draft. Every user action is one transaction built from
 // these. They keep references consistent (rename and delete cascades) and choose defaults;
 // they do not judge whether the result is valid: that is the service's job.
-import type { Component, Connection, Deployment, Implementation, Instance, Interface, LibraryEntry, Model, Operation, PackSummary, Placement, Port, Positions, Scalar, TargetKind } from "./types";
+import type { Component, Connection, CppApi, CppMemory, Deployment, Implementation, Instance, Interface, LibraryEntry, Model, Operation, PackSummary, Placement, Port, Positions, Scalar, TargetKind } from "./types";
 
 /** BAREMETAL: targets with small static stacks and RTOS-scale priorities (an RTOS, or bare metal without an OS). */
 export const smallTarget = (kind: string): boolean => kind === "rtos" || kind === "baremetal";
@@ -443,6 +443,65 @@ export function addImplementation(comp: Component, kind: TargetKind, interfaces:
   }
   comp.implementations.push(impl);
   return impl;
+}
+
+// --- PMR hook (REQ-07): C++ API and pmr arena of a language cpp implementation ------------
+
+/** Bounds and default of memory.pmr_bytes, as in schemas/model.schema.json and the generator. */
+export const PMR_BYTES_MIN = 256;
+export const PMR_BYTES_MAX = 268435456;
+export const PMR_DEFAULT_BYTES = 16384;
+
+/** Form-level check of a pmr arena size: a whole number of bytes within the schema's range. */
+export function checkPmrBytes(text: string): { ok: true; value: number } | { ok: false; error: string } {
+  const trimmed = text.trim();
+  if (!/^\d+$/.test(trimmed)) return { ok: false, error: "a whole number of bytes" };
+  const value = Number(trimmed);
+  if (value < PMR_BYTES_MIN || value > PMR_BYTES_MAX) return { ok: false, error: `${PMR_BYTES_MIN}..${PMR_BYTES_MAX} bytes` };
+  return { ok: true, value };
+}
+
+/** Change the language; cpp_api and memory exist for language cpp only (E-EXEC-07), so they go with it. */
+export function setImplementationLanguage(impl: Implementation, language: Implementation["language"]): void {
+  impl.language = language;
+  if (language !== "cpp") {
+    delete impl.cpp_api;
+    delete impl.memory;
+  }
+}
+
+/** Choose the C++ API. hooks is the default and has no arena: the key and memory are removed. */
+export function setCppApi(impl: Implementation, api: CppApi): void {
+  if (api === "class") {
+    impl.cpp_api = "class";
+  } else {
+    delete impl.cpp_api;
+    delete impl.memory;
+  }
+}
+
+/** Set or remove (undefined) one memory setting; an empty memory is removed (the defaults apply). */
+export function setCppMemory<K extends keyof CppMemory>(impl: Implementation, key: K, value: CppMemory[K] | undefined): void {
+  const memory: CppMemory = { ...(impl.memory ?? {}) };
+  if (value === undefined) delete memory[key]; else memory[key] = value;
+  if (Object.keys(memory).length > 0) impl.memory = memory; else delete impl.memory;
+}
+
+/** What the compiler will say about cpp_api and memory (E-EXEC-07 and the schema), checked in the form. */
+export function checkCppMemory(impl: Implementation): string[] {
+  const problems: string[] = [];
+  const cpp = impl.cpp_api !== undefined || impl.memory !== undefined;
+  if (cpp && impl.language !== "cpp") {
+    problems.push(`cpp_api and memory apply to language 'cpp' implementations only (this one is '${impl.language}'): set the language to C++ or remove them`);
+    return problems;
+  }
+  if (impl.cpp_api !== undefined && impl.cpp_api !== "hooks" && impl.cpp_api !== "class") problems.push(`cpp_api '${String(impl.cpp_api)}' is not hooks or class`);
+  else if (impl.memory !== undefined && (impl.cpp_api ?? "hooks") !== "class") problems.push("memory (the pmr arena) applies to the C++ API 'class' only: choose class, or remove the arena settings");
+  const bytes = impl.memory?.pmr_bytes;
+  if (bytes !== undefined && !checkPmrBytes(String(bytes)).ok) problems.push(`pmr arena of ${bytes} bytes: the size must be a whole number of ${PMR_BYTES_MIN}..${PMR_BYTES_MAX} bytes`);
+  const resource = impl.memory?.pmr_resource;
+  if (resource !== undefined && resource !== "pool" && resource !== "monotonic") problems.push(`pmr resource '${String(resource)}' is not pool or monotonic`);
+  return problems;
 }
 
 /** Put an instance on a domain of one deployment. Returns the target kind when the component has no implementation for it. */

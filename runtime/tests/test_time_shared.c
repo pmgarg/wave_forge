@@ -38,10 +38,8 @@ static int child_reader(const char *dep)
         return 101;
     }
     wf_time tai;
-    for (int i = 0; i < 3000; i++) {
-        if (wf_time_now(WF_TB_TAI, &tai) == WF_OK) {
-            break;
-        }
+    const int64_t give_up = terminal_now() + 10 * NS_PER_S;   /* the owner provides TAI after it opened */
+    while (wf_time_now(WF_TB_TAI, &tai) != WF_OK && terminal_now() < give_up) {
         wf_sleep_us(1000u);
     }
     for (int i = 0; i < 100; i++) {   /* each read checked against the parent's statement */
@@ -54,23 +52,36 @@ static int child_reader(const char *dep)
         }
         int64_t lo = K_TAI + t0 - (int64_t)tai.uncertainty_ns, hi = K_TAI + t1 + (int64_t)tai.uncertainty_ns;
         if (tai.ns < lo || tai.ns > hi || tai.uncertainty_ns < 2000u || tai.uncertainty_ns > 100000u) {
+            fprintf(stderr, "child: TAI %lld outside [%lld, %lld], uncertainty %u\n", (long long)tai.ns,
+                    (long long)lo, (long long)hi, (unsigned)tai.uncertainty_ns);
             fails++;
         }
     }
     uint16_t src = 0u;
     wf_time_ref last;
     if (wf_time_last_reference(WF_TB_TAI, &last, &src) != WF_OK || src != WF_TIME_SOURCE_SIMULATED) {
+        fprintf(stderr, "child: last reference source %u\n", (unsigned)src);
         fails++;
     }
+    /* UTC = TAI - 37 s (the offset the owner set before sharing), bracketed by terminal reads:
+     * no assumption about how fast this machine is */
     wf_time utc;
-    if (wf_time_now(WF_TB_UTC, &utc) != WF_OK || abs64(tai.ns - utc.ns - 37 * NS_PER_S) > 1000000) {
+    int64_t u0 = terminal_now();
+    wf_status ust = wf_time_now(WF_TB_UTC, &utc);
+    int64_t u1 = terminal_now();
+    if (ust != WF_OK || utc.ns < K_TAI - 37 * NS_PER_S + u0 - (int64_t)utc.uncertainty_ns ||
+        utc.ns > K_TAI - 37 * NS_PER_S + u1 + (int64_t)utc.uncertainty_ns) {
+        fprintf(stderr, "child: UTC %lld (%s) outside [%lld, %lld]\n", (long long)utc.ns, wf_status_str(ust),
+                (long long)(K_TAI - 37 * NS_PER_S + u0), (long long)(K_TAI - 37 * NS_PER_S + u1));
         fails++;
     }
     wf_time_ref ref = {.value = {.ns = 4242, .uncertainty_ns = 7u}, .stamp_terminal_ns = terminal_now()};
     if (wf_time_provide(WF_TB_SPECIFIC0 + 3u, &ref, WF_TIME_SOURCE_APP0) != WF_OK) {
+        fprintf(stderr, "child: provide failed\n");
         fails++;
     }
     if (wf_time_shared_close() != WF_OK) {
+        fprintf(stderr, "child: close failed\n");
         fails++;
     }
     return fails;
@@ -207,29 +218,61 @@ static void test_shared_stale_object(void)
 
 /* ---- synchronisation with a drifting simulated counter -------------------------------- */
 
-static void run_sync(int32_t drift_ppb, int64_t offset, uint32_t latency, uint32_t jitter)
+/* The largest rate error (ppb) a least-squares line through `s` can have when every sample is
+ * off by at most half its read window: max|e| * sum|x - mean| / sum (x - mean)^2, over the
+ * samples the estimator keeps (window <= 2 * smallest + 100 ns), x the window midpoints.
+ * Derived from the measured spread, so it holds on a loaded or emulated machine too. */
+static double rate_error_bound_ppb(const wf_time_sync_sample *s, uint32_t n)
 {
-    wf_time_sim_domain cfg = {.offset_ns = offset, .drift_ppb = drift_ppb, .read_latency_ns = latency,
-                              .jitter_ns = jitter, .seed = 12345u};
-    CHECK_ST(wf_time_sim_domain_set(1u, &cfg), WF_OK);
-    wf_time_sync_sample s[64];
-    for (uint32_t i = 0; i < 64u; i++) {
-        CHECK_ST(wf_time_sim_sample(1u, &s[i]), WF_OK);
-        CHECK(s[i].local_after_ns - s[i].local_before_ns >= (int64_t)latency);
-        wf_sleep_us(500u);   /* the samples span 32 ms or more */
+    int64_t rtt_min = INT64_MAX;
+    for (uint32_t i = 0; i < n; i++) {
+        int64_t w = s[i].local_after_ns - s[i].local_before_ns;
+        rtt_min = (w < rtt_min) ? w : rtt_min;
     }
+    const int64_t keep = 2 * rtt_min + 100;
+    double sum = 0.0, cnt = 0.0, emax = 0.0;
+    for (uint32_t i = 0; i < n; i++) {
+        int64_t w = s[i].local_after_ns - s[i].local_before_ns;
+        if (w <= keep) {
+            sum += (double)(s[i].local_before_ns - s[0].local_before_ns) + (double)(w / 2);
+            cnt += 1.0;
+            emax = ((double)w / 2.0 + 1.0 > emax) ? (double)w / 2.0 + 1.0 : emax;
+        }
+    }
+    const double mean = sum / cnt;
+    double abs_dev = 0.0, sq_dev = 0.0;
+    for (uint32_t i = 0; i < n; i++) {
+        int64_t w = s[i].local_after_ns - s[i].local_before_ns;
+        if (w <= keep) {
+            double d = (double)(s[i].local_before_ns - s[0].local_before_ns) + (double)(w / 2) - mean;
+            abs_dev += (d < 0.0) ? -d : d;
+            sq_dev += d * d;
+        }
+    }
+    return (sq_dev > 0.0) ? emax * 1.001 * abs_dev / sq_dev * 1e9 + 2.0 : 2e9;
+}
+
+/* Checks an estimate from samples of simulated domain 1 against the simulated truth, with
+ * bounds derived from the samples themselves, then applies it and reads the other counter. */
+static void check_sync(const wf_time_sync_sample *s, uint32_t n, int32_t drift_ppb, bool apply)
+{
     wf_time_sync_result r;
-    CHECK_ST(wf_time_sync_estimate(s, 64u, &r), WF_OK);
-    CHECK(r.used >= 1u && r.used <= 64u);
+    CHECK_ST(wf_time_sync_estimate(s, n, &r), WF_OK);
+    CHECK(r.used >= 1u && r.used <= n);
     int64_t truth;
     CHECK_ST(wf_time_sim_read(1u, r.stamp_ns, &truth), WF_OK);
     CHECK(abs64(r.remote_ns - truth) <= (int64_t)r.uncertainty_ns);
-    if (r.used >= 16u) {
-        /* jitter j over a span of 30 ms or more bounds the slope error by about 2 j / span */
-        CHECK(abs64((int64_t)r.rate_ppb - drift_ppb) <= 2000 + (int64_t)jitter * 200);
+    const double bound = rate_error_bound_ppb(s, n);
+    const int64_t rate_err = abs64((int64_t)r.rate_ppb - drift_ppb);
+    if (r.used >= 3u) {
+        CHECK((double)rate_err <= bound);
     }
     CHECK(r.uncertainty_ns >= r.rtt_min_ns / 2u);
-    /* applied: this domain now reads the other counter, within the stated uncertainty */
+    if (!apply) {
+        return;
+    }
+    /* applied: this domain now reads the other counter, within the stated uncertainty plus
+     * the rate error over the time since the estimate */
     CHECK_ST(wf_time_sync_apply(WF_TB_XCVR0 + 2u, &r, WF_TIME_SOURCE_APP0), WF_OK);
     int32_t rate = 0;
     CHECK_ST(wf_time_rate_ppb(WF_TB_XCVR0 + 2u, &rate), WF_OK);
@@ -241,17 +284,73 @@ static void run_sync(int32_t drift_ppb, int64_t offset, uint32_t latency, uint32
     int64_t lo, hi;
     CHECK_ST(wf_time_sim_read(1u, t0, &lo), WF_OK);
     CHECK_ST(wf_time_sim_read(1u, t1, &hi), WF_OK);
-    /* allowed: the uncertainty, plus the rate error (<= 2 ppm + jitter share) over the time
-     * since the estimate (a few ms; generous for sanitizer builds) */
-    int64_t slack = (int64_t)now.uncertainty_ns + 20000;
+    int64_t since = t1 - r.stamp_ns;
+    int64_t slack = (int64_t)now.uncertainty_ns + rate_err * (since / 1000000 + 1) / 1000 + 2;
     CHECK(now.ns >= lo - slack && now.ns <= hi + slack);
+}
+
+/* Real reads of the simulated counter: the read windows are whatever this machine gives. */
+static void run_sync(int32_t drift_ppb, int64_t offset, uint32_t latency, uint32_t jitter)
+{
+    wf_time_sim_domain cfg = {.offset_ns = offset, .drift_ppb = drift_ppb, .read_latency_ns = latency,
+                              .jitter_ns = jitter, .seed = 12345u};
+    CHECK_ST(wf_time_sim_domain_set(1u, &cfg), WF_OK);
+    wf_time_sync_sample s[64];
+    for (uint32_t i = 0; i < 64u; i++) {
+        CHECK_ST(wf_time_sim_sample(1u, &s[i]), WF_OK);
+        CHECK(s[i].local_after_ns - s[i].local_before_ns >= (int64_t)latency);
+        wf_sleep_us(500u);   /* the samples span 32 ms or more */
+    }
+    check_sync(s, 64u, drift_ppb, true);
+}
+
+/* Injected stamps: samples on a fixed grid of terminal times, the counter read exactly at a
+ * known instant inside each window (wf_time_sim_read), so the result does not depend on how
+ * fast this machine is. One interrupted read per 16 is left out by the estimator. */
+static void run_sync_injected(int32_t drift_ppb, int64_t offset, uint32_t latency, uint32_t jitter)
+{
+    wf_time_sim_domain cfg = {.offset_ns = offset, .drift_ppb = drift_ppb, .read_latency_ns = latency,
+                              .jitter_ns = jitter, .seed = 1u};
+    CHECK_ST(wf_time_sim_domain_set(1u, &cfg), WF_OK);
+    const int64_t base = terminal_now() - 200000000;   /* 0.2 s ago: the line ends near now */
+    wf_time_sync_sample s[64];
+    uint32_t rng = 777u;
+    for (uint32_t i = 0; i < 64u; i++) {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        int64_t before = base + (int64_t)i * 3000000;   /* every 3 ms: a span of 189 ms */
+        int64_t window = (i % 16u == 7u) ? (int64_t)latency * 10 + 1000 : (int64_t)latency;
+        int64_t shift = (jitter == 0u) ? 0 : (int64_t)(rng % (2u * jitter + 1u)) - (int64_t)jitter;
+        int64_t at = before + window / 2 + shift;
+        s[i].local_before_ns = before;
+        s[i].local_after_ns = before + window;
+        CHECK_ST(wf_time_sim_read(1u, at, &s[i].remote_ns), WF_OK);
+    }
+    wf_time_sync_result r;
+    CHECK_ST(wf_time_sync_estimate(s, 64u, &r), WF_OK);
+    CHECK_EQ(r.used, 60);                       /* the four long reads are left out */
+    CHECK_EQ(r.rtt_min_ns, latency);
+    CHECK_EQ(r.stamp_ns, s[63].local_before_ns + (int64_t)latency / 2);
+    /* half a window w over 189 ms of evenly spread reads: about 3 (w / 2) / span, 16 ppb per ns */
+    CHECK(rate_error_bound_ppb(s, 64u) < 20.0 * ((double)latency / 2.0 + 1.0) + 2.0);
+    check_sync(s, 64u, drift_ppb, true);
+    if (jitter == 0u) {   /* exact reads at the midpoints: the line is exact */
+        CHECK(abs64((int64_t)r.rate_ppb - drift_ppb) <= 1);
+        CHECK(r.uncertainty_ns <= latency / 2u + 3u);
+    }
 }
 
 static void test_sync_estimator(void)
 {
+    run_sync_injected(0, 0, 200u, 0u);
+    run_sync_injected(50000, 123456789, 400u, 0u);     /* +50 ppm, as from a cheap crystal */
+    run_sync_injected(50000, 123456789, 400u, 150u);
+    run_sync_injected(-20000, -987654321, 1000u, 500u);  /* -20 ppm, slow reads (an MMIO read over AXI) */
+    run_sync_injected(-1000000, 42, 100u, 50u);          /* the limit */
     run_sync(0, 0, 200u, 0u);
-    run_sync(50000, 123456789, 400u, 50u);      /* +50 ppm, as from a cheap crystal */
-    run_sync(-20000, -987654321, 1000u, 300u);   /* -20 ppm, slow reads (an MMIO read over AXI) */
+    run_sync(50000, 123456789, 400u, 50u);
+    run_sync(-20000, -987654321, 1000u, 300u);
 }
 
 static void test_sync_edges(void)

@@ -34,6 +34,7 @@ wf_status wf_time_sync_estimate(const wf_time_sync_sample *samples, uint32_t n, 
     double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
     uint32_t used = 0u;
     int64_t last_mid = 0;
+    int64_t last_rtt = 0;   /* read window of the sample at last_mid */
     for (uint32_t i = 0; i < n; i++) {
         const wf_time_sync_sample *s = &samples[i];
         int64_t rtt = s->local_after_ns - s->local_before_ns;
@@ -55,6 +56,7 @@ wf_status wf_time_sync_estimate(const wf_time_sync_sample *samples, uint32_t n, 
         used++;
         if (mid > last_mid || used == 1u) {
             last_mid = mid;
+            last_rtt = rtt;
         }
     }
     const double nn = (double)used;
@@ -89,7 +91,10 @@ wf_status wf_time_sync_estimate(const wf_time_sync_sample *samples, uint32_t n, 
     }
     const double at = (double)(last_mid - x0);
     const double off_at = mean_y + slope * (at - mean_x);
-    double unc = (double)rtt_min / 2.0 + worst + 1.0;
+    /* At the stamp the estimate is off from the sample read there by at most the largest
+     * residual, and that read is off from the counter at the midpoint of its window by at most
+     * half the window (scaled by the rate, at most 1000 ppm). */
+    double unc = (double)last_rtt / 2.0 * (1.0 + (double)DRIFT_LIMIT_PPB / 1e9) + worst + 1.0;
     out->stamp_ns = last_mid;
     out->remote_ns = last_mid + y0 + (int64_t)(off_at >= 0.0 ? off_at + 0.5 : off_at - 0.5);
     out->rate_ppb = (int32_t)(slope * 1e9 >= 0.0 ? slope * 1e9 + 0.5 : slope * 1e9 - 0.5);

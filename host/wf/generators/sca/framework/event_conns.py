@@ -194,7 +194,7 @@ def source(fw, rows: list[dict]) -> str:
                   "const Entry k_entries[1] = {{nullptr, Role::SUPPLIER, nullptr, nullptr, nullptr, nullptr, false}};",
                   "const Tables k_tables = {k_entries, 0};"]
     lines += ["", "}  // namespace"]
-    return "\n".join(lines) + SOURCE
+    return "\n".join(lines) + "\n" + SOURCE
 
 
 def plan(fw, has_code: bool, by_path: dict[str, str], make) -> list:

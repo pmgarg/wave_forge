@@ -367,7 +367,7 @@ def test_platform_devices_deployed_with_exec_params(which, request):
     of its DCD with DEVICE_ID / COMPOSITE_DEVICE_IOR / COMPONENT_REGISTRY_IOR before the model's
     devices; they are in registeredDevices; deployondevice holds; shutdown releases the board."""
     built = request.getfixturevalue(which)
-    code, lines, result = run_demo(built["exe"], "--quiet")
+    code, lines, result = run_demo(built["exe"])   # not --quiet: the trace lines are checked too
     assert code == 0 and result["status"] == "ok", "\n".join(lines[-40:])
     found = steps(lines)
     titles = [title for _n, title, ok in found if ok]

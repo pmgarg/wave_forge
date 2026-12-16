@@ -72,7 +72,8 @@ DEMO = ("framework/demo/sca_demo.cpp", "framework/demo/sca_demo_factories.inc",
         "framework/demo/sca_demo_lifecycle.inc",   # B1
         "framework/demo/sca_demo_screst.inc",   # SCA-REST: event-channel connections
         "framework/demo/sca_demo_time.inc",     # WINNF-TIME2: the time service steps
-        "framework/demo/sca_demo_ports.inc")    # FIX-SCA S-08: a connection made at run time
+        "framework/demo/sca_demo_ports.inc",    # FIX-SCA S-08: a connection made at run time
+        "framework/demo/sca_demo_tests.inc")    # FIX-SCA S-09: the tests the model declares
 # WP-F: a Linux process on the build machine plus an RTOS-simulator process with components:
 # the control-link proxies and sca_split_demo.
 SPLIT = ("framework/include/wf_sca/RemoteResource.hpp", "framework/src/RemoteResource.cpp",

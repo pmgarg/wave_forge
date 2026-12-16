@@ -237,6 +237,12 @@ def test_per_component_scenario_drives_each_component_object(corba_build, tmp_pa
         assert names.index(f"mac.{op}") < names.index(f"app.{op}") < names.index(f"phy.{op}")
     assert all(verdict == "ok" for verdict, _ in log.values()), client.stdout
     assert log["query app (counters)"][1].endswith(f"pdus_ok={PDUS}")
+    # FIX-SCA S-08: the state is wrong, not the property or the test: CORBA system exceptions
+    assert log["query phy before initialize"][1].startswith("refused as expected: CORBA::BAD_INV_ORDER")
+    assert log["runTest(1) on phy before initialize"][1].startswith("refused as expected: CORBA::BAD_INV_ORDER")
+    assert log["query phy after releaseObject"][1].startswith("refused as expected: CORBA::OBJECT_NOT_EXIST")
+    assert names.index("query phy before initialize") < names.index("phy.initialize")
+    assert names.index("phy.releaseObject") < names.index("query phy after releaseObject")
     # a connection of the model disconnected and connected again before the start: all PDUs still arrive
     reconnect = [name for name in log if name.startswith("disconnect and connect ")]
     features = (corba_build["out"] / "gen/sca_corba/include/wf_corba/idl_features.hpp").read_text()

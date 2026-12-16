@@ -572,7 +572,9 @@ def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
             "cmake_test_dir": f"tests/{sub}",
             "test_target": f"test_{comp_id}" + (f"_{impl_id}" if multi else ""),
             "user_source": f"{comp_id}/{comp_id}_{impl_id}.{ext}",
-            "user_test": f"{comp_id}/test_{comp_id}.c",
+            # PMR hook (REQ-07): C++ class implementations have their own test file, written in C++
+            "user_test": f"{comp_id}/test_{comp_id}."
+                         + ("cpp" if first["language"] == "cpp" and first.get("cpp_api") == "class" else "c"),
             "user_ext": ext,
             "instances": sorted(i["id"] for i in insts),
             "domain": first["domain"],

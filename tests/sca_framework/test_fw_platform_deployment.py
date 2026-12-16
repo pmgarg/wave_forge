@@ -227,3 +227,24 @@ def test_exec_params_failure_and_edge_cases(tmp_path):
     assert proc.returncode == 0 and not failed, "\n".join(failed) or proc.stdout[-3000:]
     result = json.loads(proc.stdout.splitlines()[-1][len("EXEC_CHECK_RESULT "):])
     assert result["failed"] == 0 and result["checks"] >= 50
+
+
+# ---------------------------------------------------------------------- SPD dependency (gap row 65)
+def test_spds_say_why_there_is_no_softpkgref(case):
+    """The static image has no file-load dependency: no softpkgref; each CPU implementation says why."""
+    ir, files = case["ir"], case["files"]
+    fpga_only = {c["id"] for c in ir["components"]
+                 if all(i["target_kind"] == "fpga" for i in ir["instances"] if i["component"] == c["id"])}
+    checked = 0
+    for name, text in files.items():
+        if not name.endswith(".spd.xml") or "/" in name:
+            continue
+        root = ET.fromstring(text)
+        assert root.find(".//softpkgref") is None, name
+        if root.get("name") in fpga_only:
+            continue
+        assert "No softpkgref dependency" in text and "static archives linked into the executable" in text, name
+        for dep in root.iter("dependency"):
+            assert dep.find("propertyref") is not None, f"{name}: a dependency is an allocation property here"
+        checked += 1
+    assert checked >= 1

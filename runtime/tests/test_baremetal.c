@@ -13,6 +13,7 @@
 static int g_log[LOG_MAX];
 static unsigned g_log_n;
 static uint32_t g_ticks_a, g_ticks_b, g_ticks_side;
+static uint64_t g_last_a, g_last_b;     /* `now` of the latest call of timer a / b */
 static bool g_wrong_context;
 
 static void record(void *instance, void *msg, uint64_t arg)
@@ -39,6 +40,16 @@ static void post(wf_context *ctx, wf_handler_fn fn, uint64_t arg, wf_status expe
 {
     wf_event ev = { .fn = fn, .arg = arg };
     CHECK_ST(wf_context_post(ctx, &ev), expect);
+}
+
+/* Waits on the main stack (each runs the superloop) until `n` events were recorded. A fixed
+ * sleep is not enough on a loaded host: the process may be stopped past its deadline before
+ * the superloop ran once. At most 2 s; the checks after it report a shortfall. */
+static void wait_for_log(unsigned n)
+{
+    for (int i = 0; i < 2000 && g_log_n < n; i++) {
+        wf_sleep_us(1000u);
+    }
 }
 
 static void test_tick_source(void)
@@ -68,7 +79,7 @@ static void test_scheduler_order(void)
     post(&g_ctx[2], record, 31, WF_OK);
     post(&g_ctx[1], record, 51, WF_OK);
     CHECK_EQ(g_log_n, 0);                 /* nothing runs until the main stack waits */
-    wf_sleep_us(2000u);
+    wait_for_log(6u);
     static const int expect[] = { 50, 51, 30, 31, 10, 11 };
     CHECK_EQ(g_log_n, 6);
     for (unsigned i = 0; i < 6u && i < g_log_n; i++) {
@@ -99,7 +110,7 @@ static void test_run_to_completion(void)
     post(&g_ctx[0], chain, 10, WF_OK);
     post(&g_ctx[0], chain, 11, WF_OK);
     post(&g_ctx[2], chain, 30, WF_OK);
-    wf_sleep_us(2000u);
+    wait_for_log(4u);
     static const int expect[] = { 30, 10, 11, 50 };
     CHECK_EQ(g_log_n, 4);
     for (unsigned i = 0; i < 4u && i < g_log_n; i++) {
@@ -123,13 +134,13 @@ static void test_queue_full(void)
     wf_context_get_stats(&g_full, &st);
     CHECK_EQ(st.post_full, 1);
     CHECK_EQ(st.queue_high_water, 4);
-    wf_sleep_us(2000u);
+    wait_for_log(4u);
     CHECK_EQ(g_log_n, 4);
     for (unsigned i = 0; i < 4u && i < g_log_n; i++) {
         CHECK_EQ(g_log[i], (int)i);
     }
     post(&g_full, record, 5, WF_OK);      /* room again after the dispatch */
-    wf_sleep_us(1000u);
+    wait_for_log(5u);
     CHECK_EQ(g_log_n, 5);
 }
 
@@ -139,7 +150,7 @@ static void tick_a(void *instance, void *msg, uint64_t now)
 {
     (void)instance;
     (void)msg;
-    (void)now;
+    g_last_a = now;
     g_ticks_a++;
     if (!wf_context_is_current(&g_ctx[1])) {
         g_wrong_context = true;
@@ -150,11 +161,27 @@ static void tick_b(void *instance, void *msg, uint64_t now)
 {
     (void)instance;
     (void)msg;
-    (void)now;
+    g_last_b = now;
     g_ticks_b++;
     if (!wf_context_is_current(&g_ctx[2])) {
         g_wrong_context = true;
     }
+}
+
+/* Periodic timers with WF_OVERRUN_SKIP. A loaded host may stop the process for any time, so
+ * the check does not count calls in a fixed time window. It checks what holds under any load:
+ * the timer serves each deadline start + k * period (k >= 1) at most once, as a call or as a
+ * missed period, and only once it is due; so after the latest call at `last`, calls + missed
+ * <= (last - start) / period <= (last - start_lo) / period, start_lo read just before
+ * wf_timer_start. (No exact lower bound: the host may also stop the process between the clock read of the timer and the call.) */
+static void grid_check(const char *name, uint32_t calls, uint64_t missed, uint64_t last, uint64_t start_lo,
+                       uint64_t period)
+{
+    uint64_t hi = (last - start_lo) / period;
+    wf_log("timers: %s %u calls + %u missed, at most %u deadlines due", name, (unsigned)calls, (unsigned)missed,
+           (unsigned)hi);
+    CHECK(calls >= 1u);
+    CHECK(calls + missed <= hi);
 }
 
 static void test_timers(void)
@@ -163,19 +190,24 @@ static void test_timers(void)
     wf_timer_config b = { .name = "b", .period_us = 2000u, .overrun = WF_OVERRUN_SKIP, .fn = tick_b };
     CHECK_ST(wf_timer_init(&g_ta, &g_ctx[1], &a), WF_OK);
     CHECK_ST(wf_timer_init(&g_tb, &g_ctx[2], &b), WF_OK);
+    uint64_t a_lo = wf_now_us();
     CHECK_ST(wf_timer_start(&g_ta), WF_OK);
+    uint64_t a_hi = wf_now_us();
     CHECK_ST(wf_timer_start(&g_tb), WF_OK);
-    wf_sleep_us(40000u);
+    for (int i = 0; i < 2000 && (g_ticks_a < 20u || g_ticks_b < 10u); i++) {
+        wf_sleep_us(1000u);             /* at most 2 s; 40 ms when the host is idle */
+    }
     CHECK_ST(wf_timer_stop(&g_ta), WF_OK);
     CHECK_ST(wf_timer_stop(&g_tb), WF_OK);
-    wf_log("timers: a %u calls in 40 ms (period 1 ms), b %u calls (period 2 ms)", (unsigned)g_ticks_a,
-           (unsigned)g_ticks_b);
-    CHECK(g_ticks_a >= 20u && g_ticks_a <= 40u);   /* lower bound loose: a loaded host may delay the process */
-    CHECK(g_ticks_b >= 10u && g_ticks_b <= 20u);
+    grid_check("a (1 ms)", g_ticks_a, wf_timer_missed(&g_ta), g_last_a, a_lo, 1000u);
+    grid_check("b (2 ms)", g_ticks_b, wf_timer_missed(&g_tb), g_last_b, a_hi, 2000u);
+    CHECK(g_ticks_a >= 20u && g_ticks_b >= 10u);   /* reached within 2 s */
     CHECK(!g_wrong_context);
     uint32_t a_then = g_ticks_a;
+    uint32_t b_then = g_ticks_b;
     wf_sleep_us(5000u);
     CHECK_EQ(g_ticks_a, a_then);          /* stopped */
+    CHECK_EQ(g_ticks_b, b_then);
 }
 
 /* A handler that waits runs the superloop nested: other tasks keep running, the waiting
@@ -192,6 +224,7 @@ static void side_tick(void *instance, void *msg, uint64_t now)
 }
 
 static uint32_t g_side_during;
+static bool g_waits_done;
 
 static void waits(void *instance, void *msg, uint64_t arg)
 {
@@ -199,11 +232,19 @@ static void waits(void *instance, void *msg, uint64_t arg)
     (void)msg;
     (void)arg;
     uint32_t before = g_ticks_side;
-    wf_sleep_us(10000u);
-    g_side_during = g_ticks_side - before;
-    if (!wf_context_is_current(&g_ctx[0])) {
-        g_wrong_context = true;          /* the slots are restored after the nested steps */
+    for (int i = 0; i < 2000 && g_ticks_side - before < 5u; i++) {
+        wf_sleep_us(1000u);              /* 5 ms when the host is idle, at most 2 s */
+        if (!wf_context_is_current(&g_ctx[0])) {
+            g_wrong_context = true;      /* the slots are restored after the nested steps */
+        }
     }
+    g_side_during = g_ticks_side - before;
+    g_waits_done = true;
+}
+
+static bool waits_done(void)
+{
+    return g_waits_done;
 }
 
 static void test_nested_wait(void)
@@ -214,8 +255,11 @@ static void test_nested_wait(void)
     CHECK_ST(wf_context_start(&g_side), WF_OK);
     CHECK_ST(wf_timer_start(&g_tside), WF_OK);
     post(&g_ctx[0], waits, 0, WF_OK);
-    wf_sleep_us(15000u);
-    CHECK(g_side_during >= 7u);
+    for (int i = 0; i < 3000 && !waits_done(); i++) {
+        wf_sleep_us(1000u);
+    }
+    CHECK(g_waits_done);
+    CHECK(g_side_during >= 5u);          /* the timer of the other task ran during the nested wait */
     CHECK(!g_wrong_context);
     wf_bm_stats s;
     wf_bm_get_stats(&s);
@@ -247,7 +291,7 @@ static void test_stop(void)
     CHECK_EQ(after.tasks + 1u, before.tasks);
     CHECK_ST(wf_context_start(&g_ctx[2]), WF_OK);           /* a stopped context starts again */
     post(&g_ctx[2], record, 9, WF_OK);
-    wf_sleep_us(1000u);
+    wait_for_log(2u);
     CHECK_EQ(g_log_n, 2);
     for (unsigned i = 0; i < 3u; i++) {
         CHECK_ST(wf_context_stop(&g_ctx[i], 100000u), WF_OK);
@@ -297,7 +341,9 @@ static wf_context g_busy;
 static wf_event g_busy_q[4];
 static wf_timer g_busy_timer;
 static uint32_t g_busy_calls;
-static uint64_t g_busy_max_call_missed;
+static bool g_spin_done;
+static uint32_t g_spin_end_calls;           /* timer calls when the spin ended */
+static uint64_t g_catchup_missed;           /* missed periods of the first timer call after it */
 
 static void busy_tick(void *instance, void *msg, uint64_t now)
 {
@@ -305,8 +351,8 @@ static void busy_tick(void *instance, void *msg, uint64_t now)
     (void)msg;
     (void)now;
     g_busy_calls++;
-    if (wf_timer_call_missed() > g_busy_max_call_missed) {
-        g_busy_max_call_missed = wf_timer_call_missed();   /* the catch-up call stands for the missed periods */
+    if (g_spin_done && g_busy_calls == g_spin_end_calls + 1u) {
+        g_catchup_missed = wf_timer_call_missed();   /* the catch-up call stands for the missed periods */
     }
 }
 
@@ -319,8 +365,14 @@ static void spin_5ms(void *instance, void *msg, uint64_t arg)
     while (wf_now_us() < until) {
         /* no wait: nothing else runs, the timer of this core falls behind */
     }
+    g_spin_end_calls = g_busy_calls;
+    g_spin_done = true;
 }
 
+/* The timer and the spin share one context: the step that runs the spin served the timer
+ * first, so its next deadline is at most one period after the spin began. The spin takes
+ * >= 5.5 ms (more if the host stops the process), so the first timer call after it is the
+ * catch-up call for >= 4 missed periods, followed by the call of the current period. */
 static void test_overrun_coalesce(void)
 {
     init_ctx(&g_busy, g_busy_q, 4u, 25u, "busy");
@@ -329,18 +381,25 @@ static void test_overrun_coalesce(void)
     CHECK_ST(wf_context_start(&g_busy), WF_OK);
     CHECK_ST(wf_timer_start(&g_busy_timer), WF_OK);
     wf_sleep_us(1500u);
-    uint32_t before = g_busy_calls;
     post(&g_busy, spin_5ms, 0, WF_OK);
-    wf_sleep_us(10000u);
+    /* Wait for the calls after the spin, not for a fixed time: a loaded host may stop the
+     * process for longer than any fixed sleep. At most 2 s. */
+    for (int i = 0; i < 2000 && (!g_spin_done || g_busy_calls < g_spin_end_calls + 2u); i++) {
+        wf_sleep_us(1000u);
+    }
     CHECK_ST(wf_timer_stop(&g_busy_timer), WF_OK);
     wf_context_stats st;
     wf_context_get_stats(&g_busy, &st);
-    wf_log("overrun: calls %u -> %u, missed %u, overruns %u, max handler %u us", (unsigned)before, (unsigned)g_busy_calls, (unsigned)wf_timer_missed(&g_busy_timer), (unsigned)st.timer_overruns, (unsigned)st.max_handler_us);
-    CHECK(wf_timer_missed(&g_busy_timer) >= 4u);          /* the periods the 5.5 ms handler covered */
+    wf_log("overrun: calls %u (%u after the spin), missed %u, catch-up for %u, overruns %u, max handler %u us",
+           (unsigned)g_busy_calls, (unsigned)(g_busy_calls - g_spin_end_calls),
+           (unsigned)wf_timer_missed(&g_busy_timer), (unsigned)g_catchup_missed, (unsigned)st.timer_overruns,
+           (unsigned)st.max_handler_us);
+    CHECK(g_spin_done);
+    CHECK(g_busy_calls - g_spin_end_calls >= 2u);          /* coalesce: catch-up call, then the current one */
+    CHECK(g_catchup_missed >= 4u);                          /* the periods the spin covered */
+    CHECK(wf_timer_missed(&g_busy_timer) >= 4u);
     CHECK(st.timer_overruns >= 4u);
     CHECK(st.max_handler_us >= 5000u);
-    CHECK(g_busy_calls - before >= 2u);                   /* coalesce: catch-up call, then the current one */
-    CHECK(g_busy_max_call_missed >= 4u);
     CHECK_ST(wf_context_stop(&g_busy, 100000u), WF_OK);
 }
 
@@ -348,6 +407,7 @@ static void test_overrun_coalesce(void)
 static wf_context g_upper, g_lower;
 static wf_event g_upper_q[4], g_lower_q[4];
 static wf_status g_self_stop = WF_OK, g_lower_stop = WF_OK;
+static bool g_upper_ran, g_lower_done;
 
 static void upper_stops(void *instance, void *msg, uint64_t arg)
 {
@@ -356,6 +416,7 @@ static void upper_stops(void *instance, void *msg, uint64_t arg)
     (void)arg;
     g_self_stop = wf_context_stop(&g_upper, 1000u);
     g_lower_stop = wf_context_stop(&g_lower, 1000u);    /* lower waits below us: cannot finish now */
+    g_upper_ran = true;
 }
 
 static void lower_waits(void *instance, void *msg, uint64_t arg)
@@ -364,7 +425,10 @@ static void lower_waits(void *instance, void *msg, uint64_t arg)
     (void)msg;
     (void)arg;
     post(&g_upper, upper_stops, 0, WF_OK);
-    wf_sleep_us(2000u);                                  /* nested superloop: runs g_upper */
+    for (int i = 0; i < 2000 && !g_upper_ran; i++) {
+        wf_sleep_us(1000u);                              /* nested superloop: runs g_upper */
+    }
+    g_lower_done = true;
 }
 
 static void test_stop_from_handler(void)
@@ -374,7 +438,10 @@ static void test_stop_from_handler(void)
     CHECK_ST(wf_context_start(&g_upper), WF_OK);
     CHECK_ST(wf_context_start(&g_lower), WF_OK);
     post(&g_lower, lower_waits, 0, WF_OK);
-    wf_sleep_us(10000u);
+    for (int i = 0; i < 4000 && !g_lower_done; i++) {
+        wf_sleep_us(1000u);
+    }
+    CHECK(g_upper_ran && g_lower_done);
     CHECK_ST(g_self_stop, WF_STATE);                     /* a context cannot join itself */
     CHECK_ST(g_lower_stop, WF_TIMEOUT);                  /* the join gave up; nothing hung */
     CHECK_ST(wf_context_stop(&g_lower, 100000u), WF_OK); /* from main it finishes */

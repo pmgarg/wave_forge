@@ -570,7 +570,11 @@ def test_dcd_and_sad_name_the_files_of_the_framework_facade(any_ir, helpers):
         manager = root.find("devicemanagersoftpkg/localfile").get("name")
         assert manager == "framework/DeviceManager.spd.xml" and manager in everything
         assert "EXTERNAL" not in manager
-        assert root.get("corba_provider") == "false" and root.get("platformcomponentfactorydeployment") == "false"
+        # SCA-REST: "true" exactly when the DCD places the facade's platform component factory
+        factory = any(f.find("localfile") is not None and f.find("localfile").get("name")
+                      == "framework/PlatformComponentFactory.spd.xml" for f in root.iter("componentfile"))
+        assert root.get("corba_provider") == "false"
+        assert root.get("platformcomponentfactorydeployment") == ("true" if factory else "false")
         for pkg in root.iter("devicepkgfile"):
             assert pkg.get("type") == "DPD" and pkg.find("localfile").get("name") in everything
         domain = root.find("domainmanager")

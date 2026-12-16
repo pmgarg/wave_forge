@@ -102,7 +102,9 @@ def test_configure_writes_and_query_reads_the_verilated_registers(host_full_gen,
                  user / "PhyLoopback" / "PhyLoopback_core.sv", TB,
                  gen / "sca" / "src" / "PlatformDevice.cpp",
                  gen / "sca" / "platform" / "PhyLoopback_fpga_device.cpp",
-                 gen / "sca" / "platform" / "host_sim_platform.cpp"], timeout=900)
+                 gen / "sca" / "platform" / "host_sim_platform.cpp",
+                 # FIX-FPGA hook: the platform now also uses execute parameters (SCA-REST, src/ExecParams.cpp)
+                 *[p for p in [gen / "sca" / "src" / "ExecParams.cpp"] if p.is_file()]], timeout=900)
     assert build.returncode == 0, build.stdout[-3000:] + build.stderr[-3000:]
     proc = run([obj / "VPhyLoopback_wrapper"], timeout=120)
     result = result_line(proc.stdout, "WF_SCA_DEVICE_RESULT")

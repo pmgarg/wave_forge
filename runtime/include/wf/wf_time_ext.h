@@ -66,7 +66,7 @@ typedef struct {
     int64_t stamp_ns;        /* terminal time of the estimate (midpoint of the last sample used) */
     int64_t remote_ns;       /* the other counter at stamp_ns */
     int32_t rate_ppb;        /* rate of the other counter against terminal time, ppb */
-    uint32_t uncertainty_ns; /* half the smallest read window + the largest residual, rounded up */
+    uint32_t uncertainty_ns; /* half the read window at stamp_ns + the largest residual, rounded up */
     uint32_t used;           /* samples used (those with a read window close to the smallest) */
     uint32_t rtt_min_ns;     /* smallest read window seen */
 } wf_time_sync_result;

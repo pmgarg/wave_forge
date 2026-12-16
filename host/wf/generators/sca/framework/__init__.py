@@ -108,6 +108,8 @@ def plan(view: View, backend_artifacts: list[Artifact]) -> list[Artifact]:
     out += time_service.plan(fw, has_code, lambda path, text, origin: _art(path, text, origin))
     from wf.generators.sca.framework import runtime_ports   # FIX-SCA S-08 hook: run-time connection steps
     out += runtime_ports.plan(fw, has_code, lambda path, text, origin: _art(path, text, origin))
+    from wf.generators.sca.framework import model_tests   # FIX-SCA S-09 hook: the model's declared tests
+    out += model_tests.plan(fw, has_code, lambda path, text, origin: _art(path, text, origin))
     out.append(_art("framework/README.md", readme.readme(fw, [a.path for a in out], skipped, REFERENCE), model))
     return out
 

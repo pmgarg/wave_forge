@@ -1,9 +1,9 @@
 {
   "library_version": "0.1.0",
-  "version": "1.1.0",
-  "hash": "sha256:eb3e32baa4183c7cb02e05dfd651d38ff77e155f2a76fac83d0920528c3a08c8",
+  "version": "1.2.0",
+  "hash": "sha256:7d78978bc045fce39346a0ed4cfeefd098ded78513f4898f43e53eaaac457a67",
   "title": "Transceiver (host loopback model)",
-  "summary": "Baseband transceiver device in WaveForge terms (aligned with the WInnForum Transceiver Facility, TS-0008): sample blocks with first-sample time stamps, bursts started now, after the previous burst or at an absolute time, tuning presets, gain lock, radio silence, reset, time access, events and errors. The Linux and RTOS models loop every transmitted block back to the receiver; there is no RF.",
+  "summary": "Baseband transceiver device in WaveForge terms (aligned with the WInnForum Transceiver Facility, TS-0008): sample blocks with first-sample time stamps, bursts started now, after the previous burst or at an absolute time, tuning presets, gain lock, radio silence, reset, time access, events and errors. The Linux and RTOS models and the FPGA implementation (RTL, simulated with Verilator) loop every transmitted block back to the receiver; there is no RF.",
   "tags": ["transceiver", "device", "rf", "time", "burst"],
   "messages": [
     {
@@ -306,6 +306,13 @@
           {"port": "mgmt_strobe", "context": "xcvr"},
           {"port": "time_call", "context": "xcvr"}
         ]
+      },
+      {
+        "id": "fpga_sv",
+        "target_kind": "fpga",
+        "language": "sv",
+        "memory_profile": "STATIC_ONLY",
+        "fpga_time": {"input": true, "stamp_ports": ["rx0", "events", "errors", "gain"]}
       }
     ]
   }

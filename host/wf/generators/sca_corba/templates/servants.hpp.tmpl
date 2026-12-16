@@ -158,6 +158,8 @@ public:
 private:
     std::string describe(const char *operation) const;
     bool queryRaw(const wf_property_desc &desc, unsigned char *value);
+    // FIX-SCA S-08: raises BAD_INV_ORDER before initialize, OBJECT_NOT_EXIST after releaseObject.
+    void requireLive();
     // FIX-SCA S-08: the object of one provides port, activated on first use (a new reference).
     CORBA::Object_ptr providesPortObject(const char *port);
 

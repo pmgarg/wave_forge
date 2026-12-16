@@ -286,14 +286,15 @@ static void sender_handler(void *instance, void *msg, uint64_t arg)
     }
 }
 
+/* Retries while messages are still queued; a deadline, not a count, so that a loaded machine
+ * (sanitizers, parallel builds) does not turn a slow drain into a failure. */
 static wf_status retarget_wait(const wf_port_entry *dst)
 {
-    wf_status st = WF_UNAVAILABLE;
-    for (int i = 0; i < 4000 && st == WF_UNAVAILABLE; i++) {
+    const uint64_t until = wf_now_us() + 10000000u;
+    wf_status st = wf_conn_retarget(&g_conn, dst);
+    while (st == WF_UNAVAILABLE && wf_now_us() < until) {
+        wf_sleep_us(250u);
         st = wf_conn_retarget(&g_conn, dst);
-        if (st == WF_UNAVAILABLE) {
-            wf_sleep_us(250u);
-        }
     }
     return st;
 }
@@ -324,6 +325,9 @@ static void test_retarget_while_sending(void)
         const wf_port_entry *next = targets[round % 3u];
         sink *old_sink = (round % 3u == 0u) ? &g_a : &g_b;   /* where it points now */
         CHECK_ST(wf_conn_set_enabled(&g_conn, false), WF_OK);
+        if (round == 0u) {   /* the sender meets a disabled connection at least once */
+            WAIT_FOR(atomic_load(&g_tx_refused) > 0u, 10000);
+        }
         wf_status st = retarget_wait(next);
         CHECK_ST(st, WF_OK);
         if (st != WF_OK) {
@@ -336,7 +340,7 @@ static void test_retarget_while_sending(void)
         sink *new_sink = (next == NULL) ? &g_a : &g_b;
         uint32_t new_seen = atomic_load(&new_sink->seen);
         CHECK_ST(wf_conn_set_enabled(&g_conn, true), WF_OK);
-        WAIT_FOR(atomic_load(&new_sink->seen) > new_seen, 2000);
+        WAIT_FOR(atomic_load(&new_sink->seen) > new_seen, 10000);
         delivered_after += (atomic_load(&new_sink->seen) > new_seen) ? 1u : 0u;
         if (old_sink != new_sink && atomic_load(&old_sink->seen) != old_seen) {
             leaks++;

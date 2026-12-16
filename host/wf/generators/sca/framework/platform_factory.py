@@ -615,7 +615,7 @@ def source(fw, factories: list[dict]) -> str:
                   "const pcf::FactoryEntry k_factories[1] = {{nullptr, nullptr, nullptr, nullptr, nullptr, 0}};"]
         tables = "k_factories, 0"
     lines += [f"const pcf::Tables k_tables = {{{tables}}};", "", "}  // namespace"]
-    return "\n".join(lines) + SOURCE.replace("@FACTORY_SPD@", FACTORY_SPD)
+    return "\n".join(lines) + "\n" + SOURCE.replace("@FACTORY_SPD@", FACTORY_SPD)
 
 
 def plan(fw, has_code: bool, by_path: dict[str, str], make) -> list:

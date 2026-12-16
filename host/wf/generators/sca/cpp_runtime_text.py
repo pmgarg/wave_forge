@@ -275,6 +275,7 @@ private:
                                   const wf_port_entry *const *planned, std::size_t planned_count,
                                   const wf_port_entry **uses, const wf_port_entry **target) noexcept;
     void endRuntimeConnectionsOfThis() noexcept;
+    bool propertiesLive() noexcept;   // FIX-SCA S-08: between initialize and releaseObject
     CF::Status staticCheck(const CF::PortAccessor::ConnectionIdType &id, bool uses_only) noexcept;
 
     wf_app *app_;
@@ -890,6 +891,9 @@ CF::Status Resource::configure(CF::Properties &configProperties) noexcept {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
     }
+    if (!propertiesLive()) {   // FIX-SCA S-08
+        return CF::Status::INVALID_STATE;
+    }
     if (configProperties.length > configProperties.capacity ||
         (configProperties.length > 0 && configProperties.items == nullptr)) {
         last_status_ = WF_INVALID;
@@ -912,12 +916,29 @@ CF::Status Resource::configure(CF::Properties &configProperties) noexcept {
     return applied == 0 ? CF::Status::INVALID_CONFIGURATION : CF::Status::PARTIAL_CONFIGURATION;
 }
 
+// FIX-SCA S-08: configure, query and runTest need a component between initialize and
+// releaseObject. Before initialize it has no values yet; after releaseObject the SCA object is
+// gone, even though the runtime still holds the last values (the process report reads them).
+// The ids may all be valid, so this is not UnknownProperties: INVALID_STATE, no entry flagged,
+// lastRuntimeStatus() WF_STATE (over CORBA: BAD_INV_ORDER, after release OBJECT_NOT_EXIST).
+bool Resource::propertiesLive() noexcept {
+    const wf_lifecycle_state s = state();
+    if (s == WF_STATE_NEW || s == WF_STATE_RELEASED) {
+        last_status_ = WF_STATE;
+        return false;
+    }
+    return true;
+}
+
 CF::Status Resource::query(CF::Properties &configProperties) noexcept {
     const Gate gate(*this);   // FIX-SCA S-12
     last_status_ = WF_OK;
     if (component_ == nullptr) {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
+    }
+    if (!propertiesLive()) {   // FIX-SCA S-08
+        return CF::Status::INVALID_STATE;
     }
     if (configProperties.length > configProperties.capacity ||
         (configProperties.capacity > 0 && configProperties.items == nullptr)) {
@@ -968,6 +989,9 @@ CF::Status Resource::runTest(std::uint32_t testid, CF::Properties &testValues) n
     if (component_ == nullptr) {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
+    }
+    if (!propertiesLive()) {   // FIX-SCA S-08: not TEST_FAILED, the test did not run
+        return CF::Status::INVALID_STATE;
     }
     // FIX-SCA S-09: testValues (SCA19, SCA21, SCA24, SCA25).
     if (testValues.length > testValues.capacity || (testValues.length > 0 && testValues.items == nullptr)) {

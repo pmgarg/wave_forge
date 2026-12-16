@@ -161,6 +161,83 @@ def test_class_mistakes_give_clear_compile_errors(tmp_path, body, message):
     assert message in proc.stderr, proc.stderr[-3000:]
 
 
+def test_class_api_components_get_a_cpp_user_test():
+    _, arts = native_plan(DEMO_MODEL, "host_linux")
+    assert "user/Stats/test_Stats.cpp" in arts and "user/Stats/test_Stats.c" not in arts
+    assert "user/Sensor/test_Sensor.c" in arts, "C components keep their C test file"
+    test = arts["user/Stats/test_Stats.cpp"].content
+    assert '#include "Stats.hpp"' in test and "wf_gen::Stats_arena_of(Stats_harness_self())" in test
+    assert "void Stats_user_tests(void)" in test
+    cmake = arts["gen/CMakeLists.txt"].content
+    assert 'target_sources(test_Stats PRIVATE "${WF_USER_DIR}/Stats/test_Stats.cpp")' in cmake
+    assert 'Stats/test_Stats.cpp" PROPERTIES COMPILE_OPTIONS "${WF_USER_CXX_FLAGS}")' in cmake
+    assert 'Sensor/test_Sensor.c" PROPERTIES COMPILE_OPTIONS "${WF_USER_C_FLAGS}")' in cmake
+    assert "Stats/test_Stats.c is not built into test_Stats" in cmake
+    # the hooks API keeps the C test of before
+    _, relay = native_plan(RELAY_MODEL, "cpp")
+    assert "user/Relay/test_Relay.c" in relay and not any(p.endswith("test_Relay.cpp") for p in relay)
+
+
+def test_fresh_templates_build_and_pass_component_tests(tmp_path):
+    """Untouched templates (class skeleton + C++ test template) build strict; their component tests pass."""
+    need_runtime()
+    need_tools("g++")
+    out, user = tmp_path / "out", tmp_path / "user"
+    generate(DEMO_MODEL, "host_linux", out, user)
+    assert (user / "Stats" / "test_Stats.cpp").is_file()
+    proc = wf("test", out, "--strict", "--json", "--duration-ms", "200")
+    report = json.loads(proc.stdout)
+    tests = report["component_tests"]
+    assert tests["failed"] == 0, json.dumps(tests)[:3000]
+    stats = tests["tests"]["test_Stats"]["result"]
+    assert stats["user_tests"] == 1 and stats["checks_failed"] == 0 and stats["heap_violations"] == 0
+
+
+def test_cpp_user_test_heap_use_is_caught(tmp_path):
+    """The heap guard also covers the C++ component tests: a plain std::vector there is a violation."""
+    need_runtime()
+    need_tools("g++")
+    user = tmp_path / "user"
+    shutil.copytree(DEMO_USER, user)
+    test = user / "Stats" / "test_Stats.cpp"
+    text = test.read_text()
+    text = text.replace("}  // namespace\n", "void test_plain_vector()\n{\n"
+                        "    WF_TEST_STATUS(Stats_harness_bring_up(), WF_OK);\n"
+                        "    std::vector<int32_t> plain(64, 1);\n"
+                        "    WF_TEST_CHECK(plain.size() == 64u);\n}\n\n}  // namespace\n", 1)
+    text = text.replace('    Stats_harness_run("second_life", test_second_life);\n',
+                        '    Stats_harness_run("second_life", test_second_life);\n'
+                        '    Stats_harness_run("plain_vector", test_plain_vector);\n', 1)
+    test.write_text(text)
+    out = tmp_path / "out"
+    generate(DEMO_MODEL, "host_linux", out, user)
+    proc = wf("test", out, "--strict", "--json")
+    assert proc.returncode != 0
+    report = json.loads(proc.stdout)
+    stats = report["component_tests"]["tests"]["test_Stats"]
+    assert stats["result"]["heap_violations"] >= 2, json.dumps(stats)[:2000]   # new + delete
+    assert stats["result"]["user_tests"] == 8
+
+
+def test_legacy_c_test_of_a_class_component_is_reported(tmp_path):
+    """A test_<C>.c left next to a class implementation is not silently dropped: CMake warns."""
+    need_runtime()
+    need_tools("g++")
+    user = tmp_path / "user"
+    shutil.copytree(DEMO_USER, user)
+    (user / "Stats" / "test_Stats.cpp").unlink()
+    (user / "Stats" / "test_Stats.c").write_text('#include "Stats_harness.h"\nvoid Stats_user_tests(void) {}\n')
+    out = tmp_path / "out"
+    wf("generate", DEMO_MODEL, "--deployment", "host_linux", "--out", out, "--user-dir", user, check=True)
+    (user / "Stats" / "test_Stats.cpp").unlink()     # generate wrote the template again: remove it once more
+    proc = wf("build", out, "--jobs", "2")
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    log = "".join(p.read_text(errors="replace") for p in (out / "build").rglob("CMakeOutput.log")) \
+        + proc.stdout + proc.stderr
+    cmake = subprocess.run(["cmake", str(out / "build")], capture_output=True, text=True)
+    assert "Stats/test_Stats.c is not built into test_Stats" in log + cmake.stdout + cmake.stderr
+
+
 # --------------------------------------------------------------------------- model rules
 
 @pytest.mark.parametrize("edit,needle", [
@@ -353,7 +430,7 @@ def check_demo_report(report: dict, processes: set[str]) -> None:
     tests = report["component_tests"]
     assert set(tests["tests"]) == {"test_Sensor", "test_Stats"} and tests["failed"] == 0
     assert tests["heap_violations"] == 0 and tests["heap_guard"] is True
-    assert tests["tests"]["test_Stats"]["result"]["user_tests"] == 6
+    assert tests["tests"]["test_Stats"]["result"]["user_tests"] == 7       # test_Stats.cpp (C++)
     run = report["system"]["run"]
     assert set(run["processes"]) == processes
     instances = {i: r for p in run["processes"].values() for i, r in p["result"]["instances"].items()}

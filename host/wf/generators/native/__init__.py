@@ -99,9 +99,9 @@ def plan(ir: dict) -> list[Artifact]:
             gen(f"{c['test_dir']}/{c['id']}_harness.h", "test_harness.h.j2", origin, c=c)
             gen(f"{c['test_dir']}/{c['id']}_harness.c", "test_harness.c.j2", origin, c=c, msgs=msgs)
             gen(f"{c['test_dir']}/test_{c['id']}_gen.c", "test_component_gen.c.j2", origin, c=c, msgs=msgs)
-            if c["id"] not in test_done:
-                test_done.add(c["id"])
-                user(f"user/{c['user_test']}", "user_test.c.j2", origin, c=c)
+            if c["user_test"] not in test_done:   # one per component and language (PMR hook: .cpp for the class API)
+                test_done.add(c["user_test"])
+                user(f"user/{c['user_test']}", "user_test.cpp.j2" if c["cpp_class"] else "user_test.c.j2", origin, c=c)
     if any_tests:
         gen("gen/tests/wf_test.h", "wf_test.h.j2", "backend:native")
         gen("gen/tests/wf_test.c", "wf_test.c.j2", "backend:native")

@@ -37,7 +37,11 @@ export interface Implementation {
   id: string; target_kind: TargetKind; language: "c" | "cpp" | "sv";
   memory_profile: "STATIC_ONLY" | "NO_HEAP" | "INIT_ONLY" | "MANAGED";
   contexts?: Context[]; timers?: Timer[]; handlers?: Handler[];
+  /** PMR hook (REQ-07): language cpp only. class: generated base class and a std::pmr arena (memory). */
+  cpp_api?: CppApi; memory?: CppMemory;
 }
+export type CppApi = "hooks" | "class";
+export interface CppMemory { pmr_bytes?: number; pmr_resource?: "pool" | "monotonic" }
 export interface Component {
   id: string; kind: ComponentKind; description?: string;
   ports: Port[]; properties: Property[]; implementations: Implementation[];

@@ -170,8 +170,8 @@ Tools: `project_summary`, `catalogue_search`, `catalogue_get`, `model_slice`, `v
 `read_user_file`, `interface_diff`, `proposal_list`, `proposal_get`; propose tools `add_instance`,
 `remove_instance`, `connect_ports`, `disconnect`, `set_property`, `set_connection_qos`,
 `place_instance`, `bind_transport`, `add_component_from_library`, `add_deployment`, `add_context`,
-`set_handler_context`, `set_timer_context`, `remove_context`, `propose_user_patch`; and, for the
-command line and the Studio only, `apply_proposal`, `generate`, `build`, `run` (33 tools in all;
+`set_handler_context`, `set_timer_context`, `remove_context`, `set_cpp_memory`, `propose_user_patch`;
+and, for the command line and the Studio only, `apply_proposal`, `generate`, `build`, `run` (34 tools in all;
 `wf agent tools MODEL --all` lists them; listing does not make them callable).
 
 **What the proposal tools can and cannot change.** One statement (`EDIT_SCOPE` in `tools.py`) is
@@ -185,6 +185,7 @@ in the assistant's system prompt and in the MCP server instructions.
 | placement and transport binding per deployment, a new deployment | `place_instance`, `bind_transport`, `add_deployment` |
 | a component copied from the catalogue | `add_component_from_library` |
 | the contexts of an implementation, and which context runs each port handler and timer | `add_context`, `set_handler_context`, `set_timer_context`, `remove_context` |
+| the C++ API and pmr arena of a language `cpp` implementation (`cpp_api`, `memory`) | `set_cpp_memory` |
 | a user source file, by patch | `propose_user_patch` |
 
 Not covered by any tool, and the statement says so in order that a model reports it instead of
@@ -204,6 +205,16 @@ tools accept `create_context: {priority, stack_bytes}` to add the context in the
 reported in the proposal (a handler on a port that is not a provides port gives `E-EXEC-02`).
 Handlers and timers on different contexts of one component run concurrently: the notes say so,
 because state they share in user code then needs protection.
+
+**C++ API and pmr arena (PMR hook, REQ-07).** `set_cpp_memory` (component, implementation, and any of
+`cpp_api` `hooks`/`class`, `pmr_bytes` 256..268435456, `pmr_resource` `pool`/`monotonic`) edits one
+language `cpp` implementation; other languages are refused (the language itself is out of reach). A
+value `null` removes the setting, so its default applies (hooks, 16384 bytes, pool), and an empty
+`memory` is removed. `cpp_api hooks` has no arena: its memory settings are removed with a note, and
+giving `pmr_bytes` or `pmr_resource` with it is refused. A change of `cpp_api` is noted as needing new
+user code, since `wf generate` does not overwrite existing user files. `project_summary` shows
+`cpp_api` and `memory` of the implementations that set them, and `interface_diff` names a `cpp_api`
+change.
 
 **Findings that carry their fix.** `A-ARCH-06` (several high-rate sources on one context) and
 `A-ARCH-17` (unsafe `direct` binding) put the change that removes them in `evidence.proposal`:

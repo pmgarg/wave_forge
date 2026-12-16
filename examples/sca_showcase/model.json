@@ -479,6 +479,14 @@
           "access": "readonly"
         }
       ],
+      "tests": [
+        {
+          "id": 2,
+          "label": "tune_in_band",
+          "description": "Passes when tune_khz lies in the 433 MHz ISM band (433050 to 434790 kHz).",
+          "inputs": ["tune_khz"]
+        }
+      ],
       "implementations": [
         {
           "id": "linux_c",

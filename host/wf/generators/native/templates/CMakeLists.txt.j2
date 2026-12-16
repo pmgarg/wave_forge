@@ -197,8 +197,13 @@ if(WF_COMPONENT_TESTS)
     wf_generated({{ c.cmake_test_dir }}/test_{{ c.id }}_gen.c {{ c.cmake_test_dir }}/{{ c.id }}_harness.c)
     if(EXISTS "${WF_USER_DIR}/{{ c.user_test }}")
       target_sources({{ c.test_target }} PRIVATE "${WF_USER_DIR}/{{ c.user_test }}")
-      set_source_files_properties("${WF_USER_DIR}/{{ c.user_test }}" PROPERTIES COMPILE_OPTIONS "${WF_USER_C_FLAGS}")
+      set_source_files_properties("${WF_USER_DIR}/{{ c.user_test }}" PROPERTIES COMPILE_OPTIONS "{{ "${WF_USER_CXX_FLAGS}" if c.cpp_class else "${WF_USER_C_FLAGS}" }}")
       target_compile_definitions({{ c.test_target }} PRIVATE WF_HAVE_USER_TESTS=1)
+{% if c.cpp_class %}
+    elseif(EXISTS "${WF_USER_DIR}/{{ c.id }}/test_{{ c.id }}.c")   # PMR hook (REQ-07)
+      message(WARNING "{{ c.id }}/test_{{ c.id }}.c is not built into {{ c.test_target }}: the tests of a C++ class "
+                      "implementation are in {{ c.user_test }} (C++); move them there")
+{% endif %}
     endif()
     target_link_libraries({{ c.test_target }} PRIVATE wf_component_{{ c.id }}_{{ c.impl }} wf_gen_test wf_gen_common wf_runtime {{ c.platform }})
     wf_link_strict({{ c.test_target }})

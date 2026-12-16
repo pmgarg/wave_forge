@@ -121,6 +121,16 @@ def test_connect_uses_ports_makes_new_connections(files):
     assert "endRuntimeConnectionsOfThis();" in release and "const PortScope port_scope;" in release
 
 
+def test_readme_states_what_can_be_connected(files):
+    readme = files["README.md"]
+    assert "Connections made at run time (FIX-SCA S-08, SCA7)" in readme
+    assert "`WF_SCA_RUNTIME_CONNECTIONS`" in readme and "3.1.3.2.1.2.3.6" in readme
+    assert "The set of connections that can be made is the model's" not in readme
+    assert "cannot be made" not in readme
+    assert "`wf_app_connect_ports`" in readme
+    assert "so it is made again there" in readme and "`BAD_INV_ORDER` / `OBJECT_NOT_EXIST`" in readme
+
+
 # ---- build and run ------------------------------------------------------------------------------
 def _need_tools() -> str:
     cmake = shutil.which("cmake")

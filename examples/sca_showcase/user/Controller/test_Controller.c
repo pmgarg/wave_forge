@@ -106,10 +106,30 @@ static void test_refused_frequency_fails_the_run(void)
     WF_TEST_STATUS(Controller_harness_stop(), WF_INVALID);               /* on_stop gives the verdict */
 }
 
+/* The test the model declares (runTest 2, tune_in_band): through the component's run_test, as
+ * TestableInterface::runTest calls it after configuring tune_khz from testValues. */
+static void test_tune_in_band(void)
+{
+    wf_component *component = Controller_harness_component();
+
+    WF_TEST_STATUS(Controller_harness_bring_up(), WF_OK);
+    WF_TEST_STATUS(component->ops->run_test(Controller_harness_self(), CONTROLLER_TEST_TUNE_IN_BAND), WF_OK);
+    WF_TEST_STATUS(Controller_harness_configure_tune_khz(433050u), WF_OK);   /* band edges pass */
+    WF_TEST_STATUS(Controller_test(Controller_harness_self(), CONTROLLER_TEST_TUNE_IN_BAND), WF_OK);
+    WF_TEST_STATUS(Controller_harness_configure_tune_khz(434790u), WF_OK);
+    WF_TEST_STATUS(Controller_test(Controller_harness_self(), CONTROLLER_TEST_TUNE_IN_BAND), WF_OK);
+    WF_TEST_STATUS(Controller_harness_configure_tune_khz(434791u), WF_OK);   /* outside: failed */
+    WF_TEST_STATUS(Controller_test(Controller_harness_self(), CONTROLLER_TEST_TUNE_IN_BAND), WF_STATE);
+    WF_TEST_STATUS(Controller_harness_configure_tune_khz(433049u), WF_OK);
+    WF_TEST_STATUS(Controller_test(Controller_harness_self(), CONTROLLER_TEST_TUNE_IN_BAND), WF_STATE);
+    WF_TEST_STATUS(Controller_test(Controller_harness_self(), 77u), WF_INVALID);   /* not declared */
+}
+
 void Controller_user_tests(void)
 {
     Controller_harness_run("tunes_then_resets_then_sets_the_mode", test_tunes_then_resets_then_sets_the_mode);
     Controller_harness_run("reply_matching_and_repeat", test_reply_matching_and_repeat);
     Controller_harness_run("full_queue_is_retried", test_full_queue_is_retried);
     Controller_harness_run("refused_frequency_fails_the_run", test_refused_frequency_fails_the_run);
+    Controller_harness_run("tune_in_band", test_tune_in_band);
 }

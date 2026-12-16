@@ -131,7 +131,7 @@ def test_manifest_command_verifies(capsys) -> None:
     assert "manifest matches" in out and "apply_proposal" in out
     assert cli.main(["agent", "manifest", "--json"]) == 0
     doc = json.loads(capsys.readouterr().out)
-    assert doc["ok"] is True and doc["problems"] == [] and len(doc["tools"]) == 33
+    assert doc["ok"] is True and doc["problems"] == [] and len(doc["tools"]) == 34   # PMR hook (REQ-07): set_cpp_memory
 
 
 # -- kernel from the command line ----------------------------------------------------------------

@@ -429,6 +429,28 @@ AggregateDevice. Its children are:
 `releaseObject()` on a device locks it, releases its children and unregisters it. Nothing can be
 loaded or executed on a static image, so `load` and `execute` report `NOT_SUPPORTED`.
 
+<!-- SCA-REST hook -->
+**Platform deployment by the DeviceManager.**
+- Each DeviceManager starts the board and executable devices of its DCD. It gives them the execute
+  parameters `DEVICE_ID`, `COMPOSITE_DEVICE_IOR` and `COMPONENT_REGISTRY_IOR`. With these, each device
+  sets its identifier, joins the board and registers. Read them with `DeviceManager::registeredDevices()`.
+- `DeviceManager::shutdown` releases the board first, and the board releases its children.
+- Each model device has `deployondevice`, which names the executable device of its domain.
+- Each device or service of the facade's process is created through the DCD's
+  `<domain>_platform_component_factory`. The factory is started with `COMPONENT_IDENTIFIER` and
+  `COMPONENT_REGISTRY_IOR`, and creates the component from a `DEVICE_ID` or `SERVICE_NAME` qualifier.
+  It refuses application components.
+
+**Event channels and channels.**
+- An `event` connection can name `"event_channel": "<name>"`, for example `IDM_Channel`. The
+  connection is then written as two halves through that channel. `create()` connects them and
+  creates the channel if it is missing. `releaseObject()` disconnects them.
+- A deployment can list `"sca_channels": [{"name": "ch_a", "devices": [...]}, ...]` in order of
+  preference. Without `devices`, a channel holds every device.
+- `create()` uses the first `DEPLOYMENT_CHANNEL` alternative, or else the first channel of the ADD,
+  that holds every device the application is connected to. Errors E-CHAN-01..03 report a name used
+  twice, an entry that is not a device or service, and no channel that could host the application.
+
 **Events and logging.** Every process has the channels `IDM_Channel` and `ODM_Channel`, and a log
 service: a ring of 128 records.
 - State changes made through `wf_app_*` are published as StateChangeEventType on `IDM_Channel`.

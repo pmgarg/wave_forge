@@ -2,11 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { useStudio } from "../studio";
 import { checkScalar, handlerIdsOfPort, handlerPorts, interfaceLabel, uniqueId, upsertComponent } from "../modelOps";
+import { PMR_DEFAULT_BYTES, checkCppMemory, checkPmrBytes, setCppApi, setCppMemory, setImplementationLanguage } from "../modelOps";   // PMR hook (REQ-07)
 import type { ComponentRenames } from "../modelOps";
 import { Button, NumberField, RemoveButton, Select, TextField, idCheck } from "../widgets";
 import { SCALARS } from "../types";
 import { KindsEditor, ValueEditor, checkPropertyText } from "./PropertyEditors";
-import type { Component, ComponentKind, Diagnostic, Implementation, Interface, Model, Port, Property, PropertyType, Scalar, StructField, TargetKind } from "../types";
+import type { Component, ComponentKind, CppApi, CppMemory, Diagnostic, Implementation, Interface, Model, Port, Property, PropertyType, Scalar, StructField, TargetKind } from "../types";
 
 interface Draft { comp: Component; portOrigin: (string | null)[]; implOrigin: (string | null)[] }
 
@@ -144,6 +145,43 @@ function StructFieldsEditor({ fields, onChange }: { fields: StructField[]; onCha
   );
 }
 
+/** PMR hook (REQ-07): the C++ API of a language cpp implementation and, for the class API, its pmr arena. */
+function CppMemoryEditor({ impl, onChange }: { impl: Implementation; onChange: (fn: (impl: Implementation) => void) => void }) {
+  const problems = checkCppMemory(impl);
+  const api: CppApi = impl.cpp_api === "class" ? "class" : "hooks";
+  return (
+    <>
+      {impl.language === "cpp" ? (
+        <div className="prop-extra-line impl-cpp" data-testid={`impl-cpp-${impl.id}`}>
+          <label className="inline"><span className="cap">C++ API</span>
+            <Select value={api} testId="impl-cpp-api"
+              options={[
+                { value: "hooks", label: "hooks", title: "extern \"C\" hook functions, as in C" },
+                { value: "class", label: "class", title: "a class deriving from the generated base class, with a std::pmr memory resource over a static arena" },
+              ]}
+              onChange={(next) => onChange((i) => setCppApi(i, next as CppApi))} /></label>
+          {api === "class" ? (
+            <>
+              <label className="inline" title="bytes of the static arena behind mr(), per instance; empty for the default"><span className="cap">pmr arena bytes</span>
+                <NumberField value={impl.memory?.pmr_bytes} optional placeholder={String(PMR_DEFAULT_BYTES)} parse={checkPmrBytes} testId="impl-pmr-bytes" ariaLabel="pmr arena bytes"
+                  onCommit={(next) => onChange((i) => setCppMemory(i, "pmr_bytes", next))} /></label>
+              <label className="inline"><span className="cap">pmr resource</span>
+                <Select value={impl.memory?.pmr_resource ?? "pool"} testId="impl-pmr-resource"
+                  options={[
+                    { value: "pool", title: "unsynchronized_pool_resource: freed blocks are reused" },
+                    { value: "monotonic", title: "monotonic_buffer_resource: memory is reused only after release" },
+                  ]}
+                  onChange={(next) => onChange((i) => setCppMemory(i, "pmr_resource", next as CppMemory["pmr_resource"]))} /></label>
+              <span className="muted small">{impl.memory?.pmr_bytes ?? PMR_DEFAULT_BYTES} bytes of static memory per instance</span>
+            </>
+          ) : <span className="muted small">no pmr arena with hooks</span>}
+        </div>
+      ) : null}
+      {problems.map((problem, index) => <div key={index} className="problem" role="alert" data-testid="impl-cpp-problem">{problem}</div>)}
+    </>
+  );
+}
+
 function ImplementationCard({ impl, comp, interfaces, onChange, onRemove, canRemove }: {
   impl: Implementation; comp: Component; interfaces: Interface[]; onChange: (fn: (impl: Implementation) => void) => void; onRemove: () => void; canRemove: boolean;
 }) {
@@ -165,14 +203,14 @@ function ImplementationCard({ impl, comp, interfaces, onChange, onRemove, canRem
               const wasFpga = i.target_kind === "fpga";
               i.target_kind = kind;
               if (kind === "fpga") {
-                i.language = "sv";
+                setImplementationLanguage(i, "sv");   // PMR hook (REQ-07): drops cpp_api and memory
                 i.memory_profile = "STATIC_ONLY";
                 delete i.contexts;
                 delete i.timers;
                 delete i.handlers;
               } else if (wasFpga) {
                 const fresh = newImplementation(kind, { ...comp, implementations: [] }, interfaces);
-                i.language = "c";
+                setImplementationLanguage(i, "c");
                 i.memory_profile = fresh.memory_profile;
                 i.contexts = fresh.contexts;
                 i.timers = [];
@@ -182,7 +220,7 @@ function ImplementationCard({ impl, comp, interfaces, onChange, onRemove, canRem
         <label className="stack"><span className="cap">language</span>
           <Select value={impl.language}
             options={software ? [{ value: "c", label: "C" }, { value: "cpp", label: "C++" }] : [{ value: "sv", label: "SystemVerilog" }]}
-            onChange={(next) => onChange((i) => { i.language = next as Implementation["language"]; })} /></label>
+            onChange={(next) => onChange((i) => { setImplementationLanguage(i, next as Implementation["language"]); })} /></label>
         <label className="stack"><span className="cap">memory profile</span>
           <Select value={impl.memory_profile}
             options={[
@@ -194,6 +232,7 @@ function ImplementationCard({ impl, comp, interfaces, onChange, onRemove, canRem
             onChange={(next) => onChange((i) => { i.memory_profile = next as Implementation["memory_profile"]; })} /></label>
         <RemoveButton title="remove implementation" disabled={!canRemove} onClick={onRemove} />
       </div>
+      <CppMemoryEditor impl={impl} onChange={onChange} />
       {!software ? (
         <p className="muted small">An FPGA implementation is an RTL wrapper: it has no threads, timers or handlers. Its ports become AXI interfaces chosen in the deployment.</p>
       ) : (

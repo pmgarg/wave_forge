@@ -233,6 +233,8 @@ def test_pdd_references_resolve_in_the_device_configurations(case):
     for name, dcd in case["xml"].items():
         if name.endswith(".dcd.xml"):
             for inst in dcd.iter("componentinstantiation"):
+                if inst.get("id").endswith("_platform_component_factory"):
+                    continue   # SCA-REST: a platform component factory is no device or service of a channel
                 assert inst.get("id") in listed or inst.findtext("usagename") in names, \
                     f"{rel}: {inst.findtext('usagename')} of {name} is on no channel"
 
@@ -240,8 +242,9 @@ def test_pdd_references_resolve_in_the_device_configurations(case):
 def test_pdd_devices_are_the_models_platform_instances(case):
     (rel, text), = by_suffix(mine_xml(case), ".pdd.xml").items()
     on_channel = len(list(ET.fromstring(text).iter("deviceref"))) + len(list(ET.fromstring(text).iter("serviceref")))
-    in_dcds = sum(len(list(dcd.iter("componentinstantiation"))) for name, dcd in case["xml"].items()
-                  if name.endswith(".dcd.xml"))
+    in_dcds = sum(len([i for i in dcd.iter("componentinstantiation")   # SCA-REST: without the factory
+                       if not i.get("id").endswith("_platform_component_factory")])
+                  for name, dcd in case["xml"].items() if name.endswith(".dcd.xml"))
     assert on_channel == in_dcds
 
 
@@ -321,6 +324,9 @@ def test_tables_and_descriptors_carry_the_same_identifiers(case):
                     # wf_sca::ExecutableDevice of gen/sca/platform (<board>_Platform).
                     platform = files[f"platform/{board}_platform.hpp"] + files[f"platform/{board}_platform.cpp"]
                     assert f'"{inst.get("id")}"' in platform
+                    continue
+                if inst.get("id").endswith("_platform_component_factory"):   # SCA-REST: its own table
+                    assert f'"{inst.get("id")}"' in files["framework/src/PlatformComponentFactory.cpp"]
                     continue
                 assert f'"{inst.get("id")}"' in tables, f"{rel}: {inst.findtext('usagename')} is not in the tables"
         if rel.endswith(".sad.xml"):

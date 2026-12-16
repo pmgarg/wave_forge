@@ -102,6 +102,10 @@ private:
     wf::pmr::arena_resource *arena_;
 };
 
+/* The arena of an instance (nullptr before initialize and after release). Defined by
+ * {{ c.upper }}_COMPONENT; for C++ tests: wf_gen::{{ c.id }}_arena_of({{ c.id }}_harness_self())->peak(). */
+wf::pmr::arena_resource *{{ c.id }}_arena_of(::{{ c.id }} *self) noexcept;
+
 /* Does the user class define the handler of each provides port and timer? (clear compile errors) */
 {% for p in c.provides %}
 template <class T, class = void>
@@ -183,6 +187,16 @@ struct {{ c.id }}_glue {
         use->key.store(key, std::memory_order_release);
         return use->obj->on_initialize();
     }
+    static wf::pmr::arena_resource *arena_of(::{{ c.id }} *self) noexcept
+    {
+        const {{ c.id }}_state *key = {{ c.id }}_state_of(self);
+        for (slot &s : slots) {
+            if (s.key.load(std::memory_order_acquire) == key) {
+                return s.arena;
+            }
+        }
+        return nullptr;
+    }
     static wf_status release(::{{ c.id }} *self) noexcept
     {
         const {{ c.id }}_state *key = {{ c.id }}_state_of(self);
@@ -235,6 +249,8 @@ struct {{ c.id }}_glue {
     extern "C" void {{ c.id }}_on_timer_{{ t.id }}({{ c.id }} *self, uint64_t now_us) \
     { Impl *o = ::wf_gen::{{ c.id }}_glue<Impl>::of(self); if (o != nullptr) { o->on_timer_{{ t.id }}(now_us); } } \
 {% endfor %}
+    wf::pmr::arena_resource *wf_gen::{{ c.id }}_arena_of(::{{ c.id }} *self) noexcept \
+    { return ::wf_gen::{{ c.id }}_glue<Impl>::arena_of(self); } \
     static_assert(sizeof(Impl) > 0u, "{{ c.upper }}_COMPONENT")
 
 #endif /* WF_COMPONENT_{{ c.upper }}_HPP */

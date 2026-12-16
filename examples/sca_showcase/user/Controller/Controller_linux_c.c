@@ -54,6 +54,21 @@ wf_status Controller_on_configure(Controller *self, uint32_t prop_index)
     return WF_OK;
 }
 
+/* TestableInterface::runTest of the test the model declares: `tune_in_band` (id 2) checks the
+ * input `tune_khz`, configured by runTest's testValues before the call. WF_OK: passed,
+ * WF_STATE: failed (TEST_FAILED). */
+wf_status Controller_test(Controller *self, uint32_t test_id)
+{
+    switch (test_id) {
+    case CONTROLLER_TEST_TUNE_IN_BAND: {
+        const uint32_t khz = Controller_get_tune_khz(self);
+        return (khz >= 433050u && khz <= 434790u) ? WF_OK : WF_STATE;
+    }
+    default:
+        return WF_INVALID;
+    }
+}
+
 void Controller_on_timer_step(Controller *self, uint64_t now_us)
 {
     Controller_state *s = Controller_state_of(self);

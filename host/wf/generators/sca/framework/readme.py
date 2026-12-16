@@ -59,6 +59,9 @@ DESCRIPTIONS = {
     "sca_demo_ports.inc": "The steps of `sca_demo` for a connection made at run time through `CF::PortAccessor` "
                           "(SCA7): a uses port connected to another provides port of its interface, the refusals "
                           "with the `errorCode` values of SCA 4.1 section 3.1.3.2.1.2.3.6, the model connection again",
+    # FIX-SCA S-09
+    "sca_demo_tests.inc": "The steps of `sca_demo` for the tests the model declares: `runTest` with the inputs in "
+                          "`testValues`, the results read back, and an unknown `testValues` id refused",
 }
 
 
