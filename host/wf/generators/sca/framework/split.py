@@ -76,6 +76,19 @@ def _choice(fw):
     return None
 
 
+def _counter(comp: dict):
+    """A read-only integer query property of the remote component (it shows traffic), or None.
+    A counter is usually 32 or 64 bits wide: those come first, in model order."""
+    found = []
+    for prop in comp["inst"]["properties"]:
+        kinds = prop.get("kinds") or (["configure", "query"] if prop["access"] == "readwrite" else ["query"])
+        if prop["access"] == "readonly" and "query" in kinds and prop["type"] in _SCALARS \
+                and "allocation" not in kinds:
+            found.append(prop)
+    found.sort(key=lambda p: int(p["type"][1:]) < 32)   # stable: model order within each group
+    return found[0] if found else None
+
+
 def enabled(fw) -> bool:
     return _choice(fw) is not None
 
@@ -85,8 +98,13 @@ def demo_cpp(fw) -> str:
     enum, field, fmt, cast = _SCALARS[prop["type"]]
     local = next((c["identifier"] for c in fw.components if c["local"]), "none")
     remotes = "\n".join(f"    {{{c_string(p['id'])}, {c_string(p['domain'])}}}," for p in remote_processes(fw))
+    counter = _counter(comp) or prop
     text = template("sca_split_demo.cpp.tmpl", fw)
     for key, val in {
+        "@HAS_COUNTER@": "1" if _counter(comp) else "0",
+        "@COUNTER_TYPE@": f"CF::PropertyType::{_SCALARS[counter['type']][0]}",
+        "@COUNTER_FIELD@": _SCALARS[counter["type"]][1],
+        "@COUNTER@": counter["id"],
         "@REMOTES@": remotes,
         "@DEPLOYMENT@": fw.deployment,
         "@PROCESS@": fw.process_id,

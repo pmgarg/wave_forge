@@ -43,6 +43,11 @@ INSTALL_COMMAND = "apt-get install -y libomniorb4-dev omniidl omniorb-nameserver
 # Module of the application-level interface (idl/WFRemote.idl). A model with this id cannot be served.
 REMOTE_MODULE = "WFRemote"
 
+# WP-G: the framework IDL of the sca backend (gen/sca/framework/idl) compiled into the stubs, and
+# the facade's file services compiled into the server (gen/sca/framework/src).
+FRAMEWORK_IDL = ("CF_framework.idl", "CF_StandardEvent.idl", "CosEventComm.idl")
+FRAMEWORK_SOURCES = ("FileServices.cpp", "framework_files.cpp")
+
 
 def _template(name: str) -> str:
     return (_TEMPLATES / name).read_text(encoding="utf-8")
@@ -95,6 +100,14 @@ class Plan:
             if p.startswith("gen/sca/idl/") and p.endswith(".idl")
             and any(re.search(r"^\s*interface\s+" + n + r"\s*;", self.sca[p].content, re.M)
                     for n in self.placeholders))
+
+        # WP-G: the facade's file services and event channels are served too when the sca backend
+        # wrote the framework IDL (gen/sca/framework/idl) and the file services sources.
+        self.framework_idl = [f"framework/idl/{n}" for n in FRAMEWORK_IDL]
+        self.framework_sources = [f"framework/src/{n}" for n in FRAMEWORK_SOURCES]
+        self.has_framework = (all(f"gen/sca/{p}" in self.sca for p in self.framework_idl + self.framework_sources)
+                              and "gen/sca/framework/include/wf_sca/FileServices.hpp" in self.sca
+                              and {"CF_application.idl", "CF_device.idl"} <= set(self.idl_files))
 
         self.reason = ""          # why nothing is built, when nothing is
         self.servers: list[dict] = []
@@ -314,6 +327,10 @@ def _features_hpp(plan: Plan) -> str:
         "//    application object inherits it and delegates to the adapter.",
         f"#define WF_CORBA_HAS_APPLICATION_MANAGER {1 if plan.has_application_manager else 0}",
         "",
+        "// 1: the framework IDL and the facade's file services exist (gen/sca/framework): the server",
+        "//    also serves CF::FileManager (/domain, read-only) and CF::EventChannelRegistry (WP-G).",
+        f"#define WF_CORBA_HAS_FRAMEWORK {1 if plan.has_framework else 0}",
+        "",
         "#endif  // WF_CORBA_IDL_FEATURES_HPP",
         "",
     ]
@@ -531,8 +548,10 @@ def _client(plan: Plan) -> str:
 
 def _cmakelists(plan: Plan) -> str:
     idl = [f'  "${{WF_CORBA_SCA_DIR}}/idl/{name}"' for name in plan.idl_files]
+    if plan.has_framework:   # WP-G: defines CF::FileSystem, so the placeholder is not compiled
+        idl += [f'  "${{WF_CORBA_SCA_DIR}}/{name}"' for name in plan.framework_idl]
     idl += ['  "${CMAKE_CURRENT_SOURCE_DIR}/idl/WFRemote.idl"']
-    if plan.placeholders:
+    if plan.placeholders and not plan.has_framework:
         idl += ['  "${CMAKE_CURRENT_SOURCE_DIR}/idl/WFPlaceholders.idl"']
     if plan.remote_components():
         idl += [f'  "${{CMAKE_CURRENT_SOURCE_DIR}}/idl/{plan.model}_remote.idl"']
@@ -547,7 +566,8 @@ def _cmakelists(plan: Plan) -> str:
             f'  "${{CMAKE_CURRENT_SOURCE_DIR}}/../{s["cmake_dir"]}/assembly.c"',
             ")",
             f'target_include_directories({s["exe"]} PRIVATE "${{CMAKE_CURRENT_SOURCE_DIR}}/../{s["cmake_dir"]}")',
-            f"target_link_libraries({s['exe']} PRIVATE wf_corba_servants",
+            f"target_link_libraries({s['exe']} PRIVATE wf_corba_servants"
+            + (" wf_corba_framework" if plan.has_framework else ""),
         ]
         servers += [f"  {lib}" for lib in s["libraries"]]
         servers += [
@@ -574,7 +594,33 @@ def _cmakelists(plan: Plan) -> str:
                      "\n".join(f'  "${{WF_CORBA_SCA_DIR}}/{s}"' for s in plan.adapter_sources))
             .replace("@ADAPTER_INCLUDES@",
                      "\n".join(f'  "${{WF_CORBA_SCA_DIR}}/{s}"' for s in plan.adapter_includes))
+            .replace("@FRAMEWORK@\n", _framework_cmake(plan))
             .replace("@SERVERS@\n", "\n".join(servers)))
+
+
+def _framework_cmake(plan: Plan) -> str:
+    """WP-G: the facade's file services (lightweight CF renamed WFCF) and the framework servants."""
+    if not plan.has_framework:
+        return ""
+    sources = "\n".join(f'  "${{WF_CORBA_SCA_DIR}}/{s}"' for s in plan.framework_sources)
+    return f"""# ---- WP-G: the facade's file services and event channels, served -------------------
+# FileManager / FileSystem / File over the domain profile (gen/sca/framework/src, compiled with the
+# lightweight namespace renamed, as the adapters are) and EventChannelRegistry over the runtime's
+# channels. See include/wf_corba/framework.hpp.
+add_library(wf_corba_file_services STATIC
+{sources}
+)
+target_compile_definitions(wf_corba_file_services PRIVATE CF=WFCF)
+target_include_directories(wf_corba_file_services PUBLIC "${{WF_CORBA_SCA_DIR}}/framework/include")
+target_link_libraries(wf_corba_file_services PUBLIC wf_corba_adapters)
+add_library(wf_corba_framework STATIC src/framework.cpp)
+target_include_directories(wf_corba_framework PUBLIC "${{CMAKE_CURRENT_SOURCE_DIR}}/include")
+target_link_libraries(wf_corba_framework PUBLIC wf_corba_stubs wf_corba_file_services)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(wf_corba_framework PRIVATE -Wall -Wextra)
+endif()
+
+"""
 
 
 def _static(plan: Plan, name: str) -> str:
@@ -615,6 +661,13 @@ def plan(ir: dict) -> list[Artifact]:
         _art("src/servants.cpp", _static(p, "servants.cpp.tmpl"), "standard:sca"),
         _art("src/server.cpp", _static(p, "server.cpp.tmpl"), "standard:sca"),
         _art("src/property_layouts.cpp", _property_layouts(p), origin),
+    ]
+    if p.has_framework:   # WP-G
+        out += [
+            _art("include/wf_corba/framework.hpp", _static(p, "framework.hpp.tmpl"), "standard:sca"),
+            _art("src/framework.cpp", _static(p, "framework.cpp.tmpl"), "standard:sca"),
+        ]
+    out += [
         _art("client/sca_corba_client.cpp", _client(p), origin),
     ]
     if p.placeholders:

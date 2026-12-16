@@ -902,7 +902,7 @@
         {
           "id": "first_offset_us",
           "type": "u32",
-          "default": 20000,
+          "default": 50000,
           "access": "readwrite",
           "description": "Start of the first absolute burst after the time read",
           "units": "us",

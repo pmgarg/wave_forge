@@ -138,6 +138,12 @@ def test_split_demo_drives_the_remote_component(built):
     assert any("on rpu_main refused" in t for t in titles)
     assert any("shutdown of the remote run" in t for t in titles)
     assert any(t.startswith("DomainManager.unregisterComponent(DeviceManager") and "1 left" in t for t in titles)
+    # the waveform ran across the domains: the facade created and started the local application, the
+    # remote component was started through its proxy, and its counter moved (read over the link)
+    for prefix in ("DomainManager.installApplication", "ApplicationFactory.create", "ApplicationManager.start",
+                   "traffic across the domains", "ApplicationManager.stop", "ApplicationManager.releaseObject",
+                   "DomainManager.uninstallApplication"):
+        assert has(prefix), prefix
     # the remote process: ended in order by the framework, no heap violation, the value written
     assert remote_code == 0 and remote["status"] == "ok" and remote["heap_violations"] == 0
     assert remote["heap_guard"] is True
@@ -145,6 +151,9 @@ def test_split_demo_drives_the_remote_component(built):
     assert inst["state"] == "RELEASED"
     queried = [t for t in titles if ").query(" in t and "(was" in t]
     assert queried and "value" in queried[0]
+    if "modem" in remote["instances"]:   # the showcase: every frame of the new total came back
+        props = remote["instances"]["modem"]["properties"]
+        assert props["total_frames"] == 401 and props["frames_ok"] == 401, props
 
 
 def test_split_demo_fails_cleanly_without_the_remote_process(built):

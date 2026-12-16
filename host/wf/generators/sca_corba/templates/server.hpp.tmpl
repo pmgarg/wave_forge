@@ -14,6 +14,9 @@
 #include <vector>
 
 #include "wf_corba/servants.hpp"
+#if WF_CORBA_HAS_FRAMEWORK
+#include "wf_corba/framework.hpp"   // WP-G: FileManager and EventChannelRegistry objects
+#endif
 
 namespace wf_corba {
 
@@ -116,6 +119,9 @@ private:
     std::vector<PortableServer::ServantBase *> servants_;
     std::vector<Published> published_;
     bool names_bound_ = false;
+#if WF_CORBA_HAS_FRAMEWORK
+    FrameworkServices *framework_ = nullptr;   // WP-G
+#endif
 };
 
 }  // namespace wf_corba

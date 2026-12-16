@@ -277,6 +277,12 @@ wf_status Server::initializeAll()
             return st;
         }
     }
+#if WF_CORBA_HAS_FRAMEWORK
+    // WP-G hook: the application joined the domain of this server: ComponentChangeEventType ADDED
+    // on ODM_Channel (as ApplicationFactory::create does in the facade, SCA101).
+    (void)wf_event_publish_component_change(applicationIdentifier(), WF_CC_ADDED, applicationIdentifier(),
+                                            WF_MODEL_ID ".sad.xml", 9u /* APPLICATION_MANAGER_COMPONENT */, nullptr);
+#endif
     return WF_OK;
 }
 
@@ -335,6 +341,12 @@ wf_status Server::releaseAll()
     if (releasable) {
         const wf_status st = appRelease();
         (void)step("release", st);
+#if WF_CORBA_HAS_FRAMEWORK
+        if (st == WF_OK) {   // WP-G hook: ComponentChangeEventType REMOVED on ODM_Channel
+            (void)wf_event_publish_component_change(applicationIdentifier(), WF_CC_REMOVED, applicationIdentifier(),
+                                                    WF_MODEL_ID ".sad.xml", 9u, nullptr);
+        }
+#endif
         if (result == WF_OK) {
             result = st;
         }
@@ -440,7 +452,7 @@ bool Server::bindNames()
         for (const Published &entry : published_) {
             CosNaming::Name name;
             name.length(1);
-            name[0].id = entry.instance.empty() ? "application" : entry.instance.c_str();
+            name[0].id = entry.instance.empty() ? entry.name.c_str() : entry.instance.c_str();
             name[0].kind = entry.instance.empty() ? "" : "component";
             context->rebind(name, entry.object);
         }
@@ -471,7 +483,7 @@ void Server::unbindNames()
         for (const Published &entry : published_) {
             CosNaming::Name name;
             name.length(1);
-            name[0].id = entry.instance.empty() ? "application" : entry.instance.c_str();
+            name[0].id = entry.instance.empty() ? entry.name.c_str() : entry.instance.c_str();
             name[0].kind = entry.instance.empty() ? "" : "component";
             context->unbind(name);
         }
@@ -495,6 +507,19 @@ int Server::run()
             entry.name = "application";
             entry.object = poa_->id_to_reference(oid);
             published_.insert(published_.begin(), entry);
+#if WF_CORBA_HAS_FRAMEWORK
+            {   // WP-G hook: the facade's file manager and event channel registry, next to the application
+                framework_ = new FrameworkServices(orb_, poa_);
+                std::vector<std::pair<std::string, CORBA::Object_var>> objects;
+                framework_->activate(objects);
+                for (auto &object : objects) {
+                    Published framework_entry;
+                    framework_entry.name = object.first;
+                    framework_entry.object = object.second;
+                    published_.push_back(framework_entry);
+                }
+            }
+#endif
             PortableServer::POAManager_var manager = poa_->the_POAManager();
             manager->activate();
             serving = writeIorFile() && (!use_naming_ || bindNames());
@@ -531,6 +556,14 @@ int Server::run()
         unbindNames();
         (void)std::remove(ior_file_.c_str());
     }
+#if WF_CORBA_HAS_FRAMEWORK
+    if (framework_ != nullptr) {   // WP-G hook: remote consumers leave the channels first
+        framework_->stop();
+        if (!quiet_) {
+            wf_log("wf: %s: event channels: %s", WF_PROCESS_ID, framework_->summary().c_str());
+        }
+    }
+#endif
     if (!CORBA::is_nil(orb_)) {
         try {
             orb_->shutdown(true);   // waits for the call that released the application to return
@@ -538,6 +571,10 @@ int Server::run()
         } catch (const CORBA::Exception &) {
         }
     }
+#if WF_CORBA_HAS_FRAMEWORK
+    delete framework_;
+    framework_ = nullptr;
+#endif
     const bool passed = report();
     if (runtime_up_) {
         wf_runtime_shutdown();

@@ -85,19 +85,19 @@ static wf_status ctl_open(void)
 }
 
 /* Answer requests until the framework asks for the shutdown, a termination signal arrives
- * or duration_ms (0 = no limit) elapses (WF_TIMEOUT). */
+ * or duration_ms (0 = no limit) elapses (WF_TIMEOUT). A component that asks to stop does not
+ * end the run here: the framework decides (it can still query and stop the component). */
 static wf_status ctl_serve(uint64_t duration_ms)
 {
     const uint64_t begin = wf_osal_now_us();
 
-    while (!wf_app_stop_requested(&wf_assembly_app)) {
+    while (!g_ctl.shutdown_requested && !wf_osal_termination_requested()) {
         (void)wf_ctl_agent_poll(&g_ctl, 4u, NULL);
         if (duration_ms != 0u && wf_osal_now_us() - begin >= duration_ms * 1000u) {
             return WF_TIMEOUT;
         }
-        (void)wf_app_wait(&wf_assembly_app, 1u);
+        wf_osal_sleep_us(1000u);
     }
-    (void)wf_ctl_agent_poll(&g_ctl, 4u, NULL);
     return WF_OK;
 }
 

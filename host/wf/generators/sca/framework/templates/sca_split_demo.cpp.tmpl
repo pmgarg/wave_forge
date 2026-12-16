@@ -13,10 +13,13 @@
 //
 // Steps: the node boots (the data links to the other processes come up), the control link to
 // each remote process opens (an RPMsg-style request/reply link, simulated with two shm_ring
-// transports; the heap is frozen after that), the remote agent registers its process, domain
+// transports), the remote agent registers its process, domain
 // and components, one DeviceManager per CPU domain registers with the DomainManager (SCA216),
-// then a RemoteResource proxy drives the remote component @REMOTE_COMPONENT@: initialize, query,
-// configure, query, start, runTest, stop, plus refusals; finally the remote run is ended and the
+// the application of this process is installed and created through the facade (the heap is
+// frozen after that), then a
+// RemoteResource proxy drives the remote component @REMOTE_COMPONENT@: initialize, query, configure,
+// query, start (then ApplicationManager.start: the waveform runs across the domains), runTest,
+// stop, plus refusals; finally the remote run is ended and the
 // DeviceManager of the remote domain unregisters.
 // Every step prints one line; the last line is SCA_SPLIT_DEMO_RESULT {...}. Exit code 0 when
 // every step passed and the heap guard saw no allocation after the freeze point.
@@ -32,6 +35,7 @@ extern "C" {
 #include "wf/wf_osal.h"
 
 #include "wf_sca/Framework.hpp"
+#include "wf_sca/AdapterControl.hpp"
 #include "wf_sca/RemoteResource.hpp"
 
 namespace fw = wf_sca::framework;
@@ -94,15 +98,51 @@ const char *stateName(const fw::RemoteResource &r) {
 CF::DataType g_entry;
 CF::Properties g_props = {&g_entry, 1, 1};
 
-CF::Properties &entry(const char *id) {
+CF::Properties &entry(const char *id, CF::PropertyType type = @PROP_TYPE@) {
     g_entry = {};
     g_entry.id = id;
-    g_entry.type = @PROP_TYPE@;
+    g_entry.type = type;
     g_props.length = 1;
     return g_props;
 }
 
-void driveRemote(fw::ControlLink &link) {
+#define WF_SPLIT_HAS_COUNTER @HAS_COUNTER@
+#if WF_SPLIT_HAS_COUNTER
+// A read-only counter of the remote component, read over the link while the waveform runs:
+// it changes only when traffic crosses the domains. Polls until it has changed and then stayed
+// the same for 200 ms, at most 10 s.
+bool remoteCounter(fw::RemoteResource &remote, unsigned long long &value) {
+    if (remote.query(entry("@COUNTER@", @COUNTER_TYPE@)) != CF::Status::OK) {
+        return false;
+    }
+    value = static_cast<unsigned long long>(g_entry.value.@COUNTER_FIELD@);
+    return true;
+}
+
+void watchTraffic(fw::RemoteResource &remote) {
+    unsigned long long first = 0;
+    unsigned long long last = 0;
+    bool ok = remoteCounter(remote, first);
+    last = first;
+    std::uint64_t changed_at = 0;
+    const std::uint64_t begin = wf_osal_now_us();
+    while (ok && wf_osal_now_us() - begin < 10000000u) {
+        wf_osal_sleep_us(20000u);
+        unsigned long long now = 0;
+        ok = remoteCounter(remote, now);
+        if (ok && now != last) {
+            last = now;
+            changed_at = wf_osal_now_us();
+        } else if (changed_at != 0 && wf_osal_now_us() - changed_at >= 200000u) {
+            break;
+        }
+    }
+    step(ok && last != first, "traffic across the domains: %s.@COUNTER@ %llu -> %llu (queried over the control link)",
+         remote.identifier(), first, last);
+}
+#endif
+
+void driveRemote(fw::ControlLink &link, fw::Application *application) {
     fw::RemoteResource remote(link, "@REMOTE_COMPONENT@");
     CF::Status status = remote.initialize();
     step(status == CF::Status::OK && remote.state() == WF_STATE_INITIALIZED,
@@ -132,6 +172,17 @@ void driveRemote(fw::ControlLink &link) {
     step(status == CF::Status::OK && remote.started(), "RemoteResource(%s).start -> %s, remote state %s",
          remote.identifier(), CF::to_string(status), stateName(remote));
 
+    // The components of this process start through the facade (ApplicationManager.start, through
+    // their adapters); the waveform now runs across the two domains.
+    if (application != nullptr) {
+        status = application->start();
+        step(status == CF::Status::OK, "ApplicationManager.start (the components of process %s) -> %s",
+             fw::deployment().process, CF::to_string(status));
+#if WF_SPLIT_HAS_COUNTER
+        watchTraffic(remote);
+#endif
+    }
+
     CF::Properties none = {nullptr, 0, 0};
     status = remote.runTest(0, none);
     step(status == CF::Status::OK, "RemoteResource(%s).runTest(0) -> %s", remote.identifier(), CF::to_string(status));
@@ -144,6 +195,11 @@ void driveRemote(fw::ControlLink &link) {
     status = remote.stop();
     step(status == CF::Status::OK && !remote.started(), "RemoteResource(%s).stop -> %s, remote state %s",
          remote.identifier(), CF::to_string(status), stateName(remote));
+    if (application != nullptr && application->started()) {
+        status = application->stop();
+        step(status == CF::Status::OK, "ApplicationManager.stop (the components of process %s) -> %s",
+             fw::deployment().process, CF::to_string(status));
+    }
 
     // A component that the remote process does not host is refused there, not here.
     fw::RemoteResource stranger(link, "@LOCAL_COMPONENT@");
@@ -180,9 +236,6 @@ int wf_main(int argc, char **argv) {
         up = step(st == WF_OK, "control link %s.ctl.%s open (shm_ring pair, RPMsg-style host simulation) -> %s",
                   d.model, k_remotes[i].process, wf_status_str(st));
     }
-    // Every link is open: from here on an allocation is a heap violation.
-    g_node.freeze();
-
     for (std::size_t i = 0; up && i < k_remote_count; i++) {
         const wf_status st = g_links[i].hello();
         char listed[128] = "";
@@ -235,12 +288,43 @@ int wf_main(int argc, char **argv) {
              "DomainManager has %u DeviceManagers: %s", static_cast<unsigned>(managers.length), names);
     }
 
-    // The remote component through its proxy.
+    // The application of this process: installed and created through the facade (create()
+    // initializes, configures and connects the components of this process; the remote ones are
+    // driven through their proxies below).
+    (void)fw::processManager(wf_assembly_app);   // the adapters, in static storage before the freeze point
+    fw::Application *application = nullptr;
+    bool installed = false;
+    if (up && d.applicationProfile != nullptr) {
+        CF::ComponentType factory_entry = {};
+        installed = g_domain.installApplication(d.applicationProfile, factory_entry) == CF::FrameworkStatus::OK;
+        step(installed, "DomainManager.installApplication(%s)", d.applicationProfile);
+        if (installed) {
+            fw::ApplicationFactory &factory = *g_domain.applicationFactory();
+            char name[WF_SCA_FW_NAME_BYTES];
+            (void)std::snprintf(name, sizeof name, "%.50s_1", factory.name());
+            CF::ComponentType application_entry = {};
+            const CF::FrameworkStatus created = factory.create(name, application_entry);
+            application = created == CF::FrameworkStatus::OK ? g_domain.application() : nullptr;
+            step(application != nullptr, "ApplicationFactory.create(%s) -> %s", name, CF::to_string(created));
+        }
+    }
+    // Links open, application created: from here on an allocation is a heap violation.
+    g_node.freeze();
+
+    // The remote component through its proxy, with the waveform running.
     fw::ControlLink *rpu = linkOfDomain("@REMOTE_DOMAIN@");
     if (up && rpu != nullptr && rpu->hosts("@REMOTE_COMPONENT@")) {
-        driveRemote(*rpu);
+        driveRemote(*rpu, application);
     } else {
         step(false, "remote component @REMOTE_COMPONENT@: not registered over a control link");
+    }
+    if (application != nullptr) {
+        const CF::Status released = application->releaseObject();
+        step(released == CF::Status::OK, "ApplicationManager.releaseObject -> %s", CF::to_string(released));
+    }
+    if (installed) {
+        const CF::FrameworkStatus status = g_domain.uninstallApplication(d.applicationIdentifier);
+        step(status == CF::FrameworkStatus::OK, "DomainManager.uninstallApplication -> %s", CF::to_string(status));
     }
 
     // End of the run: the remote process ends its run, the links close, the node halts.

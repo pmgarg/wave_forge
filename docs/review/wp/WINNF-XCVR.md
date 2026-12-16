@@ -58,7 +58,7 @@ Verilator testbench; no FPGA implementation of the Transceiver component).
      - tunes and locks the gain;
      - creates an immediate burst whose second block is sent late on purpose (underflow);
      - reads T0, then creates a receive burst, 8 bursts at absolute times
-       T0 + 20 ms + k * 2 ms, one relative burst (+1 ms after the previous one) and one in the
+       T0 + 50 ms + k * 2 ms, one relative burst (+1 ms after the previous one) and one in the
        past (refused as late);
      - checks every returned stamp exactly, and the block content;
      - then exercises silence (a transmit burst is refused), stop, reset and the last start

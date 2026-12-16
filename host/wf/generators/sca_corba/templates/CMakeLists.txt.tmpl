@@ -123,7 +123,8 @@ foreach(wf_idl ${WF_CORBA_IDL_FILES})
   add_custom_command(
     OUTPUT "${WF_CORBA_IDL_OUT}/${wf_idl_base}.hh" "${WF_CORBA_IDL_OUT}/${wf_idl_base}SK.cc" "${WF_CORBA_IDL_OUT}/${wf_idl_base}DynSK.cc"
     COMMAND ${WF_OMNIIDL_CMD} -bcxx -Wba -Wbh=.hh -Wbs=SK.cc -Wbd=DynSK.cc
-            "-I${WF_CORBA_SCA_DIR}/idl" "-I${CMAKE_CURRENT_SOURCE_DIR}/idl" "-C${WF_CORBA_IDL_OUT}" "${wf_idl}"
+            "-I${WF_CORBA_SCA_DIR}/idl" "-I${WF_CORBA_SCA_DIR}/framework/idl" "-I${CMAKE_CURRENT_SOURCE_DIR}/idl"
+            "-C${WF_CORBA_IDL_OUT}" "${wf_idl}"
     DEPENDS ${WF_CORBA_IDL_FILES}
     COMMENT "omniidl ${wf_idl_name}"
     VERBATIM)
@@ -158,6 +159,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(wf_corba_servants PRIVATE -Wall -Wextra)
 endif()
 
+@FRAMEWORK@
 # ---- one server per Linux process of the deployment --------------------------------------
 @SERVERS@
 # ---- the client -------------------------------------------------------------------------
