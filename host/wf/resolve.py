@@ -9,6 +9,8 @@ from wf import __version__
 from wf.diagnostics import Diagnostics
 from wf.lower import lower_model, run_with_source_paths, source_interfaces_ir
 from wf.model import canonical_json, digest
+from wf.rules_deploy import check_deployment        # review 01 rules, see the two hooks below
+from wf.rules_names import check_model_names
 
 IR_VERSION = "0.2.0"
 
@@ -530,6 +532,7 @@ def _resolve_common(model: dict, diags: Diagnostics) -> dict | None:
                 diags.warning("W-PORT-01", f"/assembly/instances/{ii}", f"provides port '{ep}' has no connection")
 
     _unique(model["deployments"], "/deployments", "deployment", diags)
+    check_model_names(model, diags)         # HOOK review 01: E-NAME-01..05, E-VALUE-01/02 (wf/rules_names.py)
     if diags.has_errors:
         return None
     return {"messages": messages, "interfaces": interfaces, "components": components,
@@ -703,6 +706,8 @@ def _resolve_lowered(model: dict, deployment_id: str, pack: dict, diags: Diagnos
         })
         port_conns.setdefault(f"{f_inst}.{f_port['id']}", []).append(cid)
         port_conns.setdefault(f"{t_inst}.{t_port['id']}", []).append(cid)
+    # HOOK review 01: direct transport, FPGA limits, process and variable names (wf/rules_deploy.py)
+    check_deployment(model, dep, dpath, pack, placed, ir_connections, diags)
     if diags.has_errors:
         return None
 
