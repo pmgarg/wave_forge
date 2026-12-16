@@ -30,7 +30,7 @@ reading the code shows less, the row says so (S-02, S-03). Test names refer to t
 runs of 16 December 2026, 18:00 to 18:40 UTC, one package at a time; the counts are in
 `docs/status.md`.
 
-Last update: 16 December 2026, 18:30 UTC.
+Last update: 16 December 2026, 18:32 UTC.
 
 ## Summary
 
@@ -40,11 +40,11 @@ Last update: 16 December 2026, 18:30 UTC.
 | 01 | 37 | 2 | 0 | 1 | 0 | 40 |
 | 02 | 24 | 3 | 1 | 4 | 0 | 32 |
 | 04 (blockers and majors) | 6 | 2 | 2 | 1 | 1 | 12 |
-| 04 (minors) | 10 | 1 | 2 | 0 | 0 | 13 |
+| 04 (minors) | 11 | 1 | 1 | 0 | 0 | 13 |
 | 04 (notes) | 0 | 0 | 0 | 9 | 0 | 9 |
-| 05 (sca) | 7 | 5 | 6 | 4 | 0 | 22 |
+| 05 (sca) | 8 | 4 | 6 | 4 | 0 | 22 |
 | 05 (fpga) | 9 | 1 | 0 | 3 | 0 | 13 |
-| all | 93 | 14 | 11 | 22 | 1 | 141 |
+| all | 95 | 13 | 10 | 22 | 1 | 141 |
 <!-- /summary -->
 
 ## Review 01: new user walkthrough
@@ -133,8 +133,10 @@ tree, model evolution, Ctrl+C) is covered by F-08, F-11, F-35, F-36 and the guid
 | G6 | WONT FIX | Reviewer confirmed `--set` parsing held up in 22 cases; nothing to change | review 02, G6 |
 | G7 | FIXED | Reviewer confirmed a process whose peer never appears fails cleanly; that behaviour is kept, and since R10 the wait also ends on a signal | review 02, G7; `runtime/tests/test_signal.c` |
 
-REV-02-RUN (runtime suite in the normal and sanitizer builds) is a slow tracker check; see the
-tests/runtime result in `docs/status.md`.
+REV-02-RUN (runtime suite in the normal and sanitizer builds) is a slow tracker check. Run alone
+with `python3 scripts/verify_plan.py --full --only REV-02-RUN` at 18:30 UTC: DONE (tests/runtime
+11 passed). REV-01-F02 (review 01 F-02, the two-process tacnet model under `wf test --strict`),
+REV-S1 and SCA-05 were run the same way at the same time: DONE.
 
 ## Review 04: requirements and claims
 
@@ -162,7 +164,7 @@ tests/runtime result in `docs/status.md`.
 | m1 | FIXED | Run and Test are disabled for a deployment whose domains execute on a target board, with the reason shown | `studio/src/components/Toolbar.tsx` lines 41, 114 and 128 |
 | m2 | FIXED | "no full, dropped or late messages" is gone from `docs/status.md`; it now says late messages occur under load and deadline misses are host timing (26 in the 18:01 `host_split` run) | REV-04-MIN second check (text absent) |
 | m3 | FIXED | Moving an instance to another domain re-binds its links automatically | `studio/src/components/DeploymentPanel.tsx` lines 194 to 199 |
-| m4 | OPEN | Studio cosmetics (narrow domain select, default deployment id, silent `NewComponent`) not checked for this response | none |
+| m4 | FIXED | Domain select in the placement table has a fixed 132 px column; "Add deployment" asks for the id (suggests `<board>_new`, refuses an id that exists); the component dialog shows a note when the id exists or is not applied, and a new component gets a unique id. The component-id note is checked by reading the code only (no browser step) | `studio/src/styles.css` `.placement-table`; `studio/src/components/DeploymentPanel.tsx` `startAdding`; `studio/src/components/ComponentDialog.tsx` lines 323 and 366 to 368; `tests/studio/browser_smoke.cjs` (domain select at least 60 px wide; "Audit m4" step), tests/studio 73 passed at 18:23 UTC |
 | m5 | FIXED | The manifest stores the user directory relative to the output directory as well as absolute; build and run resolve it against the output directory | `host/wf/artifacts.py::stored_user_dir`; `test_tooling_generate.py::test_a_tree_with_its_user_directory_beside_it_can_be_moved` |
 | m6 | FIXED | Exit code 1 (and 6, 130, 143) is in the guide table; `wf generate` names only backends that wrote files | `docs/user-guide.md` "Exit codes"; `test_tooling_generate.py::test_only_backends_that_wrote_files_are_named` |
 | m7 | FIXED | `docs/design.md`: RPMsg on a data link is the error `E-LINK-01` with the delivered packs; all four packs listed; the manifest (not `gen/`) records the user directory; section 8 says "design intent, nothing has run on a board". `README.md` asks for CMake 3.16+ | REV-04-MIN check (`CMake 3.20` absent from `README.md`); `docs/design.md` sections 4, 3 and 8 |
@@ -194,8 +196,8 @@ tests/runtime result in `docs/status.md`.
 | id | status | what changed | evidence |
 |---|---|---|---|
 | S-01 | FIXED | `wf_app_component_stop` gates the instance's handlers and timers (`wf_component_running`, messages refused and counted as `refused_while_stopped`); a failed stop leaves the component running and usable; stop and start repeat under traffic | REV-05-S01 DONE; `tests/native/test_component_stop.py::test_component_stop_under_traffic`, `test_component_stop_refused_by_on_stop_leaves_the_component_working`, `test_component_stop_under_traffic_host_split`; `runtime/tests/test_component_stop.c` |
-| S-02 | PARTLY FIXED | The PRF of a `u64` / `i64` property says in its description that it is 64-bit in the model and that a value outside 32 bits cannot be expressed by the descriptor type. The type is still `ulong` / `long` and a value such as 2^40 is still written unchanged, so the file is still wrong for such a value; there is no `wf validate` diagnostic. The tracker marks REV-05-S02 DONE because its check only looks for "u64" in the tests | `host/wf/generators/sca/descriptors.py::_type_notes`; `tests/sca/test_sca_descriptors.py` lines 590 to 602 (asserts `p_u64` type `ulong`, value 2^40) |
-| S-03 | PARTLY FIXED | The framework facade now describes the executable device and component factory roles (`framework/ExecutableDevice.spd.xml`, `framework/ComponentFactory.spd.xml`, `framework/README.md`). Still missing: no SAD has a `componentfactoryref`; a CPU domain that hosts only application components still has no DCD (for `zcu102` only `zcu102_rpu.dcd.xml` is written); the FPGA device `phy` still has no CPU-side object. The tracker marks REV-05-S03 DONE because "componentfactoryref" appears in the facade's reading code (`host/wf/generators/sca/framework/model.py`) | generated `zcu102` and showcase trees, 18:01 UTC |
+| S-02 | FIXED | A `u64` / `i64` property stays `ulong` / `long` in the PRF (SCA 4.1 has no 64-bit simple type), and its description says so. A default, range bound, sequence element, struct field or instance value that does not fit that type is no longer written: the PRF description and a comment in the SAD say which value was left out and that the component starts with it and returns it as a 64-bit value. The CORBA servant's `configure` accepts the PRF type (`unsigned long` / `long`) as well as the 64-bit type. Not done: `wf validate` gives no warning for such a value (the review offered this as one of several fixes) | `host/wf/generators/sca/descriptors.py` `_simple` (`prf_fits`) and lines 82, 191, 407 to 426; `host/wf/generators/sca_corba/templates/servants.cpp.tmpl` lines 135 and 136; `host/wf/generators/sca_corba/readme.py` line 147; `tests/sca/test_sca_descriptors.py` (asserts `p_u64` has no value and the description "does not fit ulong"); tests/sca/test_sca_descriptors.py and tests/sca_corba 139 passed at 18:31 UTC |
+| S-03 | PARTLY FIXED | The framework facade now describes the executable device and component factory roles (`framework/ExecutableDevice.spd.xml`, `framework/ComponentFactory.spd.xml`, `framework/README.md`). Still missing: no SAD has a `componentfactoryref`; a CPU domain that hosts only application components still has no DCD (for `zcu102` only `zcu102_rpu.dcd.xml` is written); the FPGA device `phy` still has no CPU-side object. The tracker marks REV-05-S03 DONE because "componentfactoryref" appears in the facade's reading code (`host/wf/generators/sca/framework/model.py`) | `wf generate` of `examples/ref_waveform` for `zcu102` at 18:32 UTC: `gen/sca` holds `RefWaveform.sad.xml` (no `componentfactoryref`) and `zcu102_rpu.dcd.xml` only; `gen/sca/components` holds AppSource and MacScheduler only |
 | S-04 | PARTLY FIXED | `docs/status.md` no longer says the four 4.1 descriptors are not generated and now says "checked against a third-party copy". `sca_mapping.md` still lists `CF::ControllableInterface` and `CF::ResourceComponent` as "Supported" and describes `hostcollocation` as a node | generated `gen/sca/sca_mapping.md` (showcase, 18:00 UTC) |
 | S-05 | OPEN | Unit-of-functionality attributes are still written, not derived from what is generated (`corba_provider="false"` although `gen/sca_corba` is generated) | generated `ScaShowcase.dmd.xml` |
 | S-06 | WONT FIX | Kept and disclosed for the static single-image deployment: `domainmanager/@type="in_process"`, the allocation property `wf.instance`. To be replaced before integration with a real core framework | `gen/sca/README.md` items 3 and 8 |
