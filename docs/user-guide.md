@@ -224,13 +224,21 @@ With `"standard": {"name": "sca", "version": "4.1", "profile": "lightweight"}` i
 | `components/<Component>/<Component>_sca.hpp/.cpp` | An adapter per component that implements LifeCycle, ControllableInterface, PropertySet, TestableInterface, PortAccessor and ComponentIdentifier on top of the generated component |
 | `sca_mapping.md`, `traceability.csv` | How the model maps to SCA, and a traceability matrix to fill for an assessment |
 
-This output is SCA 4.1-aligned. The descriptors are checked against a third-party copy of the SCA
-4.1 DTDs and CF IDL (fetched by `third_party/fetch_sca41_reference.sh`; it is not the official JTNC
-distribution), and nothing here is a statement of compliance. `gen/sca/README.md` lists the known
-limits.
+This output is SCA 4.1-aligned; nothing here is a statement of compliance, and no assessment has
+taken place. `gen/sca/README.md` lists the known limits.
+
+The SCA tests validate every generated descriptor against a DTD set, chosen in this order:
+`WF_SCA_OFFICIAL_DIR`, `WF_SCA_DTD_DIR`, `third_party/sca41-official/dtd`, then the third-party
+copy. The official SCA 4.1 release is distributed as PDF files and cannot be stored in this
+repository. If you have it, `third_party/import_sca41_official.sh <folder of the release PDFs>`
+rebuilds its DTD and IDL files into the git-ignored `third_party/sca41-official/`. A clean clone uses
+the third-party copy, which `third_party/fetch_sca41_reference.sh` fetches. The official and
+third-party DTDs define the same elements and attributes; `docs/review/sca41-official-check.md`
+records the comparison.
 
 ```
-third_party/fetch_sca41_reference.sh     # once; the SCA tests then validate every descriptor
+third_party/fetch_sca41_reference.sh                       # once; third-party copy
+third_party/import_sca41_official.sh ~/Downloads/Sca4.1Final   # optional; the official release PDFs
 ```
 
 ### The SCA showcase
@@ -270,6 +278,71 @@ out/showcase/build/sca/framework/sca_demo --quiet         # steps only
 
 The program exits 0 when every step passed. `gen/sca/framework/README.md` lists the options,
 including a failure path where `create()` rolls back.
+
+### The framework services
+
+The facade in `gen/sca/framework` provides the SCA 4.1 framework services below. Each is static:
+fixed tables, no heap, usable after the freeze point. `sca_demo` shows each one as steps, and
+`gen/sca/framework/README.md` gives the limits.
+
+**Application component factories.** Each process that hosts application components gets one
+`ApplicationComponentFactory` (`wf_sca/ComponentFactory.hpp`). The SAD places it, and each
+application instance names it with `componentfactoryref`.
+- `create()` obtains every component through the factory's `createComponent`.
+- A second create of the same id gives `CREATE_COMPONENT_FAILURE`.
+- Releasing the application releases the components through the factory.
+- `create()` accepts a `DEPLOYMENT_CHANNEL` dependency, which must name the PDD channel
+  (`ch_<deployment>`).
+- The result carries `COMPONENTS_ID`; read it with `wf_sca::framework::componentsOf`.
+
+**Deployment data and checks in `create()`.**
+- SPDs carry `stacksize`, `priority` and `os_name`/`processor_name` dependencies.
+- SAD instances carry `coreaffinity` and `deploymentdependencies`.
+- Every CPU domain that hosts a component has a DCD.
+
+Before it allocates anything, `create()`:
+- refuses a device whose capacity is too small; the reason gives both numbers;
+- refuses a device assignment that matches none of the component's allocation properties;
+- refuses an `executionAffinityAssignments` that differs from the model.
+
+The generated `framework/tests/verify_deployment_plan.py` checks that the tables compiled into the
+program equal the descriptors (`cmake -DWF_SCA_PLAN_CTEST=ON`, then
+`ctest -R sca_deployment_plan_verifier`).
+
+**Devices.** `gen/sca/platform/<board>_platform.hpp` models the board as a `BoardDevice`, an
+AggregateDevice. Its children are:
+- one `ExecutableDevice` per CPU domain, with `os_name`, `processor_name` and
+  `supported_load_types`;
+- for each FPGA instance, a `<C>_Device` over the register map (`<C>_regs.h`), whose `configure()`
+  writes the registers and `query()` reads them back.
+
+`releaseObject()` on a device locks it, releases its children and unregisters it. Nothing can be
+loaded or executed on a static image, so `load` and `execute` report `NOT_SUPPORTED`.
+
+**Events and logging.** Every process has the channels `IDM_Channel` and `ODM_Channel`, and a log
+service: a ring of 128 records.
+- State changes made through `wf_app_*` are published as StateChangeEventType on `IDM_Channel`.
+- `create()` and `releaseObject()` publish ComponentChangeEventType on `ODM_Channel`.
+- `create()` writes an ADMINISTRATIVE_EVENT log record when it succeeds and FAILURE_ALARM when it
+  fails.
+
+To use them:
+- In C++, register a `CosEventComm::PushConsumer` with
+  `DomainManager::registerWithEventChannel(consumer, id, "IDM_Channel")`.
+- In C, use `wf_event_connect_consumer` and `wf_event_publish_state`.
+- Log with `wf_logl(WF_LOG_ADMINISTRATIVE_EVENT, "my_component", "...")`.
+
+Each producer's `PRODUCER_LOG_LEVEL` property chooses which levels are kept. Delivery is synchronous.
+SIGQUIT stops a process in order, like SIGTERM.
+
+**File services.** `DomainManager::fileMgr()` is a FileManager with a fixed mount table.
+- `/domain` is a read-only file system over the deployment's own descriptors, compiled into the
+  program, so an RTOS node can read its domain profile too.
+- On Linux, `DeviceManager::createFileSystem(dir)` creates a file system confined to `dir`. It is
+  mounted at the DCD's `filesystemname` when the device manager registers.
+- Names follow the SCA limits: absolute paths of up to 1024 characters, names of up to 40.
+- `.` and `..` are invalid, and symbolic links are never followed, so no path leaves the directory.
+- At most 8 files are open per file system.
 
 ### Over CORBA
 
