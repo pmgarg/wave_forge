@@ -132,11 +132,25 @@
   {
    "id": "REQ-07",
    "group": "REQ",
-   "title": "PMR allocators for STL in C++ components",
+   "title": "PMR allocators for STL in C++ components (see REQ-07b)",
    "source": "user request",
    "owner": "runtime",
-   "state": "DEFERRED",
-   "reason": "The component API is C11 in v0.2. C++ components with PMR are the next step; the heap guard cannot see operator new inside the shared C++ library, so this needs its own design."
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "examples/cpp_pmr_demo/model.json",
+      "examples/cpp_pmr_demo/user/Stats/test_Stats.cpp"
+     ]
+    },
+    {
+     "type": "cmd",
+     "slow": true,
+     "timeout": 2400,
+     "run": "python3 -m pytest tests/native/test_cpp_pmr.py -q -p no:cacheprovider",
+     "expect": " passed"
+    }
+   ]
   },
   {
    "id": "REQ-08",
@@ -2785,6 +2799,22 @@
      "paths": [
       "docs/review/wp/FPGA-XCVR.md"
      ]
+    },
+    {
+     "type": "file",
+     "paths": [
+      "hdl/wf_cmd_mailbox.sv",
+      "hdl/wf_axis_stamp.sv",
+      "tests/fpga/test_fpga_mailbox.py",
+      "tests/fpga/test_transceiver_fpga.py"
+     ]
+    },
+    {
+     "type": "cmd",
+     "slow": true,
+     "timeout": 2400,
+     "run": "python3 -m pytest tests/fpga/test_fpga_mailbox.py tests/fpga/test_transceiver_fpga.py -q -p no:cacheprovider",
+     "expect": " passed"
     }
    ]
   },
@@ -2850,6 +2880,13 @@
      "paths": [
       "docs/review/wp/PMR.md"
      ]
+    },
+    {
+     "type": "cmd",
+     "slow": true,
+     "timeout": 2400,
+     "run": "python3 -m pytest tests/native/test_cpp_pmr.py tests/agent/test_agent_cpp_memory.py tests/studio/test_studio_cpp_memory.py -q -p no:cacheprovider",
+     "expect": " passed"
     }
    ]
   },
