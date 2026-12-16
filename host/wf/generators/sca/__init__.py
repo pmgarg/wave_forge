@@ -38,6 +38,8 @@ def plan(ir: dict, backends: list[str] | tuple[str, ...] | None = None) -> list[
     artifacts += reports.plan(view, artifacts)
     from wf.generators.sca import framework   # owner D: gen/sca/framework/** and DPD/DMD/PDD/ADD
     artifacts = framework.extend(view, artifacts)   # owner D (the one hook; see framework/__init__.py)
+    from wf.generators.sca import appendix_c   # SCA-FINAL (S-10): Appendix C declarations of every IDL file above
+    artifacts += appendix_c.plan(view, artifacts)
     return sorted(artifacts, key=lambda a: a.path)
 
 

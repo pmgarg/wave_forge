@@ -71,6 +71,11 @@ typedef struct {
     uint64_t steps;          /* task steps that did work */
     uint64_t idles;          /* times the loop idled */
     uint32_t max_nesting;    /* deepest nesting of superloops (1: waits only on the main stack) */
+    /* FIX-RT R15 (appended): the longest outermost wf_osal_lock critical section, in us of
+     * the tick clock (on a target: interrupts masked that long), and wf_osal_mutex
+     * acquisitions that found it held (used from an interrupt or re-entered: not allowed). */
+    uint64_t max_lock_held_us;
+    uint64_t mutex_reentries;
 } wf_bm_stats;
 
 /* One superloop pass: runs the highest-priority task with work, then returns.

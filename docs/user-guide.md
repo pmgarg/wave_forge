@@ -365,7 +365,10 @@ starts, it also takes every component of the process from the generated SCA asse
 through its CF interfaces (`<Component>_Resource` or `_Device`): `identifier`, `query` of every
 property, `configure`, `runTest(1)` (the built-in self check that the PRF declares; test 0 is a
 presence check, any other id is `UNKNOWN_TEST`), and, on one component that is not the assembly controller,
-`start`/`stop`/`start` and `disconnectPorts`/`connectUsesPorts`.
+`start`/`stop`/`start` and `disconnectPorts`/`connectUsesPorts`. It then makes a connection at run
+time and runs the tests the model declares (see "Run-time connections and declared tests" below).
+While the traffic runs, it stops and starts that component again through its
+`ControllableInterface`.
 
 The facade drives the application through these adapters:
 - `ApplicationFactory.create` initialises each component through its `<Component>_Resource`.
@@ -378,8 +381,12 @@ through its Resource is therefore stopped in the runtime too: the stop gate keep
 timer hooks out until it is started again. Each adapter counts its calls, and `sca_demo` checks the
 counts in its own steps.
 
-On the showcase, `sca_demo` runs 87 steps. `gen/sca/framework/README.md` says exactly what is linked
-and called. The CORBA server below exposes the same adapters over IIOP.
+`sca_demo` prints one numbered line per step, in this order: platform start-up (device managers,
+devices, file systems, event channels), installation, the checks `create()` makes before it
+allocates, `create()`, file services and events, the time service, the adapter calls above,
+traffic, stop, release and shut-down. The number of steps grows as features are added; the last
+line, `SCA_DEMO_RESULT`, gives the count and how many failed. `gen/sca/framework/README.md` says
+exactly what is linked and called. The CORBA server below exposes the same adapters over IIOP.
 
 **Running the waveform itself through SCA.** For every Linux process with SCA adapters, `wf build`
 also builds `wf_<process>_sca`. It runs the process only through the facade:
@@ -390,7 +397,8 @@ also builds `wf_<process>_sca`. It runs the process only through the facade:
 
 `wf run <out> --sca` runs it in place of `wf_<process>`. Its `WF_RESULT` line then carries the
 adapter call counts of each component. The plain `wf_<process>` and `wf run` start the runtime
-directly, without SCA.
+directly, without SCA. A deployment that also has an RTOS-simulator process runs under SCA in the
+same way; see "Two CPU domains under one core framework" below.
 
 ```
 wf run out/showcase --sca --json      # "adapter_calls": each component initialize 1, start 1, stop 1, release 1
@@ -499,6 +507,96 @@ SIGQUIT stops a process in order, like SIGTERM.
 - Names follow the SCA limits: absolute paths of up to 1024 characters, names of up to 40.
 - `.` and `..` are invalid, and symbolic links are never followed, so no path leaves the directory.
 - At most 8 files are open per file system.
+
+### Run-time connections and declared tests
+
+**Connections made at run time.** A uses port can be connected at run time to another provides port
+of the same interface in the same process:
+1. Call `getProvidesPorts` on the component that has the provides port.
+2. Disconnect the uses port's model connection (`disconnectPorts`): a uses port carries one
+   connection at a time.
+3. Pass the returned `portReference` to `connectUsesPorts`, with a connectionId of your own.
+
+The connection is made once the messages already queued for the old port are delivered (up to
+`WF_SCA_DRAIN_TIMEOUT_US`, else errorCode 5). `disconnectPorts` with that id, at either end, points
+the port back at its model destination, still disconnected, so connect the model connection again.
+The CMake cache variable `WF_SCA_RUNTIME_CONNECTIONS` (generated) bounds how many such connections
+exist at once (errorCode 4 when full). Request/reply ports and connections between processes take
+only the connections of the model. Over CORBA the reference is a `WFRemote::ProvidesPort` object.
+`gen/sca/README.md` lists every errorCode.
+
+**Declared tests.** Besides the built-in tests 0 and 1, a component can declare its own tests in
+the model, with ids from 2:
+
+```
+"tests": [{"id": 2, "label": "tune_in_band", "inputs": ["tune_khz"], "results": []}]
+```
+
+Implement `wf_status <Component>_test(<Component> *self, uint32_t test_id)` in your hook file.
+`runTest` configures the inputs from `testValues`, calls your function and returns the results in
+`testValues`. Inputs and results are properties of the component. The showcase `Controller` has
+such a test, and `sca_demo` runs it.
+
+### Two CPU domains under one core framework (host simulation)
+
+For a deployment with a Linux process and an RTOS-simulator process, such as `host_split`, `wf run
+<out> --sca` runs the whole deployment under SCA control:
+- The Linux process runs as `wf_<process>_sca`. The RTOS process runs with `--control` and waits for
+  the framework.
+- The framework attaches over a control link: a request/reply channel in the style of RPMsg, which
+  on the host is two shared-memory rings. One `RemoteResource` proxy per remote component stands in
+  for it.
+- `ApplicationFactory.create` initialises the remote components, configures them with the
+  assembly's values (the SAD's scalar configure properties, as for local components), and connects
+  the connections that have an end in the other process.
+- One `ApplicationManager.start` starts the components of both processes in start order. `stop`
+  and `releaseObject` stop and release them all.
+- `wf run --sca --set <instance>.<property>=<value>` also reaches a remote component: the facade
+  forwards it through the proxy after create.
+- The `WF_RESULT` of the Linux process lists the remote components in `adapter_calls` (`"remote":
+  true`) and each link in `remote_processes`.
+- If either process dies, the other notices through the link's heartbeat and ends its run with a
+  failed `wait` step.
+
+```
+wf generate examples/sca_showcase/model.json --deployment host_split --out out/showcase_split
+wf build out/showcase_split
+wf run out/showcase_split --sca --json
+```
+
+`sca_split_demo` shows the same steps one by one, including configure and query of a remote
+property. Start the RTOS process first, under the same `WF_RUN_ID`:
+
+```
+cd out/showcase_split
+WF_RUN_ID=demo build/wf_rpu_main --control &
+WF_RUN_ID=demo build/sca/framework/sca_split_demo        # ends with SCA_SPLIT_DEMO_RESULT
+```
+
+**Connections across the two processes.** `ApplicationManager.connect` and `disconnect` of a SAD
+connection switch it at every end, whichever process each end is in. A remote component's proxy is a
+`CF::PortAccessor`:
+
+| Request | Result |
+|---|---|
+| `connectUsesPorts` / `disconnectPorts` with a SAD connection id and its SAD peer | OK, at every end |
+| `connectUsesPorts` with a new id, both ports in the same remote process, local-queue uses port | OK (at most 8 per process); the SAD connection of that port must be disconnected first (errorCode 4 otherwise) |
+| `connectUsesPorts` with a new id to a port of another process (either direction) | refused, INVALID_PORT errorCode 1 or 2: between processes the data path is the SAD's |
+| zero-length `disconnectPorts` | every connection of the component, at every end |
+| `getProvidesPorts` | the component's provides ports; `handle` is the proxy |
+
+**Liveness times.** A process counts its peer on the control link as lost after `WF_CTL_LOSS_MS`
+without a heartbeat (default 2000). An RTOS process under `--control` whose framework process is
+gone stops and releases its components itself after `WF_CTL_ABANDON_MS` (default 10000). Both are
+environment variables in milliseconds (1 to 86400000). `wf run --sca --control-loss-ms MS
+--control-abandon-ms MS` sets them for every process of the run and records them in the report
+(`control`). A value outside that range ends the run at once: `wf run` exits 2; a process started by
+hand fails its first step and exits 1.
+
+Limits: this is a host simulation. Execute and factory parameters, and non-scalar configure
+properties, are not sent to remote components at create; the remote image is built with the same
+values. On the ZCU102 the same messages would go over RPMsg/OpenAMP, which needs the hardware and
+is not generated.
 
 ### Over CORBA
 

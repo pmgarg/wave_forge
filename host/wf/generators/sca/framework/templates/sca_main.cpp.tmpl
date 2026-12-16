@@ -183,7 +183,6 @@ void report_adapters(wfgen_json &json) {
     wfgen_json_close(&json);
 }
 
-// WP-F: the control link to each remote process (none: no member).
 // WP-F: a --set for a property of the remote table goes through the component's proxy, after create
 // applied the assembly's values there. WF_OK also when the spec names no such property: a remote
 // process applies the --set it was started with itself (wf run passes every --set to every process).
@@ -217,6 +216,7 @@ wf_status forward_remote_override(const char *spec) {
     return st;
 }
 
+// WP-F: the control link to each remote process (none: no member).
 void report_remote_processes(wfgen_json &json) {
     if (fw::remoteProcessCount() == 0) {
         return;

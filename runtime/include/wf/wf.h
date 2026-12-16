@@ -937,6 +937,11 @@ typedef enum { WF_RESULT_NONE = 0, WF_RESULT_OK = 1, WF_RESULT_FAILED = 2 } wf_r
 void wf_app_report_result(wf_app *app, bool ok, const char *reason);
 wf_run_result wf_app_result(wf_app *app, char *reason, size_t cap);
 int wf_exit_code(int wf_main_result);
+/* STOP-BUG hook: forget that a failure was reported in this process, so that wf_exit_code no
+ * longer turns it into exit status 1. For component test harnesses only, between tests: a
+ * component test has no run to judge, and a verdict reported by the component under test
+ * (checked with wf_app_result) must not fail the test executable. */
+void wf_exit_code_forget_failures(void);
 
 /* ---- WP-B: events (SCA 4.1 3.1.2.2) --------------------------------------- */
 /* Static in-process event channels with the push model (src/wf_event.c). IDM_Channel and

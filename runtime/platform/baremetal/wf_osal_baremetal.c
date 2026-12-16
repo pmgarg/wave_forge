@@ -202,22 +202,76 @@ wf_status wf_osal_lock_init(wf_osal_lock *lock)
     return WF_OK;
 }
 
+/* FIX-RT R15: depth of nested critical sections and when the outermost one began, to
+ * record the longest one (g_stats.max_lock_held_us). Only touched with interrupts masked. */
+static uint32_t g_lock_depth;
+static uint64_t g_lock_since_us;
+
 void wf_osal_lock_acquire(wf_osal_lock *lock)
 {
     lock_impl *l = (lock_impl *)(void *)lock;
     uint32_t saved = wf_bm_port_irq_save();
     l->saved = saved;
     l->held = 1u;
+    if (g_lock_depth++ == 0u) {
+        g_lock_since_us = wf_osal_now_us();   /* FIX-RT R15 */
+    }
 }
 
 void wf_osal_lock_release(wf_osal_lock *lock)
 {
     lock_impl *l = (lock_impl *)(void *)lock;
     l->held = 0u;
+    if (g_lock_depth > 0u && --g_lock_depth == 0u) {   /* FIX-RT R15 */
+        const uint64_t held = wf_osal_now_us() - g_lock_since_us;
+        if (held > g_stats.max_lock_held_us) {
+            g_stats.max_lock_held_us = held;
+        }
+    }
     wf_bm_port_irq_restore(l->saved);
 }
 
 void wf_osal_lock_destroy(wf_osal_lock *lock) { (void)lock; }
+
+/* ---- FIX-RT R15: sleeping mutex: an ownership flag ---------------------------------
+ * Tasks are cooperative and run to completion, and nothing that holds the mutex waits, so
+ * no task can find it held: it is taken and given back with interrupts enabled in between.
+ * Finding it held means it was used from an interrupt handler or re-entered (not allowed);
+ * waiting would hang a single core, so it is counted in mutex_reentries instead. */
+
+typedef struct {
+    uint32_t held;
+} bm_mutex_impl;
+_Static_assert(sizeof(bm_mutex_impl) <= sizeof(wf_osal_mutex), "mutex storage");
+
+wf_status wf_osal_mutex_init(wf_osal_mutex *mutex)
+{
+    memset(mutex, 0, sizeof(*mutex));
+    return WF_OK;
+}
+
+void wf_osal_mutex_acquire(wf_osal_mutex *mutex)
+{
+    bm_mutex_impl *m = (bm_mutex_impl *)(void *)mutex;
+    uint32_t saved = wf_bm_port_irq_save();
+    if (m->held != 0u) {
+        g_stats.mutex_reentries++;
+    }
+    m->held++;
+    wf_bm_port_irq_restore(saved);
+}
+
+void wf_osal_mutex_release(wf_osal_mutex *mutex)
+{
+    bm_mutex_impl *m = (bm_mutex_impl *)(void *)mutex;
+    uint32_t saved = wf_bm_port_irq_save();
+    if (m->held != 0u) {
+        m->held--;
+    }
+    wf_bm_port_irq_restore(saved);
+}
+
+void wf_osal_mutex_destroy(wf_osal_mutex *mutex) { (void)mutex; }
 
 /* ---- events: flags ------------------------------------------------------------------ */
 

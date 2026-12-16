@@ -131,9 +131,9 @@ typedef struct { pthread_mutex_t mutex; } lock_impl;
 _Static_assert(sizeof(lock_impl) <= sizeof(wf_osal_lock), "lock storage");
 _Static_assert(_Alignof(lock_impl) <= _Alignof(wf_osal_lock), "lock alignment");
 
-wf_status wf_osal_lock_init(wf_osal_lock *lock)
+/* FIX-RT R15: shared by the lock and the sleeping mutex. */
+static wf_status pi_mutex_init(lock_impl *l)
 {
-    lock_impl *l = (lock_impl *)(void *)lock;
     pthread_mutexattr_t attr;
     if (pthread_mutexattr_init(&attr) != 0) {
         return WF_IO;
@@ -145,9 +145,21 @@ wf_status wf_osal_lock_init(wf_osal_lock *lock)
     return (rc == 0) ? WF_OK : WF_IO;
 }
 
+wf_status wf_osal_lock_init(wf_osal_lock *lock) { return pi_mutex_init((lock_impl *)(void *)lock); }
+
 void wf_osal_lock_acquire(wf_osal_lock *lock) { (void)pthread_mutex_lock(&((lock_impl *)(void *)lock)->mutex); }
 void wf_osal_lock_release(wf_osal_lock *lock) { (void)pthread_mutex_unlock(&((lock_impl *)(void *)lock)->mutex); }
 void wf_osal_lock_destroy(wf_osal_lock *lock) { (void)pthread_mutex_destroy(&((lock_impl *)(void *)lock)->mutex); }
+
+/* ---- FIX-RT R15: sleeping mutex ---------------------------------------------
+ * The same priority-inheritance pthread mutex: on POSIX the short lock already sleeps. */
+_Static_assert(sizeof(lock_impl) <= sizeof(wf_osal_mutex), "mutex storage");
+_Static_assert(_Alignof(lock_impl) <= _Alignof(wf_osal_mutex), "mutex alignment");
+
+wf_status wf_osal_mutex_init(wf_osal_mutex *mutex) { return pi_mutex_init((lock_impl *)(void *)mutex); }
+void wf_osal_mutex_acquire(wf_osal_mutex *mutex) { (void)pthread_mutex_lock(&((lock_impl *)(void *)mutex)->mutex); }
+void wf_osal_mutex_release(wf_osal_mutex *mutex) { (void)pthread_mutex_unlock(&((lock_impl *)(void *)mutex)->mutex); }
+void wf_osal_mutex_destroy(wf_osal_mutex *mutex) { (void)pthread_mutex_destroy(&((lock_impl *)(void *)mutex)->mutex); }
 
 /* ---- event -------------------------------------------------------------- */
 

@@ -103,6 +103,16 @@ def _connection(fw, comp: dict):
     return None
 
 
+def _incoming(fw, comp: dict):
+    """A connection of the assembly from a component of the facade's process to the remote
+    component (the demo asks the local adapter for a new connection to it, which is refused), or None."""
+    local = {c["identifier"] for c in fw.components if c["local"]}
+    for conn in fw.connections:
+        if conn["provides_component"] == comp["identifier"] and conn["uses_component"] in local:
+            return conn
+    return None
+
+
 def _runtime_pair(fw):
     """For the demo of a connection made at run time inside one remote process: a data connection of
     the model whose two ends are in the same remote process on a local queue, and a provides port of
@@ -142,6 +152,7 @@ def demo_cpp(fw) -> str:
     counter = _counter(comp) or prop
     conn = _connection(fw, comp) or {}
     pair = _runtime_pair(fw) or {}
+    incoming = _incoming(fw, comp) or {}
     text = template("sca_split_demo.cpp.tmpl", fw)
     for key, val in {
         "@HAS_RUNTIME_PAIR@": "1" if pair else "0",
@@ -150,6 +161,11 @@ def demo_cpp(fw) -> str:
         "@RT_USES_PORT@": pair.get("uses_port", ""),
         "@RT_TO@": pair.get("to", ""),
         "@RT_TO_PORT@": pair.get("to_port", ""),
+        "@HAS_INCOMING@": "1" if incoming else "0",
+        "@IN_MODEL@": incoming.get("id", ""),
+        "@IN_USES@": incoming.get("uses_component", ""),
+        "@IN_USES_PORT@": incoming.get("uses_port", ""),
+        "@IN_PROVIDES_PORT@": incoming.get("provides_port", ""),
         "@HAS_CONNECTION@": "1" if conn else "0",
         "@CONNECTION@": conn.get("id", ""),
         "@CONN_USES_PORT@": conn.get("uses_port", ""),

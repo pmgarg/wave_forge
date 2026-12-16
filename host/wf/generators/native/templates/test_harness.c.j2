@@ -215,6 +215,9 @@ void {{ c.id }}_harness_run(const char *name, void (*test)(void))
     wf_test_begin("{{ c.id }}", name);
     test();
     (void){{ c.id }}_harness_shut_down();
+    /* STOP-BUG: a component test has no run to judge: a verdict the component reported (checked
+     * with {{ c.id }}_harness_result) does not make the test executable exit with 1. */
+    wf_exit_code_forget_failures();
     (void)wf_test_end();
 }
 

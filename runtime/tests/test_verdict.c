@@ -63,6 +63,12 @@ int wf_main(int argc, char **argv)
     /* a life-cycle that never returned an error, and still the process does not exit 0 */
     CHECK_EQ(wf_exit_code(0), 1);
     CHECK_EQ(wf_exit_code(7), 7); /* wf_main's own failure code is not overwritten */
+    /* STOP-BUG: a component test harness forgets the failures between tests */
+    wf_exit_code_forget_failures();
+    CHECK_EQ(wf_exit_code(0), 0);
+    CHECK_EQ(wf_app_result(&g_other, NULL, 0u), WF_RESULT_FAILED);   /* the verdicts themselves stay */
+    wf_app_report_result(&g_other, false, "again");                  /* and the next failure counts */
+    CHECK_EQ(wf_exit_code(0), 1);
     wf_runtime_shutdown();
     return (wf_test_finish("test_verdict") == 0) ? 0 : 2;
 }

@@ -27,6 +27,9 @@ extern "C" {
 typedef struct { WF_ALIGNAS(16) unsigned char opaque[WF_OSAL_LOCK_BYTES]; } wf_osal_lock;
 typedef struct { WF_ALIGNAS(16) unsigned char opaque[WF_OSAL_EVENT_BYTES]; } wf_osal_event;
 typedef struct { WF_ALIGNAS(16) unsigned char opaque[WF_OSAL_THREAD_BYTES]; } wf_osal_thread;
+/* FIX-RT R15: the sleeping mutex (FreeRTOS: StaticSemaphore_t and its handle). */
+#define WF_OSAL_MUTEX_BYTES 160u
+typedef struct { WF_ALIGNAS(16) unsigned char opaque[WF_OSAL_MUTEX_BYTES]; } wf_osal_mutex;
 
 /* ---- process ---------------------------------------------------------- */
 wf_status wf_osal_init(void);      /* idempotent; installs termination-signal handling where it exists */
@@ -46,14 +49,33 @@ uint32_t wf_osal_time_resolution_ns(void);
  * priority-inheritance mutex. RTOS: an interrupt-masking critical section.
  * Never held across a handler call or a blocking operation. Recursive use is
  * allowed for *different* locks (nesting), not for the same lock.
- * Known exceptions to "a few instructions", to be removed before a port to a
- * real RTOS target (README, "FreeRTOS simulator"): the lock of a REMOTE
- * connection is held across the user encoder and the transport's try_send
- * (wf_conn.c), and wf_log formats a line while it holds its lock. */
+ * Known exception to "a few instructions", to be removed before a port to a
+ * real RTOS target (README, "FreeRTOS simulator"): wf_log formats a line while
+ * it holds its lock. (FIX-RT R15: a REMOTE connection no longer holds its lock
+ * across the user encoder and try_send; that work is under a wf_osal_mutex.)
+ * Bare metal records the longest hold (wf_bm_stats.max_lock_held_us). */
 wf_status wf_osal_lock_init(wf_osal_lock *lock);
 void wf_osal_lock_acquire(wf_osal_lock *lock);
 void wf_osal_lock_release(wf_osal_lock *lock);
 void wf_osal_lock_destroy(wf_osal_lock *lock);
+
+/* ---- sleeping mutex (FIX-RT R15) --------------------------------------- */
+/* Guards longer non-blocking work that must not run with interrupts masked:
+ * the user encoder and the transport's try_send of a REMOTE connection
+ * (wf_conn.c). A thread that finds it held sleeps until it is released.
+ * POSIX: a priority-inheritance pthread mutex. FreeRTOS: a static mutex
+ * semaphore (priority inheritance); before the scheduler runs it is taken
+ * without waiting. Bare metal: an ownership flag. Cooperative run-to-completion
+ * tasks never find it held, as nothing that holds it waits; finding it held
+ * means it was used from an interrupt handler or re-entered, which is not
+ * allowed: it is counted in wf_bm_stats.mutex_reentries and not waited for.
+ * Rules: not from an interrupt handler; not recursive; released by the thread
+ * that took it; never acquired while a wf_osal_lock is held (order: mutex,
+ * then lock). */
+wf_status wf_osal_mutex_init(wf_osal_mutex *mutex);
+void wf_osal_mutex_acquire(wf_osal_mutex *mutex);
+void wf_osal_mutex_release(wf_osal_mutex *mutex);
+void wf_osal_mutex_destroy(wf_osal_mutex *mutex);
 
 /* ---- binary event (wake-up) ------------------------------------------- */
 /* signal() may be called from any thread, before or after the waiter waits;

@@ -93,6 +93,11 @@ wf_run_result wf_app_result(wf_app *app, char *reason, size_t cap)
     return r;
 }
 
+void wf_exit_code_forget_failures(void)
+{
+    atomic_store_explicit(&g_any_failed, false, memory_order_release);
+}
+
 int wf_exit_code(int wf_main_result)
 {
     if (wf_main_result == 0 && atomic_load_explicit(&g_any_failed, memory_order_acquire)) {

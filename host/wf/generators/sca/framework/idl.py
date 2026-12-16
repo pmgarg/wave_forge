@@ -76,6 +76,10 @@ BLOCKS: list[tuple[str, str, str]] = [
     };"""),
     ("Components", "type", """
     typedef sequence<CF::ComponentType> Components;"""),
+    # SCA-FINAL (S-10): the specializedInfo id the facade's ApplicationComponentFactory fills (SCA576,
+    # C++ CF::COMPONENTS_ID in wf_sca/ComponentFactory.hpp).
+    ("COMPONENTS_ID", "type", """
+    const string COMPONENTS_ID = "COMPONENTS";"""),
     ("DeviceAssignmentType", "type", """
     struct DeviceAssignmentType {
         string componentId;

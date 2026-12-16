@@ -168,12 +168,8 @@ def test_generated_component_stop_test_runs_for_every_component(show_linux):
     for exe in ("test_Controller", "test_Modem", "test_RadioDevice"):
         out = subprocess.run([str(show_linux / "build" / exe)], capture_output=True, text=True, timeout=60, check=False)
         # STOP-BUG: Controller and Modem tests report failed verdicts (a refused tune, a damaged
-        # frame), which the runtime turns into exit status 1 (wf_exit_code); `wf test` ignores
-        # that for component tests, and so does this check: every test and check passed.
-        line = next(t for t in out.stdout.splitlines() if t.startswith("WF_TEST_RESULT "))
-        result = json.loads(line[len("WF_TEST_RESULT "):])
-        assert result["status"] == "ok" and result["failed"] == 0, out.stdout[-3000:]
-        assert out.returncode in (0, 1), out.stdout[-3000:]
+        # frame); the harness forgets them between tests, so the executable still exits with 0.
+        assert out.returncode == 0, out.stdout[-3000:]
         assert "[  OK  ] " + exe[len("test_"):] + ".component_stop" in out.stdout + out.stderr, exe
 
 

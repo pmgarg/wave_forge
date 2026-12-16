@@ -365,7 +365,10 @@ def test_draft_with_mock_yields_a_validating_model(tmp_path: Path) -> None:
     listing = mock.requests[0]["messages"][0]["content"][0]["text"]
     assert "library:model.MacScheduler" in listing and "board:zcu102" in listing and "<wf_catalogue>" in listing
     assert '"implementations"' not in listing and '"implementations"' in mock.requests[1]["messages"][0]["content"][0]["text"]
-    assert DESCRIPTION in listing
+    # The catalogue (stable across drafts, so cacheable) comes first; the description, which varies, last (M13).
+    for request in mock.requests[:2]:
+        stable, variable = (block["text"] for block in request["messages"][0]["content"])
+        assert stable.startswith("<wf_catalogue>") and DESCRIPTION not in stable and DESCRIPTION in variable
 
 
 def test_draft_feeds_compiler_diagnostics_back_for_repair(tmp_path: Path) -> None:
@@ -518,7 +521,7 @@ def test_openai_compatible_request_and_response_shape() -> None:
         OpenAICompatibleProvider.parse_response({"choices": []})
 
 
-def test_post_json_uses_urllib_post_and_reports_http_errors() -> None:
+def test_post_json_sends_a_json_post_and_reports_http_errors() -> None:
     from agent_support import local_server
     with local_server() as server:
         base = f"http://127.0.0.1:{server.port}"

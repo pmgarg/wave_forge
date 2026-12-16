@@ -750,18 +750,23 @@ static void test_handlers(void)
 {% endfor %}
 
     WF_TEST_CHECK({{ c.id }}_harness_component()->state == WF_STATE_RUNNING);
-    /* Whether stop succeeds depends on your logic (an on_stop that judges the run may refuse it).
-     * Only consistency is checked: a stop that succeeded leaves the component not running; a
-     * refused stop leaves it as it was, still usable, or marks it failed. */
+    /* Whether stop succeeds depends on your logic (an on_stop may refuse it). Only consistency is
+     * checked: a stop that succeeded leaves the component STOPPED; a refused stop leaves it
+     * RUNNING as it was (still usable) and is counted. Either way it can then be released
+     * (STOP-BUG: a failed stop never blocks the release, as in wf_app_release and SCA
+     * LifeCycle::releaseObject), and released is final. */
     {
-        const wf_status shut = {{ c.id }}_harness_shut_down();
+        const wf_status stopped = {{ c.id }}_harness_stop();
         const wf_lifecycle_state after = {{ c.id }}_harness_component()->state;
 
-        if (shut == WF_OK) {
-            WF_TEST_CHECK(after != WF_STATE_RUNNING);
+        if (stopped == WF_OK) {
+            WF_TEST_CHECK(after == WF_STATE_STOPPED);
         } else {
-            WF_TEST_CHECK(after == WF_STATE_RUNNING || after == WF_STATE_FAILED);
+            WF_TEST_CHECK(after == WF_STATE_RUNNING);
+            WF_TEST_CHECK({{ c.id }}_harness_stops_refused() + {{ c.id }}_harness_stop_drain_timeouts() == 1u);
         }
+        (void){{ c.id }}_harness_release();   /* on_release may report an error; the state is final */
+        WF_TEST_CHECK({{ c.id }}_harness_component()->state == WF_STATE_RELEASED);
     }
 }
 

@@ -80,10 +80,10 @@ def test_control_agent_only_in_rtos_simulator_processes(deployment, agent):
 
 # --------------------------------------------------------------------------- build and run
 
-def _build(tmp, model):
+def _build(tmp, model, deployment="host_split"):
     need_build_tools()
     out = tmp / "out"
-    proc = wf("generate", model, "--deployment", "host_split", "--out", out)
+    proc = wf("generate", model, "--deployment", deployment, "--out", out)
     assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
     proc = wf("build", out, "--strict", "--jobs", "2")
     assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-6000:]
@@ -486,3 +486,268 @@ def test_facade_refuses_a_remote_process_without_control(built, tmp_path):
     assert result["heap_violations"] == 0
     (link,) = result["sca"]["remote_processes"].values()
     assert link["sent"] == 0
+
+
+# --------------------------------------------------------------------------- phase 3: create configures and
+# connects the remote components; the control link's liveness times at run time
+
+_SCALARS = ("u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "bool", "f32", "f64")
+_TABLE_LINE = re.compile(r"const [\w:]+ k_remote_value_(\d+) = ([^;]+);   // (\w+)\.(\w+)$", re.M)
+
+
+def _remote_table(source):
+    """{(instance, property): C++ literal} of the generated remote property table."""
+    return {(m.group(3), m.group(4)): m.group(2) for m in _TABLE_LINE.finditer(source)}
+
+
+def _literal(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return f"{value}u" if isinstance(value, int) and value >= 0 else str(value)
+
+
+@pytest.mark.parametrize("model", [SHOWCASE_MODEL, REF_MODEL], ids=["sca_showcase", "ref_waveform"])
+def test_remote_property_table_holds_the_assemblys_values(model):
+    """create() configures the remote components as the local ones: the table remote_control.cpp gives it
+    holds each configure-kind, readwrite, scalar property of the components of the RTOS-simulator
+    process, with the SAD-effective value of the IR (not the PRF default)."""
+    ir = load_ir(model, "host_split")
+    remote = {i for p in ir["processes"] if p["execution"] == "freertos_posix_sim" for i in p["instances"]}
+    expected = {}
+    for inst in ir["instances"]:
+        if inst["id"] not in remote:
+            continue
+        for prop in inst["properties"]:
+            kinds = prop.get("kinds") or (["configure", "query"] if prop["access"] == "readwrite" else ["query"])
+            if "configure" in kinds and prop["access"] == "readwrite" and prop["type"] in _SCALARS:
+                expected[(inst["id"], prop["id"])] = prop["value"]
+    files = plan_files(model, "host_split")
+    table = _remote_table(files["framework/src/remote_control.cpp"])
+    assert expected and set(table) == set(expected), (table, expected)
+    for key, value in expected.items():
+        if isinstance(value, (bool, int)):
+            assert table[key] == _literal(value), (key, table[key], value)
+    # the assembly overrides the PRF default of the property the demo checks after create
+    demo = files["framework/demo/sca_split_demo.cpp"]
+    (prop,) = re.findall(r"query\((\w+)\) after create", demo)
+    ((inst, _),) = [k for k in table if k[1] == prop]
+    (comp,) = [c for c in ir["components"] if c["id"] == next(i for i in ir["instances"] if i["id"] == inst)["component"]]
+    default = next(p for p in comp["properties"] if p["id"] == prop).get("default")
+    assert expected[(inst, prop)] != default, "the demo's property must have a SAD value other than its default"
+    assert f"before == {table[(inst, prop)]}," in demo
+
+
+def test_remote_property_table_is_empty_without_a_remote_process():
+    files = plan_files(REF_MODEL, "host_linux")
+    source = files["framework/src/remote_control.cpp"]
+    assert "WF_SCA_REMOTE_PROPERTY_COUNT" not in source or "#define WF_SCA_REMOTE_PROPERTY_COUNT 0" in source
+    assert not _remote_table(source)
+
+
+def test_framework_routes_configure_and_connections_of_remote_components():
+    files = plan_files(SHOWCASE_MODEL, "host_split")
+    framework = files["framework/src/Framework.cpp"]
+    for call in ("remoteConfigureFromTable(entry.identifier", "connectAcrossProcesses(*app, c, true)",
+                 "connectAcrossProcesses(*app, c, false)", "connectedAcrossProcesses(", "remoteConnectionEnd("):
+        assert call in framework, call
+    # a failed remote configure ends create with CREATE_APPLICATION_ERROR, after the teardown
+    header = files["framework/include/wf_sca/RemoteResource.hpp"]
+    for name in ("connectUsesPorts", "disconnectPorts", "getProvidesPorts", "lastInvalidConnection"):
+        assert name in header, name
+    main = [t for p, t in files.items() if p.startswith("framework/main/") and p.endswith("_sca_main.cpp")]
+    assert main and "forward_remote_override(" in main[0] and '"controlTimes"' in main[0]
+
+
+def test_control_times_of_wf_run():
+    """`wf run --sca`: the option, else the environment variable, else the runtime's default; the
+    runtime's own rule for a value (decimal digits only, 1..86400000 ms)."""
+    from wf import buildsys
+    defaults = buildsys.control_times(environ={})
+    assert defaults == {"loss_ms": 2000, "abandon_ms": 10000}
+    assert buildsys.control_times(environ={"WF_CTL_LOSS_MS": "750", "WF_CTL_ABANDON_MS": ""}) == {
+        "loss_ms": 750, "abandon_ms": 10000}
+    assert buildsys.control_times(300, None, environ={"WF_CTL_LOSS_MS": "750", "WF_CTL_ABANDON_MS": "4000"}) == {
+        "loss_ms": 300, "abandon_ms": 4000}
+    assert buildsys.control_times(None, 86400000, environ={})["abandon_ms"] == 86400000
+    for bad in ("0", "-1", "12x", " 5", "1.5", "86400001", "0000000001", "١٢٣"):
+        with pytest.raises(buildsys.BuildsysError) as err:
+            buildsys.control_times(environ={"WF_CTL_ABANDON_MS": bad})
+        assert err.value.code == 2 and "WF_CTL_ABANDON_MS" in str(err.value), bad
+    for bad in (0, -5, 86400001):
+        with pytest.raises(buildsys.BuildsysError) as err:
+            buildsys.control_times(bad, None, environ={})
+        assert err.value.code == 2 and "--control-loss-ms" in str(err.value)
+    import argparse
+    assert buildsys.control_ms_arg("1") == 1 and buildsys.control_ms_arg("86400000") == 86400000
+    for bad in ("0", "abc", "", "86400001", "+5"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            buildsys.control_ms_arg(bad)
+
+
+# --- built
+
+
+def _demo_property(out):
+    """(instance, property, SAD literal value) the split demo checks after create, from the generated sources."""
+    gen = out / "gen" / "sca" / "framework"
+    demo = (gen / "demo" / "sca_split_demo.cpp").read_text()
+    table = _remote_table((gen / "src" / "remote_control.cpp").read_text())
+    (prop,) = re.findall(r"query\((\w+)\) after create", demo)
+    ((inst, _),) = [k for k in table if k[1] == prop]
+    return inst, prop, table[(inst, prop)]
+
+
+def test_create_applies_the_assembly_values_to_the_remote_component(built):
+    """The remote process starts with another value (--set): ApplicationFactory.create configures the
+    remote component over the control link with the assembly's value, as it does for the local ones.
+    The same run checks the remote PortAccessor (connect/disconnect at every end, its refusals) and that
+    the remote process runs with the default control-link times."""
+    demo, rpu, out = built
+    inst, prop, sad = _demo_property(out)
+    other = int(sad.rstrip("u")) + 3
+    log = []
+    code, lines, result, remote_code, remote = _run(demo, rpu, "--set", f"{inst}.{prop}={other}", remote_log=log)
+    listed = steps(lines)
+    assert code == 0 and not [s for s in listed if not s[2]], "\n".join(lines[-50:])
+    titles = [t for _, t, _ in listed]
+    after = [re.match(rf"RemoteResource\({inst}\)\.query\({prop}\) after create -> OK, value (\S+) ", t)
+             for t in titles]
+    (value,) = [m.group(1) for m in after if m]
+    assert value == sad.rstrip("u") and value != str(other)
+    assert "(peer lost after 2000 ms, abandoned after 10000 ms)" in "\n".join(log)
+    assert remote_code == 0 and remote["heap_violations"] == 0
+    # connections with an end in the remote process: switched at every end over the control link
+    source = (out / "gen" / "sca" / "framework" / "demo" / "sca_split_demo.cpp").read_text()
+    if "#define WF_SPLIT_HAS_CONNECTION 1" in source:
+        (cid,) = re.findall(r'const char \*id = "(\w+)";', source)
+        assert any(t.startswith(f"ApplicationManager.disconnect({cid}) -> OK") for t in titles), titles
+        assert any(t.startswith(f"ApplicationManager.connect({cid}) -> OK: at both ends") for t in titles)
+        assert any(f").disconnectPorts / connectUsesPorts({cid}) -> OK / OK" in t for t in titles)
+        assert any(re.search(r"\)\.getProvidesPorts\(\) -> OK: [1-9]\d* provides port\(s\)", t) for t in titles)
+        assert any("connectUsesPorts(new id ->" in t and "refused -> INVALID_PORT, errorCode 1" in t for t in titles)
+        assert any(t.endswith("errorCode: unknown port 3, provides port 3, empty id 2, not the peer 1, unknown "
+                              "connection 2, uses port 3, null sequence 6") for t in titles), titles
+        zero = [re.search(r"disconnectPorts\(\) zero length -> OK: (\d+) of (\d+) connection\(s\) cut at every end, "
+                          r"(\d+) connected again", t) for t in titles]
+        ((cut, touching, again),) = [m.groups() for m in zero if m]
+        assert int(touching) >= 1 and cut == touching == again
+    if "#define WF_SPLIT_HAS_INCOMING 1" in source:
+        # the other direction: the local adapter refuses a new connection to the remote component's port
+        assert any(re.match(r"Resource\(\w+\)\.connectUsesPorts\(new id -> \w+\.\w+ in rpu_main\) refused -> "
+                            r"INVALID_PORT, errorCode [12]; \w+ still connected$", t) for t in titles), titles
+
+
+def test_wf_run_sca_forwards_set_and_control_times(built):
+    """`wf run --sca --set <remote>.<prop>=V --control-loss-ms --control-abandon-ms`: the remote component
+    ends with V (create gives it the SAD's value, the facade then forwards the --set through its proxy),
+    and both processes use the given times (the report, the facade's link report, the agent's log)."""
+    demo, rpu, out = built
+    inst, prop, sad = _demo_property(out)
+    value = int(sad.rstrip("u")) + 1
+    if "sca_showcase" in str(rpu):
+        value = 37   # frames: a short run
+    cmd = ["run", out, "--sca", "--json", "--set", f"{inst}.{prop}={value}", "--control-loss-ms", "1500",
+               "--control-abandon-ms", "4000"]
+    proc = wf(*cmd, timeout=300)
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    report = json.loads(proc.stdout)
+    assert report["ok"] and report["control"] == {"processes": ["rpu_main"], "loss_ms": 1500, "abandon_ms": 4000}
+    remote = report["processes"]["rpu_main"]
+    assert any("(peer lost after 1500 ms, abandoned after 4000 ms)" in ln for ln in remote["log"]), remote["log"]
+    assert remote["result"]["instances"][inst]["properties"][prop] == value
+    (facade,) = [p for pid, p in report["processes"].items() if p["result"] and "sca" in p["result"]]
+    link = facade["result"]["sca"]["remote_processes"]["rpu_main"]
+    assert link["loss_ms"] == 1500 and link["call_timeout_ms"] == 2000 and link["version_mismatch"] == 0
+
+
+@pytest.mark.parametrize("args,env,text", [
+    (["--sca", "--control-loss-ms", "0"], {}, "--control-loss-ms"),
+    (["--sca", "--control-abandon-ms", "1e3"], {}, "--control-abandon-ms"),
+    (["--control-loss-ms", "500"], {}, "--sca"),
+    (["--sca"], {"WF_CTL_ABANDON_MS": "ten"}, "WF_CTL_ABANDON_MS"),
+], ids=["zero", "not_a_number", "without_sca", "bad_environment"])
+def test_wf_run_refuses_bad_control_times(built, args, env, text):
+    """A usage error (exit 2) before any process starts."""
+    _, _, out = built
+    proc = subprocess.run([sys.executable, "-m", "wf", "run", str(out), *args], capture_output=True, text=True,
+                          timeout=120, cwd=REPO, env=dict(os.environ, PYTHONPATH=str(REPO / "host"), **env))
+    assert proc.returncode == 2, proc.stdout[-2000:] + proc.stderr[-2000:]
+    assert text in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("name", ["WF_CTL_LOSS_MS", "WF_CTL_ABANDON_MS"])
+def test_processes_refuse_a_bad_control_time_at_once(built, tmp_path, name):
+    """Run by hand with a bad time: the remote process (--control) fails at the step `arguments`, the
+    facade's process at `controlTimes`, both before they wait for a peer, with no heap violation."""
+    _, rpu, out = built
+    env = dict(os.environ, WF_RUN_ID=f"wpfb{uuid.uuid4().hex[:10]}", **{name: "12x"})
+    for exe, args, step_name in ((rpu, ["--control"], "arguments"), (_sca_main_of(out), [], "controlTimes")):
+        begin = time.monotonic()
+        proc = subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=60, env=env, cwd=tmp_path)
+        assert time.monotonic() - begin < 5.0
+        assert proc.returncode == 1, proc.stdout[-2000:]
+        assert f'{name}="12x" is not a time in ms (1..86400000)' in proc.stdout + proc.stderr
+        lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("WF_RESULT ")]
+        result = json.loads(lines[0][len("WF_RESULT "):])
+        assert result["status"] == "failed" and result["failed_step"] == step_name and result["error"] == "invalid"
+        assert result["heap_violations"] == 0
+    _remove_shm(env["WF_RUN_ID"])
+
+
+def _pair_model(tmp):
+    """The reference waveform with a PhyLoopback for the RTOS simulator (its Linux C logic, which is
+    portable) and a deployment `host_split_pair` that puts mac and phy in rpu_main: their connections
+    are local queues inside the remote process."""
+    import shutil
+    src = REF_MODEL.parent
+    root = tmp / "model"
+    shutil.copytree(src / "user", root / "user")
+    phy = root / "user" / "PhyLoopback"
+    shutil.copyfile(phy / "PhyLoopback_linux_c.c", phy / "PhyLoopback_rtos_c.c")
+    doc = json.loads(REF_MODEL.read_text())
+    (comp,) = [c for c in doc["components"] if c["id"] == "PhyLoopback"]
+    linux = next(i for i in comp["implementations"] if i["id"] == "linux_c")
+    comp["implementations"].append({
+        "id": "rtos_c", "target_kind": "rtos", "language": "c", "memory_profile": "STATIC_ONLY",
+        "contexts": [{"id": c["id"], "priority": 6, "stack_bytes": 8192} for c in linux["contexts"]],
+        "timers": [], "handlers": list(linux["handlers"])})
+    (base,) = [d for d in doc["deployments"] if d["id"] == "host_split"]
+    pair = json.loads(json.dumps(base))
+    pair["id"] = "host_split_pair"
+    pair["description"] = "test: MAC and PHY on the RTOS simulator"
+    for placement in pair["placements"]:
+        if placement["instance"] == "phy":
+            placement.update(domain="rpu", implementation="rtos_c")
+    rpu = {p["instance"] for p in pair["placements"] if p["domain"] == "rpu"}
+    ends = {c["id"]: {c["from"].split(".")[0], c["to"].split(".")[0]} for c in doc["assembly"]["connections"]}
+    for binding in pair["bindings"]:
+        if ends[binding["connection"]] <= rpu:
+            binding["transport"] = "local_queue"
+    assert sum(b["transport"] == "local_queue" for b in pair["bindings"]) == 2
+    doc["deployments"].append(pair)
+    (root / "model.json").write_text(json.dumps(doc, indent=2))
+    return root / "model.json"
+
+
+def test_connection_made_at_run_time_inside_the_remote_process(tmp_path):
+    """Two components in the remote process (the reference waveform's mac and phy, host_split_pair): a
+    proxy's connectUsesPorts with a new connection id points a uses port at a provides port of the same
+    process (the reference from the other proxy's getProvidesPorts); the model's connection is refused
+    meanwhile (the port carries the run-time one), and comes back after disconnectPorts."""
+    model = _pair_model(tmp_path)
+    demo, rpu, out = _build(tmp_path, model, "host_split_pair")
+    source = (out / "gen" / "sca" / "framework" / "demo" / "sca_split_demo.cpp").read_text()
+    assert "#define WF_SPLIT_HAS_RUNTIME_PAIR 1" in source
+    code, lines, result, remote_code, remote = _run(demo, rpu)
+    listed = steps(lines)
+    assert code == 0 and not [s for s in listed if not s[2]], "\n".join(lines[-50:])
+    assert result["heap_violations"] == 0 and remote_code == 0 and remote["heap_violations"] == 0
+    titles = [t for _, t, _ in listed]
+    made = [re.match(r"RemoteResource\((\w+)\)\.connectUsesPorts\(wf_demo_runtime: (\S+) -> (\S+), both in rpu_main\) "
+                     r"-> OK, again OK; ApplicationManager\.connect\((\w+)\) meanwhile -> INVALID_PORT", t)
+            for t in titles]
+    ((uses, from_port, to_port, model_conn),) = [m.groups() for m in made if m]
+    assert from_port.startswith(uses + ".") and from_port != to_port
+    assert any(t == f"RemoteResource({uses}).disconnectPorts(wf_demo_runtime) -> OK; ApplicationManager.connect("
+                    f"{model_conn}) -> OK" for t in titles), titles
+    assert all(inst["state"] == "RELEASED" for inst in remote["instances"].values())

@@ -19,7 +19,8 @@
 // through the facade (create() initializes and configures the remote components through their
 // proxies and connects the connections at every end; the heap is frozen after that), the proxy of
 // @REMOTE_COMPONENT@ is queried and configured, a connection between the processes is switched
-// through the application and through the proxy's PortAccessor, then ONE
+// through the application and through the proxy's PortAccessor (a new connection between the
+// processes is refused, in either direction), then ONE
 // ApplicationManager.start starts the components of both processes in start order, the waveform
 // runs across the domains, ApplicationManager.stop and releaseObject stop and release them all;
 // finally the remote run is ended and the DeviceManager of the remote domain unregisters.
@@ -322,6 +323,35 @@ void connectionsAcrossProcesses(fw::RemoteResource &remote, fw::Application &app
 }
 #endif
 
+#define WF_SPLIT_HAS_INCOMING @HAS_INCOMING@
+#if WF_SPLIT_HAS_INCOMING
+// The other direction: the adapter of @IN_USES@ (this process) is asked for a new connection from
+// its uses port @IN_USES_PORT@ to @REMOTE_COMPONENT@.@IN_PROVIDES_PORT@ (the reference from the
+// proxy's getProvidesPorts). No data path is made at run time between processes: the local adapter
+// refuses it with an InvalidPort errorCode, and the model's connection stays as it was.
+void localToRemoteRefused(fw::RemoteResource &remote, fw::Application &application) {
+    ::wf_sca::Resource *local = fw::componentAdapter(wf_assembly_app, "@IN_USES@");
+    CF::PortAccessor::ConnectionType ref = {{nullptr, "@IN_PROVIDES_PORT@"}, {nullptr, nullptr, nullptr}};
+    CF::PortAccessor::Connections refs = {&ref, 1, 1};
+    const CF::Status got = remote.getProvidesPorts(refs);
+    if (local == nullptr || got != CF::Status::OK) {
+        step(false, "adapter of @IN_USES@: %s; RemoteResource(%s).getProvidesPorts(@IN_PROVIDES_PORT@) -> %s",
+             local != nullptr ? "found" : "none", remote.identifier(), CF::to_string(got));
+        return;
+    }
+    CF::PortAccessor &ports = *local;
+    CF::PortAccessor::ConnectionType entry = {{"wf_demo_runtime_in", "@IN_USES_PORT@"}, ref.portReference};
+    const CF::Status status = ports.connectUsesPorts({&entry, 1, 1});
+    const unsigned code = static_cast<unsigned>(local->lastInvalidConnection().errorCode);
+    step(status == CF::Status::INVALID_PORT &&
+             (code == CF::PortAccessor::ERROR_INVALID_CONNECTION || code == CF::PortAccessor::ERROR_INVALID_REFERENCE) &&
+             application.connected("@IN_MODEL@"),
+         "Resource(@IN_USES@).connectUsesPorts(new id -> %s.@IN_PROVIDES_PORT@ in %s) refused -> %s, errorCode %u; "
+         "@IN_MODEL@ still connected", remote.identifier(), remote.controlLink().remoteProcess(), CF::to_string(status),
+         code);
+}
+#endif
+
 #define WF_SPLIT_HAS_RUNTIME_PAIR @HAS_RUNTIME_PAIR@
 #if WF_SPLIT_HAS_RUNTIME_PAIR
 // A connection made at run time inside the remote process (both ports there): the uses port of
@@ -541,6 +571,9 @@ int wf_main(int argc, char **argv) {
         configureRemote(*remote);
 #if WF_SPLIT_HAS_CONNECTION
         connectionsAcrossProcesses(*remote, *application);
+#endif
+#if WF_SPLIT_HAS_INCOMING
+        localToRemoteRefused(*remote, *application);
 #endif
 #if WF_SPLIT_HAS_RUNTIME_PAIR
         runtimeConnectionInRemoteProcess(*application);

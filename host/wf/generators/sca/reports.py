@@ -21,6 +21,10 @@ TRACE_COLUMNS = ["family", "capability", "sca_interface_or_descriptor", "applies
 
 COVERAGE_STATES = ("Supported", "Partial", "Draft", "Not supported")
 
+# SCA-FINAL (S-10): the list of the Appendix C declarations (wf.generators.sca.appendix_c, written after
+# the framework IDL; the name is repeated here so that this module does not import it).
+APPENDIX_C_FILE = "appendix_c_coverage.md"
+
 
 def _art(name: str, lines: list[str] | str, origin: str) -> Artifact:
     content = lines if isinstance(lines, str) else "\n".join(lines) + "\n"
@@ -110,6 +114,8 @@ def _describe(path: str, view: View) -> str:
         "traceability.csv": "Requirements-traceability starter, keyed by capability family",
         "traceability.md": "How to fill the traceability matrix",
         "README.md": "This file",
+        APPENDIX_C_FILE: "Every declaration of the official SCA 4.1 Appendix C IDL: generated (with its file) or not "
+                         "generated (with the reason), and the WaveForge composites",   # SCA-FINAL (S-10)
     }
     if name in fixed:
         return fixed[name]
@@ -296,7 +302,8 @@ DEVICE_ROWS = [
 def readme(view: View, artifacts: list[Artifact]) -> Artifact:
     ir = view.ir
     own = ["gen/sca/README.md", "gen/sca/sca_mapping.md", "gen/sca/platform.md",
-           "gen/sca/traceability.csv", "gen/sca/traceability.md"]
+           "gen/sca/traceability.csv", "gen/sca/traceability.md",
+           f"gen/sca/{APPENDIX_C_FILE}"]   # SCA-FINAL (S-10)
     paths = sorted([a.path for a in artifacts] + own)
     sw = [c["id"] for c in view.software_components()]
     no_adapter = [c["id"] for c in ir["components"] if c["id"] not in sw]
@@ -517,7 +524,10 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
         "9. `idl/CF_*.idl` hold the part of SCA 4.1 Appendix C that is implemented here. Every declaration of "
         "module CF in them has the shape of the official Appendix C IDL, except `CF::ResourceComponent`, "
         "`CF::DeviceComponent` and `CF::ExecutableDeviceComponent`: these composite interfaces are WaveForge's "
-        "(a third-party copy defines them too); the official text defines those components in UML, not in IDL.",
+        "(a third-party copy defines them too); the official text defines those components in UML, not in IDL. "
+        # SCA-FINAL (S-10): the per-declaration list
+        f"`{APPENDIX_C_FILE}` lists every declaration of the official Appendix C IDL with its status here "
+        "(generated, with its file, or not generated, with the reason) and the WaveForge composites.",
         "10. The C++ classes are a WaveForge mapping of the IDL (status results, fixed-capacity sequences), "
         "not the CORBA C++ language mapping.",
         "",
@@ -659,8 +669,14 @@ def coverage_rows(view: View) -> list[list[str]]:
          "declared; always fails with `LoadFail` / `InvalidFileName` on this static target"],
         ["Base device", "`CF::ExecutableInterface` (`execute`, `terminate`)", "Not supported", dev,
          "declared; always fails with `ExecuteFail` / `InvalidProcess` on this static target"],
-        ["Base device", "`CF::AggregateDeviceAttributes`, aggregate devices", "Not supported", "none",
-         "the model has no composite devices"],
+        # SCA-FINAL (S-10): generated since WP-C (CF_device.idl, CFDevice.hpp) and used by the board aggregate.
+        ["Base device", "`CF::AggregateDeviceAttributes`, `CF::AggregateDevice`", "Supported",
+         "`idl/CF_device.idl`, `include/CF/CFDevice.hpp`, `include/wf_sca/Device.hpp`, "
+         "`include/wf_sca/PlatformDevice.hpp`",
+         "`CF::DeviceComponent` inherits `AggregateDeviceAttributes`: `compositeDevice` is the aggregate the "
+         "device joined, null when it joined none (SCA266, SCA267); the board aggregate `wf_sca::BoardDevice` "
+         "realises `CF::AggregateDevice` (`devices`, `addDevice`, `removeDevice`; at most 16 children). The model "
+         "itself has no composite devices"],
         ["Base device", "Service component", "Partial" if has_service else "Draft",
          "`components/*/*_sca.hpp` (`<Component>_Service`)",
          "the base application interfaces plus `serviceName()`; no service registration outside the facade"],

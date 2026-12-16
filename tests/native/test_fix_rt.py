@@ -328,9 +328,10 @@ def start(exe: Path, name: str, env: dict, *args: str) -> subprocess.Popen:
     return subprocess.Popen([exe / name, *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
 
-def stop(proc: subprocess.Popen, sig: int = signal.SIGTERM) -> str:
+def stop(proc: subprocess.Popen) -> str:
+    """SIGTERM (an orderly stop of a service process) and its output."""
     if proc.poll() is None:
-        proc.send_signal(sig)
+        proc.send_signal(signal.SIGTERM)
     out, _ = proc.communicate(timeout=60)
     return out
 

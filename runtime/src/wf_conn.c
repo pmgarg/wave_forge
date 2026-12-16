@@ -5,7 +5,19 @@
  * REMOTE       commit frames the message and hands it to the transport. When the
  *              transport is full or the peer is not ready the message stays in the
  *              connection's bounded FIFO and is retried, so backpressure reaches the
- *              sender through wf_conn_loan() (WF_FULL) instead of losing messages. */
+ *              sender through wf_conn_loan() (WF_FULL) instead of losing messages.
+ *
+ * FIX-RT R15, REMOTE locking: two locks with separate jobs.
+ *   tx       a sleeping mutex (wf_osal_mutex), held by the one thread that frames and
+ *            sends at a time. It guards frame_scratch, seq, tx_started and the transport's
+ *            try_send, and it orders every change of the unsent FIFO: commit, the flushes
+ *            and the eviction in loan all hold it. The user encoder runs under it only.
+ *   mq.lock  the short lock (wf_osal_lock: a critical section on an RTOS), held for a few
+ *            instructions: a push, peek or pop of the FIFO and the flush-list links.
+ * Order: tx, then mq.lock, never the other way. Because every FIFO change happens under
+ * tx, a message keeps its place in the FIFO while it is being sent (peeked, popped only
+ * once the transport took it) and the decisions of commit (send now, queue, drop) are made
+ * exactly as before, when one lock covered both. */
 #include "wf_internal.h"
 #include "wf/wf_time_ext.h"   /* WINNF-TIME2: ns frame stamps */
 #include "wf_time_internal.h"
@@ -14,15 +26,16 @@
 
 typedef struct wf_conn_impl {
     uint32_t magic;
-    bool tx_started;                  /* guarded by mq.lock */
+    bool tx_started;                  /* REMOTE: guarded by tx (FIX-RT R15) */
     bool flush_registered;            /* guarded by mq.lock */
-    uint32_t seq;                     /* guarded by mq.lock */
+    uint32_t seq;                     /* REMOTE: guarded by tx (FIX-RT R15) */
     wf_conn_config cfg;
     wf_mq mq;
     struct wf_conn_impl *flush_next;  /* guarded by mq.lock */
     _Atomic uint64_t sent, delivered, full, errors, refused;
     _Atomic bool enabled;             /* false while the connection is disconnected */
     _Atomic bool external;            /* FIX-SCA S-08: carries a connection made at run time */
+    wf_osal_mutex tx;                 /* FIX-RT R15: REMOTE send path (see the top of the file) */
 } wf_conn_impl;
 
 WF_STATIC_ASSERT_FITS(wf_conn_impl, wf_conn);
@@ -75,13 +88,20 @@ wf_status wf_conn_init(wf_conn *conn, const wf_conn_config *cfg)
     atomic_init(&c->refused, 0u);
     atomic_init(&c->enabled, true);
     atomic_init(&c->external, false);   /* FIX-SCA S-08 */
+    if (cfg->kind == WF_CONN_REMOTE) {
+        st = wf_osal_mutex_init(&c->tx);   /* FIX-RT R15 */
+        if (st != WF_OK) {
+            return st;
+        }
+    }
     c->magic = WF_CONN_MAGIC;
     return WF_OK;
 }
 
 /* ---- REMOTE ------------------------------------------------------------- */
 
-/* Frame and send one message. Caller holds mq.lock, which also guards frame_scratch. */
+/* Frame and send one message. Caller holds tx (FIX-RT R15), which guards frame_scratch, seq
+ * and tx_started; mq.lock is not held, so the encoder and try_send run with it free. */
 /* commit_tag: the commit time as a block tag (wf_time_internal.h): microseconds, and the
  * nanoseconds when known (WINNF-TIME2: then the header carries them, WF_FRAME_F_STAMP_NS). */
 static wf_status remote_xmit(wf_conn_impl *c, const void *msg, uint64_t commit_tag)
@@ -119,16 +139,36 @@ static wf_status remote_xmit(wf_conn_impl *c, const void *msg, uint64_t commit_t
 
 static inline bool retry_later(wf_status st) { return st == WF_FULL || st == WF_UNAVAILABLE; }
 
-/* Send as much of the unsent FIFO as the transport takes. Caller holds mq.lock. */
-static void remote_flush_locked(wf_conn_impl *c)
+static inline void tx_acquire(wf_conn_impl *c) { wf_osal_mutex_acquire(&c->tx); }
+static inline void tx_release(wf_conn_impl *c) { wf_osal_mutex_release(&c->tx); }
+
+static inline uint32_t pending_locked(wf_conn_impl *c)
 {
-    void *block;
-    while ((block = wf_mq_peek_locked_(&c->mq)) != NULL) {
+    wf_osal_lock_acquire(&c->mq.lock);
+    uint32_t n = c->mq.count;
+    wf_osal_lock_release(&c->mq.lock);
+    return n;
+}
+
+/* Send as much of the unsent FIFO as the transport takes. Caller holds tx (FIX-RT R15): the
+ * head is only peeked under mq.lock, framed and sent without it, and popped afterwards; no
+ * other thread changes the FIFO meanwhile, as every change is made under tx. */
+static void remote_flush_tx(wf_conn_impl *c)
+{
+    for (;;) {
+        wf_osal_lock_acquire(&c->mq.lock);
+        void *block = wf_mq_peek_locked_(&c->mq);
+        wf_osal_lock_release(&c->mq.lock);
+        if (block == NULL) {
+            return;
+        }
         wf_status st = remote_xmit(c, block, wf_block_hdr_of(block)->tag);
         if (retry_later(st)) {
-            break;
+            return;
         }
-        (void)wf_mq_pop_locked_(&c->mq);
+        wf_osal_lock_acquire(&c->mq.lock);
+        (void)wf_mq_pop_locked_(&c->mq);   /* still `block`: nothing else pops under tx */
+        wf_osal_lock_release(&c->mq.lock);
         wf_pool_release_any_(&c->mq.pool, block);
         if (st == WF_OK) {
             atomic_fetch_add_explicit(&c->delivered, 1u, memory_order_relaxed); /* counted as sent at commit */
@@ -144,8 +184,18 @@ static wf_status remote_commit(wf_conn_impl *c, void *msg)
     wf_status st = WF_OK;
     bool release = false;
     void *replaced = NULL;
+    tx_acquire(c);   /* FIX-RT R15: the FIFO cannot change until tx_release */
     wf_osal_lock_acquire(&c->mq.lock);
-    if (c->mq.count == 0u) {
+    const bool empty = c->mq.count == 0u;
+    if (!empty) {
+        /* Keep the order: older messages are still waiting for the transport. */
+        if (c->cfg.overflow == WF_OVF_KEEP_LATEST) {
+            replaced = wf_mq_pop_locked_(&c->mq);
+        }
+        wf_mq_push_locked_(&c->mq, msg, now);
+    }
+    wf_osal_lock_release(&c->mq.lock);
+    if (empty) {
         st = remote_xmit(c, msg, now);
         if (st == WF_OK) {
             atomic_fetch_add_explicit(&c->sent, 1u, memory_order_relaxed);
@@ -159,19 +209,17 @@ static wf_status remote_commit(wf_conn_impl *c, void *msg)
             st = WF_DROPPED;
             release = true;
         } else {
+            wf_osal_lock_acquire(&c->mq.lock);
             wf_mq_push_locked_(&c->mq, msg, now);
+            wf_osal_lock_release(&c->mq.lock);
             atomic_fetch_add_explicit(&c->sent, 1u, memory_order_relaxed); /* accepted; leaves later */
             st = WF_OK;
         }
     } else {
-        /* Keep the order: older messages are still waiting for the transport. */
-        if (c->cfg.overflow == WF_OVF_KEEP_LATEST) {
-            replaced = wf_mq_pop_locked_(&c->mq);
-        }
-        wf_mq_push_locked_(&c->mq, msg, now);
         atomic_fetch_add_explicit(&c->sent, 1u, memory_order_relaxed);
-        remote_flush_locked(c);
+        remote_flush_tx(c);
     }
+    wf_osal_lock_acquire(&c->mq.lock);
     if (c->mq.count > 0u && !c->flush_registered) {
         struct wf_conn_impl **list = wf_context_current_flush_list_();
         if (list != NULL) {
@@ -181,6 +229,7 @@ static wf_status remote_commit(wf_conn_impl *c, void *msg)
         }
     }
     wf_osal_lock_release(&c->mq.lock);
+    tx_release(c);
     if (replaced != NULL) {
         wf_pool_release_any_(&c->mq.pool, replaced);
         atomic_fetch_add_explicit(&c->mq.dropped, 1u, memory_order_relaxed);
@@ -196,8 +245,9 @@ void wf_conn_ctx_flush_all_(struct wf_conn_impl **list, bool detach)
     struct wf_conn_impl **link = list;
     while (*link != NULL) {
         wf_conn_impl *c = *link;
+        tx_acquire(c);   /* FIX-RT R15 */
+        remote_flush_tx(c);
         wf_osal_lock_acquire(&c->mq.lock);
-        remote_flush_locked(c);
         bool leave = detach || c->mq.count == 0u;
         if (leave) {
             *link = c->flush_next;
@@ -207,6 +257,7 @@ void wf_conn_ctx_flush_all_(struct wf_conn_impl **list, bool detach)
             link = &c->flush_next;
         }
         wf_osal_lock_release(&c->mq.lock);
+        tx_release(c);
     }
 }
 
@@ -219,10 +270,10 @@ wf_status wf_conn_flush(wf_conn *conn)
     if (c->cfg.kind != WF_CONN_REMOTE) {
         return WF_OK;
     }
-    wf_osal_lock_acquire(&c->mq.lock);
-    remote_flush_locked(c);
-    bool pending = c->mq.count > 0u;
-    wf_osal_lock_release(&c->mq.lock);
+    tx_acquire(c);   /* FIX-RT R15 */
+    remote_flush_tx(c);
+    bool pending = pending_locked(c) > 0u;
+    tx_release(c);
     return pending ? WF_FULL : WF_OK;
 }
 
@@ -408,18 +459,26 @@ wf_status wf_conn_loan(wf_conn *conn, void **msg)
     }
     wf_conn_impl *c = impl(conn);
     *msg = NULL;
-    if (c->cfg.kind == WF_CONN_REMOTE) {
-        /* Give waiting messages another chance first; this is what frees blocks. */
-        wf_osal_lock_acquire(&c->mq.lock);
-        if (c->mq.count > 0u) {
-            remote_flush_locked(c);
+    const bool remote = c->cfg.kind == WF_CONN_REMOTE;
+    if (remote) {
+        /* Give waiting messages another chance first; this is what frees blocks. FIX-RT R15:
+         * tx stays held through the acquire below, whose eviction (drop_oldest, keep_latest)
+         * changes the FIFO: so it never takes a message that is being sent. */
+        tx_acquire(c);
+        if (pending_locked(c) > 0u) {
+            remote_flush_tx(c);
         }
-        wf_osal_lock_release(&c->mq.lock);
     }
     if (refuse(c)) {
+        if (remote) {
+            tx_release(c);
+        }
         return WF_ERR_NOT_CONNECTED; /* nothing was taken from the pool */
     }
     wf_status st = wf_mq_acquire_(&c->mq, msg);
+    if (remote) {
+        tx_release(c);
+    }
     if (st == WF_FULL) {
         atomic_fetch_add_explicit(&c->full, 1u, memory_order_relaxed);
     }

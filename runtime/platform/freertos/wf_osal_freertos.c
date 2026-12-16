@@ -195,6 +195,51 @@ void wf_osal_lock_release(wf_osal_lock *lock)
 
 void wf_osal_lock_destroy(wf_osal_lock *lock) { (void)lock; }
 
+/* ---- FIX-RT R15: sleeping mutex: a static mutex semaphore -------------------
+ * A FreeRTOS mutex has priority inheritance: a high-priority task that waits lends its
+ * priority to the holder. Interrupts and the tick stay enabled while it is held. Before
+ * the scheduler runs there is one thread, so the mutex is free and taken without waiting. */
+
+typedef struct {
+    StaticSemaphore_t storage;
+    SemaphoreHandle_t handle;
+} mutex_impl;
+_Static_assert(sizeof(mutex_impl) <= sizeof(wf_osal_mutex), "mutex storage");
+_Static_assert(_Alignof(mutex_impl) <= _Alignof(wf_osal_mutex), "mutex alignment");
+
+wf_status wf_osal_mutex_init(wf_osal_mutex *mutex)
+{
+    mutex_impl *m = (mutex_impl *)(void *)mutex;
+    m->handle = xSemaphoreCreateMutexStatic(&m->storage);
+    return (m->handle != NULL) ? WF_OK : WF_INVALID;
+}
+
+void wf_osal_mutex_acquire(wf_osal_mutex *mutex)
+{
+    mutex_impl *m = (mutex_impl *)(void *)mutex;
+    if (!scheduler_running()) {
+        (void)xSemaphoreTake(m->handle, 0);
+        return;
+    }
+    while (xSemaphoreTake(m->handle, portMAX_DELAY) != pdTRUE) {
+    }
+}
+
+void wf_osal_mutex_release(wf_osal_mutex *mutex)
+{
+    mutex_impl *m = (mutex_impl *)(void *)mutex;
+    (void)xSemaphoreGive(m->handle);
+}
+
+void wf_osal_mutex_destroy(wf_osal_mutex *mutex)
+{
+    mutex_impl *m = (mutex_impl *)(void *)mutex;
+    if (m->handle != NULL) {
+        vSemaphoreDelete(m->handle);
+        m->handle = NULL;
+    }
+}
+
 /* ---- event: a static binary semaphore -------------------------------------- */
 
 typedef struct {

@@ -72,7 +72,7 @@ def test_openai_compatible_usage_fields() -> None:
     assert parse({}) == {} and parse({"usage": None}) == {} and parse({"usage": "many"}) == {}
     assert parse({"usage": {"prompt_tokens": "12", "completion_tokens": -3, "cost": "free",
                             "prompt_tokens_details": {"cached_tokens": True}}}) == {
-        "input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0}
+        "input_tokens": 0, "output_tokens": 0}
 
 
 def test_anthropic_usage_counts_cache_reads_and_writes_as_input() -> None:
@@ -226,8 +226,11 @@ def test_router_address_is_accepted_and_the_key_may_be_a_placeholder() -> None:
     # The key is sent as given: a proxy on the way may replace a placeholder with the real one.
     assert headers == {"Authorization": "Bearer placeholder"}
     assert body["model"] == "vendor/model-large" and body["max_tokens"] == 64
-    # Nothing that identifies the user or the project is added to the request.
-    assert set(body) == {"model", "max_tokens", "temperature", "messages"}
+    # Nothing that identifies the user or the project is added to the request. The session_id that keeps a
+    # run on one upstream provider (prompt caching, M13) is a digest of the model, system prompt and tools only.
+    assert set(body) == {"model", "max_tokens", "temperature", "messages", "session_id"}
+    _, _, other = provider.build_request("SYSTEM", [], [provider.user_message("another question")], 64)
+    assert body["session_id"] == other["session_id"] == provider.session_key("SYSTEM", [])
     # The same address over plain http is refused before anything is sent.
     with pytest.raises(ProviderError, match="WF_AGENT_BASE_URL"):
         providers.provider_from_env({**env, "WF_AGENT_BASE_URL": "http://openrouter.ai/api/v1"})
@@ -251,6 +254,7 @@ def test_run_against_router_shapes_reports_tokens_cost_and_names_the_host(projec
     line = assistant.format_usage(result["provider"], result["model"], usage, result["provider_host"])
     assert line == ("openai_compatible/vendor/model-large at openrouter.ai: 2 step(s), 2300 input tokens "
                     "(600 read from cache), 80 output tokens, as reported by the provider; "
+                    "prompt cache: provider-automatic; "
                     "cost as reported by the provider: 0.002500 (its unit, not checked)")
     record = [r for r in audit(project.parent) if r["tool"] == "assistant.ask"][0]
     assert record["provider_host"] == "openrouter.ai" and record["hosted"] is True
