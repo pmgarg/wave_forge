@@ -63,7 +63,8 @@ TEST_RESULT_PREFIX = "WF_TEST_RESULT "
 STOP_MARKER = "WF_STOP_REQUESTED"       # printed by a process that decided to stop (see wf_main.c)
 LINGER_OPTION = "--linger-ms"
 LINGER_MS = 20000
-TERMINATE_GRACE_S = 5.0
+TERMINATE_GRACE_S = 5.0                 # after the first SIGTERM: the process stops in order and cleans up
+SECOND_TERM_GRACE_S = 2.0               # after the second one: the runtime ends the process without clean-up
 LOSSY_POLICIES = ("drop_new", "drop_oldest", "keep_latest")
 REPORT_LOG_BYTES = 256 * 1024           # per process and stream, in report.json
 READ_LOG_BYTES = 64 * 1024 * 1024       # how much of a process log is looked at for the result line
@@ -1067,6 +1068,7 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
     interrupted: int | None = None
     requesters: list[str] = []          # processes that announced their stop, in order
     terminated: set[str] = set()
+    forced: set[str] = set()            # needed a second SIGTERM
     killed: set[str] = set()
     removed: list[str] = []
 
@@ -1131,6 +1133,18 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
                             requesters.append(pid)
                             terminated.discard(pid)
                 terminate(list(children), TERMINATE_GRACE_S)
+                # A process that is still there did not react to the stop request. The runtime
+                # ends it on a second SIGTERM that comes a second or more after the first (it
+                # then leaves its shared memory behind, which is removed below); SIGKILL is
+                # the last resort, in the finally clause.
+                hung = alive(children)
+                if hung:
+                    forced.update(hung)
+                    for pid in hung:
+                        _signal_group(children[pid], signal.SIGTERM)
+                    limit = time.monotonic() + SECOND_TERM_GRACE_S
+                    while alive(hung) and time.monotonic() < limit and _SIGNALS.count < 3:
+                        time.sleep(0.002)
             except KeyboardInterrupt:
                 interrupted = interrupted or signal.SIGINT
             if interrupted is None and _SIGNALS.pending is not None:
@@ -1183,6 +1197,9 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
             ok = False
         if pid in killed:
             ok, problem = False, "did not stop after SIGTERM and was killed"
+        elif pid in forced:
+            ok, problem = False, (f"did not stop within {TERMINATE_GRACE_S:g} s after SIGTERM and was ended by a "
+                                  "second one, without its own clean-up")
         lines = stdout.splitlines()
         log, log_cut = _capped_lines([ln for ln in lines if not ln.startswith(RESULT_PREFIX) and ln != STOP_MARKER],
                                      stdout_path)
@@ -1190,7 +1207,7 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
         reports[pid] = {
             "ok": ok, "exit_code": code, "kind": procs[pid]["kind"], "execution": procs[pid]["execution"],
             "primary": pid in primary,
-            "stopped_by": "kill" if pid in killed else "sigterm" if pid in terminated else "self",
+            "stopped_by": "kill" if pid in killed else "sigterm" if pid in terminated or pid in forced else "self",
             "stop_requested": pid in requesters,
             "problem": problem, "result": result,
             "log": log, "stderr": err, "log_truncated": bool(log_cut or err_cut or skipped),
