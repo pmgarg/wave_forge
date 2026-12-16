@@ -40,21 +40,30 @@ Run at 18:00 UTC, deployment `host_linux`:
 | Check | Command | Result |
 |---|---|---|
 | Strict test | `wf test OUT --strict` | PASS. 3 component test programs (62 tests, 1259 checks, 0 failed); system run with `modem.frames_ok=400`, dropped 0, heap violations 0 |
-| SCA life cycle in the running program | `OUT/build/sca/framework/sca_demo --quiet` | 23 of 23 steps OK; `SCA_DEMO_RESULT {"status": "ok", "steps": 23, "failed": 0, ...}`, heap violations 0 |
+| SCA life cycle in the running program | `OUT/build/sca/framework/sca_demo --quiet` (rebuilt and run again at 18:15 UTC) | 42 of 42 steps OK; `SCA_DEMO_RESULT {"status": "ok", "steps": 42, "failed": 0, ...}`, heap violations 0 |
 | CORBA server and client | see below | client `RESULT ok` after 24 steps; server `WF_RESULT` with `"status": "ok"`, `"transfer": "corba"`, heap violations 0 |
 
 `sca_demo` is built by `wf build` from `gen/sca/framework`, as a separate executable next to
 the process executables. It links the framework facade (`wf_sca::framework`: `DomainManager`,
-`DeviceManager`, `ApplicationFactory`, `Application`, with the CF-style interface types) into
-one process with the real waveform components and user code, and drives install, create,
-initialize, configure, start, run-time disconnect and connect, stop, release and uninstall
-through those interfaces. The facade calls the runtime's application manager (`wf_app`)
-directly. Checked with `nm -C` at 18:10 UTC:
+`DeviceManager`, `ApplicationFactory`, `Application`) and the generated per-component CF
+adapters into one process with the real waveform components and user code. Rebuilt and run at
+18:15 UTC on the showcase, `host_linux`:
 
-- `sca_demo` holds 126 `wf_sca::`/`CF::` symbols, all of the facade; the per-component
-  adapters (`wf_sca::ApplicationManager`, `wf_sca::Resource`, `wf_sca::Device`) are on its
-  link line but no object of them is pulled in.
-- The CORBA server (below) does link the per-component adapters.
+- 42 of 42 steps OK, `SCA_DEMO_RESULT` status ok, heap violations 0.
+- The facade drives install, create, initialize, configure, start, run-time disconnect and
+  connect, stop, release and uninstall. It calls the runtime's application manager (`wf_app`)
+  directly for these.
+- After create and configure, and before the application starts, the adapters bound in
+  `apu_main_ScaAssembly` are called through the CF base classes: for each component
+  `identifier`, `query` of all properties, `configure` with the current value (read back
+  unchanged) and `runTest`; for `modem` also `start`, `stop`, `start` (ControllableInterface)
+  and `disconnectPorts` / `connectUsesPorts` (PortAccessor). That stop and start is done before
+  the traffic starts, not under live traffic. The life-cycle operations of the adapter
+  `wf_sca::ApplicationManager` itself are not called (only `getComponents`).
+- `nm -C sca_demo`: 246 `wf_sca`/`CF::` symbols, 71 of them `_Resource::` or
+  `wf_sca::ApplicationManager`. `gen/sca/framework/README.md`, section "What sca_demo links and
+  calls", describes this.
+- The CORBA server (below) also links the per-component adapters.
 - The ordinary process executable `wf_apu_main` holds no SCA symbol: `wf run` and `wf test`
   run the waveform through `wf_app`, not through SCA.
 
@@ -89,6 +98,17 @@ One package at a time on the working tree, `python3 -m pytest tests/<package> -q
 | Package | Result |
 |---|---|
 | core | 343 passed |
+| tooling | 64 passed, 1 skipped |
+| docs | 48 passed |
+| agent | 286 passed (run 18:19 UTC; the 18:02 run failed while another change was being made) |
+| packs | 184 passed, 1 skipped |
+| studio | STUDIO_RESULT |
+| fpga | FPGA_RESULT |
+| sca | 248 passed |
+| sca_framework | 208 passed |
+| sca_corba | 34 passed |
+| native | 129 passed, 1 skipped |
+| runtime | 11 passed (the C test suites for POSIX and the FreeRTOS simulator, cross builds) |
 
 Many tests skip with a reason when a tool is missing (Verilator, cross compilers, QEMU, omniORB,
 cppcheck, `lxml`, the FreeRTOS checkout). On a machine without those tools the suite can pass

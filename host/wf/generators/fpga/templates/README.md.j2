@@ -111,8 +111,11 @@ make -C gen/fpga/sim lint       # verilator --lint-only -Wall on the whole top l
 Each testbench resets the shell, checks the ID and VERSION constants, writes and reads back
 every read-write register (including byte strobes), checks SLVERR on unmapped addresses, and
 then checks the streams according to the model the user core declares in a
-`// wf:tb stream-model=...` line (`none` or `loopback`; see `sim/tb_<Component>.cpp`). It prints one
-line starting with `PASS` or `FAIL` and exits with 0 or 1. A passing testbench is evidence of
+`// wf:tb stream-model=...` line (`none` or `loopback`; see `sim/tb_<Component>.cpp`). In every
+model it checks that no stream port accepts or offers a beat during a one-cycle reset; with
+`loopback` it also cuts traffic with one-cycle resets (nothing from before a reset may come out
+after it) and with soft resets (packets may be lost whole, never spliced or truncated). It prints
+one line starting with `PASS` or `FAIL` and exits with 0 or 1. A passing testbench is evidence of
 function, not of timing.
 {% if d.verilated %}
 

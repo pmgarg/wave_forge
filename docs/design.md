@@ -306,8 +306,10 @@ drives components through the same lifecycle operations. Two further outputs run
   manager, application factory, application) and the program `sca_demo`, built by `wf build` for a
   deployment with one Linux process. It links the facade with the real components and user code
   and drives install, create, initialize, configure, start, run-time disconnect and connect,
-  stop, release and uninstall. The facade calls `wf_app` directly; the per-component adapters are
-  not used by it. The ordinary process executables do not link any SCA code.
+  stop, release and uninstall; for these the facade calls `wf_app` directly. It also calls every
+  component through its CF adapter (identifier, query, configure, runTest, and for one component
+  start, stop and the port operations) before the application starts. The ordinary process
+  executables do not link any SCA code.
 - `gen/sca_corba` (optional, needs omniORB): a CORBA server per model that exposes the adapters
   as CORBA objects, and a client that runs the same life cycle over CORBA. The messages of the
   waveform still travel over the WaveForge transports.

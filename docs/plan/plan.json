@@ -2233,7 +2233,15 @@
      "patterns": [
       {
        "file": "tests/fpga/*.py",
-       "pattern": "(?i)soft.?reset"
+       "pattern": "spliced or truncated"
+      },
+      {
+       "file": "host/wf/generators/fpga/templates/tb.cpp.j2",
+       "pattern": "spliced or truncated"
+      },
+      {
+       "file": "host/wf/generators/fpga/templates/wrapper.sv.j2",
+       "pattern": "soft reset at packet boundaries"
       }
      ]
     }

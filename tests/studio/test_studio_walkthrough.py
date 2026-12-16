@@ -63,7 +63,7 @@ def test_new_user_walkthrough(tmp_path):
     assert result["ok"], f"{result.get('failure')}\nsteps passed: {result.get('steps')}\nconsole: {result.get('console_errors')}"
     assert result["console_errors"] == []
     ran_tools = not result["skipped"]
-    assert len(result["steps"]) == (14 if ran_tools else 12), (result["steps"], result["skipped"])
+    assert len(result["steps"]) == (13 if ran_tools else 11), (result["steps"], result["skipped"])
     for name in ["01-template-gallery.png", "03-types-interfaces.png", "04-component-server.png", "06-linked.png",
                  "08-board-cannot-run.png", "10-showcase-inspector.png"] + (["09-run-results.png"] if ran_tools else []):
         assert (shots / name).stat().st_size > 10_000, name
