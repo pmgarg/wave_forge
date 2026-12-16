@@ -64,6 +64,15 @@ def test_expected_files(case):
         expected |= set(LIBRARY)
     if len(ir["processes"]) == 1 and linux:
         expected |= set(DEMO)
+    # B1: wf_<process>_sca, the facade's Linux process under the SCA framework facade.
+    mains = {rel for rel in mine if rel.startswith("framework/main/")}
+    if linux:
+        assert len(mains) == 1 and any(rel == f"framework/main/{p['id']}_sca_main.cpp" for p in ir["processes"]
+                                       for rel in mains), mains
+        expected |= mains
+    from fw_support import SPLIT, has_split_demo   # WP-F
+    if has_split_demo(ir):
+        expected |= set(SPLIT)
     assert set(mine) == expected
 
 

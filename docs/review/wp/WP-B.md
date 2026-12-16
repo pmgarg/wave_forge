@@ -116,7 +116,7 @@ Edited (small, marked WP-B): `runtime/include/wf/wf.h` (end of file; SIGQUIT sen
 (EventChannelRegistry block), `readme.py` (descriptions), `descriptors.py` (DMD attributes),
 `host/wf/generators/sca/descriptors.py` (PRF PRODUCER_LOG_LEVEL, DCD log flags),
 `host/wf/generators/sca/cpp_runtime_text.py` (adapter PRODUCER_LOG_LEVEL hook; a TODO comment resolved),
-templates `CFFramework.hpp.tmpl` (two statuses), `Framework.cpp.tmpl` (hooks), `sca_demo.cpp.tmpl` (hooks),
+templates `CFFramework.hpp.tmpl` (two statuses, header comment line), `Framework.cpp.tmpl` (hooks), `sca_demo.cpp.tmpl` (hooks),
 `tests/sca_framework/fw_support.py` (file lists), `tests/sca_framework/test_fw_descriptors.py`
 (DMD attributes), `tests/sca_framework/test_fw_demo.py` (one step regex), `tests/sca/test_sca_descriptors.py`
 (PRF property list), `tests/sca/cpp/sca_generic_adapters.cpp` + `tests/sca/test_sca_integration.py`
@@ -133,7 +133,11 @@ templates `CFFramework.hpp.tmpl` (two statuses), `Framework.cpp.tmpl` (hooks), `
   includes a strict build of sca_showcase, the demo run and the `--fail-initialize modem` run).
 - `pytest tests/sca/test_sca_integration.py -q`: 4 passed (adapter walk, generic adapters incl.
   PRODUCER_LOG_LEVEL, no allocator in the adapter library).
-- ref_waveform host_linux: `sca_demo` 74 steps, 0 failed, 0 heap violations; `--fail-initialize mac`
+- `pytest tests/sca_framework/test_fw_events.py tests/sca_framework/test_fw_descriptors.py
+  tests/sca/test_sca_descriptors.py tests/sca/test_sca_integration.py -q` (20:11 UTC): 223 passed.
+- `pytest tests/sca_framework/test_fw_demo.py tests/sca_framework/test_fw_generation.py -q`: 117 passed,
+  6 failed, all `test_expected_files` on an extra `framework/main/apu_main_sca_main.cpp` (another package).
+- ref_waveform host_linux: `sca_demo` 84 steps, 0 failed, 0 heap violations; `--fail-initialize mac`
   gives the FAILURE_ALARM step OK.
 - `pytest tests/sca -q -k "not build and not corba"`: 294 passed, 1 failure in
   `test_sca_reports.py::test_wf_generate_writes_the_sca_tree` that passed on re-run (concurrent edits).
@@ -141,16 +145,15 @@ templates `CFFramework.hpp.tmpl` (two statuses), `Framework.cpp.tmpl` (hooks), `
   Other failures in `test_fw_descriptors.py` / `test_fw_generation.py` (PDD, local files, WP-D files,
   ctest registration) come from WP-C/WP-D work in progress, not from WP-B.
 - `wf generate examples/sca_showcase/model.json --deployment host_linux --backends native,sca`,
-  `wf build --strict`, `wf test --strict -j2`: component tests 3 passed, heap violations 0;
-  `sca_demo`: every WP-B step OK, heap after the freeze point 0 violations.
+  `wf build --strict`, `wf test --strict -j2`: component tests 3 passed, system acceptance passed,
+  heap violations 0; `sca_demo`: 85 steps, 0 failed, heap after the freeze point 0 violations;
+  `sca_demo --fail-initialize modem`: FAILURE_ALARM step OK, rollback verified, 0 heap violations.
 
 ## What remains
 
 - CORBA servants for the channels and the log (stretch): not done.
 - SAD event connections (`domainfinder type="eventchannel"`, row 56, P3).
 - Records and events on installApplication / uninstallApplication (WP-A owns those operations).
-- `CFFramework.hpp.tmpl` header comment (line 13) still lists EventChannelRegistry as not supported
-  (left for WP-A, which edits that block).
 - One log and one set of channels per process; across processes (R5, other Linux processes) they
   are not joined (needs the multi-node control plane, WP-F).
 

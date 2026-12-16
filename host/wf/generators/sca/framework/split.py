@@ -1,0 +1,156 @@
+"""WP-F: multi-node control plane (APU <-> R5), host simulation.
+
+For a deployment whose framework process is a Linux process on the build machine and which has
+RTOS processes with components, this module generates
+
+  gen/sca/framework/include/wf_sca/RemoteResource.hpp   ControlLink + RemoteResource (CF proxies)
+  gen/sca/framework/src/RemoteResource.cpp
+  gen/sca/framework/demo/sca_split_demo.cpp             the facade drives the remote components
+
+and the CMake block of the `sca_split_demo` executable. The remote side is the control agent of
+the runtime (runtime/src/wf_ctl.c), enabled by `--control` in the generated wf_main.c of each RTOS
+process (native backend, `WP-F hook`). The link is simulated with two shm_ring transports; the
+RPMsg/OpenAMP transport of the ZCU102 is hardware-dependent and is not generated.
+"""
+from __future__ import annotations
+
+from wf.generators.sca.framework.code import c_string, cpp_literal, template
+
+HEADER = "framework/include/wf_sca/RemoteResource.hpp"
+SOURCE = "framework/src/RemoteResource.cpp"
+DEMO = "framework/demo/sca_split_demo.cpp"
+
+# model scalar -> (CF::PropertyType enumerator, PropertyValue member, printf format, cast)
+_SCALARS = {
+    "u8": ("OCTET", "octet_value", "%llu", "unsigned long long"),
+    "u16": ("USHORT", "ushort_value", "%llu", "unsigned long long"),
+    "u32": ("ULONG", "ulong_value", "%llu", "unsigned long long"),
+    "u64": ("ULONGLONG", "ulonglong_value", "%llu", "unsigned long long"),
+    "i8": ("INT8", "int8_value", "%lld", "long long"),
+    "i16": ("SHORT", "short_value", "%lld", "long long"),
+    "i32": ("LONG", "long_value", "%lld", "long long"),
+    "i64": ("LONGLONG", "longlong_value", "%lld", "long long"),
+}
+
+
+def remote_processes(fw) -> list[dict]:
+    """RTOS-simulator processes of the deployment that host components (they get the control agent)."""
+    if fw.single_process or fw.process is None or fw.process.get("execution") != "native_process":
+        return []
+    # Only the RTOS simulator on the build machine: on a board the link is RPMsg (hardware).
+    return [p for p in fw.ir["processes"]
+            if p["kind"] == "rtos" and p.get("execution") == "freertos_posix_sim" and p["instances"]]
+
+
+def _new_value(prop: dict):
+    value = int(prop["value"])
+    rng = prop.get("range") or {}
+    lo, hi = rng.get("min"), rng.get("max")
+    bits = int(prop["type"][1:])
+    if prop["type"].startswith("u"):
+        lo, hi = (0 if lo is None else lo), ((1 << bits) - 1 if hi is None else hi)
+    else:
+        lo = -(1 << (bits - 1)) if lo is None else lo
+        hi = (1 << (bits - 1)) - 1 if hi is None else hi
+    for candidate in (value + 1, value - 1):
+        if lo <= candidate <= hi:
+            return candidate
+    return None
+
+
+def _choice(fw):
+    """(remote process, component entry, property, new value) of the demo, or None."""
+    remotes = {p["id"]: p for p in remote_processes(fw)}
+    for comp in fw.components:
+        if comp["process"] not in remotes or comp["fpga"] or comp["local"]:
+            continue
+        for prop in comp["inst"]["properties"]:
+            kinds = prop.get("kinds") or (["configure", "query"] if prop["access"] == "readwrite" else ["query"])
+            if prop["access"] != "readwrite" or "configure" not in kinds or "query" not in kinds:
+                continue
+            if prop["type"] not in _SCALARS:
+                continue
+            value = _new_value(prop)
+            if value is not None:
+                return remotes[comp["process"]], comp, prop, value
+    return None
+
+
+def enabled(fw) -> bool:
+    return _choice(fw) is not None
+
+
+def demo_cpp(fw) -> str:
+    remote, comp, prop, value = _choice(fw)
+    enum, field, fmt, cast = _SCALARS[prop["type"]]
+    local = next((c["identifier"] for c in fw.components if c["local"]), "none")
+    remotes = "\n".join(f"    {{{c_string(p['id'])}, {c_string(p['domain'])}}}," for p in remote_processes(fw))
+    text = template("sca_split_demo.cpp.tmpl", fw)
+    for key, val in {
+        "@REMOTES@": remotes,
+        "@DEPLOYMENT@": fw.deployment,
+        "@PROCESS@": fw.process_id,
+        "@REMOTE_PROCESS@": remote["id"],
+        "@REMOTE_DOMAIN@": remote["domain"],
+        "@REMOTE_COMPONENT@": comp["identifier"],
+        "@LOCAL_COMPONENT@": local,
+        "@LOCAL_DOMAIN@": fw.process["domain"],
+        "@PROP_TYPE@": f"CF::PropertyType::{enum}",
+        "@PROP_FIELD@": field,
+        "@PROP_FMT@": fmt,
+        "@PROP_PRINT@": f"static_cast<{cast}>",
+        "@PROP_VALUE@": cpp_literal(prop["type"], value),
+        "@PROP@": prop["id"],
+    }.items():
+        text = text.replace(key, val)
+    return text
+
+
+def cmake_lines(fw) -> list[str]:
+    """The sca_split_demo block of gen/sca/framework/CMakeLists.txt (empty when not enabled)."""
+    if not enabled(fw):
+        return []
+    targets = fw.process_component_targets()
+    needed = ["wf_platform_posix", "wf_gen_common"] + targets
+    assembly = f"${{CMAKE_CURRENT_SOURCE_DIR}}/../../processes/{fw.process_id}"
+    remote = remote_processes(fw)[0]["id"]
+    return [
+        f"# ---- WP-F: sca_split_demo, the facade in process {fw.process_id} drives the RTOS process(es) ----",
+        "# over the control link (runtime wf_ctl, two shm_ring transports: an RPMsg-style host simulation).",
+        f"#   WF_RUN_ID=demo <build>/wf_{remote} --control &   WF_RUN_ID=demo <build>/sca/framework/sca_split_demo",
+        "set(WF_SCA_SPLIT_DEMO_NEEDS " + " ".join(needed) + ")",
+        "foreach(needed IN LISTS WF_SCA_SPLIT_DEMO_NEEDS)",
+        "  if(NOT TARGET ${needed})",
+        '    message(STATUS "sca_split_demo: target ${needed} not found; the demo is not built")',
+        "    return()",
+        "  endif()",
+        "endforeach()",
+        "add_executable(sca_split_demo demo/sca_split_demo.cpp src/RemoteResource.cpp",
+        f"  {assembly}/assembly.c)",
+        "if(DEFINED WF_GEN_FLAGS)",
+        f'  set_source_files_properties({assembly}/assembly.c PROPERTIES COMPILE_OPTIONS "${{WF_GEN_FLAGS}}")',
+        "endif()",
+        f"target_include_directories(sca_split_demo PRIVATE {assembly})",
+        'if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")',
+        "  set_source_files_properties(demo/sca_split_demo.cpp src/RemoteResource.cpp PROPERTIES COMPILE_OPTIONS "
+        "\"-fno-exceptions;-fno-rtti;-Wall;-Wextra\")",
+        "endif()",
+        "target_link_libraries(sca_split_demo PRIVATE wf_sca_framework wf_sca_adapters",
+        *[f"  {t}" for t in targets],
+        "  wf_gen_common wf_runtime wf_platform_posix)",
+        "if(COMMAND wf_link_strict)",
+        "  wf_link_strict(sca_split_demo)",
+        "endif()",
+        "",
+    ]
+
+
+def plan(fw, has_code: bool, make) -> list:
+    """The WP-F artifacts; `make(path, text, origin)` builds one."""
+    if not has_code or not enabled(fw):
+        return []
+    return [
+        make(HEADER, template("RemoteResource.hpp.tmpl", fw), "standard:sca"),
+        make(SOURCE, template("RemoteResource.cpp.tmpl", fw), "standard:sca"),
+        make(DEMO, demo_cpp(fw), f"process:{fw.process_id}"),
+    ]

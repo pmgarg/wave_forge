@@ -118,3 +118,42 @@ def test_the_demo_binary_links_the_life_cycle_path(showcase):
                  "wf_sca::ApplicationManager::lifecycle(", "wf_sca::ApplicationManager::start()",
                  "wf_sca::ApplicationManager::stop()", "wf_sca::ApplicationManager::releaseObject()"):
         assert name in text, f"{name} is not linked into sca_demo"
+
+
+# ---- the deployed process under the facade: wf_<process>_sca and `wf run --sca` ------------------
+def _sca_main(showcase):
+    found = [p for p in sorted(showcase["build"].rglob("wf_apu_main_sca")) if p.is_file()]
+    assert len(found) == 1, "wf build must build wf_apu_main_sca next to sca_demo"
+    return found[0]
+
+
+def test_the_sca_entry_point_runs_the_process_through_the_adapters(showcase, tmp_path):
+    import json
+    exe = _sca_main(showcase)
+    proc = subprocess.run([str(exe), "--quiet"], capture_output=True, text=True, timeout=120, cwd=tmp_path,
+                          env={"WF_RUN_ID": "b1sca", "PATH": "/usr/bin:/bin"})
+    results = [line for line in proc.stdout.splitlines() if line.startswith("WF_RESULT ")]
+    assert proc.returncode == 0 and len(results) == 1, proc.stdout[-3000:] + proc.stderr[-3000:]
+    result = json.loads(results[0][len("WF_RESULT "):])
+    assert result["status"] == "ok" and result["heap_guard"] is True and result["heap_violations"] == 0
+    assert result["sca"]["entry"] == "framework facade"
+    calls = result["sca"]["adapter_calls"]
+    process = [i["id"] for i in showcase["ir"]["instances"] if i.get("process") == "apu_main"]
+    assert sorted(calls) == sorted(process)
+    for instance, counts in calls.items():
+        assert counts == {"adapter": True, "initialize": 1, "start": 1, "stop": 1, "release": 1}, (instance, counts)
+    assert all(inst["state"] == "RELEASED" for inst in result["instances"].values())
+    symbols = subprocess.run(["nm", "-C", str(exe)], capture_output=True, text=True, timeout=120).stdout
+    assert "wf_sca::framework::ApplicationFactory::create(" in symbols
+    assert "wf_sca::framework::componentLifecycle(" in symbols
+
+
+def test_wf_run_sca_uses_the_sca_entry_point(showcase):
+    import json
+    from fw_support import wf
+    proc = wf("run", showcase["out"], "--sca", "--json", timeout=300)
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    report = json.loads(proc.stdout)
+    result = report["processes"]["apu_main"]["result"]
+    assert report["ok"] and result["status"] == "ok" and result["heap_violations"] == 0
+    assert result["sca"]["adapter_calls"]["modem"]["start"] == 1

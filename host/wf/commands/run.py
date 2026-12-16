@@ -15,7 +15,8 @@ def cmd_run(args) -> int:
             code, report = buildsys.run(out, duration_ms=args.duration_ms, timeout_s=args.timeout_s,
                                         overrides=args.set, quiet=not args.verbose,
                                         cycle_connection=args.cycle_connection,
-                                        cycle_component=args.cycle_component)
+                                        cycle_component=args.cycle_component,
+                                        sca=args.sca)
     except buildsys.BuildsysError as exc:
         print(f"wf run: {exc}", file=sys.stderr)
         return exc.code
@@ -57,6 +58,10 @@ def register(subparsers) -> None:
                         "application manager, check that none of its handlers or timer hooks runs, start it "
                         "again and check that it works, three times; a stop refused by on_stop must leave it "
                         "running and working")
+    p.add_argument("--sca", action="store_true",
+                   help="run the process that has one under the SCA framework facade (wf_<process>_sca, built "
+                        "with the sca backend): DomainManager, ApplicationFactory.create, ApplicationManager "
+                        "start, stop and releaseObject drive the components through their SCA adapters")
     p.add_argument("--json", action="store_true", help="print the full merged report as JSON")
     p.add_argument("--verbose", action="store_true", help="do not pass --quiet to the processes")
     p.set_defaults(func=cmd_run)

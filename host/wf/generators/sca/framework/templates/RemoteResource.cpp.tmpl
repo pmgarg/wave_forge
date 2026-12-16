@@ -28,7 +28,8 @@ std::size_t scalarBytes(CF::PropertyType type) noexcept {
 wf_status ControlLink::open(const char *model, const char *process, std::uint64_t timeout_ms) noexcept {
     char prefix[WF_CTL_ENDPOINT_MAX - 8];
     std::size_t used = 0;
-    for (const char *part : {model, ".ctl.", process}) {
+    const char *const parts[3] = {model, ".ctl.", process};
+    for (const char *part : parts) {
         const std::size_t n = part != nullptr ? std::strlen(part) : 0;
         if (n == 0 || used + n >= sizeof prefix) {
             return WF_INVALID;

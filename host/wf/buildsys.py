@@ -677,6 +677,21 @@ def _find_executables(o: Output) -> tuple[dict[str, Path], list[str]]:
     return found, missing
 
 
+def _sca_executables(o: Output, exes: dict[str, Path]) -> dict[str, Path]:
+    """B1, `wf run --sca`: wf_<process>_sca (gen/sca/framework, built by `wf build` with the sca backend) in
+    place of wf_<process> for each process that has one. The other processes run as they are."""
+    replaced = dict(exes)
+    for pid in exes:
+        found = [p for p in sorted(o.build.rglob(f"wf_{pid}_sca")) if p.is_file() and os.access(p, os.X_OK)]
+        if found:
+            replaced[pid] = found[0]
+    if replaced == exes:
+        raise BuildsysError(f"--sca: no process has an SCA entry point (wf_<process>_sca) in {o.build}; generate "
+                            "with --backends native,sca for a deployment with a Linux process and run `wf build`",
+                            EXIT_MISSING)
+    return replaced
+
+
 def _parse_result(stdout: str) -> tuple[dict | None, str | None]:
     lines = [ln for ln in stdout.splitlines() if ln.startswith(RESULT_PREFIX)]
     if not lines:
@@ -1090,7 +1105,7 @@ def _supports_linger(exe: Path) -> bool:
 
 def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: list[str] | None = None,
         quiet: bool = True, cycle_connection: str | None = None,
-        cycle_component: str | None = None) -> tuple[int, dict]:
+        cycle_component: str | None = None, sca: bool = False) -> tuple[int, dict]:
     """Launch every process of a host deployment and aggregate the WF_RESULT lines.
 
     Stop order. A process whose component requested stop (or whose duration elapsed) prints
@@ -1119,6 +1134,8 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
     if missing:
         raise BuildsysError(f"no executable for process(es) {', '.join(missing)} in {o.build}; "
                             "run `wf build` (it reports why a process cannot be built)", EXIT_MISSING)
+    if sca:   # B1: the process(es) that have one run under the SCA framework facade (wf_<process>_sca)
+        exes = _sca_executables(o, exes)
 
     ir = o.ir
     kinds = {i["id"]: i["kind"] for i in ir["instances"]}

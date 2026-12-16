@@ -59,6 +59,17 @@ DEMO = ("framework/demo/sca_demo.cpp", "framework/demo/sca_demo_factories.inc",
         "framework/demo/sca_demo_events.inc",  # WP-B
         "framework/demo/sca_demo_plan.inc",    # WP-D
         "framework/demo/sca_demo_lifecycle.inc")   # B1
+# WP-F: a Linux process on the build machine plus an RTOS-simulator process with components:
+# the control-link proxies and sca_split_demo.
+SPLIT = ("framework/include/wf_sca/RemoteResource.hpp", "framework/src/RemoteResource.cpp",
+         "framework/demo/sca_split_demo.cpp")
+
+
+def has_split_demo(ir: dict) -> bool:
+    """WP-F: the deployment gets sca_split_demo (see wf.generators.sca.framework.split)."""
+    procs = ir["processes"]
+    return (any(p["kind"] == "linux" and p["execution"] == "native_process" for p in procs)
+            and any(p["kind"] == "rtos" and p["execution"] == "freertos_posix_sim" and p["instances"] for p in procs))
 
 _IR: dict[tuple[str, str], dict] = {}
 _PLAN: dict[tuple[str, str], dict[str, str]] = {}

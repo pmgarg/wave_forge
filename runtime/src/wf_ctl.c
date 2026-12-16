@@ -201,10 +201,39 @@ wf_status wf_ctl_link_open(wf_ctl_link *link, const wf_transport_v1 *transport, 
         (void)transport->release(&link->tx_state);
         return st;
     }
-    const uint64_t timeout_us = timeout_ms * 1000u;
-    st = wf_transport_wait_ready(transport, &link->tx_state, timeout_us);
-    if (st == WF_OK) {
-        st = wf_transport_wait_ready(transport, &link->rx_state, timeout_us);
+    /* Start both directions in turn: each end attaches to the other's transport while it waits
+     * for its own, so neither side can wait for the other forever. */
+    const uint64_t deadline = wf_osal_now_us() + timeout_ms * 1000u;
+    bool tx_ready = false;
+    bool rx_ready = false;
+    for (;;) {
+        if (!tx_ready) {
+            st = transport->start(&link->tx_state);
+            tx_ready = st == WF_OK;
+            if (st != WF_OK && st != WF_UNAVAILABLE) {
+                break;
+            }
+        }
+        if (!rx_ready) {
+            st = transport->start(&link->rx_state);
+            rx_ready = st == WF_OK;
+            if (st != WF_OK && st != WF_UNAVAILABLE) {
+                break;
+            }
+        }
+        if (tx_ready && rx_ready) {
+            st = WF_OK;
+            break;
+        }
+        if (wf_osal_termination_requested()) {
+            st = WF_UNAVAILABLE;
+            break;
+        }
+        if (wf_osal_now_us() >= deadline) {
+            st = WF_TIMEOUT;
+            break;
+        }
+        wf_osal_sleep_us(1000u);
     }
     if (st != WF_OK) {
         (void)transport->release(&link->rx_state);

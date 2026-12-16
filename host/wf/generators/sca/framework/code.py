@@ -245,6 +245,8 @@ def cmakelists(fw: FwView) -> str:
             "# whole waveform in one Linux process on the build machine. See README.md.",
             "",
         ]
+        from wf.generators.sca.framework.split import cmake_lines   # WP-F hook: sca_split_demo
+        lines += cmake_lines(fw)
         return "\n".join(lines)
     targets = fw.process_component_targets()
     needed = ["wf_platform_posix", "wf_gen_common"] + targets

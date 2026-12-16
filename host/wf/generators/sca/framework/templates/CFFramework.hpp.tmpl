@@ -10,7 +10,8 @@
 //   CF::ApplicationFactory                             creation of an application from its assembly
 //   CF::DeploymentAttributes, CF::ReleasableManager    what a manager deployed; shutdown of a manager
 //   CF::File, CF::FileSystem, CF::FileManager          file services (WP-E, wf_sca/FileServices.hpp)
-//   CF::EventChannelRegistry, CF::ComponentFactory     declared; not supported on a static deployment
+//   CF::EventChannelRegistry                           static IDM_Channel / ODM_Channel (WP-B, wf_sca/Events.hpp)
+//   CF::ComponentFactory                               declared; not supported on a static deployment
 //
 // Mapping rules, in addition to those of CF/CF.hpp:
 //   * an IDL operation that returns a value returns CF::FrameworkStatus here and delivers the
