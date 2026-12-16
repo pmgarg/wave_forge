@@ -60,7 +60,10 @@ LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 JS_SAFE_INTEGER = 2**53 - 1
 # Errors that resolve() reports while (or after) it checks bindings. When a trial resolve
 # reports only these, every binding was evaluated and the compiler's verdict is complete.
-_BINDING_STAGE_RULES = {"E-LINK-01", "E-LINK-02", "E-LINK-03", "E-DEP-05", "E-DEP-06"}
+_BINDING_STAGE_RULES = {"E-LINK-01", "E-LINK-02", "E-LINK-03", "E-LINK-04", "E-LINK-05", "E-LINK-06", "E-DEP-05", "E-DEP-06"}
+# Rules about `direct` bindings depend on how the OTHER connections are bound, so they are judged one
+# connection at a time ("what if only this one were direct"), not in the all-at-once trial rounds.
+_DIRECT_RULES = {"E-LINK-04", "E-LINK-05"}
 
 
 class ApiError(Exception):
@@ -128,6 +131,22 @@ def _unsafe_integers(node, path: str = "") -> list[str]:
         for index, value in enumerate(node):
             found.extend(_unsafe_integers(value, f"{path}/{index}"))
     return found
+
+
+def _direct_problems(model: dict, deployment: str, dep_index: int, connection: str) -> list:
+    """What the compiler's rules about `direct` say if this one connection were bound to it and every other
+    connection stayed as it is bound now (wf.rules_deploy.direct_diagnostics)."""
+    try:
+        from wf.rules_deploy import direct_diagnostics
+    except ImportError:      # a core without these rules
+        return []
+    dep = model["deployments"][dep_index]
+    bindings = [b for b in dep["bindings"] if b.get("connection") != connection]
+    bindings.append({"connection": connection, "transport": "direct"})
+    trial = {**model, "deployments": [*model["deployments"][:dep_index], {**dep, "bindings": bindings},
+                                      *model["deployments"][dep_index + 1:]]}
+    path = f"/deployments/{dep_index}/bindings/{len(bindings) - 1}"
+    return [d for d in direct_diagnostics(trial, deployment).items if d.severity == "error" and d.path == path]
 
 
 def _link_operations(iface: dict) -> list[dict]:
@@ -649,7 +668,7 @@ class StudioService:
                 if rank >= len(offered):
                     continue
                 bpath = f"/deployments/{dep_index}/bindings/{bindex}"
-                mine = [d for d in items if d.path == bpath]
+                mine = [d for d in items if d.path == bpath and d.rule_id not in _DIRECT_RULES]
                 blocking = [d for d in mine if d.severity == "error"]
                 verdicts[(cid, rank)] = {
                     "legal": not blocking,
@@ -670,6 +689,13 @@ class StudioService:
                     reason = _pack_rule_verdict(t, entry["class"], entry["link"]["scope"], fpga_sides, wire)
                     verdict = {"legal": not reason, "reason": f"transport '{t['id']}' {reason}" if reason else "",
                                "rule_ids": [], "notes": []}
+                if t["id"] == "direct":
+                    problems = _direct_problems(model, deployment, dep_index, cid)
+                    if problems:
+                        texts = [verdict["reason"]] if verdict["reason"] else []
+                        texts += [d.message + (f" ({d.hint})" if d.hint else "") for d in problems]
+                        verdict = {**verdict, "legal": False, "reason": "; ".join(texts),
+                                   "rule_ids": sorted(set(verdict["rule_ids"]) | {d.rule_id for d in problems})}
                 entry["transports"].append({
                     "id": t["id"], "classes": t["classes"], "qualification": t["qualification"],
                     "max_payload_bytes": t.get("max_payload_bytes"), "implementation": t.get("implementation"),

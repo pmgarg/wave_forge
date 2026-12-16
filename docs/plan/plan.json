@@ -166,8 +166,45 @@
    "title": "Live LLM assistant when a key is available",
    "source": "user request",
    "owner": "agent",
-   "state": "BLOCKED",
-   "reason": "An OpenRouter credential is saved for this environment, but it is a management key: the account endpoints accept it and the chat endpoint refuses it (401). A live run needs a normal API key in its place. The mock provider is tested."
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/plan/live-assistant-test.md"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/plan/live-assistant-test.md",
+       "pattern": "openrouter"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REQ-09b",
+   "group": "REQ",
+   "title": "Assistant can propose changes to contexts, timers and handlers of an implementation (the fix for its own A-ARCH-06 finding)",
+   "source": "live assistant test",
+   "owner": "agent",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/agent/proposals.py",
+       "pattern": "set_handler_context|add_context"
+      },
+      {
+       "file": "tests/agent/*.py",
+       "pattern": "set_handler_context|add_context"
+      }
+     ]
+    }
+   ]
   },
   {
    "id": "REQ-10",

@@ -123,6 +123,20 @@ wf test OUT --strict       # build + component tests (ctest) + system run + one 
 wf run OUT --set <instance>.<property>=<value> --duration-ms 500 --json
 ```
 
+The result of every process lists, per execution context, the scheduling that was requested and
+what the system applied (`"sched"`, `"sched_as_requested"`); `wf run` prints a line for each
+context whose priority or CPU affinity was not applied. On Linux a priority above 0 asks for
+`SCHED_FIFO` and is attempted only with `WF_RT_SCHED=1` in the environment. `heap_allocs` and
+`heap_violations` count allocator calls made by code linked into the executable (runtime,
+generated code, your code); calls inside shared libraries are not seen. A context on Linux gets a
+thread stack from libc, not the model's `stack_bytes`; RTOS contexts use static stacks of that size.
+
+The generated checks in `test_<Component>` need no knowledge of your logic: codec round trips and
+golden wire bytes of every message, malformed frames, the property table against the model,
+configure (a value is visible only after `on_configure` accepted it), connections (disconnect,
+refused sends, connect) and, with GNU ld, hook spies that count every call the generated half
+makes into your hooks (linker option `--wrap`, CMake option `WF_TEST_HOOK_SPIES`).
+
 {% if m.processes | selectattr("platform", "none") | list %}
 RTOS target processes are compiled with the domain tool chain as a check only; no image is linked
 and nothing runs. Linux target processes are cross-compiled into executables.

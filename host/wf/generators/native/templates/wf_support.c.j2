@@ -394,6 +394,8 @@ void wfgen_report_ingress(wfgen_json *j, const char *id, const wf_ingress *ingre
     wfgen_json_close(j);
 }
 
+#define WFGEN_SCHED_TEXT_MAX 256u   /* one line of wf_context_sched_str */
+
 void wfgen_report_context(wfgen_json *j, const char *name, const wf_context *ctx)
 {
     wf_context_stats s;
@@ -408,6 +410,20 @@ void wfgen_report_context(wfgen_json *j, const char *name, const wf_context *ctx
     counter(j, "timer_fired", s.timer_fired);
     counter(j, "post_full", s.post_full);
     counter(j, "max_handler_us", s.max_handler_us);
+    {
+        /* Requested against effective scheduling: a priority or an affinity the system did not
+         * apply is said here, not ignored. Host simulation proves function, not timing. */
+        wf_context_sched sched;
+        char line[WFGEN_SCHED_TEXT_MAX];
+
+        if (wf_context_get_sched(ctx, &sched) == WF_OK && wf_context_sched_str(ctx, line, sizeof line) != 0u) {
+            wfgen_json_key(j, "sched");
+            wfgen_json_string(j, line);
+            wfgen_json_key(j, "sched_as_requested");
+            wfgen_json_bool(j, sched.started && sched.priority_result == WF_SCHED_APPLIED
+                               && (sched.requested_cpus == 0u || sched.affinity_result == WF_SCHED_APPLIED));
+        }
+    }
     wfgen_json_close(j);
 }
 

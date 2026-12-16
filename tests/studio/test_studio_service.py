@@ -280,7 +280,11 @@ def test_transports_scope_class_and_fpga_rules(studio):
     options = _options(linux, "c_app_mac")
     assert linux["connections"]["c_app_mac"]["link"]["scope"] == "intra_process"
     assert options["local_queue"]["legal"] and options["local_queue"]["selected"]
-    assert options["direct"]["legal"] and options["direct"]["max_payload_bytes"] is None
+    # `direct` runs the handler in the sender's thread; MacScheduler has a timer in its own context, so the
+    # compiler refuses it for this link (E-LINK-04) and the option says why.
+    assert options["direct"]["max_payload_bytes"] is None
+    assert not options["direct"]["legal"] and options["direct"]["rule_ids"] == ["E-LINK-04"]
+    assert "timer" in options["direct"]["reason"]
     assert not options["shm_ring"]["legal"] and "between processes or domains" in options["shm_ring"]["reason"]
     assert options["shm_ring"]["rule_ids"] == ["E-LINK-02"]
     assert not options["unix_socket"]["legal"] and "does not carry data links" in options["unix_socket"]["reason"]

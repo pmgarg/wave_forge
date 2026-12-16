@@ -1,0 +1,174 @@
+==== 1. invalid sequences before initialize
+note [app] identifier()='app'
+ok   [app] start before initialize                                                  got=START_ERROR            want=START_ERROR
+ok   [app] stop before initialize                                                   got=STOP_ERROR             want=STOP_ERROR
+ok   [app] releaseObject before initialize                                          got=RELEASE_ERROR          want=RELEASE_ERROR
+ok   [app] started() before initialize                                              got=0 want=0
+note [app] query(all) before initialize -> UNKNOWN_PROPERTIES, length=3
+note [app] runTest(0) before initialize -> TEST_FAILED
+note [mac] identifier()='mac'
+ok   [mac] start before initialize                                                  got=START_ERROR            want=START_ERROR
+ok   [mac] stop before initialize                                                   got=STOP_ERROR             want=STOP_ERROR
+ok   [mac] releaseObject before initialize                                          got=RELEASE_ERROR          want=RELEASE_ERROR
+ok   [mac] started() before initialize                                              got=0 want=0
+note [mac] query(all) before initialize -> UNKNOWN_PROPERTIES, length=2
+note [mac] runTest(0) before initialize -> TEST_FAILED
+note [phy] identifier()='phy'
+ok   [phy] start before initialize                                                  got=START_ERROR            want=START_ERROR
+ok   [phy] stop before initialize                                                   got=STOP_ERROR             want=STOP_ERROR
+ok   [phy] releaseObject before initialize                                          got=RELEASE_ERROR          want=RELEASE_ERROR
+ok   [phy] started() before initialize                                              got=0 want=0
+note [phy] query(all) before initialize -> UNKNOWN_PROPERTIES, length=2
+note [phy] runTest(0) before initialize -> TEST_FAILED
+DIFF [app] configure_total_pdus(123) before initialize                              got=INVALID_CONFIGURATION  want=OK
+==== 2. initialize
+ok   [phy] initialize                                                               got=OK                     want=OK
+ok   [app] initialize                                                               got=OK                     want=OK
+ok   [mac] initialize                                                               got=OK                     want=OK
+ok   [app] initialize twice                                                         got=INITIALIZE_ERROR       want=INITIALIZE_ERROR
+note [app] total_pdus after configure-before-initialize then initialize = 2000
+==== 3. properties and tests
+ok   [app] configure read-only 'pdus_ok' alone                                      got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok         entry flagged invalid                                                    got=1 want=1
+ok   [app] configure unknown id                                                     got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [app] configure 'payload_len' with wrong type                                  got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [app] configure {good, read-only, unknown}                                     got=PARTIAL_CONFIGURATION  want=PARTIAL_CONFIGURATION
+      invalid flags: 0 1 1 (want 0 1 1)
+ok   [app] configure null id                                                        got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [app] configure empty list                                                     got=OK                     want=OK
+ok   [app] configure length>capacity                                                got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [app] query all                                                                got=OK                     want=OK
+      total_pdus type=2 value(u64 view)=2000 invalid=0
+      payload_len type=1 value(u64 view)=5 invalid=0
+      pdus_ok type=2 value(u64 view)=0 invalid=0
+ok   [app] query {unknown, known}                                                   got=UNKNOWN_PROPERTIES     want=UNKNOWN_PROPERTIES
+      invalid flags: 1 0 (want 1 0)
+ok   [app] query all, capacity 1                                                    got=INSUFFICIENT_CAPACITY  want=INSUFFICIENT_CAPACITY
+ok   [app] runTest(0)                                                               got=OK                     want=OK
+ok   [app] runTest(12345) unknown id                                                got=UNKNOWN_TEST           want=UNKNOWN_TEST
+ok   [app] runTest(0xFFFFFFFF) unknown id                                           got=UNKNOWN_TEST           want=UNKNOWN_TEST
+ok   [mac] configure read-only 'slots' alone                                        got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok         entry flagged invalid                                                    got=1 want=1
+ok   [mac] configure unknown id                                                     got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [mac] configure 'slot_budget' with wrong type                                  got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [mac] configure {good, read-only, unknown}                                     got=PARTIAL_CONFIGURATION  want=PARTIAL_CONFIGURATION
+      invalid flags: 0 1 1 (want 0 1 1)
+ok   [mac] configure null id                                                        got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [mac] configure empty list                                                     got=OK                     want=OK
+ok   [mac] configure length>capacity                                                got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [mac] query all                                                                got=OK                     want=OK
+      slot_budget type=2 value(u64 view)=5 invalid=0
+      slots type=2 value(u64 view)=0 invalid=0
+ok   [mac] query {unknown, known}                                                   got=UNKNOWN_PROPERTIES     want=UNKNOWN_PROPERTIES
+      invalid flags: 1 0 (want 1 0)
+ok   [mac] query all, capacity 1                                                    got=INSUFFICIENT_CAPACITY  want=INSUFFICIENT_CAPACITY
+ok   [mac] runTest(0)                                                               got=OK                     want=OK
+ok   [mac] runTest(12345) unknown id                                                got=UNKNOWN_TEST           want=UNKNOWN_TEST
+ok   [mac] runTest(0xFFFFFFFF) unknown id                                           got=UNKNOWN_TEST           want=UNKNOWN_TEST
+ok   [phy] configure read-only 'loop_count' alone                                   got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok         entry flagged invalid                                                    got=1 want=1
+ok   [phy] configure unknown id                                                     got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [phy] configure 'gain' with wrong type                                         got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [phy] configure {good, read-only, unknown}                                     got=PARTIAL_CONFIGURATION  want=PARTIAL_CONFIGURATION
+      invalid flags: 0 1 1 (want 0 1 1)
+ok   [phy] configure null id                                                        got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [phy] configure empty list                                                     got=OK                     want=OK
+ok   [phy] configure length>capacity                                                got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [phy] query all                                                                got=OK                     want=OK
+      gain type=2 value(u64 view)=5 invalid=0
+      loop_count type=2 value(u64 view)=0 invalid=0
+ok   [phy] query {unknown, known}                                                   got=UNKNOWN_PROPERTIES     want=UNKNOWN_PROPERTIES
+      invalid flags: 1 0 (want 1 0)
+ok   [phy] query all, capacity 1                                                    got=INSUFFICIENT_CAPACITY  want=INSUFFICIENT_CAPACITY
+ok   [phy] runTest(0)                                                               got=OK                     want=OK
+ok   [phy] runTest(12345) unknown id                                                got=UNKNOWN_TEST           want=UNKNOWN_TEST
+ok   [phy] runTest(0xFFFFFFFF) unknown id                                           got=UNKNOWN_TEST           want=UNKNOWN_TEST
+ok   [app] configure_payload_len(60000) rejected by user hook                       got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+note [app] payload_len after rejected configure = 5 (rollback expected: 5)
+==== 4. ports
+ok   [app] getProvidesPorts(all)                                                    got=OK                     want=OK
+      provides rx repid=IDL:RefWaveform/PduPush:1.0 handle=0x564b7e277740
+ok   [app] getProvidesPorts(uses port 'tx')                                         got=INVALID_PORT           want=INVALID_PORT
+note [app] connectUsesPorts(c_app_mac on tx) while it is connected -> OK, connected()=1
+ok   [app] connectUsesPorts(new connection id on tx)                                got=INVALID_PORT           want=INVALID_PORT
+ok   [app] connectUsesPorts on provides port                                        got=INVALID_PORT           want=INVALID_PORT
+ok   [app] connectUsesPorts unknown port                                            got=INVALID_PORT           want=INVALID_PORT
+ok   [app] disconnectPorts(c_app_mac)                                               got=OK                     want=OK
+ok   [app] connected(c_app_mac) after disconnect                                    got=0 want=0
+note [app] disconnectPorts(c_app_mac) again -> OK
+ok   [app] connectUsesPorts(c_app_mac) again                                        got=OK                     want=OK
+ok   [app] connected(c_app_mac) after reconnect                                     got=1 want=1
+ok   [app] disconnectPorts(unknown connection)                                      got=INVALID_PORT           want=INVALID_PORT
+ok   [app] disconnectPorts(empty list = all)                                        got=OK                     want=OK
+      table row 0: app.tx connection c_app_mac peer mac.from_app: connected after disconnect-all=0, connectUsesPorts -> OK, connected now=1
+      table row 1: app.rx connection c_mac_app peer mac.to_app: connected after disconnect-all=0, connectUsesPorts -> INVALID_PORT, connected now=0
+ok   [mac] getProvidesPorts(all)                                                    got=OK                     want=OK
+      provides from_app repid=IDL:RefWaveform/PduPush:1.0 handle=0x564b7e277820
+      provides from_phy repid=IDL:RefWaveform/BurstPush:1.0 handle=0x564b7e277820
+ok   [mac] getProvidesPorts(uses port 'to_phy')                                     got=INVALID_PORT           want=INVALID_PORT
+note [mac] connectUsesPorts(c_mac_phy on to_phy) while it is connected -> OK, connected()=1
+ok   [mac] connectUsesPorts(new connection id on to_phy)                            got=INVALID_PORT           want=INVALID_PORT
+ok   [mac] connectUsesPorts on provides port                                        got=INVALID_PORT           want=INVALID_PORT
+ok   [mac] connectUsesPorts unknown port                                            got=INVALID_PORT           want=INVALID_PORT
+ok   [mac] disconnectPorts(c_mac_phy)                                               got=OK                     want=OK
+ok   [mac] connected(c_mac_phy) after disconnect                                    got=0 want=0
+note [mac] disconnectPorts(c_mac_phy) again -> OK
+ok   [mac] connectUsesPorts(c_mac_phy) again                                        got=OK                     want=OK
+ok   [mac] connected(c_mac_phy) after reconnect                                     got=1 want=1
+ok   [mac] disconnectPorts(unknown connection)                                      got=INVALID_PORT           want=INVALID_PORT
+ok   [mac] disconnectPorts(app: 2000 of 2000 PDUs returned intact; 0 lost, 0 duplicated, 0 corrupted; sent 2000, 0 full-queue retries
+empty list = all)                                        got=OK                     want=OK
+      table row 0: mac.from_app connection c_app_mac peer app.tx: connected after disconnect-all=0, connectUsesPorts -> INVALID_PORT, connected now=0
+      table row 1: mac.to_phy connection c_mac_phy peer phy.tx: connected after disconnect-all=0, connectUsesPorts -> OK, connected now=1
+      table row 2: mac.from_phy connection c_phy_mac peer phy.rx: connected after disconnect-all=0, connectUsesPorts -> INVALID_PORT, connected now=0
+      table row 3: mac.to_app connection c_mac_app peer app.rx: connected after disconnect-all=0, connectUsesPorts -> OK, connected now=1
+ok   [phy] getProvidesPorts(all)                                                    got=OK                     want=OK
+      provides tx repid=IDL:RefWaveform/BurstPush:1.0 handle=0x564b7e277900
+ok   [phy] getProvidesPorts(uses port 'rx')                                         got=INVALID_PORT           want=INVALID_PORT
+note [phy] connectUsesPorts(c_phy_mac on rx) while it is connected -> OK, connected()=1
+ok   [phy] connectUsesPorts(new connection id on rx)                                got=INVALID_PORT           want=INVALID_PORT
+ok   [phy] connectUsesPorts on provides port                                        got=INVALID_PORT           want=INVALID_PORT
+ok   [phy] connectUsesPorts unknown port                                            got=INVALID_PORT           want=INVALID_PORT
+ok   [phy] disconnectPorts(c_phy_mac)                                               got=OK                     want=OK
+ok   [phy] connected(c_phy_mac) after disconnect                                    got=0 want=0
+note [phy] disconnectPorts(c_phy_mac) again -> OK
+ok   [phy] connectUsesPorts(c_phy_mac) again                                        got=OK                     want=OK
+ok   [phy] connected(c_phy_mac) after reconnect                                     got=1 want=1
+ok   [phy] disconnectPorts(unknown connection)                                      got=INVALID_PORT           want=INVALID_PORT
+ok   [phy] disconnectPorts(empty list = all)                                        got=OK                     want=OK
+      table row 0: phy.tx connection c_mac_phy peer mac.to_phy: connected after disconnect-all=0, connectUsesPorts -> INVALID_PORT, connected now=0
+      table row 1: phy.rx connection c_phy_mac peer mac.from_phy: connected after disconnect-all=0, connectUsesPorts -> OK, connected now=1
+      runtime connection c_app_mac connected=1
+      runtime connection c_mac_phy connected=1
+      runtime connection c_phy_mac connected=1
+      runtime connection c_mac_app connected=1
+==== 5. run the assembly through the adapters
+ok   [app] configure_payload_len(64)                                                got=OK                     want=OK
+ok   [app] configure_total_pdus(2000)                                               got=OK                     want=OK
+ok   [mac] configure_slot_budget(8)                                                 got=OK                     want=OK
+ok   [phy] start                                                                    got=OK                     want=OK
+ok   [app] start                                                                    got=OK                     want=OK
+ok   [mac] start                                                                    got=OK                     want=OK
+ok   [app] start twice (idempotent)                                                 got=OK                     want=OK
+ok   [app] started()                                                                got=1 want=1
+note after run: app.pdus_ok=2000 phy.loop_count=2000 mac.slots=991
+ok   all 2000 PDUs returned                                                         got=1 want=1
+ok   phy.loop_count == 2000                                                         got=1 want=1
+==== 6. shutdown and invalid sequences after release
+note [mac] stop -> OK
+note [app] stop -> OK (runtime ok)
+ok   [app] stop twice (idempotent)                                                  got=OK                     want=OK
+ok   [phy] releaseObject while started                                              got=OK                     want=OK
+ok   [phy] started() after release                                                  got=0 want=0
+ok   [phy] releaseObject twice                                                      got=RELEASE_ERROR          want=RELEASE_ERROR
+ok   [mac] releaseObject                                                            got=OK                     want=OK
+note [app] releaseObject -> OK
+note [app] releaseObject twice -> RELEASE_ERROR
+ok   [mac] releaseObject twice                                                      got=RELEASE_ERROR          want=RELEASE_ERROR
+ok   [mac] initialize after release                                                 got=INITIALIZE_ERROR       want=INITIALIZE_ERROR
+ok   [mac] start after release                                                      got=START_ERROR            want=START_ERROR
+ok   [mac] stop after release                                                       got=STOP_ERROR             want=STOP_ERROR
+note [mac] configure after releaseObject -> INVALID_CONFIGURATION
+note [mac] query after releaseObject -> OK value=991
+note [mac] runTest(0) after releaseObject -> TEST_FAILED
+==== 112 checks, 1 differ from the reviewer's expectation

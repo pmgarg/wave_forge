@@ -471,6 +471,18 @@ static void peer_detach(shm_state *s)
     atomic_fetch_add_explicit(&s->resets, 1u, memory_order_relaxed);
 }
 
+/* Owner: count a peer that attached again (stats.resets). */
+static void owner_note_generation(shm_state *s)
+{
+    uint64_t gen = atomic_load_explicit(&s->hdr->peer_generation, memory_order_relaxed);
+    if (gen != s->peer_generation_seen) {
+        if (s->peer_generation_seen != 0u) {
+            atomic_fetch_add_explicit(&s->resets, 1u, memory_order_relaxed); /* the peer came back */
+        }
+        s->peer_generation_seen = gen;
+    }
+}
+
 /* Is the link usable right now? May attach (peer) as a side effect. */
 static wf_status link_state(shm_state *s)
 {
@@ -495,13 +507,7 @@ static wf_status link_state(shm_state *s)
             header_fault(s, SHM_FAULT_PEER_EPOCH, peer_epoch);
             return WF_UNAVAILABLE;
         }
-        uint64_t gen = atomic_load_explicit(&h->peer_generation, memory_order_relaxed);
-        if (gen != s->peer_generation_seen) {
-            if (s->peer_generation_seen != 0u) {
-                atomic_fetch_add_explicit(&s->resets, 1u, memory_order_relaxed); /* the peer came back */
-            }
-            s->peer_generation_seen = gen;
-        }
+        owner_note_generation(s);
         return WF_OK;
     }
     if (!s->attached) {
@@ -633,6 +639,9 @@ static wf_status shm_try_recv(void *state, uint8_t *frame, size_t cap, size_t *l
         }
     }
     shm_header *h = s->hdr;
+    if (s->owner) {
+        owner_note_generation(s); /* a receiving owner reads whatever is in the ring, peer or not */
+    }
     uint32_t tail = s->index; /* our own count; the shared copy is only what we published */
     uint32_t shared = atomic_load_explicit(&h->tail, memory_order_relaxed);
     if (shared != tail) {

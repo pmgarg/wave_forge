@@ -1,4 +1,5 @@
-WaveForge runtime: POSIX/Linux platform is built and tested (11/11 CTest tests pass; 19/19 with the FreeRTOS simulator).
+WaveForge runtime: POSIX/Linux platform is built and tested (12/12 CTest tests pass; 21/21 with the FreeRTOS simulator;
+the test_review02_* regression tests are added and reported separately by the second runtime work package).
 Full semantics: runtime/README.md. Public API: runtime/include/wf/wf.h.
 
 CMake usage from a generated project (gen/CMakeLists.txt):

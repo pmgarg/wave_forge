@@ -165,11 +165,15 @@ whose implementation has exactly one execution context. Direct connections must 
 (`E-LINK-05`): a handler would run nested inside a send of its own instance, with the buffers of
 that send still on loan. Everything else is bound to `local_queue`.
 
-Ids become C, CMake and IDL names. The resolver refuses ids that differ only in case, reserved
-words of C and C++, the prefixes `wf_` and `wfgen_`, and ids whose derived names collide
-(`E-NAME-01` to `E-NAME-07`, with the path of the element to rename); property values that are not
-finite or do not fit `f32`/`f64` are `E-VALUE-01`/`E-VALUE-02`. The rules are in
-`host/wf/rules_names.py` and `host/wf/rules_deploy.py`.
+Ids become C, CMake and IDL names. The resolver refuses ids that differ only in case where
+generated names collide (`E-NAME-01`; `W-NAME-01` where the code still builds), reserved words of
+C and C++ (`E-NAME-02`), the prefixes `wf_` and `wfgen_` (`E-NAME-03`), and ids whose derived names
+collide: inside one component or message (`E-NAME-04`), between components, messages and
+interfaces (`E-NAME-05`), a process id equal to a fixed build target (`E-NAME-06`) and generated
+variables of one process (`E-NAME-07`). Each diagnostic has the path of the element to rename.
+Property values that are not finite or do not fit `f32`/`f64` are `E-VALUE-01`/`E-VALUE-02`. The
+rules are in `host/wf/rules_names.py` and `host/wf/rules_deploy.py`, which also holds the limits of
+the FPGA backend (`E-FPGA-01` to `E-FPGA-04`).
 The generated code implements `wf_component_ops` for each instance (initialize, configure, query,
 start, stop, release_object, run_test) by calling the hooks, and registers the instance with the
 application manager (`wf_app`) in `start_order`.

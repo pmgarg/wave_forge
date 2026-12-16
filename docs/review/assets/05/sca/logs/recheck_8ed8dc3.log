@@ -1,0 +1,25 @@
+descriptors valid against the 4.1 DTDs: 85, invalid: 0
+  spd: 25 valid, 0 invalid
+  scd: 15 valid, 0 invalid
+  prf: 15 valid, 0 invalid
+  sad: 5 valid, 0 invalid
+  dcd: 5 valid, 0 invalid
+  dmd: 5 valid, 0 invalid
+  dpd: 5 valid, 0 invalid
+  pdd: 5 valid, 0 invalid
+  add: 5 valid, 0 invalid
+IDL compiles: CF_framework.idl 0 warning(s)
+IDL compiles: BurstPush.idl 0 warning(s)
+IDL compiles: CF_application.idl 0 warning(s)
+IDL compiles: CF_base.idl 0 warning(s)
+IDL compiles: CF_device.idl 1 warning(s)
+IDL compiles: PduPush.idl 0 warning(s)
+IDL compiles: RefWaveform.components.idl 0 warning(s)
+IDL compiles: RefWaveform.devices.idl 1 warning(s)
+CF IDL declarations generated: 166; identical to the Appendix C copy: 163; differing: 3; not in the copy: 0; in the copy but not generated: 81
+  DIFF gen: interface CF::DeviceComponent : CF::AdministratableInterface, CF::CapacityManagement, CF::DeviceAttributes, CF::ResourceComponent
+       ref: interface CF::DeviceComponent : CF::AdministratableInterface, CF::AggregateDeviceAttributes, CF::CapacityManagement, CF::DeviceAttributes, CF::ResourceComponent
+  DIFF gen: typedef CF::OctetSequence = sequence<octet>
+       ref: typedef CF::OctetSequence = CF::OctetSeq
+  DIFF gen: typedef CF::ULongSeq = sequence<unsigned long>
+       ref: typedef CF::ULongSeq = sequence<CF::ULongType>

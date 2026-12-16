@@ -56,7 +56,8 @@ def _placement_paths(dep: dict, dpath: str) -> dict[str, str]:
 
 # --------------------------------------------------------------------------- direct
 
-def _direct_rules(dpath: str, placed: dict, connections: list[dict], bpaths: dict, diags: Diagnostics) -> None:
+def _direct_rules(dpath: str, placed: dict, connections: list[dict], bpaths: dict, diags: Diagnostics,
+                  only: str | None = None) -> None:
     direct = [c for c in connections if c["transport"]["id"] == "direct"]
     if not direct:
         return
@@ -81,6 +82,8 @@ def _direct_rules(dpath: str, placed: dict, connections: list[dict], bpaths: dic
 
     for conn in direct:
         cid = conn["id"]
+        if only is not None and cid != only:
+            continue
         sender, receiver = conn["from"]["instance"], conn["to"]["instance"]
         to_ep = f"{receiver}.{conn['to']['port']}"
         path = bpaths.get(cid, dpath)
@@ -125,6 +128,43 @@ def _direct_rules(dpath: str, placed: dict, connections: list[dict], bpaths: dic
                         f"({' -> '.join(chain)}): a handler of '{sender}' would run nested inside a send that "
                         f"'{sender}' has not finished, with the message buffers of that send still on loan",
                         f"bind at least one connection of the cycle to local_queue (for example '{cid}')")
+
+
+def direct_diagnostics(model: dict, deployment_id: str, transports: dict[str, str] | None = None,
+                       only: str | None = None) -> Diagnostics:
+    """E-LINK-04 and E-LINK-05 of one deployment, from the model alone (no board pack).
+
+    For callers that judge a binding before the model resolves (the Studio's transport options,
+    the agent's checks): `transports` overrides the transport of single connections, so
+    ``direct_diagnostics(model, dep, {"c1": "direct"}, only="c1")`` answers "may c1 be direct,
+    with every other connection bound as it is". `only` keeps the diagnostics of one connection.
+    Placements and bindings that do not resolve are left out; the resolver reports those.
+    """
+    diags = Diagnostics()
+    dep_index = next((i for i, d in enumerate(model.get("deployments", [])) if d.get("id") == deployment_id), None)
+    if dep_index is None:
+        return diags
+    dep = model["deployments"][dep_index]
+    dpath = f"/deployments/{dep_index}"
+    components = {c["id"]: c for c in model.get("components", [])}
+    instances = {i["id"]: i for i in model.get("assembly", {}).get("instances", [])}
+    placed: dict[str, dict] = {}
+    for placement in dep.get("placements", []):
+        comp = components.get(instances.get(placement.get("instance"), {}).get("component"))
+        impl = next((i for i in (comp or {}).get("implementations", []) if i["id"] == placement.get("implementation")), None)
+        if impl is not None and placement["instance"] not in placed:
+            placed[placement["instance"]] = {"impl": impl,
+                                             "process": (placement.get("domain"), placement.get("process"))}
+    bound = {b.get("connection"): b.get("transport") for b in reversed(dep.get("bindings", []))}
+    bound.update(transports or {})
+    connections = []
+    for conn in model.get("assembly", {}).get("connections", []):
+        (f_inst, _, f_port), (t_inst, _, t_port) = conn["from"].partition("."), conn["to"].partition(".")
+        if conn["id"] in bound and f_inst in placed and t_inst in placed:
+            connections.append({"id": conn["id"], "transport": {"id": bound[conn["id"]]},
+                                "from": {"instance": f_inst, "port": f_port}, "to": {"instance": t_inst, "port": t_port}})
+    _direct_rules(dpath, placed, connections, _binding_paths(dep, dpath), diags, only)
+    return diags
 
 
 # --------------------------------------------------------------------------- processes
@@ -281,4 +321,4 @@ def check_deployment(model: dict, dep: dict, dpath: str, pack: dict, placed: dic
     rules_names.check_deployment_names(model, dep, dpath, placed, connections, ppaths, diags)
 
 
-__all__ = ["check_deployment"]
+__all__ = ["check_deployment", "direct_diagnostics"]

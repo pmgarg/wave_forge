@@ -479,6 +479,11 @@ def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
             "strict": first["memory_profile"] in STRICT_PROFILES,
             "provides": provides, "uses": uses, "timers": timers, "properties": props,
             "has_rw": any(not p["readonly"] for p in props),
+            # Every hook the generated half calls: the component tests count the calls (linker --wrap).
+            "hook_symbols": [f"{comp_id}_on_{h}" for h in ("initialize", "start", "stop", "release")]
+                            + ([f"{comp_id}_on_configure"] if any(not p["readonly"] for p in props) else [])
+                            + [f"{comp_id}_on_{p['id']}" for p in provides]
+                            + [f"{comp_id}_on_timer_{t['id']}" for t in timers],
             "has_nonscalar": any(p["shape"] != "scalar" for p in props),
             "needs_text_ok": any(not p["readonly"] and (p["shape"] == "string" or any(f["string"] for f in p["fields"]))
                                  for p in props),
@@ -712,7 +717,7 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
     n_props = sum(len(i["properties"]) for i in inst_views)
     extra_json = sum(json_value_bytes(p) for i in local for p in i["properties"] if p["type"] not in SCALAR_BYTES)
     result_bytes = (768 + 96 * len(inst_views) + 112 * n_props + extra_json + 384 * (len(senders) + len(ingresses))
-                    + 224 * (len(contexts) + 1))
+                    + 544 * (len(contexts) + 1))     # counters plus the scheduling line of each context
     result_bytes = (result_bytes + 255) // 256 * 256
 
     return {

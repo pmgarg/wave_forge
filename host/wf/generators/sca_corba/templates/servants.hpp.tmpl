@@ -141,7 +141,7 @@ private:
 };
 
 // The servant of one component instance. `Skeleton` is the POA class of the component's
-// interface, for example POA_<Model>::Remote::<Component>.
+// interface, for example POA_<Model>::Components::<Component>.
 template <class Skeleton>
 class ComponentServant : public virtual Skeleton {
 public:

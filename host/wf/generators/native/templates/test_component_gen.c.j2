@@ -138,6 +138,99 @@ static void test_wire_{{ msg.name }}(void)
 {% endif %}
 {% endfor %}
 
+/* ---- hook spies ---------------------------------------------------------------------
+ * With GNU ld this executable is linked with --wrap for every hook of {{ c.id }}: a call the
+ * generated half makes arrives here first, is counted with its arguments and passed on to
+ * your implementation unchanged. The checks below then know that every runtime entry point
+ * reaches the right hook, once, with what it was given - without knowing your logic. */
+#ifdef WF_TEST_HOOK_SPIES
+static struct {
+    uint32_t initialize;
+    uint32_t start;
+    uint32_t stop;
+    uint32_t release;
+{% if c.has_rw %}
+    uint32_t configure;
+    uint32_t configure_index;
+    wf_status configure_status;
+{% endif %}
+{% for p in c.provides %}
+    uint32_t on_{{ p.id }};
+{% endfor %}
+{% for t in c.timers %}
+    uint32_t timer_{{ t.id }};
+    uint64_t now_{{ t.id }};
+{% endfor %}
+} spy;
+{% for name in c.provides | map(attribute="message") | unique %}
+static {{ name }} spy_{{ name }};          /* the message the last provides-port hook was given */
+{% endfor %}
+{% for h in ["initialize", "start", "stop", "release"] %}
+
+wf_status __real_{{ c.id }}_on_{{ h }}({{ c.id }} *self);
+wf_status __wrap_{{ c.id }}_on_{{ h }}({{ c.id }} *self);
+wf_status __wrap_{{ c.id }}_on_{{ h }}({{ c.id }} *self)
+{
+    spy.{{ h }}++;
+    return __real_{{ c.id }}_on_{{ h }}(self);
+}
+{% endfor %}
+{% if c.has_rw %}
+
+wf_status __real_{{ c.id }}_on_configure({{ c.id }} *self, uint32_t prop_index);
+wf_status __wrap_{{ c.id }}_on_configure({{ c.id }} *self, uint32_t prop_index);
+wf_status __wrap_{{ c.id }}_on_configure({{ c.id }} *self, uint32_t prop_index)
+{
+    spy.configure++;
+    spy.configure_index = prop_index;
+    spy.configure_status = __real_{{ c.id }}_on_configure(self, prop_index);
+    return spy.configure_status;
+}
+{% endif %}
+{% for p in c.provides %}
+
+void __real_{{ c.id }}_on_{{ p.id }}({{ c.id }} *self, const {{ p.message }} *msg);
+void __wrap_{{ c.id }}_on_{{ p.id }}({{ c.id }} *self, const {{ p.message }} *msg);
+void __wrap_{{ c.id }}_on_{{ p.id }}({{ c.id }} *self, const {{ p.message }} *msg)
+{
+    spy.on_{{ p.id }}++;
+    spy_{{ p.message }} = *msg;
+    __real_{{ c.id }}_on_{{ p.id }}(self, msg);
+}
+{% endfor %}
+{% for t in c.timers %}
+
+void __real_{{ c.id }}_on_timer_{{ t.id }}({{ c.id }} *self, uint64_t now_us);
+void __wrap_{{ c.id }}_on_timer_{{ t.id }}({{ c.id }} *self, uint64_t now_us);
+void __wrap_{{ c.id }}_on_timer_{{ t.id }}({{ c.id }} *self, uint64_t now_us)
+{
+    spy.timer_{{ t.id }}++;
+    spy.now_{{ t.id }} = now_us;
+    __real_{{ c.id }}_on_timer_{{ t.id }}(self, now_us);
+}
+{% endfor %}
+{% for name in c.provides | map(attribute="message") | unique %}
+
+/* Two {{ name }} are the same message when they encode to the same bytes. */
+static bool same_message_{{ name }}(const {{ name }} *a, const {{ name }} *b)
+{
+    static uint8_t wire_a[{{ name | upper }}_MAX_WIRE_BYTES];
+    static uint8_t wire_b[{{ name | upper }}_MAX_WIRE_BYTES];
+    size_t len_a = 0;
+    size_t len_b = 0;
+
+    return {{ name }}_encode(a, wire_a, sizeof wire_a, &len_a) == WF_OK
+        && {{ name }}_encode(b, wire_b, sizeof wire_b, &len_b) == WF_OK
+        && len_a == len_b && memcmp(wire_a, wire_b, len_a) == 0;
+}
+{% endfor %}
+#define SPY_RESET() memset(&spy, 0, sizeof spy)
+#define SPY_CHECK(expr) WF_TEST_CHECK(expr)
+#else
+#define SPY_RESET() ((void)0)
+#define SPY_CHECK(expr) ((void)0)
+#endif
+
 /* ---- lifecycle ------------------------------------------------------------------ */
 
 /* initialize -> start -> stop -> releaseObject in order, and nothing out of order. */
@@ -150,22 +243,27 @@ static void test_lifecycle(void)
     WF_TEST_CHECK(component->state != WF_STATE_RUNNING);
 
     {{ c.id }}_harness_reset();
+    SPY_RESET();
     WF_TEST_STATUS({{ c.id }}_harness_initialize(), WF_OK);
     WF_TEST_CHECK(component->state == WF_STATE_INITIALIZED);
+    SPY_CHECK(spy.initialize == 1u && spy.start == 0u && spy.stop == 0u && spy.release == 0u);
     WF_TEST_CHECK({{ c.id }}_harness_initialize() != WF_OK);     /* already initialized */
     WF_TEST_CHECK({{ c.id }}_harness_stop() != WF_OK);           /* not running */
     WF_TEST_CHECK(component->state == WF_STATE_INITIALIZED);
 
     WF_TEST_STATUS({{ c.id }}_harness_start(), WF_OK);
     WF_TEST_CHECK(component->state == WF_STATE_RUNNING);
+    SPY_CHECK(spy.start == 1u && spy.stop == 0u && spy.release == 0u);   /* start reached on_start, nothing else */
     WF_TEST_CHECK({{ c.id }}_harness_start() != WF_OK);          /* already running */
     WF_TEST_CHECK({{ c.id }}_harness_release() != WF_OK);        /* must stop first */
     WF_TEST_CHECK(component->state == WF_STATE_RUNNING);
 
     WF_TEST_STATUS({{ c.id }}_harness_stop(), WF_OK);
     WF_TEST_CHECK(component->state == WF_STATE_STOPPED);
+    SPY_CHECK(spy.stop == 1u && spy.start == 1u && spy.release == 0u);   /* stop reached on_stop */
     WF_TEST_STATUS({{ c.id }}_harness_release(), WF_OK);
     WF_TEST_CHECK(component->state == WF_STATE_RELEASED);
+    SPY_CHECK(spy.release == 1u && spy.initialize == 1u && spy.start == 1u && spy.stop == 1u);
     WF_TEST_CHECK({{ c.id }}_harness_start() != WF_OK);          /* released objects do not come back */
     WF_TEST_CHECK(component->state == WF_STATE_RELEASED);
 
@@ -394,10 +492,12 @@ static void test_configure_candidate(void)
 
         WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &initial, sizeof initial), WF_OK);
         memset(&probe, 0, sizeof probe);
+        SPY_RESET();
         {{ c.id }}_configure_probe = probe_configure;
         st = ops->configure(self, {{ p.macro }}, &other, sizeof other);
         {{ c.id }}_configure_probe = NULL;
         WF_TEST_CHECK(probe.calls == 1u && probe.index == {{ p.macro }});          /* the hook was asked once */
+        SPY_CHECK(spy.configure == 1u && spy.configure_index == {{ p.macro }} && spy.configure_status == st);
         WF_TEST_CHECK(probe.status == WF_OK && probe.bytes == sizeof initial);
         WF_TEST_CHECK(memcmp(probe.seen, &initial, sizeof initial) == 0);         /* and readers still had the old value */
         WF_TEST_STATUS(ops->query(self, {{ p.macro }}, &got, sizeof got, &bytes), WF_OK);
@@ -412,10 +512,12 @@ static void test_configure_candidate(void)
 
         WF_TEST_STATUS(ops->configure(self, {{ p.macro }}, &initial, sizeof initial), WF_OK);
         memset(&probe, 0, sizeof probe);
+        SPY_RESET();
         {{ c.id }}_configure_probe = probe_configure;
         st = ops->configure(self, {{ p.macro }}, &other, sizeof other);
         {{ c.id }}_configure_probe = NULL;
         WF_TEST_CHECK(probe.calls == 1u && probe.index == {{ p.macro }});          /* the hook was asked once */
+        SPY_CHECK(spy.configure == 1u && spy.configure_index == {{ p.macro }} && spy.configure_status == st);
         WF_TEST_CHECK(probe.status == WF_OK && probe.bytes == sizeof initial);
         memcpy(&got, probe.seen, sizeof got);
         WF_TEST_CHECK(same_{{ p.id }}({{ ref }}got, {{ ref }}initial));            /* and readers still had the old value */
@@ -442,17 +544,24 @@ static void test_handlers(void)
         return;
     }
     WF_TEST_CHECK({{ c.id }}_harness_component()->state == WF_STATE_RUNNING);
+    SPY_RESET();
 {% for p in c.provides %}
 
+    /* Each message on `{{ p.id }}` reaches on_{{ p.id }} once, unchanged. */
     memset(&msg_{{ p.message }}, 0, sizeof msg_{{ p.message }});
     {{ c.id }}_harness_inject_{{ p.id }}(&msg_{{ p.message }});
+    SPY_CHECK(spy.on_{{ p.id }} == 1u && same_message_{{ p.message }}(&spy_{{ p.message }}, &msg_{{ p.message }}));
     fill_{{ p.message }}(&msg_{{ p.message }}, 0xFFu);
     {{ c.id }}_harness_inject_{{ p.id }}(&msg_{{ p.message }});
+    SPY_CHECK(spy.on_{{ p.id }} == 2u && same_message_{{ p.message }}(&spy_{{ p.message }}, &msg_{{ p.message }}));
 {% endfor %}
 {% for t in c.timers %}
 
+    /* Each tick of `{{ t.id }}` reaches on_timer_{{ t.id }} once, with the time it was given. */
     {{ c.id }}_harness_fire_{{ t.id }}({{ t.period_us }}u);
+    SPY_CHECK(spy.timer_{{ t.id }} == 1u && spy.now_{{ t.id }} == {{ t.period_us }}u);
     {{ c.id }}_harness_fire_{{ t.id }}({{ 2 * t.period_us }}u);
+    SPY_CHECK(spy.timer_{{ t.id }} == 2u && spy.now_{{ t.id }} == {{ 2 * t.period_us }}u);
 {% endfor %}
 {% for p in c.uses %}
 

@@ -1260,6 +1260,11 @@ def print_run(report: dict, stream=None) -> None:
         else:
             print(f"  connection test {test.get('connection', '?')}: FAILED: no process of this run holds the "
                   "sending end of the connection", file=stream)
+    # A priority or CPU affinity of the model that the system did not apply is said, not ignored.
+    late = [ctx.get("sched", name) for name, ctx in s["contexts"].items() if ctx.get("sched_as_requested") is False]
+    if late:
+        print(f"  scheduling: {len(late)} of {len(s['contexts'])} context(s) did not get the priority or affinity "
+              f"the model requests, for example {late[0]} (every context: --json, key \"sched\")", file=stream)
     if s["dropped"]:
         print(f"  dropped: {s['dropped_reliable']} on return_full connections (these fail the run), "
               f"{s['dropped_lossy']} on connections whose overflow policy allows loss (reported only)", file=stream)

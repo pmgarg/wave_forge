@@ -54,8 +54,10 @@ void {{ c.id }}_on_timer_{{ t.id }}({{ c.id }} *self, uint64_t now_us);
 /* ---- API generated for your code ---------------------------------------- */
 {% for p in c.uses %}
 /* Uses port `{{ p.id }}` ({{ p.message }}). Zero-copy: loan a block, fill it, commit (or cancel).
- * send copies *msg instead. WF_FULL means the bounded queue is full and nothing was
- * consumed; WF_UNAVAILABLE means the port is not connected in this deployment;
+ * send copies *msg instead. WF_FULL from loan: the bounded queue is full, nothing was taken,
+ * try again later. commit takes the block whatever it returns: after WF_FULL, WF_DROPPED or
+ * an error from commit or send this message was discarded and counted, and a retry needs a
+ * new loan. WF_UNAVAILABLE means the port is not connected in this deployment;
  * WF_ERR_NOT_CONNECTED means the connection is disconnected for now (wf_app_disconnect):
  * nothing was sent and the call was counted, try again later.{% if p.origin %}
 

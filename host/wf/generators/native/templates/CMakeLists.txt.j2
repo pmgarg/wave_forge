@@ -137,6 +137,13 @@ endif()
 # One executable per component: the generated checks in tests/<Component>/ plus your
 # tests in <user dir>/<Component>/test_<Component>.c when that file exists.
 if(WF_COMPONENT_TESTS)
+  # Hook spies: the tests count every hook call the generated half makes. They need the
+  # --wrap option of GNU ld (lld has it too); elsewhere those checks are compiled out.
+  if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    option(WF_TEST_HOOK_SPIES "Count hook calls in the component tests (linker option --wrap)" ON)
+  else()
+    option(WF_TEST_HOOK_SPIES "Count hook calls in the component tests (linker option --wrap)" OFF)
+  endif()
   add_library(wf_gen_test STATIC EXCLUDE_FROM_ALL tests/wf_test.c)
   target_include_directories(wf_gen_test PUBLIC tests)
   wf_generated(tests/wf_test.c)
@@ -157,6 +164,15 @@ if(WF_COMPONENT_TESTS)
     endif()
     target_link_libraries({{ c.test_target }} PRIVATE wf_component_{{ c.id }}_{{ c.impl }} wf_gen_test wf_gen_common wf_runtime {{ c.platform }})
     wf_link_strict({{ c.test_target }})
+    if(WF_TEST_HOOK_SPIES)
+      # Every hook call of the generated half passes through a counting wrapper in the test.
+      target_compile_definitions({{ c.test_target }} PRIVATE WF_TEST_HOOK_SPIES=1)
+      target_link_options({{ c.test_target }} PRIVATE
+{% for h in c.hook_symbols %}
+        "LINKER:--wrap={{ h }}"
+{% endfor %}
+      )
+    endif()
     add_test(NAME {{ c.test_target }} COMMAND {{ c.test_target }})
   endif()
 {% endfor %}

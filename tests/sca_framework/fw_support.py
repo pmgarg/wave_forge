@@ -119,11 +119,11 @@ def write_tree(files: dict[str, str], root: Path) -> Path:
 def dtd_dir() -> Path | None:
     """Directory with the SCA 4.1 DTD files (`*.4.1.dtd`), when one is available on this machine.
 
-    WF_SCA41_DTD_DIR names it; otherwise a clone of https://github.com/Geontech/sca-jtnc next to
-    the repository is used. The files are not part of WaveForge.
+    WF_SCA_DTD_DIR names it (the variable tests/sca uses; WF_SCA41_DTD_DIR is read too);
+    otherwise a clone of https://github.com/Geontech/sca-jtnc next to the repository is used.
+    The files are not part of WaveForge.
     """
-    env = os.environ.get("WF_SCA41_DTD_DIR")
-    candidates = [Path(env)] if env else []
+    candidates = [Path(os.environ[name]) for name in ("WF_SCA_DTD_DIR", "WF_SCA41_DTD_DIR") if os.environ.get(name)]
     candidates.append(REPO.parent / "geontech" / "sca-jtnc" / "xml" / "dtd")
     candidates.append(REPO.parent / "sca-jtnc" / "xml" / "dtd")
     for path in candidates:

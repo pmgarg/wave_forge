@@ -1,0 +1,68 @@
+SCA 4.1-aligned core framework facade: model RefWaveform, deployment host_linux, process apu_main
+domain RefWaveform_host_linux (RefWaveform.dmd.xml), 1 device manager(s), 3 component(s), 4 connection(s)
+       - wire apu_main: ok (static objects and connections of the process)
+       - link_up apu_main: ok (links to the other processes of the deployment)
+[ 1] Node.boot: static assembly wired -> OK                                     OK
+       - initialize phy: ok (PhyLoopback)
+       - configure phy: ok (values of the device configuration)
+       - registerComponent phy: ok (host_sim_apu)
+[ 2] DeviceManager(host_sim_apu).registerDevice(phy) -> OK                      OK
+       DEVICE_COMPONENT phy: initialized, operational ENABLED, usage IDLE, admin UNLOCKED
+       - registerComponent DCE:cc94207d-3283-5b50-ae38-f05081d17559: ok (device manager)
+[ 3] DomainManager.registerComponent(DeviceManager host_sim_apu) -> OK          OK
+[ 4] DomainManager: managers=1, registered components=1                         OK
+       - installApplication RefWaveform.sad.xml: ok (DCE:1c6f3d85-ad68-5923-8c27-e7225a363d58)
+[ 5] DomainManager.installApplication(RefWaveform.sad.xml) -> OK                OK
+       application factory DCE:1c6f3d85-ad68-5923-8c27-e7225a363d58, name RefWaveform
+[ 6] static deployment: fileMgr NOT_SUPPORTED, event channel NOT_SUPPORTED, other profile INVALID_FILE_NAME OK
+       - initialize app: ok (AppSource)
+       - initialize mac: ok (MacScheduler)
+       - configure app: ok (values of the assembly)
+       - configure mac: ok (values of the assembly)
+       - connect c_app_mac: ok (tx)
+       - connect c_mac_phy: ok (to_phy)
+       - connect c_phy_mac: ok (rx)
+       - connect c_mac_app: ok (to_app)
+       - start_contexts apu_main: ok (threads created, nothing armed)
+[ 7] ApplicationFactory.create(RefWaveform_1) -> OK                             OK
+       deployed MANAGEABLE_APPLICATION_COMPONENT app (AppSource.spd.xml): initialized
+       deployed MANAGEABLE_APPLICATION_COMPONENT mac (MacScheduler.spd.xml): initialized
+[ 8] freeze point: heap frozen, heap guard active                               OK
+       - configure app.total_pdus: ok (app)
+[ 9] ApplicationManager.configure(app.total_pdus) -> OK, query -> OK, value read back OK
+       - start every component of the process: ok (devices, services, application components)
+       - activate apu_main: ok (timers armed: handlers run from here on)
+[10] ApplicationManager.start -> OK                                             OK
+[11] traffic flows: 124 message(s) sent after 10 ms, counters through query -> OK OK
+       phy.loop_count                           = 28
+       app.pdus_ok                              = 28
+       mac.slots                                = 18
+[12] the application finished its run (it requested stop) after 550 ms, 8000 message(s) sent, query -> OK OK
+       phy.loop_count                           = 2000
+       app.pdus_ok                              = 2000
+       mac.slots                                = 1039
+       - disconnect c_app_mac: ok (tx)
+[13] ApplicationManager.disconnect(c_app_mac) -> OK: a send is refused (not_connected) OK
+       - connect c_app_mac: ok (tx)
+[14] ApplicationManager.connect(c_app_mac) -> OK: a send is accepted again (ok) OK
+       - deactivate apu_main: ok (timers and execution contexts stopped)
+app: 2000 of 2000 PDUs returned intact; 0 lost, 0 duplicated, 0 corrupted; sent 2000, 0 full-queue retries
+       - stop every component of the process: ok (reverse start order)
+[15] ApplicationManager.stop -> OK                                              OK
+       - disconnect c_mac_app: ok
+       - disconnect c_phy_mac: ok
+       - disconnect c_mac_phy: ok
+       - disconnect c_app_mac: ok
+       - releaseObject mac: ok
+       - releaseObject app: ok
+[16] ApplicationManager.releaseObject -> OK: components released, capacity returned OK
+       - uninstallApplication DCE:1c6f3d85-ad68-5923-8c27-e7225a363d58: ok
+[17] DomainManager.uninstallApplication(DCE:1c6f3d85-ad68-5923-8c27-e7225a363d58) -> OK OK
+       - releaseObject phy: ok
+[18] DeviceManager(host_sim_apu).unregisterDevice(phy) -> OK: released          OK
+       - unregisterComponent DCE:cc94207d-3283-5b50-ae38-f05081d17559: ok (device manager)
+[19] DeviceManager(host_sim_apu).shutdown: 0 more component(s) released and unregistered -> OK OK
+[20] DomainManager: managers=0, registered components=0                         OK
+[21] Node.halt: links released -> OK                                            OK
+[22] heap after the freeze point: 0 violation(s), heap guard active             OK
+SCA_DEMO_RESULT {"status": "ok", "steps": 22, "failed": 0, "failed_step": "", "connection_switch": "ok", "heap_guard": true, "heap_violations": 0}

@@ -230,6 +230,22 @@ def test_direct_chain_is_accepted(tmp_path: Path) -> None:
     assert check(tmp_path, model) == []
 
 
+def test_direct_diagnostics_without_a_pack(tmp_path: Path) -> None:
+    """The helper for the Studio and the agent gives the resolver's verdict for a what-if binding."""
+    model = base()
+    add_reply_path(model)
+    comp(model, "Dst")["implementations"][0]["timers"].append(
+        {"id": "own", "period_us": 1000, "overrun": "skip", "context": "rx"})
+    assert rules_deploy.direct_diagnostics(model, "host").items == []
+    what_if = rules_deploy.direct_diagnostics(model, "host", {"c1": "direct"})
+    assert [(d.rule_id, d.path) for d in what_if.items] == [("E-LINK-04", "/deployments/0/bindings/0")]
+    bind(model, "c1", "direct")
+    assert [d.to_dict() for d in what_if.items] == [d.to_dict() for d in check(tmp_path, model)]
+    both = rules_deploy.direct_diagnostics(model, "host", {"c2": "direct"})
+    assert sorted({d.rule_id for d in both.items}) == ["E-LINK-04", "E-LINK-05"]
+    assert rules_deploy.direct_diagnostics(model, "nosuch").items == []
+
+
 def test_relay_fixture_keeps_its_direct_connection() -> None:
     _, diags = compiler.validate_model_file(ROOT / "tests" / "native" / "fixtures" / "relay" / "model.json")
     assert diags.items == []
@@ -352,15 +368,15 @@ NAME_CASES = [
     (_inst_case, "E-NAME-01", "/assembly/connections/1", "connection 'C1' and connection 'c1'"),
     (_comp_case, "E-NAME-01", "/components/2", "component 'DST' and component 'Dst'"),
     (_iface_msg_case, "E-NAME-01", "/interfaces/1", "interface 'MSG' and message 'Msg'"),
-    (_prop_case, "E-NAME-01", "/components/0/properties/1", "property of component 'Src' 'Count'"),
-    (_field_case, "E-NAME-01", "/messages/0/fields/2", "field of message 'Msg' 'Seq'"),
-    (lambda m: rename_port(m, "Dst", "inp", "default"), "E-NAME-02", "/components/1/ports/0", "reserved word in C or C++"),
+    (_prop_case, "E-NAME-01", "/components/0/properties/1", "property 'Count' and property 'count' of component 'Src'"),
+    (_field_case, "E-NAME-01", "/messages/0/fields/2", "field 'Seq' and field 'seq' of message 'Msg'"),
+    (lambda m: rename_port(m, "Dst", "inp", "default"), "E-NAME-02", "/components/1/ports/0", "port 'default' of component 'Dst' is a reserved word in C or C++"),
     (_message_int, "E-NAME-02", "/messages/0", "message 'int' is a reserved word"),
     (lambda m: m["messages"][0]["fields"].append({"id": "class", "type": "u8"}), "E-NAME-02",
-     "/messages/0/fields/2", "field of message 'Msg' 'class'"),
+     "/messages/0/fields/2", "field 'class' of message 'Msg' is a reserved word"),
     (lambda m: comp(m, "Src")["properties"].append({"id": "new", "type": "u8", "default": 0, "access": "readwrite"}),
-     "E-NAME-02", "/components/0/properties/1", "property of component 'Src' 'new'"),
-    (_struct_field_class, "E-NAME-02", "/components/0/properties/1/fields/0", "field of property 'cfg'"),
+     "E-NAME-02", "/components/0/properties/1", "property 'new' of component 'Src' is a reserved word"),
+    (_struct_field_class, "E-NAME-02", "/components/0/properties/1/fields/0", "field 'class' of property 'cfg' of component 'Src'"),
     (_message_uint8, "E-NAME-02", "/messages/0", "C standard headers"),
     (_component_failed, "E-NAME-02", "/components/1", "the generated code uses itself"),
     (_wf_component, "E-NAME-03", "/components/1", "starts with 'wf_'"),
@@ -523,6 +539,20 @@ def test_case_only_differences_that_still_build_are_warnings(tmp_path: Path, mut
     items = check(tmp_path, model)
     assert [(d.rule_id, d.severity, d.path) for d in items] == [("W-NAME-01", "warning", path)]
     assert "differ only in upper and lower case" in items[0].message
+
+
+def test_fpga_only_component_is_not_held_to_c_names(tmp_path: Path) -> None:
+    """No C is generated for an FPGA-only component; the FPGA backend prefixes its ids."""
+    model = base()
+    add_fpga(model)
+    fp = comp(model, "Fp")
+    fp["ports"][0]["id"] = "default"
+    model["assembly"]["connections"][0]["to"] = "f.default"
+    fp["properties"] += [{"id": name, "type": "u8", "default": 0, "access": "readwrite"} for name in ("new", "class")]
+    assert [d for d in check(tmp_path, model) if d.severity != "info"] == []
+    fp["id"] = "int"                                   # the component id itself is still checked
+    model["assembly"]["instances"][2]["component"] = "int"
+    assert errors(check(tmp_path, model)) == [("E-NAME-02", "/components/2")]
 
 
 def test_port_case_is_an_error_on_an_fpga_component(tmp_path: Path) -> None:
@@ -891,7 +921,9 @@ def test_library_templates_get_no_new_diagnostic(tmp_path: Path) -> None:
         pytest.skip("no library templates")
     for template in templates:
         doc = json.loads(template.read_text())
-        model = doc.get("model", doc)
+        if "model" not in doc:
+            continue                    # a template that points to examples/<name>; covered by _all_models()
+        model = doc["model"]
         items = check(tmp_path, model)
         assert [d.format() for d in items if d.severity == "error"] == [], template.name
         assert [d.format() for d in items if d.rule_id.startswith(("W-DEP-", "W-EXEC-"))] == [], template.name

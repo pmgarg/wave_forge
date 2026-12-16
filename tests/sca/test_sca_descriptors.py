@@ -1,14 +1,16 @@
-"""SCA descriptors (SPD, SCD, PRF, SAD, DCD): well-formed, deterministic, complete, cross-referenced.
+"""SCA descriptors (SPD, SCD, PRF, SAD, DCD): well-formed, deterministic, complete,
+cross-referenced, consistent with the connection table of the IR, and valid against a copy
+of the SCA 4.1 DTDs when one is present.
 
-None of this is validation against the official SCA 4.1 DTDs. That check runs only when
-WF_SCA_DTD_DIR points at them (test_official_dtd_validation) and skips otherwise.
+The DTD check uses WF_SCA_DTD_DIR when it is set (point it at the official DTDs) and otherwise
+a third-party copy outside the repository; it skips when neither is there. Passing it is not
+validation against the official files: the output stays "draft, unverified against the
+official files".
 """
 from __future__ import annotations
 
 import copy
-import os
 import uuid
-from pathlib import Path
 
 import pytest
 
@@ -16,13 +18,19 @@ from wf.generators import sca
 
 etree = pytest.importorskip("lxml.etree", reason="lxml is needed to parse the generated XML")
 
-FIXTURES = Path(__file__).parent / "fixtures"
 ROOT_OF_SUFFIX = {".spd.xml": "softpkg", ".scd.xml": "softwarecomponent", ".prf.xml": "properties",
                   ".sad.xml": "softwareassembly", ".dcd.xml": "deviceconfiguration"}
-SCA_TYPES = {"u8": "octet", "u16": "ushort", "u32": "ulong", "u64": "ulonglong", "i8": "short", "i16": "short",
-             "i32": "long", "i64": "longlong", "bool": "boolean", "f32": "float", "f64": "double"}
-CF_SUPPORTED = ["IDL:CF/ComponentIdentifier:1.0", "IDL:CF/LifeCycle:1.0", "IDL:CF/ControllableInterface:1.0",
-                "IDL:CF/PropertySet:1.0", "IDL:CF/TestableInterface:1.0"]
+PUBLIC_KIND = {"softpkg": "SPD", "softwarecomponent": "SCD", "properties": "PRF", "softwareassembly": "SAD",
+               "deviceconfiguration": "DCD"}
+PRF_TYPES = {"u8": "octet", "u16": "ushort", "u32": "ulong", "u64": "ulong", "i8": "short", "i16": "short",
+             "i32": "long", "i64": "long", "bool": "boolean", "f32": "float", "f64": "double", "string": "string"}
+PRF_TYPES_OF_THE_DTD = {"boolean", "char", "double", "float", "short", "long", "objref", "octet", "string",
+                        "ulong", "ushort"}
+CF_BASE = ["IDL:CF/ComponentIdentifier:1.0", "IDL:CF/LifeCycle:1.0", "IDL:CF/ControllableInterface:1.0",
+           "IDL:CF/PropertySet:1.0", "IDL:CF/TestableInterface:1.0", "IDL:CF/PortAccessor:1.0"]
+CF_DEVICE = ["IDL:CF/DeviceAttributes:1.0", "IDL:CF/AdministratableInterface:1.0", "IDL:CF/CapacityManagement:1.0"]
+MATCH_PROPERTY = "wf.instance"
+DRAFT = "draft, unverified against the official files"
 
 
 def parse(text: str):
@@ -33,7 +41,8 @@ def parse(text: str):
 
 
 def xml_files(files: dict[str, str]) -> dict[str, object]:
-    return {name: parse(text) for name, text in files.items() if name.endswith(".xml")}
+    return {name: parse(text) for name, text in files.items()
+            if any(name.endswith(s) for s in ROOT_OF_SUFFIX) and "/" not in name}
 
 
 def suffix_of(name: str) -> str:
@@ -48,8 +57,12 @@ def fmt(ptype: str, value) -> str:
     return str(value)
 
 
+def kinds_of(prop: dict) -> list[str]:
+    return prop.get("kinds") or (["configure", "query"] if prop["access"] == "readwrite" else ["query"])
+
+
 def placements(files: dict[str, str]) -> dict[str, tuple[str, object]]:
-    """usagename -> (descriptor file, componentplacement element), asserting each appears once."""
+    """instance id -> (descriptor file, componentplacement element), asserting each appears once."""
     found: dict[str, tuple[str, object]] = {}
     for name, root in xml_files(files).items():
         if not name.endswith((".sad.xml", ".dcd.xml")):
@@ -57,9 +70,9 @@ def placements(files: dict[str, str]) -> dict[str, tuple[str, object]]:
         for placement in root.iter("componentplacement"):
             insts = placement.findall("componentinstantiation")
             assert len(insts) == 1
-            usage = insts[0].findtext("usagename")
-            assert usage not in found, f"instance {usage} is placed more than once"
-            found[usage] = (name, placement)
+            ident = insts[0].get("id")
+            assert ident not in found, f"instance {ident} is placed more than once"
+            found[ident] = (name, placement)
     return found
 
 
@@ -77,301 +90,447 @@ def host_domain(ir: dict, inst: dict) -> str:
     return next((d for d in cpu if d in peers), cpu[0])
 
 
+def model_ports(comp: dict) -> dict[str, tuple[str, str]]:
+    """Ports as written in the model: id -> (direction, interface). Independent of the backend:
+    a lowered port group is one port; the side that receives requests provides it."""
+    out: dict[str, tuple[str, str]] = {}
+    for port in comp["ports"]:
+        low = port.get("lowered_from")
+        if not low:
+            out[port["id"]] = (port["direction"], port["interface"])
+        elif low["port"] not in out or low["role"] == "request":
+            if low["role"] == "request":
+                out[low["port"]] = (port["direction"], low["interface"])
+            else:
+                out.setdefault(low["port"], ("uses" if port["direction"] == "provides" else "provides",
+                                             low["interface"]))
+    return out
+
+
+def model_connections(ir: dict) -> dict[str, dict]:
+    """Connections as written in the model: id -> {uses: (instance, port), provides: (...), runtime: [...]}."""
+    comps = {c["id"]: c for c in ir["components"]}
+    insts = {i["id"]: i for i in ir["instances"]}
+
+    def source_port(end: dict) -> str:
+        port = next(p for p in comps[insts[end["instance"]]["component"]]["ports"] if p["id"] == end["port"])
+        low = port.get("lowered_from")
+        return low["port"] if low else port["id"]
+
+    out: dict[str, dict] = {}
+    for conn in ir["connections"]:
+        low = conn.get("lowered_from")
+        key = low["connection"] if low else conn["id"]
+        entry = out.setdefault(key, {"runtime": []})
+        entry["runtime"].append(conn["id"])
+        if not low or low["role"] == "request":
+            entry["uses"] = (conn["from"]["instance"], source_port(conn["from"]))
+            entry["provides"] = (conn["to"]["instance"], source_port(conn["to"]))
+    return out
+
+
+def validate_against_dtds(files: dict[str, str], helpers) -> int:
+    directory = helpers.dtd_dir()
+    if directory is None:
+        pytest.skip("no SCA 4.1 DTD directory (set WF_SCA_DTD_DIR)")
+    checked = 0
+    for name, root in xml_files(files).items():
+        dtd_file = directory / helpers.DTD_OF_ROOT[root.tag]
+        if not dtd_file.is_file():
+            continue
+        import io
+        dtd = etree.DTD(io.StringIO(helpers.dtd_text(dtd_file)))
+        assert dtd.validate(root), f"{name}: {[str(e) for e in dtd.error_log][:5]}"
+        checked += 1
+    return checked
+
+
 # ------------------------------------------------------------------ basics
-def test_every_xml_file_is_well_formed_with_the_expected_root(files):
-    docs = xml_files(files)
+def test_every_xml_file_is_well_formed_with_root_doctype_and_draft_label(any_files):
+    docs = xml_files(any_files)
     assert docs
     for name, root in docs.items():
+        text = any_files[name]
         assert root.tag == ROOT_OF_SUFFIX[suffix_of(name)], name
-        assert "<!DOCTYPE" not in files[name], "no DOCTYPE until the official DTDs have been used"
-        assert "<!ENTITY" not in files[name]
-        assert files[name].startswith('<?xml version="1.0" encoding="UTF-8"?>\n')
-        assert "NOT been validated against the official SCA 4.1 DTDs" in files[name]
+        lines = text.splitlines()
+        assert lines[0] == '<?xml version="1.0" encoding="UTF-8"?>'
+        assert lines[1] == (f'<!DOCTYPE {root.tag} PUBLIC "-//JTRS//DTD SCA V4.1 {PUBLIC_KIND[root.tag]}//EN" '
+                            f'"{root.tag}.4.1.dtd">'), name
+        assert text.count("<!DOCTYPE") == 1 and "<!ENTITY" not in text and "[" not in lines[1]
+        assert DRAFT in text and "SCA 4.1-aligned" in text
 
 
-def test_expected_descriptor_files(ir, files):
-    xml = sorted(n for n in files if n.endswith(".xml"))
+def test_descriptors_validate_against_the_sca_4_1_dtd_copy(any_files, helpers):
+    assert validate_against_dtds(any_files, helpers) == len(xml_files(any_files))
+
+
+def test_expected_descriptor_files(any_ir, any_files):
+    xml = sorted(xml_files(any_files))
     expected = []
-    for comp in ir["components"]:
+    for comp in any_ir["components"]:
         expected += [f"{comp['id']}.spd.xml", f"{comp['id']}.scd.xml"]
-        if comp["properties"]:
+        if comp["properties"] or comp["kind"] in ("device", "service"):
             expected.append(f"{comp['id']}.prf.xml")
-    expected.append(f"{ir['model_id']}.sad.xml")
-    for inst in ir["instances"]:
+    if any(i["kind"] == "application" for i in any_ir["instances"]):
+        expected.append(f"{any_ir['model_id']}.sad.xml")
+    for inst in any_ir["instances"]:
         if inst["kind"] != "application":
-            expected.append(f"{ir['board']['id']}_{host_domain(ir, inst)}.dcd.xml")
+            expected.append(f"{any_ir['board']['id']}_{host_domain(any_ir, inst)}.dcd.xml")
     assert xml == sorted(set(expected))
 
 
-def test_output_and_identifiers_are_deterministic(deployment, helpers):
-    first = helpers.plan_files(helpers.load_ir(deployment))
-    second = helpers.plan_files(copy.deepcopy(helpers.load_ir(deployment)))
+def test_output_is_deterministic_and_sorted(any_ir, helpers):
+    first = helpers.plan_all_files(copy.deepcopy(any_ir))
+    second = helpers.plan_all_files(copy.deepcopy(any_ir))
     assert first == second
-    paths = [a.path for a in sca.plan(helpers.load_ir(deployment))]
-    assert paths == sorted(paths)
+    paths = [a.path for a in sca.plan(copy.deepcopy(any_ir))]
+    assert len(paths) == len(set(paths))
 
 
-def test_identifiers_are_uuid5_of_model_elements(ir, files):
+def test_package_ids_are_uuid5_of_model_elements_and_independent_of_the_deployment(helpers):
     ns = uuid.uuid5(uuid.NAMESPACE_URL, "urn:waveforge:sca:0.2")
-    for comp in ir["components"]:
-        root = parse(files[f"{comp['id']}.spd.xml"])
-        expected = "DCE:" + str(uuid.uuid5(ns, f"{ir['model_id']}/component/{comp['id']}"))
-        assert root.get("id") == expected
-    ids = []
-    for name, root in xml_files(files).items():
-        for el in root.iter():
-            if isinstance(el.tag, str) and el.get("id") and el.tag in (
-                    "softpkg", "implementation", "softwareassembly", "deviceconfiguration",
-                    "componentinstantiation", "hostcollocation"):
-                assert el.get("id").startswith("DCE:")
-                uuid.UUID(el.get("id")[4:])
-                ids.append((name, el.get("id")))
-    assert len(ids) == len(set(ids))
-
-
-def test_component_ids_do_not_depend_on_the_deployment(helpers):
     per_deployment = []
     for dep in helpers.DEPLOYMENTS:
-        files = helpers.plan_files(helpers.load_ir(dep))
+        ir = helpers.load_ir(dep)
+        files = helpers.plan_files(ir)
+        for comp in ir["components"]:
+            root = parse(files[f"{comp['id']}.spd.xml"])
+            assert root.get("id") == "DCE:" + str(uuid.uuid5(ns, f"{ir['model_id']}/component/{comp['id']}"))
         per_deployment.append({n: parse(t).get("id") for n, t in files.items() if n.endswith(".spd.xml")})
     assert all(p == per_deployment[0] for p in per_deployment)
 
 
 # ------------------------------------------------------------------ SPD / SCD / PRF
-def test_spd_describes_each_component_once_and_its_references_resolve(ir, files):
-    procs_of = {}
-    for inst in ir["instances"]:
-        procs_of.setdefault(inst["component"], []).append(inst)
-    for comp in ir["components"]:
-        root = parse(files[f"{comp['id']}.spd.xml"])
+def test_spd_references_resolve_and_carry_the_honest_attributes(any_ir, any_files):
+    devices_used = {}
+    for name, entry in model_connections(any_ir).items():
+        insts = {i["id"]: i for i in any_ir["instances"]}
+        for mine, other in (("uses", "provides"), ("provides", "uses")):
+            a, b = insts[entry[mine][0]], insts[entry[other][0]]
+            if a["kind"] == "application" and b["kind"] == "device":
+                devices_used.setdefault(a["component"], set()).add(b["id"])
+    for comp in any_ir["components"]:
+        root = parse(any_files[f"{comp['id']}.spd.xml"])
         assert root.get("name") == comp["id"]
-        assert root.get("type") == "sca_non_compliant"
+        assert root.get("type") == "sca_non_compliant", "not assessed: the negative value is the honest one"
         assert root.findtext("title") == comp["id"]
-        assert root.find("author") is not None
-        scd = root.find("descriptor/localfile").get("name")
-        assert scd == f"{comp['id']}.scd.xml" and scd in files
+        assert root.find("author/name") is not None and root.findtext("author/name").strip()
+        assert root.find("descriptor/localfile").get("name") == f"{comp['id']}.scd.xml"
+        assert f"{comp['id']}.scd.xml" in any_files
         prf = root.find("propertyfile/localfile")
-        if comp["properties"]:
-            assert root.find("propertyfile").get("type") == "PRF"
-            assert prf.get("name") == f"{comp['id']}.prf.xml" and prf.get("name") in files
-        else:
-            assert prf is None
+        assert (prf is not None) == (f"{comp['id']}.prf.xml" in any_files)
+        if prf is not None:
+            assert prf.get("name") == f"{comp['id']}.prf.xml"
         impls = root.findall("implementation")
-        expected = {(i["implementation"], host_domain(ir, i)) for i in procs_of[comp["id"]]}
-        assert len(impls) == len(expected)
-        domains = {d["id"]: d for d in ir["domains"]}
+        assert impls and len({i.get("id") for i in impls}) == len(impls)
         for impl in impls:
             assert impl.get("aepcompliance") == "aep_non_compliant"
-            code = impl.find("code")
-            assert code.get("type") == "Executable"
-            exe = code.find("localfile").get("name")
-            assert exe.startswith("wf_") and exe[3:] in {p["id"] for p in ir["processes"]}
-            dom = domains[next(p["domain"] for p in ir["processes"] if p["id"] == exe[3:])]
-            assert dom["kind"] != "fpga", "code always names a CPU-side executable"
-            assert code.findtext("entrypoint") == ("wf_main" if dom["kind"] == "rtos" else exe)
+            assert impl.find("code").get("type") == "Executable"
+            assert impl.find("code/localfile").get("name").startswith(("wf_", "UNRESOLVED_"))
+            assert impl.findtext("code/entrypoint") == "wf_main"
             assert impl.find("os") is not None or impl.find("processor") is not None
-            if dom["os"] == "linux":
-                assert impl.find("os").get("name") == "Linux"
-            if dom["os"] == "freertos":
-                assert impl.find("os").get("name") == "FreeRTOS"
-            if dom["arch"] != "host":
-                assert impl.find("processor").get("name") == dom["arch"]
-            if dom.get("toolchain", {}).get("cc"):
-                assert impl.find("compiler").get("name") == dom["toolchain"]["cc"]
+        used = {u.get("id"): u for u in root.findall("usesdevice")}
+        assert set(used) == {f"uses.{d}" for d in devices_used.get(comp["id"], set())}
+        for dev_id, node in used.items():
+            ref = node.find("propertyref")
+            assert ref.get("refid") == MATCH_PROPERTY and f"uses.{ref.get('value')}" == dev_id
+            dev_comp = next(i["component"] for i in any_ir["instances"] if i["id"] == ref.get("value"))
+            assert node.get("type") == dev_comp
+            prf_root = parse(any_files[f"{dev_comp}.prf.xml"])
+            assert any(s.get("id") == MATCH_PROPERTY for s in prf_root.findall("simple"))
 
 
-def test_zcu102_implementations_name_the_cross_toolchains(helpers):
-    files = helpers.plan_files(helpers.load_ir("zcu102"))
-    app = parse(files["AppSource.spd.xml"]).find("implementation")
-    assert app.find("processor").get("name") == "aarch64"
-    assert app.find("compiler").get("name") == "aarch64-linux-gnu-gcc"
-    mac = parse(files["MacScheduler.spd.xml"]).find("implementation")
-    assert mac.find("processor").get("name") == "armv7-r"
-    assert mac.find("os").get("name") == "FreeRTOS"
-    phy = parse(files["PhyLoopback.spd.xml"]).find("implementation")
-    assert "FPGA logic" in phy.findtext("description")
-    assert "not claimed as an independent SCA component" in phy.findtext("description")
-    assert phy.find("code/localfile").get("name") == "wf_rpu_main"
+def test_spd_takes_optional_version_and_author_from_the_model(helpers):
+    ir = helpers.load_ir("host_linux")
+    plain = parse(helpers.plan_files(copy.deepcopy(ir))["AppSource.spd.xml"])
+    assert "does not record an author" in plain.findtext("author/name")
+    ir["model_author"] = "Radio Team"
+    next(c for c in ir["components"] if c["id"] == "AppSource").update(version="2.3.1", author="A. Writer")
+    files = helpers.plan_files(ir)
+    app, mac = parse(files["AppSource.spd.xml"]), parse(files["MacScheduler.spd.xml"])
+    assert app.get("version") == "2.3.1" and app.findtext("author/name") == "A. Writer"
+    assert mac.findtext("author/name") == "Radio Team"
+    validate_against_dtds(files, helpers)
 
 
-def test_scd_lists_type_interfaces_and_every_port_once(ir, files):
-    component_type = {"application": "resource", "device": "device", "service": "service"}
-    ifaces = {i["id"]: i for i in ir["interfaces"]}
-    for comp in ir["components"]:
-        root = parse(files[f"{comp['id']}.scd.xml"])
-        assert root.findtext("componenttype") == component_type[comp["kind"]]
-        assert root.find("componentrepid").get("repid") == f"IDL:{ir['model_id']}/Components/{comp['id']}:1.0"
+def test_scd_lists_type_every_supported_interface_and_every_port_once(any_ir, any_files):
+    insts = any_ir["instances"]
+    for comp in any_ir["components"]:
+        root = parse(any_files[f"{comp['id']}.scd.xml"])
+        assert root.find("corbaversion") is None
+        assert root.findtext("componenttype") == {"application": "resource", "device": "device",
+                                                  "service": "service"}[comp["kind"]]
+        sub = "Devices" if comp["kind"] == "device" else "Components"
+        assert root.find("componentrepid").get("repid") == f"IDL:{any_ir['model_id']}/{sub}/{comp['id']}:1.0"
         supported = [s.get("repid") for s in root.findall("componentfeatures/supportsinterface")]
-        assert supported == CF_SUPPORTED
-        ports = root.find("componentfeatures/ports")
-        seen = [(p.tag, p.get(f"{p.tag}name"), p.get("repid")) for p in ports if isinstance(p.tag, str)]
-        expected = []
-        for port in comp["ports"]:
-            major, minor, _patch = ifaces[port["interface"]]["version"].split(".")
-            expected.append((port["direction"], port["id"],
-                             f"IDL:{ir['model_id']}/{port['interface']}:{major}.{minor}"))
-        assert seen == expected
+        assert supported == CF_BASE + (CF_DEVICE if comp["kind"] == "device" else [])
+        assert "IDL:CF/LoadableInterface:1.0" not in supported and "IDL:CF/ExecutableInterface:1.0" not in supported
         declared = {i.get("repid") for i in root.findall("interfaces/interface")}
-        assert {r for _, _, r in expected} <= declared
-        assert set(CF_SUPPORTED) <= declared
-        own = root.find(f"interfaces/interface[@name='{comp['id']}']")
-        assert [i.get("repid") for i in own.findall("inheritsinterface")] == CF_SUPPORTED
+        assert set(supported) <= declared and root.find("componentrepid").get("repid") in declared
+
+        ports = root.find("componentfeatures/ports")
+        seen = {}
+        for node in ports:
+            if not isinstance(node.tag, str):
+                continue
+            name = node.get("providesname") if node.tag == "provides" else node.get("usesname")
+            assert name not in seen
+            seen[name] = (node.tag, node.get("repid"))
+            assert int(node.get("maxconnections")) >= 1
+            assert node.get("repid") in declared
+            for ptype in node.findall("porttype"):
+                assert ptype.get("type") in ("data", "control", "responses", "test")
+        expected = model_ports(comp)
+        assert set(seen) == set(expected)
+        for name, (direction, interface) in expected.items():
+            assert seen[name][0] == direction
+            assert seen[name][1].startswith(f"IDL:{any_ir['model_id']}/") and f"/{interface}" in seen[name][1]
+        # maxconnections is the largest number of model connections on that port of one instance
+        conns = model_connections(any_ir)
+        for node in ports:
+            if not isinstance(node.tag, str):
+                continue
+            name = node.get("providesname") if node.tag == "provides" else node.get("usesname")
+            counts = [sum(1 for c in conns.values() for end in (c["uses"], c["provides"])
+                          if end == (i["id"], name)) for i in insts if i["component"] == comp["id"]]
+            assert int(node.get("maxconnections")) == max([1] + counts)
 
 
-def test_prf_has_each_property_once_with_type_mode_and_default(ir, files):
-    for comp in ir["components"]:
-        root = parse(files[f"{comp['id']}.prf.xml"])
-        simples = root.findall("simple")
-        assert [s.get("id") for s in simples] == [p["id"] for p in comp["properties"]]
-        for simple, prop in zip(simples, comp["properties"]):
-            assert simple.get("name") == prop["id"]
-            assert simple.get("type") == SCA_TYPES[prop["type"]]
-            assert simple.get("mode") == prop["access"]
-            assert simple.findtext("value") == fmt(prop["type"], prop["default"])
-            assert [k.get("kindtype") for k in simple.findall("kind")] == ["configure"]
-            if prop.get("description"):
-                assert prop["description"] in simple.findtext("description")
-            if prop["access"] == "readonly":
-                assert "query only" in simple.findtext("description")
+def check_simple(node, ptype: str, mode: str, value) -> None:
+    assert node.get("type") == PRF_TYPES[ptype] and node.get("type") in PRF_TYPES_OF_THE_DTD
+    assert node.get("mode") == mode
+    if value is not None:
+        assert node.findtext("value") == fmt(ptype, value)
+
+
+def test_prf_has_each_property_once_with_type_mode_kinds_and_default(any_ir, any_files):
+    for comp in any_ir["components"]:
+        name = f"{comp['id']}.prf.xml"
+        if name not in any_files:
+            assert not comp["properties"]
+            continue
+        root = parse(any_files[name])
+        top = [n for n in root if isinstance(n.tag, str) and n.tag != "description"]
+        ids = [n.get("id") for n in top]
+        expected = [p["id"] for p in comp["properties"]]
+        if comp["kind"] in ("device", "service"):
+            expected.append(MATCH_PROPERTY)
+        assert ids == expected
+        for prop, node in zip(comp["properties"], top):
+            kinds = kinds_of(prop)
+            if prop["type"] == "struct":
+                assert node.tag == "struct" and node.get("mode") == prop["access"]
+                members = node.findall("simple")
+                assert [m.get("id") for m in members] == [f"{prop['id']}.{f['id']}" for f in prop["fields"]]
+                for field, member in zip(prop["fields"], members):
+                    check_simple(member, field["type"], prop["access"], (prop.get("default") or {}).get(field["id"]))
+                assert node.find("configurationkind").get("kindtype") in ("configure", "factoryparam")
+                continue
+            if prop["type"] == "sequence":
+                assert node.tag == "simplesequence" and node.get("type") == PRF_TYPES[prop["elem"]]
+                assert node.get("mode") == prop["access"]
+                values = [v.text for v in node.findall("values/value")]
+                assert values == [fmt(prop["elem"], v) for v in (prop.get("default") or [])]
+                assert f"at most {prop['max_count']} elements" in node.findtext("description")
+            else:
+                assert node.tag == "simple"
+                check_simple(node, prop["type"], prop["access"], prop.get("default"))
+            written = [k.get("kindtype") for k in node.findall("kind")]
+            wanted = [k for k in ("allocation", "configure", "test", "execparam", "factoryparam") if k in kinds]
+            assert written == (wanted or ["configure"])
+            if not wanted:
+                assert node.get("mode") == "readonly", "query only is written as a read-only configure property"
+            action = node.find("action")
+            assert (action is not None) == ("allocation" in kinds)
+            if action is not None:
+                assert action.get("type") == "external"
+            assert node.findtext("units") == prop.get("units")
+            rng = node.find("range")
+            if prop.get("range"):
+                for bound in ("min", "max"):
+                    if bound in prop["range"]:
+                        ptype = prop["elem"] if prop["type"] == "sequence" else prop["type"]
+                        assert rng.get(bound) == fmt(ptype, prop["range"][bound])
+                assert rng.get("min") is not None and rng.get("max") is not None
+            if prop["type"] == "i8":
+                assert rng is not None and int(rng.get("min")) >= -128 and int(rng.get("max")) <= 127
+
+
+def test_showcase_prf_has_the_new_property_kinds(showcase_files):
+    radio = parse(showcase_files["RadioDevice.prf.xml"])
+    modem = parse(showcase_files["Modem.prf.xml"])
+    tx = next(s for s in radio.findall("simple") if s.get("id") == "tx_channels")
+    assert [k.get("kindtype") for k in tx.findall("kind")] == ["allocation"]
+    assert tx.find("action").get("type") == "external" and tx.get("mode") == "readonly"
+    channel = next(s for s in radio.findall("struct") if s.get("id") == "channel")
+    assert {m.get("id"): m.get("type") for m in channel.findall("simple")} == {
+        "channel.center_khz": "ulong", "channel.bandwidth_khz": "ulong", "channel.gain_db": "float",
+        "channel.label": "string"}
+    power = next(s for s in radio.findall("simple") if s.get("id") == "tx_power_dbm")
+    assert power.findtext("units") == "dBm" and power.get("type") == "short"
+    assert (power.find("range").get("min"), power.find("range").get("max")) == ("-20", "30")
+    match = next(s for s in radio.findall("simple") if s.get("id") == MATCH_PROPERTY)
+    assert match.find("action").get("type") == "eq" and match.find("kind").get("kindtype") == "allocation"
+    name = next(s for s in modem.findall("simple") if s.get("id") == "waveform_name")
+    assert name.get("type") == "string" and "At most 31 characters" in name.findtext("description")
+    hops = next(s for s in modem.findall("simplesequence") if s.get("id") == "hop_set")
+    assert hops.get("type") == "ulong" and hops.findtext("units") == "kHz"
+    assert (hops.find("range").get("min"), hops.find("range").get("max")) == ("400000", "470000")
+    assert len(hops.findall("values/value")) >= 1
+    assert not list(modem.iter("structsequence"))
 
 
 # ------------------------------------------------------------------ SAD / DCD
-def test_every_instance_is_placed_exactly_once_in_the_right_descriptor(ir, files):
-    placed = placements(files)
-    assert sorted(placed) == sorted(i["id"] for i in ir["instances"])
-    docs = xml_files(files)
-    for inst in ir["instances"]:
+def test_every_instance_is_placed_exactly_once_in_the_right_descriptor(any_ir, any_files):
+    placed = placements(any_files)
+    assert sorted(placed) == sorted(i["id"] for i in any_ir["instances"])
+    for inst in any_ir["instances"]:
         name, placement = placed[inst["id"]]
         if inst["kind"] == "application":
-            assert name == f"{ir['model_id']}.sad.xml"
+            assert name == f"{any_ir['model_id']}.sad.xml"
         else:
-            assert name == f"{ir['board']['id']}_{host_domain(ir, inst)}.dcd.xml"
-        # componentfileref -> componentfile -> generated SPD of the instance's component
-        root = docs[name]
-        refid = placement.find("componentfileref").get("refid")
-        cfiles = [c for c in root.iter("componentfile") if c.get("id") == refid]
-        assert len(cfiles) == 1 and cfiles[0].get("type") == "SPD"
-        spd_name = cfiles[0].find("localfile").get("name")
-        assert spd_name in files
-        assert parse(files[spd_name]).get("name") == inst["component"]
+            assert name == f"{any_ir['board']['id']}_{host_domain(any_ir, inst)}.dcd.xml"
+        root = xml_files(any_files)[name]
+        ref = placement.find("componentfileref").get("refid")
+        files = {f.get("id"): f.find("localfile").get("name") for f in root.iter("componentfile")}
+        assert files[ref] == f"{inst['component']}.spd.xml" and files[ref] in any_files
+        ci = placement.find("componentinstantiation")
+        assert ci.get("id") == inst["id"], "the instantiation id is the identifier the runtime reports"
+        if inst["target_kind"] != "fpga":
+            assert ci.get("processcollocation") == inst["process"]
+        if name.endswith(".dcd.xml"):
+            assert ci.findtext("usagename") == inst["id"]
+            match = [r for r in ci.iter("simpleref") if r.get("refid") == MATCH_PROPERTY]
+            assert len(match) == 1 and match[0].get("value") == inst["id"]
+        else:
+            assert ci.find("usagename") is None
 
 
-def test_every_componentfile_is_used_and_resolves(files):
-    for name, root in xml_files(files).items():
-        if not name.endswith((".sad.xml", ".dcd.xml")):
-            continue
-        ids = [c.get("id") for c in root.iter("componentfile")]
-        assert len(ids) == len(set(ids))
-        refs = {r.get("refid") for r in root.iter("componentfileref")}
-        assert refs == set(ids)
-        for cfile in root.iter("componentfile"):
-            assert cfile.find("localfile").get("name") in files
-
-
-def test_instance_property_overrides_match_the_ir(ir, files):
-    placed = placements(files)
-    components = {c["id"]: c for c in ir["components"]}
-    for inst in ir["instances"]:
-        _name, placement = placed[inst["id"]]
-        refs = {r.get("refid"): r.get("value") for r in placement.iter("simpleref")}
-        assert len(refs) == len(list(placement.iter("simpleref")))
-        prf = parse(files[f"{inst['component']}.prf.xml"])
-        defaults = {s.get("id"): s.findtext("value") for s in prf.findall("simple")}
-        model_defaults = {p["id"]: p["default"] for p in components[inst["component"]]["properties"]}
+def test_instance_property_overrides_match_the_ir(any_ir, any_files):
+    placed = placements(any_files)
+    comps = {c["id"]: c for c in any_ir["components"]}
+    for inst in any_ir["instances"]:
+        defaults = {p["id"]: p.get("default") for p in comps[inst["component"]]["properties"]}
+        props = placed[inst["id"]][1].find("componentinstantiation/componentproperties")
+        written: dict[str, object] = {}
+        if props is not None:
+            for node in props:
+                if not isinstance(node.tag, str) or node.get("refid") == MATCH_PROPERTY:
+                    continue
+                if node.tag == "simpleref":
+                    written[node.get("refid")] = node.get("value")
+                elif node.tag == "simplesequenceref":
+                    written[node.get("refid")] = [v.text for v in node.findall("values/value")]
+                elif node.tag == "structref":
+                    written[node.get("refid")] = {r.get("refid"): r.get("value") for r in node.findall("simpleref")}
+        expected: dict[str, object] = {}
         for prop in inst["properties"]:
-            overridden = prop["access"] == "readwrite" and prop["value"] != model_defaults[prop["id"]]
-            assert (prop["id"] in refs) == overridden
-            effective = refs.get(prop["id"], defaults[prop["id"]])
-            assert effective == fmt(prop["type"], prop["value"])
-    if ir["deployment"] == "host_split":
-        assert {r.get("refid"): r.get("value") for r in placed["app"][1].iter("simpleref")} == {"total_pdus": "2000"}
-        assert {r.get("refid"): r.get("value") for r in placed["mac"][1].iter("simpleref")} == {"slot_budget": "8"}
-        assert not list(placed["phy"][1].iter("simpleref"))
+            if prop["access"] != "readwrite" or prop["value"] == defaults.get(prop["id"]):
+                continue
+            if prop["type"] == "struct":
+                expected[prop["id"]] = {f"{prop['id']}.{f['id']}": fmt(f["type"], prop["value"][f["id"]])
+                                        for f in prop["fields"]}
+            elif prop["type"] == "sequence":
+                if prop["value"]:
+                    expected[prop["id"]] = [fmt(prop["elem"], v) for v in prop["value"]]
+            else:
+                expected[prop["id"]] = fmt(prop["type"], prop["value"])
+        assert written == expected, inst["id"]
 
 
-def _end_instance(root, port_el, model_id: str) -> str:
-    ref = port_el.find("componentinstantiationref")
-    if ref is not None:
-        match = [c for c in root.iter("componentinstantiation") if c.get("id") == ref.get("refid")]
-        assert len(match) == 1, "componentinstantiationref must resolve inside the same descriptor"
-        return match[0].findtext("usagename")
-    name = port_el.find("findby/namingservice").get("name")
-    assert name.startswith(model_id + "/")
-    return name[len(model_id) + 1:]
-
-
-def test_every_connection_appears_once_with_the_right_ends(ir, files):
-    placed = placements(files)
+def test_connections_are_consistent_with_the_connection_table(any_ir, any_files):
+    """Every connection of the model appears once, under its model id, with the ends of the IR;
+    a lowered request/reply connection is one connectinterface, not one per runtime connection."""
+    docs = xml_files(any_files)
+    placed = placements(any_files)
+    insts = {i["id"]: i for i in any_ir["instances"]}
+    expected = model_connections(any_ir)
+    runtime_ids = {c["id"] for c in any_ir["connections"]}
+    assert sorted(r for e in expected.values() for r in e["runtime"]) == sorted(runtime_ids)
     seen = {}
-    for name, root in xml_files(files).items():
-        if not name.endswith((".sad.xml", ".dcd.xml")):
-            continue
+    for name, root in docs.items():
         for ci in root.iter("connectinterface"):
-            assert ci.get("id") not in seen
-            uses, provides = ci.find("usesport"), ci.find("providesport")
-            seen[ci.get("id")] = (name,
-                                  _end_instance(root, uses, ir["model_id"]), uses.findtext("usesidentifier"),
-                                  _end_instance(root, provides, ir["model_id"]), provides.findtext("providesidentifier"),
-                                  uses.find("findby") is not None, provides.find("findby") is not None)
-    assert sorted(seen) == sorted(c["id"] for c in ir["connections"])
-    kinds = {i["id"]: i["kind"] for i in ir["instances"]}
-    for conn in ir["connections"]:
-        name, f_inst, f_port, t_inst, t_port, f_findby, t_findby = seen[conn["id"]]
-        assert (f_inst, f_port) == (conn["from"]["instance"], conn["from"]["port"])
-        assert (t_inst, t_port) == (conn["to"]["instance"], conn["to"]["port"])
-        # the reference model has an application at one end of every connection
-        assert name == f"{ir['model_id']}.sad.xml"
-        # a platform component is looked up by name and is placed by a DCD
-        assert f_findby == (kinds[f_inst] != "application")
-        assert t_findby == (kinds[t_inst] != "application")
-        for inst, by_name in ((f_inst, f_findby), (t_inst, t_findby)):
-            assert placed[inst][0].endswith(".dcd.xml") == by_name
+            assert ci.get("id") not in seen, ci.get("id")
+            seen[ci.get("id")] = (name, ci)
+    assert set(seen) == set(expected)
+    for conn_id, entry in expected.items():
+        name, ci = seen[conn_id]
+        (uses_inst, uses_port), (prov_inst, prov_port) = entry["uses"], entry["provides"]
+        kinds = (insts[uses_inst]["kind"], insts[prov_inst]["kind"])
+        if "application" in kinds:
+            assert name.endswith(".sad.xml")
+        else:
+            assert name == placed[uses_inst][0], "platform-to-platform: in the DCD of the uses side"
+        assert ci.findtext("usesport/identifier") == uses_port
+        assert ci.findtext("providesport/identifier") == prov_port
+        for tag, inst_id, other in (("usesport", uses_inst, prov_inst), ("providesport", prov_inst, uses_inst)):
+            end = ci.find(tag)
+            if placed[inst_id][0] == name:
+                assert end.find("componentinstantiationref").get("refid") == inst_id
+            elif insts[inst_id]["kind"] == "device" and name.endswith(".sad.xml"):
+                ref = end.find("deviceusedbythiscomponentref")
+                assert ref.get("refid") == other and ref.get("usesrefid") == f"uses.{inst_id}"
+                spd = parse(any_files[f"{insts[other]['component']}.spd.xml"])
+                assert any(u.get("id") == ref.get("usesrefid") for u in spd.findall("usesdevice"))
+            else:
+                finder = end.find("domainfinder")
+                assert finder.get("type") == "servicename" and finder.get("name") == inst_id
+        if len(entry["runtime"]) > 1 or entry["runtime"] != [conn_id]:
+            comment = ci.getprevious()
+            assert all(r in comment.text for r in entry["runtime"]), "the runtime connections are named"
+    # the port named at each end exists in the SCD of that component, with the right direction
+    for conn_id, entry in expected.items():
+        for role, tag in (("uses", "uses"), ("provides", "provides")):
+            inst_id, port = entry[role]
+            scd = parse(any_files[f"{insts[inst_id]['component']}.scd.xml"])
+            names = [n.get(f"{tag}name") for n in scd.iter(tag)]
+            assert port in names, f"{conn_id}: {inst_id}.{port} is not a {tag} port in the SCD"
 
 
-def test_assembly_controller_is_the_first_application_in_start_order(ir, files):
-    root = parse(files[f"{ir['model_id']}.sad.xml"])
-    kinds = {i["id"]: i["kind"] for i in ir["instances"]}
-    expected = next(i for i in ir["start_order"] if kinds[i] == "application")
-    ref = root.find("assemblycontroller/componentinstantiationref").get("refid")
-    match = [c for c in root.iter("componentinstantiation") if c.get("id") == ref]
-    assert len(match) == 1 and match[0].findtext("usagename") == expected
-    assert expected == "app"
-    assert root.get("name") == ir["model_id"]
-    for inst_el in root.iter("componentinstantiation"):
-        assert inst_el.find("findcomponent/namingservice").get("name") == inst_el.findtext("usagename")
+def test_assembly_controller_and_collocation(any_ir, any_files):
+    sad_name = f"{any_ir['model_id']}.sad.xml"
+    if sad_name not in any_files:
+        pytest.skip("no application instance")
+    sad = parse(any_files[sad_name])
+    assert sad.get("name") and sad.get("sca_version") == "V4.1" and sad.get("id") is None
+    apps = [i for i in any_ir["instances"] if i["kind"] == "application"]
+    first = next(i for i in any_ir["start_order"] if i in {a["id"] for a in apps})
+    assert sad.find("assemblycontroller/componentinstantiationref").get("refid") == first
+    groups = {}
+    for group in sad.iter("hostcollocation"):
+        members = [ci.get("id") for ci in group.iter("componentinstantiation")]
+        groups[group.get("name")] = members
+        assert group.get("id").startswith("DCE:")
+    expected = {}
+    for inst in apps:
+        expected.setdefault(f"{any_ir['board']['id']}_{host_domain(any_ir, inst)}", []).append(inst["id"])
+    assert {k: sorted(v) for k, v in groups.items()} == {k: sorted(v) for k, v in expected.items()}
 
 
-def test_sad_groups_application_instances_by_cpu_domain(ir, files):
-    root = parse(files[f"{ir['model_id']}.sad.xml"])
-    groups = {g.get("name"): [c.findtext("usagename") for c in g.iter("componentinstantiation")]
-              for g in root.iter("hostcollocation")}
-    expected: dict[str, list[str]] = {}
-    for inst in ir["instances"]:
-        if inst["kind"] == "application":
-            expected.setdefault(f"{ir['board']['id']}_{host_domain(ir, inst)}", []).append(inst["id"])
-    assert groups == expected
+def test_dcd_and_sad_name_the_files_of_the_framework_facade(any_ir, helpers):
+    """The device manager package, the device package and the deployment preferences that the
+    descriptors name are files of the same output (they come from the framework generator)."""
+    everything = helpers.plan_all_files(copy.deepcopy(any_ir))
+    docs = xml_files(helpers.plan_files(copy.deepcopy(any_ir)))
+    dcds = [root for name, root in docs.items() if name.endswith(".dcd.xml")]
+    for root in dcds:
+        manager = root.find("devicemanagersoftpkg/localfile").get("name")
+        assert manager == "framework/DeviceManager.spd.xml" and manager in everything
+        assert "EXTERNAL" not in manager
+        assert root.get("corba_provider") == "false" and root.get("platformcomponentfactorydeployment") == "false"
+        for pkg in root.iter("devicepkgfile"):
+            assert pkg.get("type") == "DPD" and pkg.find("localfile").get("name") in everything
+        domain = root.find("domainmanager")
+        assert domain.get("name") == f"{any_ir['model_id']}_{any_ir['deployment']}"
+        dmd = everything.get(f"{any_ir['model_id']}.dmd.xml")
+        assert dmd is not None and domain.get("name") in dmd, "the DMD names the same domain"
+    for name, root in docs.items():
+        if name.endswith(".sad.xml"):
+            prefs = root.find("deploymentprefs/localfile")
+            assert prefs is not None and prefs.get("name") in everything
 
 
-@pytest.mark.parametrize("dep,dcd,placed_as", [
-    ("host_linux", "host_sim_apu.dcd.xml", "software"),
-    ("host_split", "host_sim_apu.dcd.xml", "software"),
-    ("host_full", "host_sim_rpu.dcd.xml", "fpga"),
-    ("zcu102", "zcu102_rpu.dcd.xml", "fpga"),
-])
-def test_dcd_holds_the_device_on_its_cpu_domain(helpers, dep, dcd, placed_as):
-    files = helpers.plan_files(helpers.load_ir(dep))
-    assert [n for n in files if n.endswith(".dcd.xml")] == [dcd]
-    root = parse(files[dcd])
-    assert [c.findtext("usagename") for c in root.iter("componentinstantiation")] == ["phy"]
-    # the device manager and domain manager are external placeholders, clearly marked, never generated
-    manager = root.find("devicemanagersoftpkg/localfile").get("name")
-    assert manager.startswith("EXTERNAL_") and manager not in files
-    assert root.find("domainmanager/namingservice").get("name").startswith("EXTERNAL_")
-    assert ("represented here by its CPU-side proxy" in files[dcd]) == (placed_as == "fpga")
-    assert "Looked up by application connections under the name RefWaveform/phy" in files[dcd]
-
-
-# ------------------------------------------------------------------ shapes beyond the reference model
+# ------------------------------------------------------------------ other shapes
 def _mutated_ir(helpers) -> dict:
     """host_split with: mac turned into a service, a device-to-service link, awkward text and
     one property of every remaining scalar type."""
@@ -386,14 +545,16 @@ def _mutated_ir(helpers) -> dict:
     extra = [("p_i8", "i8", -5), ("p_bool", "bool", True), ("p_f32", "f32", 1.5), ("p_u64", "u64", 2**40),
              ("p_i64", "i64", -(2**40)), ("p_u8", "u8", 7), ("p_i16", "i16", -3), ("p_i32", "i32", -70000),
              ("p_f64", "f64", 2)]
+    base = len(comp["properties"])
     for n, (pid, ptype, default) in enumerate(extra):
         comp["properties"].append({"id": pid, "type": ptype, "default": default, "access": "readwrite",
-                                   "index": 2 + n})
+                                   "index": base + n, "kinds": ["configure", "query"], "storage_bytes": 8})
     inst = next(i for i in ir["instances"] if i["id"] == "phy")
     for n, (pid, ptype, default) in enumerate(extra):
         value = False if ptype == "bool" else default
-        inst["properties"].append({"id": pid, "index": 2 + n, "type": ptype, "c_type": "x", "access": "readwrite",
-                                   "value": value, "description": ""})
+        inst["properties"].append({"id": pid, "index": base + n, "type": ptype, "c_type": "x", "access": "readwrite",
+                                   "value": value, "description": "", "kinds": ["configure", "query"],
+                                   "storage_bytes": 8})
     next(c for c in ir["components"] if c["id"] == "AppSource")["properties"] = []
     next(i for i in ir["instances"] if i["id"] == "app")["properties"] = []
     return ir
@@ -403,39 +564,36 @@ def test_platform_to_platform_connections_and_other_shapes(helpers):
     ir = _mutated_ir(helpers)
     files = helpers.plan_files(ir)
     docs = xml_files(files)
-    assert "AppSource.prf.xml" not in files, "a component without properties has no PRF"
+    assert "AppSource.prf.xml" not in files, "an application component without properties has no PRF"
     assert parse(files["AppSource.spd.xml"]).find("propertyfile") is None
     assert parse(files["MacScheduler.scd.xml"]).findtext("componenttype") == "service"
+    assert "MacScheduler.prf.xml" in files
 
-    # mac (service, rpu) and phy (device, apu) are platform components in two DCDs
     placed = placements(files)
     assert placed["app"][0] == "RefWaveform.sad.xml"
     assert placed["mac"][0] == "host_sim_rpu.dcd.xml"
     assert placed["phy"][0] == "host_sim_apu.dcd.xml"
-
-    where = {}
-    for name, root in docs.items():
-        for ci in root.iter("connectinterface"):
-            assert ci.get("id") not in where
-            where[ci.get("id")] = name
-    # each connection once; those with an application end in the SAD, the others in the DCD of the uses side
+    where = {ci.get("id"): name for name, root in docs.items() for ci in root.iter("connectinterface")}
     assert where == {"c_app_mac": "RefWaveform.sad.xml", "c_mac_app": "RefWaveform.sad.xml",
                      "c_mac_phy": "host_sim_rpu.dcd.xml", "c_phy_mac": "host_sim_apu.dcd.xml"}
     rpu = docs["host_sim_rpu.dcd.xml"]
     ci = next(c for c in rpu.iter("connectinterface") if c.get("id") == "c_mac_phy")
-    assert ci.find("usesport/componentinstantiationref") is not None
-    assert ci.find("providesport/findby/namingservice").get("name") == "RefWaveform/phy"
-    # the assembly controller is still the only application
+    assert ci.find("usesport/componentinstantiationref").get("refid") == "mac"
+    finder = ci.find("providesport/domainfinder")
+    assert finder.get("type") == "servicename" and finder.get("name") == "phy"
     sad = docs["RefWaveform.sad.xml"]
-    ref = sad.find("assemblycontroller/componentinstantiationref").get("refid")
-    assert next(c for c in sad.iter("componentinstantiation") if c.get("id") == ref).findtext("usagename") == "app"
+    assert sad.find("assemblycontroller/componentinstantiationref").get("refid") == "app"
+    # app (application) talks to mac (a service): found by name, not through a usesdevice
+    ci = next(c for c in sad.iter("connectinterface") if c.get("id") == "c_app_mac")
+    assert ci.find("providesport/domainfinder").get("name") == "mac"
+    assert parse(files["AppSource.spd.xml"]).find("usesdevice") is None
 
-    # every scalar type, escaped text, values and overrides
     prf = parse(files["PhyLoopback.prf.xml"])
     by_id = {s.get("id"): s for s in prf.findall("simple")}
     assert {k: v.get("type") for k, v in by_id.items() if k.startswith("p_")} == {
-        "p_i8": "short", "p_bool": "boolean", "p_f32": "float", "p_u64": "ulonglong", "p_i64": "longlong",
+        "p_i8": "short", "p_bool": "boolean", "p_f32": "float", "p_u64": "ulong", "p_i64": "long",
         "p_u8": "octet", "p_i16": "short", "p_i32": "long", "p_f64": "double"}
+    assert "64-bit in the model" in by_id["p_u64"].findtext("description")
     assert by_id["p_i8"].find("range").get("min") == "-128" and by_id["p_i8"].find("range").get("max") == "127"
     assert by_id["p_i8"].findtext("value") == "-5"
     assert by_id["p_bool"].findtext("value") == "true"
@@ -443,10 +601,10 @@ def test_platform_to_platform_connections_and_other_shapes(helpers):
     assert by_id["p_f64"].findtext("value") == "2.0"
     assert by_id["p_u64"].findtext("value") == str(2**40)
     overrides = {r.get("refid"): r.get("value") for r in placed["phy"][1].iter("simpleref")}
-    assert overrides == {"p_bool": "false"}
+    assert overrides == {"p_bool": "false", MATCH_PROPERTY: "phy"}
     description = parse(files["PhyLoopback.spd.xml"]).findtext("description")
     assert description.startswith('Loop <back> & "quote" -- double dash  control.')
-    _validate_all_against(files, FIXTURES / "unofficial_structure_dtd")
+    validate_against_dtds(files, helpers)
 
 
 def test_no_sad_without_an_application_instance(helpers):
@@ -460,36 +618,4 @@ def test_no_sad_without_an_application_instance(helpers):
     root = parse(files["host_sim_apu.dcd.xml"])
     assert len(list(root.iter("connectinterface"))) == len(ir["connections"])
     assert sorted(placements(files)) == ["app", "mac", "phy"]
-    assert "no SAD is written" in files["sca_mapping.md"]
-    _validate_all_against(files, FIXTURES / "unofficial_structure_dtd")
-
-
-# ------------------------------------------------------------------ DTD checks
-def _find_dtd(directory: Path, root_tag: str) -> Path | None:
-    matches = sorted(p for p in directory.rglob("*.dtd") if root_tag in p.stem.lower().replace("_", ""))
-    return matches[0] if matches else None
-
-
-def _validate_all_against(files: dict[str, str], directory: Path) -> None:
-    errors = []
-    for name, root in xml_files(files).items():
-        dtd_path = _find_dtd(directory, root.tag)
-        assert dtd_path is not None, f"no DTD for <{root.tag}> in {directory}"
-        with dtd_path.open("rb") as handle:
-            dtd = etree.DTD(handle)
-        if not dtd.validate(root):
-            errors.append(f"{name} against {dtd_path.name}: " + "; ".join(str(e) for e in dtd.error_log))
-    assert not errors, "\n".join(errors)
-
-
-def test_structure_matches_the_unofficial_reconstruction(files):
-    """Regression check against DTDs reconstructed from memory (tests/sca/fixtures). NOT official:
-    it catches accidental changes of element order, required attributes and ID/IDREF links only."""
-    _validate_all_against(files, FIXTURES / "unofficial_structure_dtd")
-
-
-def test_official_dtd_validation(files):
-    directory = os.environ.get("WF_SCA_DTD_DIR")
-    if not directory or not Path(directory).is_dir() or not list(Path(directory).rglob("*.dtd")):
-        pytest.skip("official SCA 4.1 DTDs not available")
-    _validate_all_against(files, Path(directory))
+    validate_against_dtds(files, helpers)

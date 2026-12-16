@@ -1,0 +1,24 @@
+    <value>0</value>
+    <!-- mode readonly with kind configure is the query-only form: PropertySet query returns it, PropertySet configure does not accept it. -->
+    <kind kindtype="configure"/>
+  </simple>
+  <simple id="w_u64" type="ulong" name="w_u64" mode="readwrite">
+    <description>Model type u64, property index 6, kinds configure, query. 64-bit in the model (u64); the SCA 4.1 simple types have no 64-bit integer, so it is declared as ulong. The runtime and the C++ adapter carry all 64 bits; a value outside 32 bits cannot be expressed by this descriptor type.</description>
+    <value>81985529216486895</value>
+    <kind kindtype="configure"/>
+  </simple>
+  <simple id="r_u64" type="ulong" name="r_u64" mode="readonly">
+    <description>Model type u64, property index 7, kinds query. Set by the component: a configure request is rejected. 64-bit in the model (u64); the SCA 4.1 simple types have no 64-bit integer, so it is declared as ulong. The runtime and the C++ adapter carry all 64 bits; a value outside 32 bits cannot be expressed by this descriptor type.</description>
+    <value>0</value>
+    <!-- mode readonly with kind configure is the query-only form: PropertySet query returns it, PropertySet configure does not accept it. -->
+    <kind kindtype="configure"/>
+  </simple>
+    <kind kindtype="configure"/>
+  </simple>
+  <simple id="w_i64" type="long" name="w_i64" mode="readwrite">
+    <description>Model type i64, property index 14, kinds configure, query. 64-bit in the model (i64); the SCA 4.1 simple types have no 64-bit integer, so it is declared as long. The runtime and the C++ adapter carry all 64 bits; a value outside 32 bits cannot be expressed by this descriptor type.</description>
+    <value>-1234567890123456789</value>
+    <kind kindtype="configure"/>
+  </simple>
+  <simple id="r_i64" type="long" name="r_i64" mode="readonly">
+    <description>Model type i64, property index 15, kinds query. Set by the component: a configure request is rejected. 64-bit in the model (i64); the SCA 4.1 simple types have no 64-bit integer, so it is declared as long. The runtime and the C++ adapter carry all 64 bits; a value outside 32 bits cannot be expressed by this descriptor type.</description>

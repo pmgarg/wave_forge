@@ -1,0 +1,24 @@
+sca_corba_client: model RefWaveform, scenario negative, references from rc_8ed8dc3/full/rev5.ior
+[ 1] resolve application                ok  RefWaveform.apu_main (identifier RefWaveform.apu_main, model RefWaveform)
+[ 2] resolve components                 ok  phy (PhyLoopback, device), app (AppSource, application), mac (MacScheduler, application)
+[ 3] application.initialize             ok
+[ 4] query phy                          ok  gain=1 loop_count=0
+[ 5] configure read-only phy.loop_count ok  refused as expected: CF::PropertySet::InvalidConfiguration: no property of 'phy' was configured: 'loop_count': read-only property [invalidProperties: loop_count=0]
+[ 6]   invalidProperties names it       ok  loop_count
+[ 7]   value unchanged                  ok  loop_count=0
+[ 8] configure phy.gain with a wrong type ok  refused as expected: CF::PropertySet::InvalidConfiguration: no property of 'phy' was configured: 'gain': the value is not of type unsigned long [invalidProperties: gain=not a number]
+[ 9] configure phy writable + read-only ok  refused as expected: CF::PropertySet::PartialConfiguration [invalidProperties: loop_count=0]
+[10] query app                          ok  total_pdus=2000 payload_len=64 pdus_ok=0
+[11] query mac                          ok  slot_budget=8 slots=0
+[12] configure unknown property of phy  ok  refused as expected: CF::PropertySet::InvalidConfiguration: no property of 'phy' was configured: 'wf_no_such_property': unknown property [invalidProperties: wf_no_such_property=1]
+[13] query unknown property of phy      ok  refused as expected: CF::UnknownProperties [invalidProperties: wf_no_such_property=(no value)]
+[14] runTest(4294967295) on phy         ok  refused as expected: CF::TestableInterface::UnknownTest
+[15] connectUsesPorts with an unknown port on phy ok  refused as expected: CF::PortAccessor::InvalidPort: port 'wf_no_such_port', connection 'wf_no_such_connection', errorCode 1
+[16] getProvidesPorts with an unknown port on phy ok  refused as expected: CF::PortAccessor::InvalidPort: port 'wf_no_such_port', connection '', errorCode 1
+[17] allocateCapacity of an unknown capacity on phy ok  refused as expected: CF::CapacityManagement::InvalidCapacity: allocateCapacity on 'phy': 'wf_no_such_capacity': unknown property [capacities: wf_no_such_capacity=1]
+[18] application.disconnectPorts with an unknown connection ok  refused as expected: CF::PortAccessor::InvalidPort: port '', connection 'wf_no_such_connection', errorCode 3
+[19] application.configure wf.heap_violations ok  refused as expected: CF::PropertySet::InvalidConfiguration: no property was configured: wf.heap_violations: read-only process property [invalidProperties: wf.heap_violations=1]
+[20] application.query unknown id       ok  refused as expected: CF::UnknownProperties [invalidProperties: nobody.nothing=(no value)]
+[21] application.releaseObject          ok  the server ends
+[22] call after releaseObject           ok  refused as expected: CORBA::TRANSIENT (the server is not reachable or the call was not completed)
+RESULT ok

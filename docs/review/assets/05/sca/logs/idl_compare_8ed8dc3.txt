@@ -1,0 +1,250 @@
+identical: attr CF::AdministratableInterface::adminState CF::AdministratableInterface::AdminType
+identical: attr CF::ApplicationFactory::name readonly string
+identical: attr CF::ApplicationManager::name readonly string
+identical: attr CF::CapacityManagement::usageState readonly CF::CapacityManagement::UsageType
+identical: attr CF::ComponentIdentifier::identifier readonly string
+identical: attr CF::ControllableInterface::started readonly boolean
+identical: attr CF::DeploymentAttributes::deployedComponents readonly CF::Components
+identical: attr CF::DeviceAttributes::operationalState readonly CF::DeviceAttributes::OperationalType
+identical: attr CF::DomainManager::applicationFactories readonly CF::Components
+identical: attr CF::DomainManager::applications readonly CF::Components
+identical: attr CF::DomainManager::domainManagerProfile readonly string
+identical: attr CF::DomainManager::fileMgr readonly CF::FileManager
+identical: attr CF::DomainManager::managers readonly CF::Components
+identical: attr CF::File::fileName readonly string
+identical: attr CF::File::filePointer readonly unsigned long
+identical: const CF::ExecutableInterface::CORE_AFFINITY_ID = 'CORE_AFFINITY'
+identical: const CF::ExecutableInterface::ENTRY_POINT_ID = 'ENTRY_POINT'
+identical: const CF::ExecutableInterface::EXEC_DEVICE_PROCESS_SPACE = 'DEVICE'
+identical: const CF::ExecutableInterface::PRIORITY_ID = 'PRIORITY'
+identical: const CF::ExecutableInterface::PROCESS_COLLOCATION_ID = 'PROCESS_COLLOCATION'
+identical: const CF::ExecutableInterface::STACK_SIZE_ID = 'STACK_SIZE'
+identical: const CF::FileSystem::AVAILABLE_SPACE = 'AVAILABLE_SPACE'
+identical: const CF::FileSystem::CREATED_TIME_ID = 'CREATED_TIME'
+identical: const CF::FileSystem::LAST_ACCESS_TIME_ID = 'LAST_ACCESS_TIME'
+identical: const CF::FileSystem::MODIFIED_TIME_ID = 'MODIFIED_TIME'
+identical: const CF::FileSystem::SIZE = 'SIZE'
+identical: enum CF::AdministratableInterface::AdminType {LOCKED, SHUTTING_DOWN, UNLOCKED}
+identical: enum CF::CapacityManagement::UsageType {IDLE, ACTIVE, BUSY}
+identical: enum CF::ComponentEnumType {APPLICATION_COMPONENT, MANAGEABLE_APPLICATION_COMPONENT, DEVICE_COMPONENT, LOADABLE_DEVICE_COMPONENT, EXECUTABLE_DEVICE_COMPONENT, MANAGEABLE_SERVICE_COMPONENT, SERVICE_COMPONENT, DEVICE_MANAGER_COMPONENT, DOMAIN_MANAGER_COMPONENT, APPLICATION_MANAGER_COMPONENT, APPLICATION_FACTORY_COMPONENT, APPLICATION_COMPONENT_FACTORY_COMPONENT, PLATFORM_COMPONENT_FACTORY_COMPONENT}
+identical: enum CF::DeviceAttributes::OperationalType {ENABLED, DISABLED}
+identical: enum CF::ErrorNumberType {CF_NOTSET, CF_E2BIG, CF_EACCES, CF_EAGAIN, CF_EBADF, CF_EBADMSG, CF_EBUSY, CF_ECANCELED, CF_ECHILD, CF_EDEADLK, CF_EDOM, CF_EEXIST, CF_EFAULT, CF_EFBIG, CF_EINPROGRESS, CF_EINTR, CF_EINVAL, CF_EIO, CF_EISDIR, CF_EMFILE, CF_EMLINK, CF_EMSGSIZE, CF_ENAMETOOLONG, CF_ENFILE, CF_ENODEV, CF_ENOENT, CF_ENOEXEC, CF_ENOLCK, CF_ENOMEM, CF_ENOSPC, CF_ENOSYS, CF_ENOTDIR, CF_ENOTEMPTY, CF_ENOTSUP, CF_ENOTTY, CF_ENXIO, CF_EPERM, CF_EPIPE, CF_ERANGE, CF_EROFS, CF_ESPIPE, CF_ESRCH, CF_ETIMEDOUT, CF_EXDEV}
+identical: enum CF::FileSystem::FileType {PLAIN, DIRECTORY, FILE_SYSTEM}
+identical: enum CF::LoadableInterface::LoadType {KERNEL_MODULE, DRIVER, SHARED_LIBRARY, EXECUTABLE}
+identical: exception CF::ApplicationFactory::CreateApplicationError {CF::ErrorNumberType errorNumber; string msg}
+identical: exception CF::ApplicationFactory::CreateApplicationRequestError {CF::DeviceAssignmentSequence invalidAssignments}
+identical: exception CF::ApplicationFactory::InvalidInitConfiguration {CF::Properties invalidProperties}
+identical: exception CF::CapacityManagement::InvalidCapacity {string msg; CF::Properties capacities}
+identical: exception CF::ComponentFactory::CreateComponentFailure {CF::ErrorNumberType errorNumber; string msg}
+identical: exception CF::ComponentRegistry::RegisterError {CF::ErrorNumberType errorNumber; string msg}
+identical: exception CF::ControllableInterface::StartError {CF::ErrorNumberType errorNumber; string msg}
+identical: exception CF::ControllableInterface::StopError {CF::ErrorNumberType errorNumber; string msg}
+identical: exception CF::DomainInstallation::ApplicationAlreadyInstalled {}
+identical: exception CF::DomainInstallation::ApplicationInstallationError {CF::ErrorNumberType errorNumber; string msg}
+identical: exception CF::DomainInstallation::ApplicationUninstallationError {CF::ErrorNumberType errorNumber; string msg}
+identical: exception CF::DomainInstallation::InvalidIdentifier {}
+identical: exception CF::EventChannelRegistry::AlreadyConnected {}
+identical: exception CF::EventChannelRegistry::InvalidEventChannelName {}
+identical: exception CF::EventChannelRegistry::NotConnected {}
+identical: exception CF::ExecutableInterface::ExecuteFail {CF::ErrorNumberType errorNumber; string msg}
+identical: exception CF::ExecutableInterface::InvalidFunction {}
+identical: exception CF::ExecutableInterface::InvalidOptions {CF::Properties invalidOpts}
+identical: exception CF::ExecutableInterface::InvalidParameters {CF::Properties invalidParms}
+identical: exception CF::ExecutableInterface::InvalidProcess {CF::ErrorNumberType errorNumber; string msg}
+identical: exception CF::File::IOException {CF::ErrorNumberType errorNumber; string msg}
+identical: exception CF::File::InvalidFilePointer {}
+identical: exception CF::FileException {CF::ErrorNumberType errorNumber; string msg}
+identical: exception CF::FileManager::InvalidFileSystem {}
+identical: exception CF::FileManager::MountPointAlreadyExists {}
+identical: exception CF::FileManager::NonExistentMount {}
+identical: exception CF::FileSystem::UnknownFileSystemProperties {CF::Properties invalidProperties}
+identical: exception CF::FullComponentRegistry::UnregisterError {CF::ErrorNumberType errorNumber; string msg}
+identical: exception CF::InvalidFileName {CF::ErrorNumberType errorNumber; string msg}
+identical: exception CF::InvalidObjectReference {string msg}
+identical: exception CF::InvalidProfile {}
+identical: exception CF::InvalidState {string msg}
+identical: exception CF::LifeCycle::InitializeError {CF::StringSequence errorMessages}
+identical: exception CF::LifeCycle::ReleaseError {CF::StringSequence errorMessages}
+identical: exception CF::LoadableInterface::InvalidLoadKind {}
+identical: exception CF::LoadableInterface::LoadFail {CF::ErrorNumberType errorNumber; string msg}
+identical: exception CF::PortAccessor::InvalidPort {CF::PortAccessor::ConnectionErrorType invalidConnections}
+identical: exception CF::PropertySet::InvalidConfiguration {string msg; CF::Properties invalidProperties}
+identical: exception CF::PropertySet::PartialConfiguration {CF::Properties invalidProperties}
+identical: exception CF::TestableInterface::UnknownTest {}
+identical: exception CF::UnknownProperties {CF::Properties invalidProperties}
+identical: interface CF::AdministratableInterface : 
+identical: interface CF::ApplicationFactory : 
+identical: interface CF::ApplicationManager : CF::ControllableInterface, CF::LifeCycle, CF::PortAccessor, CF::PropertySet, CF::TestableInterface
+identical: interface CF::CapacityManagement : 
+identical: interface CF::ComponentFactory : CF::LifeCycle
+identical: interface CF::ComponentIdentifier : 
+identical: interface CF::ComponentRegistry : 
+identical: interface CF::ControllableInterface : 
+identical: interface CF::DeploymentAttributes : 
+identical: interface CF::DeviceAttributes : CF::ComponentIdentifier
+identical: interface CF::DomainInstallation : 
+identical: interface CF::DomainManager : CF::ComponentIdentifier
+identical: interface CF::EventChannelRegistry : 
+identical: interface CF::ExecutableDeviceComponent : CF::DeviceComponent, CF::ExecutableInterface, CF::LoadableInterface
+identical: interface CF::ExecutableInterface : 
+identical: interface CF::File : 
+identical: interface CF::FileManager : CF::FileSystem
+identical: interface CF::FileSystem : 
+identical: interface CF::FullComponentRegistry : CF::ComponentRegistry
+identical: interface CF::LifeCycle : 
+identical: interface CF::LoadableInterface : 
+identical: interface CF::PortAccessor : 
+identical: interface CF::PropertySet : 
+identical: interface CF::ReleasableManager : 
+identical: interface CF::ResourceComponent : CF::ControllableInterface, CF::LifeCycle, CF::PortAccessor, CF::PropertySet, CF::TestableInterface
+identical: interface CF::TestableInterface : 
+identical: op CF::ApplicationFactory::create CF::ComponentType(in string name, in CF::Properties initConfiguration, in CF::DeviceAssignmentSequence deviceAssignments, in CF::Properties deploymentDependencies, in CF::ApplicationFactory::ExecutionAffinitySequence executionAffinityAssignments) raises(CF::ApplicationFactory::CreateApplicationError, CF::ApplicationFactory::CreateApplicationRequestError, CF::ApplicationFactory::InvalidInitConfiguration)
+identical: op CF::CapacityManagement::allocateCapacity boolean(in CF::Properties capacities) raises(CF::CapacityManagement::InvalidCapacity, CF::InvalidState)
+identical: op CF::CapacityManagement::deallocateCapacity void(in CF::Properties capacities) raises(CF::CapacityManagement::InvalidCapacity, CF::InvalidState)
+identical: op CF::ComponentFactory::createComponent CF::ComponentType(in string componentId, in CF::Properties qualifiers) raises(CF::ComponentFactory::CreateComponentFailure)
+identical: op CF::ComponentRegistry::registerComponent void(in CF::ComponentType registeringComponent) raises(CF::InvalidObjectReference, CF::ComponentRegistry::RegisterError)
+identical: op CF::ControllableInterface::start void() raises(CF::ControllableInterface::StartError)
+identical: op CF::ControllableInterface::stop void() raises(CF::ControllableInterface::StopError)
+identical: op CF::DomainInstallation::installApplication CF::ComponentType(in string profileFileName) raises(CF::InvalidProfile, CF::InvalidFileName, CF::DomainInstallation::ApplicationInstallationError, CF::DomainInstallation::ApplicationAlreadyInstalled)
+identical: op CF::DomainInstallation::uninstallApplication void(in string identifier) raises(CF::DomainInstallation::InvalidIdentifier, CF::DomainInstallation::ApplicationUninstallationError)
+identical: op CF::EventChannelRegistry::registerWithEventChannel void(in CORBA::Object registeringObject, in string registeringId, in string eventChannelName) raises(CF::InvalidObjectReference, CF::EventChannelRegistry::InvalidEventChannelName, CF::EventChannelRegistry::AlreadyConnected)
+identical: op CF::EventChannelRegistry::unregisterFromEventChannel void(in string unregisteringId, in string eventChannelName) raises(CF::EventChannelRegistry::InvalidEventChannelName, CF::EventChannelRegistry::NotConnected)
+identical: op CF::ExecutableInterface::execute CF::ExecutableInterface::ExecutionID_Type(in string filename, in CF::Properties options, in CF::Properties parameters) raises(CF::InvalidState, CF::ExecutableInterface::InvalidFunction, CF::ExecutableInterface::InvalidParameters, CF::ExecutableInterface::InvalidOptions, CF::InvalidFileName, CF::ExecutableInterface::ExecuteFail)
+identical: op CF::ExecutableInterface::terminate void(in CF::ExecutableInterface::ExecutionID_Type executionId) raises(CF::ExecutableInterface::InvalidProcess, CF::InvalidState)
+identical: op CF::File::close void() raises(CF::FileException)
+identical: op CF::File::read void(out CF::OctetSequence data, in unsigned long length) raises(CF::File::IOException)
+identical: op CF::File::setFilePointer void(in unsigned long filePointer) raises(CF::File::InvalidFilePointer, CF::FileException)
+identical: op CF::File::sizeOf unsigned long() raises(CF::FileException)
+identical: op CF::File::write void(in CF::OctetSequence data) raises(CF::File::IOException)
+identical: op CF::FileManager::getMounts CF::FileManager::MountSequence() raises()
+identical: op CF::FileManager::mount void(in string mountPoint, in CF::FileSystem file_System) raises(CF::InvalidFileName, CF::FileManager::InvalidFileSystem, CF::FileManager::MountPointAlreadyExists)
+identical: op CF::FileManager::unmount void(in string mountPoint) raises(CF::FileManager::NonExistentMount)
+identical: op CF::FileSystem::copy void(in string sourceFileName, in string destinationFileName) raises(CF::InvalidFileName, CF::FileException)
+identical: op CF::FileSystem::create CF::File(in string fileName) raises(CF::InvalidFileName, CF::FileException)
+identical: op CF::FileSystem::exists boolean(in string fileName) raises(CF::InvalidFileName)
+identical: op CF::FileSystem::list CF::FileSystem::FileInformationSequence(in string pattern) raises(CF::FileException, CF::InvalidFileName)
+identical: op CF::FileSystem::mkdir void(in string directoryName) raises(CF::InvalidFileName, CF::FileException)
+identical: op CF::FileSystem::open CF::File(in string fileName, in boolean read_Only) raises(CF::InvalidFileName, CF::FileException)
+identical: op CF::FileSystem::query void(inout CF::Properties fileSystemProperties) raises(CF::FileSystem::UnknownFileSystemProperties)
+identical: op CF::FileSystem::remove void(in string fileName) raises(CF::FileException, CF::InvalidFileName)
+identical: op CF::FileSystem::rmdir void(in string directoryName) raises(CF::InvalidFileName, CF::FileException)
+identical: op CF::FullComponentRegistry::unregisterComponent void(in string identifier) raises(CF::FullComponentRegistry::UnregisterError)
+identical: op CF::LifeCycle::initialize void() raises(CF::LifeCycle::InitializeError)
+identical: op CF::LifeCycle::releaseObject void() raises(CF::LifeCycle::ReleaseError)
+identical: op CF::LoadableInterface::load void(in CF::FileSystem fs, in string fileName, in CF::LoadableInterface::LoadType loadKind) raises(CF::InvalidState, CF::LoadableInterface::InvalidLoadKind, CF::InvalidFileName, CF::LoadableInterface::LoadFail)
+identical: op CF::LoadableInterface::unload void(in string fileName) raises(CF::InvalidState, CF::InvalidFileName)
+identical: op CF::PortAccessor::connectUsesPorts void(in CF::PortAccessor::Connections portConnections) raises(CF::PortAccessor::InvalidPort)
+identical: op CF::PortAccessor::disconnectPorts void(in CF::PortAccessor::Disconnections portDisconnections) raises(CF::PortAccessor::InvalidPort)
+identical: op CF::PortAccessor::getProvidesPorts void(inout CF::PortAccessor::Connections portConnections) raises(CF::PortAccessor::InvalidPort)
+identical: op CF::PropertySet::configure void(in CF::Properties configProperties) raises(CF::PropertySet::InvalidConfiguration, CF::PropertySet::PartialConfiguration)
+identical: op CF::PropertySet::query void(inout CF::Properties configProperties) raises(CF::UnknownProperties)
+identical: op CF::ReleasableManager::shutdown void() raises()
+identical: op CF::TestableInterface::runTest void(in unsigned long testid, inout CF::Properties testValues) raises(CF::TestableInterface::UnknownTest, CF::UnknownProperties)
+identical: struct CF::ApplicationFactory::ExecutionAffinityType {string componentId; string processCollocation; CF::ULongSeq coreAffinities}
+identical: struct CF::ComponentType {string identifier; string profile; CF::ComponentEnumType type; CORBA::Object componentObject; CF::Ports providesPorts; CF::Properties specializedInfo}
+identical: struct CF::DataType {string id; any value}
+identical: struct CF::DeviceAssignmentType {string componentId; string assignedDeviceId}
+identical: struct CF::ExecutableInterface::ExecutionID_Type {unsigned long long threadId; unsigned long long processId; string processCollocation; CF::ULongSeq cores}
+identical: struct CF::FileManager::MountType {string mountPoint; CF::FileSystem fs}
+identical: struct CF::FileSystem::FileInformationType {string name; CF::FileSystem::FileType kind; unsigned long long size; CF::Properties fileProperties}
+identical: struct CF::PortAccessType {string portName; CORBA::Object portReference}
+identical: struct CF::PortAccessor::ConnectionErrorType {CF::PortAccessor::ConnectionIdType portConnectionId; unsigned short errorCode}
+identical: struct CF::PortAccessor::ConnectionIdType {string connectionId; string portName}
+identical: struct CF::PortAccessor::ConnectionType {CF::PortAccessor::ConnectionIdType portConnectionId; CORBA::Object portReference}
+identical: typedef CF::ApplicationFactory::ExecutionAffinitySequence = sequence<CF::ApplicationFactory::ExecutionAffinityType>
+identical: typedef CF::Components = sequence<CF::ComponentType>
+identical: typedef CF::DeviceAssignmentSequence = sequence<CF::DeviceAssignmentType>
+identical: typedef CF::FileManager::MountSequence = sequence<CF::FileManager::MountType>
+identical: typedef CF::FileSystem::FileInformationSequence = sequence<CF::FileSystem::FileInformationType>
+identical: typedef CF::PortAccessor::Connections = sequence<CF::PortAccessor::ConnectionType>
+identical: typedef CF::PortAccessor::Disconnections = sequence<CF::PortAccessor::ConnectionIdType>
+identical: typedef CF::Ports = sequence<CF::PortAccessType>
+identical: typedef CF::Properties = sequence<CF::DataType>
+identical: typedef CF::StringSequence = sequence<string>
+DIFF generated: interface CF::DeviceComponent : CF::AdministratableInterface, CF::CapacityManagement, CF::DeviceAttributes, CF::ResourceComponent
+DIFF reference: interface CF::DeviceComponent : CF::AdministratableInterface, CF::AggregateDeviceAttributes, CF::CapacityManagement, CF::DeviceAttributes, CF::ResourceComponent
+DIFF generated: typedef CF::OctetSequence = sequence<octet>
+DIFF reference: typedef CF::OctetSequence = CF::OctetSeq
+DIFF generated: typedef CF::ULongSeq = sequence<unsigned long>
+DIFF reference: typedef CF::ULongSeq = sequence<CF::ULongType>
+only reference: attr CF::AggregateDevice::devices readonly CF::ObjectSequence
+only reference: attr CF::AggregateDeviceAttributes::compositeDevice readonly CF::AggregateDevice
+only reference: const CF::ALLOCATION_PROPS_ID = 'ALLOCATION_PROPS'
+only reference: const CF::COMPONENTS_ID = 'COMPONENTS'
+only reference: const CF::DEVICE_MANAGER_ID = 'DEVICE_MANAGER_ID'
+only reference: const CF::EXECUTION_ID = 'EXECUTION_ID'
+only reference: const CF::IMPLEMENTATION_ID = 'IMPLEMENTATION_ID'
+only reference: const CF::MANAGER_INFO_ID = 'MANAGER_INFO'
+only reference: const CF::TARGET_DEVICE_ID = 'TARGET_DEVICE'
+only reference: const CF::USES_DEVICE_ID = 'USES_DEVICE'
+only reference: enum CF::PropertyActionType {CF_EQ, CF_NE, CF_GT, CF_GE, CF_LT, CF_LE, CF_EXTERNAL}
+only reference: enum CF::PropertyType {CF_BOOLEAN, CF_CHAR, CF_DOUBLE, CF_FLOAT, CF_SHORT, CF_LONG, CF_OBJREF, CF_OCTET, CF_STRING, CF_USHORT, CF_ULONG}
+only reference: enum StandardEvent::ComponentChangeType {ADDED, REMOVED}
+only reference: enum StandardEvent::StateChangeCategoryType {ADMINISTRATIVE_STATE_EVENT, OPERATIONAL_STATE_EVENT, USAGE_STATE_EVENT}
+only reference: enum StandardEvent::StateChangeType {LOCKED, UNLOCKED, SHUTTING_DOWN, ENABLED, DISABLED, IDLE, ACTIVE, BUSY}
+only reference: interface CF::AggregateDevice : 
+only reference: interface CF::AggregateDeviceAttributes : 
+only reference: op CF::AggregateDevice::addDevice void(in CORBA::Object associatedDevice, in string identifier) raises(CF::InvalidObjectReference)
+only reference: op CF::AggregateDevice::removeDevice void(in string identifier) raises(CF::InvalidObjectReference)
+only reference: struct CF::AllocationPropertyType {string id; CF::StringSequence values; CF::PropertyActionType action; CF::PropertyType type}
+only reference: struct CF::ManagerInfo {CF::FileSystem fileSys; CF::Components deployedComponents}
+only reference: struct CF::UsesDeviceAssignmentType {string usesDeviceId; string assignedDeviceId}
+only reference: struct CF::complexBoolean {boolean real; boolean imag}
+only reference: struct CF::complexChar {char real; char imag}
+only reference: struct CF::complexDouble {double real; double imag}
+only reference: struct CF::complexFloat {float real; float imag}
+only reference: struct CF::complexLong {long real; long imag}
+only reference: struct CF::complexLongLong {long long real; long long imag}
+only reference: struct CF::complexOctet {octet real; octet imag}
+only reference: struct CF::complexShort {short real; short imag}
+only reference: struct CF::complexULong {unsigned long real; unsigned long imag}
+only reference: struct CF::complexULongLong {unsigned long long real; unsigned long long imag}
+only reference: struct CF::complexUShort {unsigned short real; unsigned short imag}
+only reference: struct StandardEvent::ComponentChangeEventType {string producerId; StandardEvent::ComponentChangeType componentChange; CF::ComponentType domainComponent}
+only reference: struct StandardEvent::StateChangeEventType {string producerId; string sourceId; StandardEvent::StateChangeCategoryType stateChangeCategory; StandardEvent::StateChangeType stateChangeFrom; StandardEvent::StateChangeType stateChangeTo}
+only reference: typedef CF::AllocationProperties = sequence<CF::AllocationPropertyType>
+only reference: typedef CF::BooleanSeq = sequence<CF::BooleanType>
+only reference: typedef CF::BooleanType = boolean
+only reference: typedef CF::CharSeq = sequence<CF::CharType>
+only reference: typedef CF::CharType = char
+only reference: typedef CF::DoubleSeq = sequence<CF::DoubleType>
+only reference: typedef CF::DoubleType = double
+only reference: typedef CF::FloatSeq = sequence<CF::FloatType>
+only reference: typedef CF::FloatType = float
+only reference: typedef CF::LongLongSeq = sequence<CF::LongLongType>
+only reference: typedef CF::LongLongType = long long
+only reference: typedef CF::LongSeq = sequence<CF::LongType>
+only reference: typedef CF::LongType = long
+only reference: typedef CF::ObjectSequence = sequence<CORBA::Object>
+only reference: typedef CF::OctetSeq = sequence<CF::OctetType>
+only reference: typedef CF::OctetType = octet
+only reference: typedef CF::ShortSeq = sequence<CF::ShortType>
+only reference: typedef CF::ShortType = short
+only reference: typedef CF::StringSeq = sequence<CF::StringType>
+only reference: typedef CF::StringType = string
+only reference: typedef CF::ULongLongSeq = sequence<CF::ULongLongType>
+only reference: typedef CF::ULongLongType = unsigned long long
+only reference: typedef CF::ULongType = unsigned long
+only reference: typedef CF::UShortSeq = sequence<CF::UShortType>
+only reference: typedef CF::UShortType = unsigned short
+only reference: typedef CF::UsesDeviceAssignmentSeq = sequence<CF::UsesDeviceAssignmentType>
+only reference: typedef CF::complexBooleanSeq = sequence<CF::complexBoolean>
+only reference: typedef CF::complexCharSeq = sequence<CF::complexChar>
+only reference: typedef CF::complexDoubleSeq = sequence<CF::complexDouble>
+only reference: typedef CF::complexFloatSeq = sequence<CF::complexFloat>
+only reference: typedef CF::complexLongLongSeq = sequence<CF::complexLongLong>
+only reference: typedef CF::complexLongSeq = sequence<CF::complexLong>
+only reference: typedef CF::complexOctetSeq = sequence<CF::complexOctet>
+only reference: typedef CF::complexShortSeq = sequence<CF::complexShort>
+only reference: typedef CF::complexULongLongSeq = sequence<CF::complexULongLong>
+only reference: typedef CF::complexULongSeq = sequence<CF::complexULong>
+only reference: typedef CF::complexUShortSeq = sequence<CF::complexUShort>
+only reference: typedef PortTypes::CharSequence = sequence<char>
+only reference: typedef PortTypes::DoubleSequence = sequence<double>
+only reference: typedef PortTypes::FloatSequence = sequence<float>
+only reference: typedef PortTypes::LongLongSequence = sequence<long long>
+only reference: typedef PortTypes::LongSequence = sequence<long>
+only reference: typedef PortTypes::ShortSequence = sequence<short>
+only reference: typedef PortTypes::UlongLongSequence = sequence<unsigned long long>
+only reference: typedef PortTypes::UlongSequence = sequence<unsigned long>
+only reference: typedef PortTypes::UshortSequence = sequence<unsigned short>

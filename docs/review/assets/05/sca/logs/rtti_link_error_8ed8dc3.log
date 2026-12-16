@@ -1,0 +1,3 @@
+consumer translation unit compiled with default flags (RTTI on), linked with libwf_sca_adapters.a built -fno-rtti, commit 8ed8dc3:
+ld: d2_rtti.o:(.data.rel.ro._ZTI18PhyLoopback_Device+0x28): undefined reference to `typeinfo for wf_sca::Device'
+ld: d2_rtti.o:(.data.rel.ro._ZTI20PhyLoopback_Resource+0x10): undefined reference to `typeinfo for wf_sca::Resource'

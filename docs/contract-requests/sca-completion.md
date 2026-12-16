@@ -544,7 +544,35 @@ Deviations from and additions to section 2:
     `.connection_count` (one entry per model connection with an end in the process, lowered ids
     such as `c_radio__call`; `.conn` is NULL where only the receiving end is local). The
     `wf_assembly_*` function names are unchanged. WF_RESULT connection entries gain `refused`
-    and `connected`.
+    and `connected`. `wf run OUT --cycle-connection <id>` is the generated system test: the
+    process with the sending end waits for traffic, disconnects, checks that sends are refused
+    and counted and nothing is sent, connects again and checks that traffic resumes; the result
+    is `connection_test` in WF_RESULT and in the merged summary, and a step that does not
+    happen fails the run.
+12. Review 02 items in generated code (all in `host/wf/generators/native/templates/`):
+    G1 configure validates first and publishes last (note 8); G2 the generated component tests
+    gained golden wire bytes per message (computed by the generator in Python), malformed and
+    over-long frames, a property table check against the model (index, type, read-only, bytes,
+    kinds, max_count), the configure candidate test, the connection test, and hook spies:
+    with GNU ld the test executable is linked with `--wrap=<C>_on_<hook>` for every hook, so
+    the generated checks count each call the generated half makes into user code and compare
+    its arguments (CMake option `WF_TEST_HOOK_SPIES`, default ON for GCC on Linux; compiled
+    out elsewhere). `tests/native/test_mutants.py` applies 16 mutants of generated code (the
+    reviewer's twelve first) and requires the generated checks alone to catch every one.
+    G3 the WF_RESULT line replaces bytes outside printable ASCII in strings, so it is always
+    valid JSON; G4 numbers in `--set`, `--duration-ms` and `--linger-ms` are decimal, or hex
+    with an explicit `0x` (a leading 0 is not octal; `wf run` checks with the same rule);
+    G5 `--help` / `-h` print the usage and exit 0 without a WF_RESULT line.
+13. New-user review items: F-12 the generated CMake compiles every `.c` file in
+    `user/<Component>/` into the component except `test_*.c` and files that define
+    `<Component>_on_initialize` (the other implementations), so two implementations can share
+    `<Component>_logic.c` or a `<Component>_logic.h` (the showcase Modem does the latter);
+    F-26 the component header documents `wf_timer_call_missed()` at each timer hook and
+    defines `<COMPONENT>_TIMER_<TIMER>_PERIOD_US`; F-28 every context entry of WF_RESULT has
+    `"sched"` (the line of `wf_context_sched_str`) and `"sched_as_requested"`, and `wf run`
+    prints one line when a priority or affinity was not applied; F-36 gen/README lists the
+    whole tree. R16: the port comment in the component header now says that commit takes the
+    block whatever it returns.
 
 ## X: lowering notes
 
@@ -874,13 +902,11 @@ start with `test_review02_` in every configuration; other new names need an entr
 
 Status: done and hooked in. `wf generate` writes `gen/sca/framework/**` and the four draft descriptors;
 `wf build` builds `wf_sca_framework` and, for a one-process Linux deployment, `sca_demo`
-(`OUT/build/sca/framework/sca_demo`). Checked through the real command line for
-`examples/ref_waveform` (`host_linux` run; `host_split`, `host_full` built, warning free).
-For `examples/sca_showcase` the facade was built and run with a stand-in for the adapter headers
-(complete sequence, capacity `radio.tx_channels` allocated in `create()`, failure path, live
-connection switch: all pass); through `wf generate` it waits for C (`sca.plan` raises
-`KeyError: 'string'` in `descriptors.prf` for the string property of `Modem`). D's showcase tests
-skip with that reason until then and run by themselves afterwards.
+(`OUT/build/sca/framework/sca_demo`). Checked through the real command line (`wf generate`,
+`wf build --strict`, run) for `examples/ref_waveform` and `examples/sca_showcase`, deployment
+`host_linux`: complete sequence, failure path of `create()`, and for the showcase the capacity
+`radio.tx_channels` allocated in `create()` and the connection switched under traffic.
+`host_split` and `host_full` of the reference waveform build warning free (library only).
 
 **The hook as it is in `host/wf/generators/sca/__init__.py`** (corrects the interim note: the import
 is local, next to the call, inside `plan`, after `reports.plan` and before the `return`):
@@ -890,39 +916,25 @@ is local, next to the call, inside `plan`, after `reports.plan` and before the `
     artifacts = framework.extend(view, artifacts)   # owner D (the one hook; see framework/__init__.py)
 ```
 
-**Open request to C / the integrator (needed for a green `tests/sca`)**: the filter in
-`tests/sca/conftest.py::plan_files` described in D's interim note is not in yet. Without it these
-tests of `tests/sca` fail only because they enumerate D's files (22 parametrised cases):
-`test_expected_descriptor_files`, `test_every_xml_file_is_well_formed_with_the_expected_root`,
-`test_structure_matches_the_unofficial_reconstruction`, `test_component_ids_do_not_depend_on_the_deployment`,
-`test_no_sad_without_an_application_instance`, `test_platform_to_platform_connections_and_other_shapes`,
-`test_readme_lists_every_generated_file`, `test_cmake_builds_the_adapter_library`. The fix is two lines:
-
-```python
-from wf.generators.sca import framework          # tests/sca/conftest.py
-...
-    for art in sca.plan(ir):
-        if framework.owns(art.path):              # owner D's files, tested in tests/sca_framework
-            continue
-```
-
-D's files are covered by `tests/sca_framework` instead (README lists every file, XML roots, DTD
-structure, C++ built by CMake, wording rule).
+**Requests to C: all answered.** The filter is in `tests/sca/conftest.py` (`plan_files` leaves D's
+files out, `plan_all_files` has everything); the SAD (`deploymentprefs`) and the DCD
+(`devicemanagersoftpkg`, `devicepkgfile`, `domainmanager`) point at D's files, and
+`tests/sca_framework/test_fw_descriptors.py::test_links_from_the_adapter_layers_descriptors_resolve`
+checks that every such name exists. D followed C's later changes: the `componentinstantiation` id
+is the instance id (the PDD `deviceref` uses it), and D's descriptors declare a `DOCTYPE` like C's
+(public identifier for DPD, DMD and SPD as the catalog of the DTD copy lists them; SYSTEM only for
+PDD and ADD, whose catalog entries there repeat other identifiers). The DTD directory variable is
+`WF_SCA_DTD_DIR` in both test directories.
 
 **Things C may want to know**
 - `CF_framework.idl` includes every `gen/sca/idl/*.idl` that defines something in `module CF`
   (today `CF_base.idl`, `CF_application.idl`, `CF_device.idl`) and leaves out what they define.
   A forward declaration (`interface FileSystem;` in `CF_device.idl`) is fine: D defines it.
   `omniidl -bcxx` accepts the result (tested when omniidl is installed).
-- The DCD still names `EXTERNAL_core_framework_DeviceManager.spd.xml` and an external domain
-  manager. With the facade there is a real target for both: `framework/DeviceManager.spd.xml`
-  and the DMD `<Model>.dmd.xml`. Likewise `devicepkgfile` -> `<Board>.dpd.xml` and SAD
-  `deploymentprefs` -> `<Model>.add.xml` (see the interim note). Optional; D's README states
-  that these links do not exist yet.
 - The copy of `softpkg.4.1.dtd` in the reference repository carries two PDF page-footer line
   pairs (`softpkg.4.1.dtd UNCLASSIFIED 1 / 2`, `Distribution Statement A ...`) that make it
   unparsable; `tests/sca_framework/test_fw_descriptors.py::clean_dtd` drops them. D's two manager
-  SPDs and C's `PhyLoopback.spd.xml` validate against the cleaned file.
+  SPDs validate against the cleaned file.
 - `sca_demo` is not registered with ctest by default (the native tests count exactly the
   component tests); `-DWF_SCA_DEMO_CTEST=ON` registers `sca_demo` and `sca_demo_create_failure`.
 
@@ -962,3 +974,81 @@ executable contains the option string. After `wf_app_wait` returns for any reaso
 process prints the line `WF_STOP_REQUESTED` and keeps running (contexts and ingress alive) until
 SIGTERM or N ms; `wf run` stops the other processes first, then this one. Please keep the option,
 the marker line and the position (between `wf_app_wait` and `wf_assembly_deactivate`).
+
+### E (CORBA transfer mechanism): final status and requests
+
+**Status.** Backend `sca_corba` is registered in `KNOWN_BACKENDS` (last, after `docs`). It writes
+`gen/sca_corba/**`: for a deployment with a Linux process on the build host a stand-alone CMake
+project (server per Linux process, `sca_corba_client`), for every other SCA deployment only a
+README that says why nothing is built; nothing for a model whose standard is not `sca`. `wf build`
+does not build it (K's hook below is not in); `cmake -S OUT/gen/sca_corba -B OUT/build-corba ...`
+does. The backend reads C's output (`sca.plan(ir)`) and follows it: served interface per component,
+device interfaces, `CF::ApplicationManager`, the `InvalidPort` form and the adapter constructor are
+detected from C's IDL and headers (`include/wf_corba/idl_features.hpp` in the output says what was found).
+
+**To C: IDL found while compiling `gen/sca/idl` with omniidl 4.3.2 (`-bcxx`).** All files compile.
+1. `CF_device.idl` line 29 declares `interface FileSystem;` and no file of `gen/sca/idl` defines it.
+   omniidl warns ("Forward declared interface 'CF::FileSystem' was never fully defined") and the C++
+   stubs do not link (`undefined reference to CF::FileSystem_Helper::release`). Worked around in my
+   copy only: `gen/sca_corba/idl/WFPlaceholders.idl` defines it empty, labelled as a placeholder.
+   D's `framework/idl/CF_framework.idl` has a full definition; a shared `CF_file.idl` in `gen/sca/idl`
+   included by both would remove the placeholder (my generator drops it by itself once
+   `gen/sca/idl` defines the interface).
+2. Remaining differences from the reference copy (`/home/user/geontech/sca-jtnc/idl/sca/CF`), all by
+   structure: `CF::ULongSeq` is `sequence<unsigned long>` here and `sequence<CF::ULongType>` there
+   (same wire form, another alias chain in the type code); the primitive types (`CF::ULongType`, ...)
+   and the other sequences (`CF::OctetSeq`, `BooleanSeq`, `UShortSeq`, `ShortSeq`, `LongSeq`,
+   `LongLongSeq`, `ULongLongSeq`, `FloatSeq`, `DoubleSeq`, `CharSeq`, `StringSeq`, `OctetSequence`)
+   are not there; `DeviceComponent` does not inherit `AggregateDeviceAttributes` (noted in your file).
+   LifeCycle, PropertySet, ControllableInterface, TestableInterface, ComponentIdentifier, PortAccessor
+   (incl. `InvalidPort`), DeviceAttributes, AdministratableInterface, CapacityManagement,
+   LoadableInterface, ExecutableInterface, ApplicationManager and `ErrorNumberType` (44 enumerators)
+   match the reference in names, members, parameters and raises clauses.
+   Consequence on my side: a sequence property travels as `CORBA::ULongSeq` and so on (omniORB's
+   standard sequences). When `CF_base.idl` has the `CF::*Seq` types I switch to them.
+3. `host/wf/generators/sca/descriptors.py:44` (`SCALARS[prop["type"]]`, `KeyError: 'string'`),
+   `reports.py:352` (same) and `common.py:137` `format_value` (a list value) fail for
+   `examples/sca_showcase`, so `wf generate` fails for that model with any backend set that contains
+   `sca` (state at 17:20 UTC). Two tests of `tests/sca_corba` need the showcase and fail until then.
+
+**To K (optional, unchanged from the interim entry).** Three lines after `add_subdirectory(sca)` in
+`gen/CMakeLists.txt` would let `wf build` build the CORBA programs when omniORB is installed; the
+sub-project skips itself with one status line otherwise:
+`if(WF_DOMAIN STREQUAL "" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sca_corba/CMakeLists.txt")` /
+`add_subdirectory(sca_corba)` / `endif()`. Not needed for the demo.
+
+**To the owner of `host/wf/agent/tools.py`.** Line 1041 lists the backends as a literal enum
+`["native", "sca", "fpga", "docs"]`; `sca_corba` is not offered to the agent tool. Not edited by E.
+
+### K (native generator, properties, showcase): requests and notes for other owners
+
+- **Contracts owner (docs/contracts.md section 6).** The hook comment
+  `MacScheduler_on_configure(...)  /* after a property was set */` is no longer true: the hook is
+  asked before the value is published (section 6.1, review 02 G1). One comment to change; K only
+  had leave to add section 6.1.
+- **Resolver owner (IR).** F-12 would be exact, not by convention, if every IR component listed
+  the ids of all its implementations (`components[].implementations: ["linux_c", "rtos_c"]`, also
+  the ones this deployment does not use). Today the generated CMake recognises "another
+  implementation" by content: a `.c` file in `user/<Component>/` that defines
+  `<Component>_on_initialize`. Additive; the native view would use the key when present.
+- **T (tooling).** (a) A rewrite of `host/wf/buildsys.py` / `commands/run.py` during the session
+  dropped K's earlier edits; they are back as small edits: `run(..., cycle_connection=)` and
+  `--cycle-connection`, `refused` / `connected` / `connection_test` in the merged summary and in
+  `print_run`, `--set` refused for a read-write property that is not of kind `configure`,
+  `value_problem` without octal, one `scheduling:` line in `print_run`. Please keep them when
+  editing these files. (b) `wf test` on fresh templates now ends with exit code 3 (INCOMPLETE,
+  nothing moved); `tests/native` accepts 0 or 3 there.
+- **R (runtime).** R19 (d), a stopped component still gets messages and timer calls until the
+  contexts stop: the generated trampolines were NOT changed (no gate on `wf_component_running`);
+  the generated process stops timers and contexts before `wf_app_stop`, so in a generated process
+  no hook runs after `on_stop`. Adapters that call `Resource::stop` on one component of a running
+  assembly see the runtime's behaviour. Linux contexts still pass `.stack = NULL` (the model's
+  `stack_bytes` is used for RTOS contexts only); gen/README says so.
+- **Studio, FPGA generator, agent tools (nothing has to change for the showcase to generate).**
+  IR `default` / `value` of a property is a JSON string for `string`, an object for `struct`, an
+  array for `sequence`; `c_type` is `"char"` for strings and absent for struct and sequence; new
+  keys `kinds`, `units`, `range`, `max_length`, `fields`, `elem`, `max_count`, `storage_bytes`,
+  `items_offset`. Code that formats `default` with `int()` / `%d` or indexes `c_type` must branch
+  on `type` first. The FPGA generator never sees a non-scalar property (E-PROP-05 refuses it on
+  an FPGA implementation); it must ignore `kinds`. Text in string defaults may contain `&`, `>`
+  and `'` (the schema excludes `"`, `<`, `\\` and `$`): escape them in XML and HTML.

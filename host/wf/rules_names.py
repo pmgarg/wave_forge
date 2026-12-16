@@ -89,6 +89,12 @@ _SOFTWARE_KINDS = ("linux", "rtos")
 _FLOATS = ("f32", "f64")
 
 
+def _has_software(comp: dict) -> bool:
+    """The native backend generates C for a component only when it has a software implementation;
+    an FPGA-only component becomes SystemVerilog, where the backend prefixes every model id."""
+    return any(impl.get("target_kind") != "fpga" for _, impl in _ids(comp.get("implementations")))
+
+
 # --------------------------------------------------------------------------- helpers
 
 def _ids(items) -> list[tuple[int, dict]]:
@@ -97,7 +103,7 @@ def _ids(items) -> list[tuple[int, dict]]:
 
 
 def _case_rule(entries: list[tuple[str, str, str]], why: str, diags: Diagnostics, cross_only: bool = False,
-               collides: bool = True) -> None:
+               collides: bool = True, of: str = "") -> None:
     """Ids of one namespace, as (what, id, path), that differ only in case: E-NAME-01 when names
     generated from them collide, W-NAME-01 (`collides` False) when the generated code still builds
     on a case-sensitive file system. Identical ids are not reported here: inside one list that is
@@ -107,7 +113,7 @@ def _case_rule(entries: list[tuple[str, str, str]], why: str, diags: Diagnostics
     for what, ident, path in entries:
         first = seen.setdefault(ident.lower(), (what, ident))
         if first[1] != ident and not (cross_only and first[0] == what):
-            text = f"{what} '{ident}' and {first[0]} '{first[1]}' differ only in upper and lower case; {why}"
+            text = f"{what} '{ident}' and {first[0]} '{first[1]}'{of} differ only in upper and lower case; {why}"
             hint = "rename one of them so that the ids also differ when written in one case"
             if collides:
                 diags.error("E-NAME-01", path, text, hint)
@@ -115,21 +121,23 @@ def _case_rule(entries: list[tuple[str, str, str]], why: str, diags: Diagnostics
                 diags.warning("W-NAME-01", path, text, hint)
 
 
-def _reserved_rule(what: str, ident: str, path: str, diags: Diagnostics, type_name: bool = False) -> None:
+def _reserved_rule(what: str, ident: str, path: str, diags: Diagnostics, type_name: bool = False,
+                   of: str = "") -> None:
     """E-NAME-02 and E-NAME-03 for one id that becomes (part of) a C identifier."""
+    name = f"{what} '{ident}'{of}"
     if ident in C_RESERVED:
-        diags.error("E-NAME-02", path, f"{what} '{ident}' is a reserved word in C or C++; the generated code "
-                    "cannot use it as a name", "rename it in the model")
+        diags.error("E-NAME-02", path, f"{name} is a reserved word in C or C++; the generated code cannot use it "
+                    "as a name", "rename it in the model")
     elif type_name and ident in C_STANDARD_NAMES:
-        diags.error("E-NAME-02", path, f"{what} '{ident}' is a name the C standard headers define; the generated "
-                    "type of the same name would not compile", "rename it in the model")
+        diags.error("E-NAME-02", path, f"{name} is a name the C standard headers define; the generated type of the "
+                    "same name would not compile", "rename it in the model")
     elif type_name and ident in GENERATED_FIXED_NAMES:
-        diags.error("E-NAME-02", path, f"{what} '{ident}' is a name the generated code uses itself; the generated "
-                    "type of the same name would not compile", "rename it in the model")
+        diags.error("E-NAME-02", path, f"{name} is a name the generated code uses itself; the generated type of the "
+                    "same name would not compile", "rename it in the model")
     for prefix in RESERVED_PREFIXES:
         if ident.lower().startswith(prefix):
             owner = "the runtime" if prefix == "wf_" else "the generated support code"
-            diags.error("E-NAME-03", path, f"{what} '{ident}' starts with '{prefix}', the prefix reserved for {owner}",
+            diags.error("E-NAME-03", path, f"{name} starts with '{prefix}', the prefix reserved for {owner}",
                         "rename it in the model")
             break
 
@@ -223,6 +231,8 @@ def _model_names(model: dict) -> tuple[_Names, _Names]:
     """(C identifiers, header file names) that components and messages put into every generated file."""
     names, headers = _Names(), _Names()
     for ci, comp in _ids(model.get("components")):
+        if not _has_software(comp):
+            continue
         cpath, owner = f"/components/{ci}", f"component '{comp['id']}'"
         seen = set()
         for name, origin, path in _component_names(comp, cpath):
@@ -262,54 +272,55 @@ def _case_rules(model: dict, diags: Diagnostics) -> None:
     _case_rule([("connection", x["id"], f"/assembly/connections/{i}") for i, x in _ids(asm.get("connections"))],
                "the generated macros WF_CONNECTION_<ID> are written in upper case and would be defined twice", diags)
     for mi, msg in _ids(model.get("messages")):
-        _case_rule([(f"field of message '{msg['id']}'", f["id"], f"/messages/{mi}/fields/{i}")
-                    for i, f in _ids(msg.get("fields"))],
-                   "the generated IDL struct would have two members that IDL treats as the same name", diags)
+        _case_rule([("field", f["id"], f"/messages/{mi}/fields/{i}") for i, f in _ids(msg.get("fields"))],
+                   "the generated IDL struct would have two members that IDL treats as the same name", diags,
+                   of=f" of message '{msg['id']}'")
     for ci, comp in _ids(model.get("components")):
-        cpath, of = f"/components/{ci}", f"of component '{comp['id']}'"
+        cpath, of = f"/components/{ci}", f" of component '{comp['id']}'"
         on_fpga = any(impl.get("target_kind") == "fpga" for _, impl in _ids(comp.get("implementations")))
-        _case_rule([(f"port {of}", p["id"], f"{cpath}/ports/{i}") for i, p in _ids(comp.get("ports"))],
+        _case_rule([("port", p["id"], f"{cpath}/ports/{i}") for i, p in _ids(comp.get("ports"))],
                    "the FPGA backend writes port names in upper case in generated constants, so the two would "
                    "collide" if on_fpga else
                    "the generated code still builds, but the FPGA backend could not tell them apart and readers of "
-                   "the run report easily confuse them", diags, collides=on_fpga)
-        _case_rule([(f"property {of}", p["id"], f"{cpath}/properties/{i}") for i, p in _ids(comp.get("properties"))],
+                   "the run report easily confuse them", diags, collides=on_fpga, of=of)
+        _case_rule([("property", p["id"], f"{cpath}/properties/{i}") for i, p in _ids(comp.get("properties"))],
                    f"the generated macros {comp['id'].upper()}_PROP_<ID> are written in upper case and would be "
-                   "defined twice", diags)
+                   "defined twice", diags, of=of)
         for pi, prop in _ids(comp.get("properties")):
-            _case_rule([(f"field of property '{prop['id']}' {of}", f["id"], f"{cpath}/properties/{pi}/fields/{i}")
-                        for i, f in _ids(prop.get("fields"))],
+            _case_rule([("field", f["id"], f"{cpath}/properties/{pi}/fields/{i}") for i, f in _ids(prop.get("fields"))],
                        "the generated C still builds, but descriptors and tools that ignore case cannot tell them "
-                       "apart", diags, collides=False)
-        _case_rule([(f"implementation {of}", x["id"], f"{cpath}/implementations/{i}")
+                       "apart", diags, collides=False, of=f" of property '{prop['id']}'{of}")
+        _case_rule([("implementation", x["id"], f"{cpath}/implementations/{i}")
                     for i, x in _ids(comp.get("implementations"))],
                    "the user file and the generated directory of an implementation are named after its id, and "
                    "file names that differ only in case cannot coexist on a file system that ignores case",
-                   diags, collides=False)
+                   diags, collides=False, of=of)
         for ii, impl in _ids(comp.get("implementations")):
             ipath = f"{cpath}/implementations/{ii}"
             for key, what in (("contexts", "context"), ("timers", "timer")):
-                _case_rule([(f"{what} of implementation '{impl['id']}' {of}", x["id"], f"{ipath}/{key}/{i}")
-                            for i, x in _ids(impl.get(key))],
+                _case_rule([(what, x["id"], f"{ipath}/{key}/{i}") for i, x in _ids(impl.get(key))],
                            "the generated code still builds, but the names are easily confused in the run report "
-                           "and in the generated documents", diags, collides=False)
+                           "and in the generated documents", diags, collides=False,
+                           of=f" of implementation '{impl['id']}'{of}")
 
 
 def _reserved_rules(model: dict, diags: Diagnostics) -> None:
     for mi, msg in _ids(model.get("messages")):
         _reserved_rule("message", msg["id"], f"/messages/{mi}", diags, type_name=True)
         for fi, field in _ids(msg.get("fields")):
-            _reserved_rule(f"field of message '{msg['id']}'", field["id"], f"/messages/{mi}/fields/{fi}", diags)
+            _reserved_rule("field", field["id"], f"/messages/{mi}/fields/{fi}", diags, of=f" of message '{msg['id']}'")
     for ci, comp in _ids(model.get("components")):
         cpath = f"/components/{ci}"
         _reserved_rule("component", comp["id"], cpath, diags, type_name=True)
+        if not _has_software(comp):
+            continue
         for pi, port in _ids(comp.get("ports")):
-            _reserved_rule(f"port of component '{comp['id']}'", port["id"], f"{cpath}/ports/{pi}", diags)
+            _reserved_rule("port", port["id"], f"{cpath}/ports/{pi}", diags, of=f" of component '{comp['id']}'")
         for pi, prop in _ids(comp.get("properties")):
-            _reserved_rule(f"property of component '{comp['id']}'", prop["id"], f"{cpath}/properties/{pi}", diags)
+            _reserved_rule("property", prop["id"], f"{cpath}/properties/{pi}", diags, of=f" of component '{comp['id']}'")
             for fi, field in _ids(prop.get("fields")):
-                _reserved_rule(f"field of property '{prop['id']}' of component '{comp['id']}'", field["id"],
-                               f"{cpath}/properties/{pi}/fields/{fi}", diags)
+                _reserved_rule("field", field["id"], f"{cpath}/properties/{pi}/fields/{fi}", diags,
+                               of=f" of property '{prop['id']}' of component '{comp['id']}'")
 
 
 def _local_rules(model: dict, diags: Diagnostics) -> None:
@@ -327,12 +338,16 @@ def _local_rules(model: dict, diags: Diagnostics) -> None:
                                 f"'{name}' of the generated C struct", "rename one of the fields")
                 seen.setdefault(name, origin)
     for ci, comp in _ids(model.get("components")):
+        if not _has_software(comp):
+            continue
         seen2: dict[str, tuple[str, str]] = {}
         pairs: set[tuple[str, str]] = set()
         for name, origin, path in _component_names(comp, f"/components/{ci}"):
             first = seen2.setdefault(name, (origin, path))
             if first[0] != origin and (origin, first[0]) not in pairs:
                 pairs.add((origin, first[0]))       # one diagnostic per pair of elements
+                if origin.lower() == first[0].lower():
+                    continue                        # ids that differ only in case: E-NAME-01 says so
                 # report at the model element (port, timer, property) rather than at the component
                 where = path if path.count("/") > 2 else first[1]
                 diags.error("E-NAME-04", where,

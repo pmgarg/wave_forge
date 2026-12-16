@@ -1,0 +1,28 @@
+sca_corba_client: model RefWaveform, scenario per-component, references from rc_8ed8dc3/full/rev5.ior
+[ 1] resolve application                ok  RefWaveform.apu_main (identifier RefWaveform.apu_main, model RefWaveform)
+[ 2] resolve components                 ok  phy (PhyLoopback, device), app (AppSource, application), mac (MacScheduler, application)
+[ 3] phy.initialize                     ok
+[ 4] app.initialize                     ok
+[ 5] mac.initialize                     ok
+[ 6] query phy                          ok  gain=1 loop_count=0
+[ 7] query app                          ok  total_pdus=2000 payload_len=64 pdus_ok=0
+[ 8] query mac                          ok  slot_budget=8 slots=0
+[ 9] device phy                         ok  operational=ENABLED admin=UNLOCKED usage=IDLE
+[10] connections of the application     ok  c_app_mac->mac.from_app c_mac_phy->phy.tx c_phy_mac->mac.from_phy c_mac_app->app.rx
+[11] disconnect and connect c_app_mac   ok  disconnected, connected again
+[12] phy.start                          ok
+[13] app.start                          ok
+[14] mac.start                          ok
+[15] wait for traffic                   ok  a component reported the end of its run after 524 ms
+[16] query phy (counters)               ok  gain=1 loop_count=2000
+[17] query app (counters)               ok  total_pdus=2000 payload_len=64 pdus_ok=2000
+[18] query mac (counters)               ok  slot_budget=8 slots=1013
+[19] query application (process)        ok  wf.model=RefWaveform wf.deployment=host_linux wf.process=apu_main wf.heap_guard=true wf.heap_frozen=true wf.heap_violations=0 wf.heap_allocs=0 wf.stop_requested=true
+[20] mac.stop                           ok
+[21] app.stop                           ok
+[22] phy.stop                           ok
+[23] mac.releaseObject                  ok
+[24] app.releaseObject                  ok
+[25] phy.releaseObject                  ok
+[26] application.releaseObject          ok  the server ends
+RESULT ok

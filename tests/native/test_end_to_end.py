@@ -96,6 +96,11 @@ def test_host_linux_run_returns_every_pdu(ref_linux):
     assert json.loads(stdout[-1][len("WF_RESULT "):])["process"] == "apu_main"
     saved = json.loads((ref_linux["out"] / "run" / report["run_id"] / "report.json").read_text())
     assert saved["summary"] == report["summary"]
+    # Requested against effective scheduling is reported per context (it depends on the host what was applied).
+    assert len(report["summary"]["contexts"]) == 4
+    for name, ctx in report["summary"]["contexts"].items():
+        assert ctx["sched"].startswith(name.split(":", 1)[1] + ": requested "), ctx
+        assert isinstance(ctx["sched_as_requested"], bool)
 
 
 def test_host_linux_property_overrides(ref_linux):

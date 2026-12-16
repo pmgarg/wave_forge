@@ -333,7 +333,7 @@ def load_dtd(name: str):
     etree = pytest.importorskip("lxml.etree")
     directory = dtd_dir()
     if directory is None:
-        pytest.skip("no copy of the SCA 4.1 DTD files on this machine (set WF_SCA41_DTD_DIR)")
+        pytest.skip("no copy of the SCA 4.1 DTD files on this machine (set WF_SCA_DTD_DIR)")
     path = directory / name
     if not path.is_file():
         pytest.skip(f"{name} is not in {directory}")

@@ -1,6 +1,11 @@
-"""The SCA interfaces as code: IDL files, the lightweight C++ mapping and the component adapters."""
+"""The SCA interfaces as code: IDL, the lightweight C++ mapping, the adapters.
+
+Checks that need a tool (omniidl, g++, cmake) skip cleanly when it is not installed. The
+adapters driving real components are in test_sca_integration.py.
+"""
 from __future__ import annotations
 
+import copy
 import re
 import shutil
 import subprocess
@@ -8,27 +13,44 @@ from pathlib import Path
 
 import pytest
 
+from wf.generators.sca import code as sca_code
+from wf.generators.sca import common as sca_common
 from wf.paths import repo_root
 
 RUNTIME_INCLUDE = repo_root() / "runtime" / "include"
-CPP_DIR = Path(__file__).parent / "cpp"
 GXX_FLAGS = ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-Wall", "-Wextra"]
-IDL_TYPES = {"u8": "octet", "u16": "unsigned short", "u32": "unsigned long", "u64": "unsigned long long",
-             "i8": "short", "i16": "short", "i32": "long", "i64": "long long", "bool": "boolean",
-             "f32": "float", "f64": "double"}
-CF_INTERFACES = {
-    "ComponentIdentifier": ["readonly attribute string identifier"],
-    "LifeCycle": ["void initialize()", "void releaseObject()", "exception InitializeError", "exception ReleaseError"],
-    "ControllableInterface": ["void start()", "void stop()", "readonly attribute boolean started",
-                              "exception StartError", "exception StopError"],
-    "PropertySet": ["void configure(in CF::Properties configProperties)",
-                    "void query(inout CF::Properties configProperties)",
-                    "exception InvalidConfiguration", "exception PartialConfiguration"],
-    "TestableInterface": ["void runTest(in unsigned long testid", "exception UnknownTest"],
-    "PortAccessor": ["void connectUsesPorts(in Connections portConnections)",
-                     "void disconnectPorts(in Disconnections portDisconnections)",
-                     "void getProvidesPorts(inout Connections portConnections)",
-                     "struct ConnectionType", "exception InvalidPort"],
+BASE_INTERFACES = ("ComponentIdentifier", "LifeCycle", "ControllableInterface", "PropertySet",
+                   "TestableInterface", "PortAccessor")
+DEVICE_INTERFACES = ("DeviceAttributes", "AdministratableInterface", "CapacityManagement")
+CF_OPERATIONS = {
+    "idl/CF_base.idl": {
+        "ComponentIdentifier": ["readonly attribute string identifier"],
+        "LifeCycle": ["void initialize()", "void releaseObject()", "exception InitializeError",
+                      "exception ReleaseError"],
+        "ControllableInterface": ["readonly attribute boolean started", "void start()", "void stop()",
+                                  "exception StartError", "exception StopError"],
+        "PropertySet": ["void configure(in Properties configProperties)",
+                        "void query(inout Properties configProperties)",
+                        "exception InvalidConfiguration", "exception PartialConfiguration"],
+        "TestableInterface": ["void runTest(in unsigned long testid, inout Properties testValues)",
+                              "exception UnknownTest"],
+        "PortAccessor": ["void connectUsesPorts(in Connections portConnections)",
+                         "void disconnectPorts(in Disconnections portDisconnections)",
+                         "void getProvidesPorts(inout Connections portConnections)",
+                         "struct ConnectionType", "exception InvalidPort", "ConnectionErrorType invalidConnections"],
+    },
+    "idl/CF_device.idl": {
+        "DeviceAttributes": ["readonly attribute OperationalType operationalState"],
+        "AdministratableInterface": ["attribute AdminType adminState", "LOCKED", "SHUTTING_DOWN", "UNLOCKED"],
+        "CapacityManagement": ["readonly attribute UsageType usageState",
+                               "boolean allocateCapacity(in Properties capacities)",
+                               "void deallocateCapacity(in Properties capacities)", "exception InvalidCapacity"],
+        "LoadableInterface": ["void load(", "void unload(", "exception LoadFail"],
+        "ExecutableInterface": ["execute(", "void terminate(", "exception ExecuteFail"],
+    },
+    "idl/CF_application.idl": {
+        "ApplicationManager": ["readonly attribute string name"],
+    },
 }
 
 
@@ -41,20 +63,31 @@ def gxx() -> str:
     return path
 
 
+def omniidl() -> list[str]:
+    """The command that runs omniidl. It is a script for one Python version: run it with that."""
+    script = shutil.which("omniidl")
+    if script is None:
+        pytest.skip("omniidl is not installed")
+    first = Path(script).read_text(errors="replace").splitlines()[0]
+    match = re.match(r"#!\s*(\S+)", first)
+    if match and shutil.which(match.group(1)):
+        candidates = [[match.group(1), script]]
+    else:
+        candidates = [[script]]
+    candidates += [[py, script] for py in ("python3.12", "python3") if shutil.which(py)]
+    for cmd in candidates:
+        probe = subprocess.run([*cmd, "-V"], capture_output=True, text=True, timeout=60)
+        if probe.returncode == 0:
+            return cmd
+    pytest.skip("omniidl is installed but does not run with any Python found")
+
+
 def strip_comments(text: str) -> str:
     return re.sub(r"//[^\n]*", "", text)
 
 
-def assert_balanced(text: str, name: str) -> None:
-    depth = {"{": 0, "(": 0, "<": 0}
-    closing = {"}": "{", ")": "(", ">": "<"}
-    for ch in strip_comments(text):
-        if ch in depth:
-            depth[ch] += 1
-        elif ch in closing:
-            depth[closing[ch]] -= 1
-            assert depth[closing[ch]] >= 0, f"{name}: unbalanced {ch}"
-    assert all(v == 0 for v in depth.values()), f"{name}: unbalanced brackets {depth}"
+def strip_strings(text: str) -> str:
+    return re.sub(r'"(?:[^"\\\n]|\\.)*"', '""', text)
 
 
 def interface_block(text: str, name: str) -> str:
@@ -67,185 +100,293 @@ def interface_block(text: str, name: str) -> str:
     return text[start.start():pos]
 
 
+def check_idl(files: dict[str, str], tmp_path: Path, helpers) -> int:
+    """Run omniidl (validity check, no back-end) on every IDL file of `files`."""
+    cmd = omniidl()
+    root = helpers.write_tree({n: t for n, t in files.items() if n.endswith(".idl")}, tmp_path)
+    sources = sorted(root.rglob("*.idl"))
+    includes = [arg for d in sorted({s.parent for s in sources}) for arg in ("-I", str(d))]
+    for source in sources:
+        result = subprocess.run([*cmd, *includes, "-nf", str(source)], capture_output=True, text=True, timeout=120)
+        errors = [line for line in result.stderr.splitlines() if "Warning: No back-ends" not in line]
+        assert result.returncode == 0 and not errors, f"{source.name}:\n" + "\n".join(errors)
+    return len(sources)
+
+
 # ------------------------------------------------------------------ IDL
-def test_cf_base_idl_has_the_base_application_interfaces(files):
-    text = files["idl/CF_base.idl"]
-    assert "transcribed from knowledge of SCA 4.1 Appendix C" in text
-    assert "NOT yet been checked against the official IDL" in text
-    assert_balanced(text, "CF_base.idl")
-    body = strip_comments(text)
-    assert re.search(r"\bmodule CF\s*{", body)
-    assert "struct DataType" in body and "typedef sequence<DataType> Properties;" in body
-    assert "exception UnknownProperties" in body
-    for iface, needles in CF_INTERFACES.items():
-        block = interface_block(body, iface)
-        for needle in needles:
-            assert needle in block, f"{iface}: missing '{needle}'"
-    assert body.count("#ifndef") == body.count("#endif") == 1
+def test_cf_idl_has_the_base_application_device_and_application_interfaces(files):
+    for name, interfaces in CF_OPERATIONS.items():
+        text = strip_comments(files[name])
+        assert "module CF" in text
+        for interface, members in interfaces.items():
+            block = re.sub(r"\s+", " ", interface_block(text, interface))
+            block = re.sub(r"\b\w+::", "", block)    # qualified names: only the last part is compared
+            for member in members:
+                assert member in block, f"{name}: {interface} lacks '{member}'"
+        assert "draft, unverified against the official files" in files[name]
+    base = strip_comments(files["idl/CF_base.idl"])
+    assert re.search(r"interface ResourceComponent\s*:[^{]*LifeCycle", base)
+    device = strip_comments(files["idl/CF_device.idl"])
+    assert re.search(r"interface DeviceComponent\s*:[^{]*CapacityManagement[^{]*ResourceComponent", device)
+    app = strip_comments(files["idl/CF_application.idl"])
+    assert re.search(r"interface ApplicationManager\s*:[^{]*LifeCycle[^{]*PortAccessor", app)
 
 
-def test_one_idl_file_per_interface_with_every_message_field(ir, files):
-    idl = sorted(n for n in files if n.startswith("idl/"))
-    expected = ["idl/CF_base.idl", f"idl/{ir['model_id']}.components.idl"] + [f"idl/{i['id']}.idl" for i in ir["interfaces"]]
-    assert idl == sorted(expected)
+def test_all_generated_idl_compiles_with_omniidl(any_ir, helpers, tmp_path):
+    """Every IDL file of the output, the framework facade's included, for the reference waveform,
+    the showcase and the reviewer's models (review finding F-10)."""
+    files = helpers.plan_all_files(any_ir)
+    count = check_idl(files, tmp_path, helpers)
+    assert count >= 5
+
+
+def _rename_message(ir: dict, old: str, new: str) -> None:
+    for msg in ir["messages"]:
+        if msg["id"] == old:
+            msg["id"] = new
+    for iface in ir["interfaces"]:
+        if iface.get("message") == old:
+            iface["message"] = new
+    for conn in ir["connections"]:
+        if conn.get("message") == old:
+            conn["message"] = new
+
+
+def _rename_interface(ir: dict, old: str, new: str) -> None:
+    for iface in ir["interfaces"]:
+        if iface["id"] == old:
+            iface["id"] = new
+    for comp in ir["components"]:
+        for port in comp["ports"]:
+            if port["interface"] == old:
+                port["interface"] = new
+    for conn in ir["connections"]:
+        if conn.get("interface") == old:
+            conn["interface"] = new
+
+
+@pytest.mark.parametrize("message_id,interface_id", [
+    ("msg", None), ("Msg", None), ("MSG", None), ("message", None), ("Message", None),   # the parameter names
+    ("Pdu", "pdu"), ("Pdu", "PDU"), ("Pdu", "Pdu"),          # interface id equal to a message id
+    ("interface", None), ("Struct", None), ("Object", "octet"),   # IDL keywords in any letter case
+    ("CF", None), ("Components", "Devices"), ("RefWaveform", None), ("Burst", "refwaveform"),  # scope names
+    ("Pdu__v2", "Pdu__push"),                                # adjacent underscores
+])
+def test_idl_names_cannot_collide(helpers, tmp_path, message_id, interface_id):
+    """F-10: IDL identifiers clash case-insensitively. Whatever the ids are, the IDL parses."""
+    ir = helpers.load_ir("host_linux")
+    first_message = ir["messages"][0]["id"]
+    _rename_message(ir, first_message, message_id)
+    if interface_id is not None:
+        first_interface = next(i["id"] for i in ir["interfaces"] if i["message"] == message_id)
+        _rename_interface(ir, first_interface, interface_id)
+    files = helpers.plan_files(ir)
+    idl = {n: t for n, t in files.items() if n.endswith(".idl")}
+    for name, text in idl.items():
+        for line in strip_comments(text).splitlines():
+            match = re.search(r"\(in (\w+) (\w+)\)", line)
+            if match:
+                assert match.group(1).lower() != match.group(2).lower(), f"{name}: {line.strip()}"
+            for ident in re.findall(r"[A-Za-z_]\w*", line):
+                assert "__" not in ident.strip("_") or ident.startswith("WF_SCA_"), f"{name}: {ident}"
+    check_idl(idl, tmp_path, helpers)
+    # the descriptors name the interface by the repository id of the IDL that was written
+    view = sca_common.View(copy.deepcopy(ir))
+    for iface in ir["interfaces"]:
+        repid = view.interface_repid(iface["id"])
+        module, name = repid.split(":")[1].split("/")
+        text = strip_comments(idl[f"idl/{iface['id']}.idl"])
+        assert re.search(rf"\bmodule {re.escape(module)}\b", text) and re.search(rf"\binterface {re.escape(name)}\b", text)
+        assert any(repid in t for n, t in files.items() if n.endswith(".scd.xml"))
+
+
+def test_one_idl_file_per_push_interface_with_every_message_field(ir, files):
     messages = {m["id"]: m for m in ir["messages"]}
     for iface in ir["interfaces"]:
-        text = files[f"idl/{iface['id']}.idl"]
-        assert_balanced(text, iface["id"])
-        body = strip_comments(text)
-        assert body.count("#ifndef") == body.count("#endif") == body.count("#define")
-        assert re.search(rf"\bmodule {ir['model_id']}\s*{{", body)
+        text = strip_comments(files[f"idl/{iface['id']}.idl"])
         msg = messages[iface["message"]]
-        block = interface_block(body, iface["id"])
-        assert re.search(rf"\bvoid push\(in {msg['id']} msg\);", block)
-        major, minor, _ = iface["version"].split(".")
-        assert f"#pragma version {iface['id']} {major}.{minor}" in body
-        assert f"IDL:{ir['model_id']}/{iface['id']}:{major}.{minor}" in text
-        struct = re.search(rf"\bstruct {msg['id']}\s*{{(.*?)}};", body, re.S)
-        assert struct, f"struct {msg['id']} missing"
-        members = [m.strip() for m in struct.group(1).split(";") if m.strip()]
-        assert len(members) == len(msg["fields"])
-        for member, field in zip(members, msg["fields"]):
-            mtype, mname = member.rsplit(" ", 1)
-            assert mname == field["id"]
-            if field["type"] == "bytes":
-                assert f"typedef sequence<octet, {field['max_bytes']}> {mtype};" in body
-            elif field["type"] == "array":
-                assert f"typedef {IDL_TYPES[field['elem']]} {mtype}[{field['count']}];" in body
-            else:
-                assert mtype == IDL_TYPES[field["type"]]
+        block = interface_block(text, iface["id"])
+        assert re.search(rf"void push\(in {msg['id']} \w+\);", block)
+        struct = re.search(rf"struct {msg['id']} {{(.*?)}};", text, re.S).group(1)
+        for field in msg["fields"]:
+            assert re.search(rf"\b_?{field['id']}_*;", struct), f"field {field['id']} missing"
 
 
-def test_components_idl_declares_every_component(ir, files):
-    text = files[f"idl/{ir['model_id']}.components.idl"]
-    assert_balanced(text, "components.idl")
-    body = strip_comments(text)
-    assert '#include "CF_base.idl"' in body
-    for comp in ir["components"]:
-        block = interface_block(body, comp["id"])
-        for base in ("ComponentIdentifier", "LifeCycle", "ControllableInterface", "PropertySet", "TestableInterface"):
-            assert f"CF::{base}" in block
-        assert "CF::PortAccessor" not in block
+def test_one_idl_interface_per_source_interface_with_its_operations(showcase_ir, showcase_files):
+    sources = showcase_ir.get("source_interfaces", [])
+    assert {s["id"] for s in sources} == {"RadioControl", "ModemMgmt"}
+    for src in sources:
+        name = f"idl/{src['id']}.idl"
+        text = showcase_files[name]
+        block = interface_block(strip_comments(text), src["id"])
+        operations = re.findall(r"^\s*(oneway void|\w+) (\w+)\(in (\w+) \w+\);", block, re.M)
+        assert [(o[1], o[2]) for o in operations] == [(op["id"], op["request"]) for op in src["operations"]]
+        for found, op in zip(operations, src["operations"]):
+            assert found[0] == (op["reply"] if op.get("reply") else "oneway void")
+            # the mapping to the lowered connections is documented in the file
+            assert op["request_interface"] in text
+            if op.get("reply_interface"):
+                assert op["reply_interface"] in text
+    lowered = [i["id"] for i in showcase_ir["interfaces"] if i.get("lowered_from")]
+    assert lowered and not [i for i in lowered if f"idl/{i}.idl" in showcase_files]
+    pushed = [i["id"] for i in showcase_ir["interfaces"] if not i.get("lowered_from")]
+    assert pushed and all(f"idl/{i}.idl" in showcase_files for i in pushed)
 
 
-def test_idl_field_types_arrays_and_keywords(helpers):
-    ir = helpers.load_ir("host_linux")
-    msg = next(m for m in ir["messages"] if m["id"] == "Pdu")
-    msg["fields"] = [
-        {"id": "a", "type": "i8", "c_type": "int8_t", "wire_max_bytes": 1},
-        {"id": "b", "type": "u64", "c_type": "uint64_t", "wire_max_bytes": 8},
-        {"id": "flag", "type": "bool", "c_type": "bool", "wire_max_bytes": 1},
-        {"id": "gain", "type": "f32", "c_type": "float", "wire_max_bytes": 4},
-        {"id": "taps", "type": "array", "elem": "i16", "count": 8, "c_type": "int16_t", "wire_max_bytes": 16},
-        {"id": "sequence", "type": "u16", "c_type": "uint16_t", "wire_max_bytes": 2},
-        {"id": "payload", "type": "bytes", "max_bytes": 32, "c_type": "uint8_t", "wire_max_bytes": 34},
-    ]
-    body = strip_comments(helpers.plan_files(ir)["idl/PduPush.idl"])
-    assert_balanced(body, "PduPush.idl")
-    for line in ("short a;", "unsigned long long b;", "boolean flag;", "float gain;",
-                 "typedef short Pdu_taps_array[8];", "Pdu_taps_array taps;",
-                 "unsigned short _sequence;",   # IDL keyword, escaped
-                 "typedef sequence<octet, 32> Pdu_payload_seq;", "Pdu_payload_seq payload;"):
-        assert line in body, line
+def test_component_idl_declares_every_component_with_its_interfaces(any_ir, any_files):
+    model = any_ir["model_id"]
+    text = strip_comments(any_files[f"idl/{model}.components.idl"])
+    devices = [c for c in any_ir["components"] if c["kind"] == "device"]
+    for comp in any_ir["components"]:
+        block = interface_block(text, comp["id"])
+        head = block.split("{")[0]
+        for base in BASE_INTERFACES:
+            assert f"CF::{base}" in head, f"{comp['id']} lacks CF::{base}"
+        assert not [d for d in DEVICE_INTERFACES if f"CF::{d}" in head], "E builds on the six base interfaces"
+    name = f"idl/{model}.devices.idl"
+    assert (name in any_files) == bool(devices)
+    if devices:
+        dev_text = strip_comments(any_files[name])
+        assert "module Devices" in dev_text
+        for comp in devices:
+            head = interface_block(dev_text, comp["id"]).split("{")[0]
+            for base in DEVICE_INTERFACES:
+                assert f"CF::{base}" in head
+            assert f"Components::{comp['id']}" in head
 
 
 # ------------------------------------------------------------------ C++
-def test_cpp_files_present_and_free_of_heap_and_exceptions(ir, files):
-    assert {"include/CF/CF.hpp", "include/wf_sca/Resource.hpp", "src/Resource.cpp", "CMakeLists.txt"} <= set(files)
-    software = sorted({i["component"] for i in ir["instances"] if i["target_kind"] != "fpga"})
-    adapters = sorted(n.split("/")[1] for n in files if n.startswith("components/") and n.endswith("_sca.hpp"))
-    assert adapters == software
-    assert "not the standard CORBA C++ mapping" in files["include/CF/CF.hpp"].replace("NOT", "not").replace("\n// ", " ")
-    for name, text in files.items():
-        if not name.endswith((".hpp", ".cpp")):
-            continue
-        code = strip_comments(text)
-        for banned in ("std::string", "std::vector", "std::map", "std::function", "<string>", "<vector>",
-                       "<memory>", "<iostream>", "malloc", "throw", "try {", "catch", "dynamic_cast", "typeid"):
-            assert banned not in code, f"{name} uses {banned}"
-        assert not re.search(r"\bnew\b|\bdelete\b", code), f"{name} uses new/delete"
-    cf = strip_comments(files["include/CF/CF.hpp"])
-    for cls in CF_INTERFACES:
-        assert re.search(rf"\bclass {cls}\b", cf)
-    for op in ("identifier()", "initialize()", "releaseObject()", "start()", "stop()", "started()",
-               "configure(Properties &", "query(Properties &", "runTest(std::uint32_t",
-               "connectUsesPorts(", "disconnectPorts(", "getProvidesPorts("):
-        assert f"virtual" in cf and op in cf, op
+def software_components(ir: dict) -> list[dict]:
+    return [c for c in ir["components"]
+            if any(i["component"] == c["id"] and i["target_kind"] != "fpga" for i in ir["instances"])]
 
 
-def test_adapter_tables_match_the_model(ir, files):
-    ifaces = {i["id"]: i for i in ir["interfaces"]}
-    for comp in ir["components"]:
-        cpp = files.get(f"components/{comp['id']}/{comp['id']}_sca.cpp")
-        insts = [i for i in ir["instances"] if i["component"] == comp["id"] and i["target_kind"] != "fpga"]
-        if not insts:
-            assert cpp is None
+def test_cpp_files_present_and_free_of_heap_and_exceptions(any_ir, any_files):
+    expected = {"include/CF/CF.hpp", "include/CF/CFDevice.hpp", "include/CF/CFApplication.hpp",
+                "include/wf_sca/Resource.hpp", "include/wf_sca/Device.hpp", "include/wf_sca/ApplicationManager.hpp",
+                "include/wf_sca/Raising.hpp", "src/Resource.cpp", "src/Device.cpp", "src/ApplicationManager.cpp",
+                "CMakeLists.txt"}
+    for comp in software_components(any_ir):
+        expected |= {f"components/{comp['id']}/{comp['id']}_sca.hpp", f"components/{comp['id']}/{comp['id']}_sca.cpp"}
+    assert expected <= set(any_files)
+    banned = re.compile(r"\b(new|delete|malloc|calloc|realloc|free|throw|try|catch|dynamic_cast|typeid)\b"
+                        r"|std::(string|vector|map|function|shared_ptr|unique_ptr|list|deque)\b"
+                        r"|#include <(string|vector|map|memory|iostream|functional|exception|stdexcept)>")
+    for name, text in any_files.items():
+        if not name.endswith((".hpp", ".cpp")) or name == "include/wf_sca/Raising.hpp":
             continue
-        hpp = files[f"components/{comp['id']}/{comp['id']}_sca.hpp"]
-        assert f"class {comp['id']}_Resource final : public wf_sca::Resource" in hpp
-        rows = re.findall(r'^\s*\{"(\w+)", (true|false), "([^"]+)"\},$', cpp, re.M)
-        expected = []
-        for port in comp["ports"]:
-            major, minor, _ = ifaces[port["interface"]]["version"].split(".")
-            expected.append((port["id"], "true" if port["direction"] == "provides" else "false",
-                             f"IDL:{ir['model_id']}/{port['interface']}:{major}.{minor}"))
-        assert rows == expected
+        code = strip_strings(strip_comments(text)).replace("= delete", "")
+        match = banned.search(code)
+        assert match is None, f"{name}: '{match.group(0)}'"
+        # E's servants use the token CF for the namespace only
+        assert not re.search(r"\b(class|struct|enum|typedef|using)\s+CF\b", code), name
+    raising = any_files["include/wf_sca/Raising.hpp"]
+    assert "throw CF::PropertySet::InvalidConfiguration" in raising and "#error" in raising
+
+
+def test_adapter_classes_and_tables_match_the_model(any_ir, any_files):
+    insts = any_ir["instances"]
+    for comp in software_components(any_ir):
+        cid = comp["id"]
+        hpp = any_files[f"components/{cid}/{cid}_sca.hpp"]
+        cpp = any_files[f"components/{cid}/{cid}_sca.cpp"]
+        cls = sca_code.cpp_single_underscores(cid)
+        assert re.search(rf"\b{cls}_Resource\(wf_app &app, const char \*identifier\) noexcept;", hpp)
+        assert (f"class {cls}_Device final : public {cls}_Resource, public wf_sca::Device" in hpp) == (comp["kind"] == "device")
+        assert (f"class {cls}_Service final : public {cls}_Resource" in hpp) == (comp["kind"] == "service")
+        assert (f"class {cls}_Resource final : public wf_sca::Resource" in hpp) == (comp["kind"] == "application")
+        assert f'COMPONENT_ID = "{cid}"' in hpp and f'PROFILE = "{cid}.spd.xml"' in hpp
         assert f"PORT_COUNT = {len(comp['ports'])};" in hpp
         assert f"PROPERTY_COUNT = {len(comp['properties'])};" in hpp
-        conn_rows = set(re.findall(r'^\s*\{"(\w+)", "(\w+)", "(\w+)", "([\w.]+)"\},$', cpp, re.M))
-        expected_conns = set()
-        for conn in ir["connections"]:
-            for mine, other in (("from", "to"), ("to", "from")):
-                if conn[mine]["instance"] in {i["id"] for i in insts}:
-                    expected_conns.add((conn[mine]["instance"], conn[mine]["port"], conn["id"],
-                                        f"{conn[other]['instance']}.{conn[other]['port']}"))
-        assert conn_rows == expected_conns
-        assert f"STATIC_CONNECTION_COUNT = {len(expected_conns)};" in hpp
+        for port in comp["ports"]:
+            assert f'"{port["id"]}"' in hpp and f'"{port["id"]}"' in cpp
+        software = [i["id"] for i in insts if i["component"] == cid and i["target_kind"] != "fpga"]
+        rows = sum(1 for c in any_ir["connections"] for end in (c["from"], c["to"]) if end["instance"] in software)
+        assert f"STATIC_CONNECTION_COUNT = {rows};" in hpp
+        for conn in any_ir["connections"]:
+            if conn["from"]["instance"] in software or conn["to"]["instance"] in software:
+                assert f'"{conn["id"]}"' in cpp
         for prop in comp["properties"]:
-            assert f"query_{prop['id']}(" in hpp
-            assert (f"configure_{prop['id']}(" in hpp) == (prop["access"] == "readwrite")
+            kinds = prop.get("kinds") or (["configure", "query"] if prop["access"] == "readwrite" else ["query"])
+            assert f'"{prop["id"]}"' in hpp
+            assert (f"configure_{prop['id']}(" in hpp) == ("configure" in kinds and prop["access"] == "readwrite")
+            assert (f"query_{prop['id']}(" in hpp) == ("query" in kinds)
+            assert (f"allocate_{prop['id']}(" in hpp) == ("allocation" in kinds and comp["kind"] == "device")
+            if prop["type"] in ("struct", "sequence"):
+                assert f"struct {prop['id']}_t {{" in hpp
+                assert f"sizeof({cls}_Resource::{prop['id']}_t) == {prop['storage_bytes']}" in cpp.replace("\n", " ")
 
 
-def test_generated_cpp_passes_the_syntax_check(files, helpers, tmp_path):
+def test_cpp_identifiers_have_no_adjacent_underscores(showcase_files):
+    """Lowered ids (c_radio__call, RadioControl__call_req) stay exact in strings and never
+    reach a C++ identifier, where two adjacent underscores are reserved."""
+    seen_in_strings = False
+    for name, text in showcase_files.items():
+        if not name.endswith((".hpp", ".cpp")):
+            continue
+        seen_in_strings = seen_in_strings or bool(re.search(r'"\w+__\w+"', text))
+        code = strip_strings(strip_comments(text))
+        for ident in re.findall(r"[A-Za-z_]\w*", code):
+            if "__" in ident:
+                assert ident.startswith("__") or ident in ("_CPPUNWIND",), f"{name}: {ident}"
+    assert seen_in_strings, "the showcase has lowered connection ids; they must be in the tables"
+    assert sca_code.cpp_single_underscores('class A__b { int x__y = f("p__q"); };  // A__b') == \
+        'class A_b { int x_y = f("p__q"); };  // A__b'
+    assert sca_code.cpp_single_underscores('#include "A__b_sca.hpp"') == '#include "A__b_sca.hpp"'
+    assert sca_common.idl_escape("I__op_req") == "I_op_req" and sca_common.idl_escape("Object") == "_Object"
+
+
+def _compile(compiler: str, flags: list[str], root: Path, source: Path) -> None:
+    includes = ["-I", str(RUNTIME_INCLUDE), "-I", str(root / "include")]
+    for directory in sorted(root.glob("components/*")) + sorted(root.glob("processes/*")):
+        includes += ["-I", str(directory)]
+    cmd = [compiler, *flags, "-Werror", "-fsyntax-only", *includes, "-I", str(source.parent), str(source)]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    assert result.returncode == 0, f"{source.name}:\n{result.stderr[-4000:]}"
+
+
+def test_generated_cpp_passes_the_syntax_check(any_ir, any_files, helpers, tmp_path):
     compiler = gxx()
-    root = helpers.write_tree(files, tmp_path / "gen" / "sca")
-    sources = sorted(root.glob("src/*.cpp")) + sorted(root.glob("components/*/*.cpp"))
-    assert sources
+    root = helpers.write_tree(any_files, tmp_path / "gen" / "sca")
+    sources = sorted(root.glob("src/*.cpp")) + sorted(root.glob("components/*/*.cpp")) + sorted(root.glob("processes/*/*.cpp"))
+    assert len(sources) >= 3
     for source in sources:
-        cmd = [compiler, *GXX_FLAGS, "-Werror", "-fsyntax-only", "-I", str(RUNTIME_INCLUDE),
-               "-I", str(root / "include"), "-I", str(source.parent), str(source)]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        assert result.returncode == 0, f"{source.name}:\n{result.stderr}"
-    # the headers also stand on their own
-    for header in ("CF/CF.hpp", "wf_sca/Resource.hpp"):
+        _compile(compiler, GXX_FLAGS, root, source)
+    # every header stands on its own; Raising.hpp needs exceptions and says so without them
+    for header in sorted(n for n in any_files if n.startswith("include/") and n.endswith(".hpp")):
         probe = tmp_path / "probe.cpp"
-        probe.write_text(f'#include "{header}"\nint main() {{ return 0; }}\n')
-        result = subprocess.run([compiler, *GXX_FLAGS, "-Werror", "-fsyntax-only", "-I", str(RUNTIME_INCLUDE),
-                                 "-I", str(root / "include"), str(probe)], capture_output=True, text=True, timeout=120)
-        assert result.returncode == 0, f"{header}:\n{result.stderr}"
+        probe.write_text(f'#include "{header[len("include/"):]}"\nint main() {{ return 0; }}\n')
+        if header.endswith("Raising.hpp"):
+            _compile(compiler, ["-std=c++17", "-Wall", "-Wextra"], root, probe)
+            result = subprocess.run([compiler, *GXX_FLAGS, "-fsyntax-only", "-I", str(RUNTIME_INCLUDE),
+                                     "-I", str(root / "include"), str(probe)], capture_output=True, text=True, timeout=120)
+            assert result.returncode != 0 and "needs C++ exceptions" in result.stderr
+        else:
+            _compile(compiler, GXX_FLAGS, root, probe)
 
 
-def test_adapter_drives_a_fake_component_through_the_sca_interfaces(helpers, tmp_path):
-    """Compile and run tests/sca/cpp/test_resource_adapter.cpp against the generated MacScheduler adapter."""
+def test_the_readme_example_compiles(any_ir, any_files, helpers, tmp_path):
+    """The usage example of README.md is compiled as it is printed, against the generated headers."""
     compiler = gxx()
-    root = helpers.write_tree(helpers.plan_files(helpers.load_ir("host_linux")), tmp_path / "gen" / "sca")
-    exe = tmp_path / "test_resource_adapter"
-    cmd = [compiler, *GXX_FLAGS, "-Werror", "-I", str(RUNTIME_INCLUDE), "-I", str(root / "include"),
-           "-I", str(root / "components" / "MacScheduler"),
-           str(CPP_DIR / "test_resource_adapter.cpp"), str(root / "src" / "Resource.cpp"),
-           str(root / "components" / "MacScheduler" / "MacScheduler_sca.cpp"), "-o", str(exe)]
-    build = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-    assert build.returncode == 0, build.stderr
-    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines()[-1] == "RESULT ok"
-    # no runtime library and no allocator were needed to link it
-    nm = shutil.which("nm")
-    if nm:
-        undefined = subprocess.run([nm, "-u", "-C", str(exe)], capture_output=True, text=True, timeout=60).stdout
-        assert "wf_" not in undefined
-        assert "operator new" not in undefined and "operator delete" not in undefined
-        assert "malloc" not in undefined
+    readme = any_files["README.md"]
+    blocks = re.findall(r"```cpp\n(.*?)```", readme, re.S)
+    if not software_components(any_ir):
+        assert not blocks
+        return
+    assert len(blocks) == 1
+    root = helpers.write_tree(any_files, tmp_path / "gen" / "sca")
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    # what the native backend's assembly.h declares, as far as the example uses it
+    (stub / "assembly.h").write_text('#include "wf/wf.h"\nextern wf_app wf_assembly_app;\nwf_status wf_assembly_wire(void);\n')
+    source = stub / "readme_example.cpp"
+    source.write_text(blocks[0] + "\nint main() { drive(); return 0; }\n")
+    _compile(compiler, GXX_FLAGS, root, source)
+    for call in ("application.initialize()", "application.start()", "application.stop()",
+                 "application.releaseObject()"):
+        assert call in blocks[0]
+    if any(c["kind"] == "device" for c in software_components(any_ir)):
+        assert "usageState()" in blocks[0]
 
 
 def test_cmake_builds_the_adapter_library(files, helpers, tmp_path):
@@ -254,7 +395,9 @@ def test_cmake_builds_the_adapter_library(files, helpers, tmp_path):
         pytest.skip("cmake is not installed")
     gxx()
     text = files["CMakeLists.txt"]
-    assert "if(NOT TARGET wf_runtime)" in text and "add_library(wf_sca_adapters STATIC" in text
+    # the textual form the sca_corba backend reads
+    assert "if(NOT TARGET wf_runtime)" in text and "add_library(wf_sca_adapters STATIC\n" in text
+    assert "target_include_directories(wf_sca_adapters PUBLIC\n" in text
     for name in files:
         if name.endswith(".cpp"):
             assert name in text, f"{name} is not built by CMakeLists.txt"
@@ -271,7 +414,7 @@ def test_cmake_builds_the_adapter_library(files, helpers, tmp_path):
     assert configure.returncode == 0, configure.stdout + configure.stderr
     result = subprocess.run([cmake, "--build", str(build), "--target", "wf_sca_adapters"],
                             capture_output=True, text=True, timeout=600)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
     assert list(build.rglob("libwf_sca_adapters.a"))
 
     # without wf_runtime the directory is skipped instead of failing the configure step

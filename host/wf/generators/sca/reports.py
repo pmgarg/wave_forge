@@ -994,9 +994,10 @@ def trace_rows(view: View) -> list[list[str]]:
     for dom in view.dcd_domains:
         add("descriptors", f"Device configuration descriptor of CPU domain {dom}", "DCD", "assembly",
             f"gen/sca/{view.dcd_name(dom)}", "generated")
+    devices_idl = (f"gen/sca/idl/{model}.devices.idl; " if any(c["kind"] == "device" for c in ir["components"]) else "")
     add("descriptors", "Component interfaces defined in IDL", "SCD componentrepid", all_ids,
-        f"gen/sca/idl/{model}.components.idl; gen/sca/idl/{model}.devices.idl; gen/sca/idl/CF_base.idl; "
-        "gen/sca/idl/CF_device.idl", "generated")
+        f"gen/sca/idl/{model}.components.idl; {devices_idl}gen/sca/idl/CF_base.idl; gen/sca/idl/CF_device.idl",
+        "generated")
     add("descriptors", "Descriptors validated against the official DTDs", "SPD; SCD; PRF; SAD; DCD", "assembly",
         "tests/sca with WF_SCA_DTD_DIR set to the official DTD directory (so far only a third-party copy was used)", "user")
     add("descriptors", "Base interface IDL checked against the official IDL", "SCA 4.1 Appendix C", "assembly",

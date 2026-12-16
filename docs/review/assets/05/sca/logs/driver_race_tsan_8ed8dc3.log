@@ -1,0 +1,372 @@
+==== 1. invalid sequences before initialize
+note [app] identifier()='app'
+ok   [app] start before initialize                                                  got=START_ERROR            want=START_ERROR
+ok   [app] stop before initialize                                                   got=STOP_ERROR             want=STOP_ERROR
+ok   [app] releaseObject before initialize                                          got=RELEASE_ERROR          want=RELEASE_ERROR
+ok   [app] started() before initialize                                              got=0 want=0
+note [app] query(all) before initialize -> UNKNOWN_PROPERTIES, length=3
+note [app] runTest(0) before initialize -> TEST_FAILED
+note [mac] identifier()='mac'
+ok   [mac] start before initialize                                                  got=START_ERROR            want=START_ERROR
+ok   [mac] stop before initialize                                                   got=STOP_ERROR             want=STOP_ERROR
+ok   [mac] releaseObject before initialize                                          got=RELEASE_ERROR          want=RELEASE_ERROR
+ok   [mac] started() before initialize                                              got=0 want=0
+note [mac] query(all) before initialize -> UNKNOWN_PROPERTIES, length=2
+note [mac] runTest(0) before initialize -> TEST_FAILED
+note [phy] identifier()='phy'
+ok   [phy] start before initialize                                                  got=START_ERROR            want=START_ERROR
+ok   [phy] stop before initialize                                                   got=STOP_ERROR             want=STOP_ERROR
+ok   [phy] releaseObject before initialize                                          got=RELEASE_ERROR          want=RELEASE_ERROR
+ok   [phy] started() before initialize                                              got=0 want=0
+note [phy] query(all) before initialize -> UNKNOWN_PROPERTIES, length=2
+note [phy] runTest(0) before initialize -> TEST_FAILED
+DIFF [app] configure_total_pdus(123) before initialize                              got=INVALID_CONFIGURATION  want=OK
+==== 2. initialize
+ok   [phy] initialize                                                               got=OK                     want=OK
+ok   [app] initialize                                                               got=OK                     want=OK
+ok   [mac] initialize                                                               got=OK                     want=OK
+ok   [app] initialize twice                                                         got=INITIALIZE_ERROR       want=INITIALIZE_ERROR
+note [app] total_pdus after configure-before-initialize then initialize = 2000
+==== 3. properties and tests
+ok   [app] configure read-only 'pdus_ok' alone                                      got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok         entry flagged invalid                                                    got=1 want=1
+ok   [app] configure unknown id                                                     got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [app] configure 'payload_len' with wrong type                                  got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [app] configure {good, read-only, unknown}                                     got=PARTIAL_CONFIGURATION  want=PARTIAL_CONFIGURATION
+      invalid flags: 0 1 1 (want 0 1 1)
+ok   [app] configure null id                                                        got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [app] configure empty list                                                     got=OK                     want=OK
+ok   [app] configure length>capacity                                                got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [app] query all                                                                got=OK                     want=OK
+      total_pdus type=2 value(u64 view)=2000 invalid=0
+      payload_len type=1 value(u64 view)=5 invalid=0
+      pdus_ok type=2 value(u64 view)=0 invalid=0
+ok   [app] query {unknown, known}                                                   got=UNKNOWN_PROPERTIES     want=UNKNOWN_PROPERTIES
+      invalid flags: 1 0 (want 1 0)
+ok   [app] query all, capacity 1                                                    got=INSUFFICIENT_CAPACITY  want=INSUFFICIENT_CAPACITY
+ok   [app] runTest(0)                                                               got=OK                     want=OK
+ok   [app] runTest(12345) unknown id                                                got=UNKNOWN_TEST           want=UNKNOWN_TEST
+ok   [app] runTest(0xFFFFFFFF) unknown id                                           got=UNKNOWN_TEST           want=UNKNOWN_TEST
+ok   [mac] configure read-only 'slots' alone                                        got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok         entry flagged invalid                                                    got=1 want=1
+ok   [mac] configure unknown id                                                     got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [mac] configure 'slot_budget' with wrong type                                  got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [mac] configure {good, read-only, unknown}                                     got=PARTIAL_CONFIGURATION  want=PARTIAL_CONFIGURATION
+      invalid flags: 0 1 1 (want 0 1 1)
+ok   [mac] configure null id                                                        got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [mac] configure empty list                                                     got=OK                     want=OK
+ok   [mac] configure length>capacity                                                got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [mac] query all                                                                got=OK                     want=OK
+      slot_budget type=2 value(u64 view)=5 invalid=0
+      slots type=2 value(u64 view)=0 invalid=0
+ok   [mac] query {unknown, known}                                                   got=UNKNOWN_PROPERTIES     want=UNKNOWN_PROPERTIES
+      invalid flags: 1 0 (want 1 0)
+ok   [mac] query all, capacity 1                                                    got=INSUFFICIENT_CAPACITY  want=INSUFFICIENT_CAPACITY
+ok   [mac] runTest(0)                                                               got=OK                     want=OK
+ok   [mac] runTest(12345) unknown id                                                got=UNKNOWN_TEST           want=UNKNOWN_TEST
+ok   [mac] runTest(0xFFFFFFFF) unknown id                                           got=UNKNOWN_TEST           want=UNKNOWN_TEST
+ok   [phy] configure read-only 'loop_count' alone                                   got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok         entry flagged invalid                                                    got=1 want=1
+ok   [phy] configure unknown id                                                     got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [phy] configure 'gain' with wrong type                                         got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [phy] configure {good, read-only, unknown}                                     got=PARTIAL_CONFIGURATION  want=PARTIAL_CONFIGURATION
+      invalid flags: 0 1 1 (want 0 1 1)
+ok   [phy] configure null id                                                        got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [phy] configure empty list                                                     got=OK                     want=OK
+ok   [phy] configure length>capacity                                                got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+ok   [phy] query all                                                                got=OK                     want=OK
+      gain type=2 value(u64 view)=5 invalid=0
+      loop_count type=2 value(u64 view)=0 invalid=0
+ok   [phy] query {unknown, known}                                                   got=UNKNOWN_PROPERTIES     want=UNKNOWN_PROPERTIES
+      invalid flags: 1 0 (want 1 0)
+ok   [phy] query all, capacity 1                                                    got=INSUFFICIENT_CAPACITY  want=INSUFFICIENT_CAPACITY
+ok   [phy] runTest(0)                                                               got=OK                     want=OK
+ok   [phy] runTest(12345) unknown id                                                got=UNKNOWN_TEST           want=UNKNOWN_TEST
+ok   [phy] runTest(0xFFFFFFFF) unknown id                                           got=UNKNOWN_TEST           want=UNKNOWN_TEST
+ok   [app] configure_payload_len(60000) rejected by user hook                       got=INVALID_CONFIGURATION  want=INVALID_CONFIGURATION
+note [app] payload_len after rejected configure = 5 (rollback expected: 5)
+==== 4. ports
+ok   [app] getProvidesPorts(all)                                                    got=OK                     want=OK
+      provides rx repid=IDL:RefWaveform/PduPush:1.0 handle=0x55f6a1f04900
+ok   [app] getProvidesPorts(uses port 'tx')                                         got=INVALID_PORT           want=INVALID_PORT
+note [app] connectUsesPorts(c_app_mac on tx) while it is connected -> OK, connected()=1
+ok   [app] connectUsesPorts(new connection id on tx)                                got=INVALID_PORT           want=INVALID_PORT
+ok   [app] connectUsesPorts on provides port                                        got=INVALID_PORT           want=INVALID_PORT
+ok   [app] connectUsesPorts unknown port                                            got=INVALID_PORT           want=INVALID_PORT
+ok   [app] disconnectPorts(c_app_mac)                                               got=OK                     want=OK
+ok   [app] connected(c_app_mac) after disconnect                                    got=0 want=0
+note [app] disconnectPorts(c_app_mac) again -> OK
+ok   [app] connectUsesPorts(c_app_mac) again                                        got=OK                     want=OK
+ok   [app] connected(c_app_mac) after reconnect                                     got=1 want=1
+ok   [app] disconnectPorts(unknown connection)                                      got=INVALID_PORT           want=INVALID_PORT
+ok   [app] disconnectPorts(empty list = all)                                        got=OK                     want=OK
+      table row 0: app.tx connection c_app_mac peer mac.from_app: connected after disconnect-all=0, connectUsesPorts -> OK, connected now=1
+      table row 1: app.rx connection c_mac_app peer mac.to_app: connected after disconnect-all=0, connectUsesPorts -> INVALID_PORT, connected now=0
+ok   [mac] getProvidesPorts(all)                                                    got=OK                     want=OK
+      provides from_app repid=IDL:RefWaveform/PduPush:1.0 handle=0x55f6a1f04820
+      provides from_phy repid=IDL:RefWaveform/BurstPush:1.0 handle=0x55f6a1f04820
+ok   [mac] getProvidesPorts(uses port 'to_phy')                                     got=INVALID_PORT           want=INVALID_PORT
+note [mac] connectUsesPorts(c_mac_phy on to_phy) while it is connected -> OK, connected()=1
+ok   [mac] connectUsesPorts(new connection id on to_phy)                            got=INVALID_PORT           want=INVALID_PORT
+ok   [mac] connectUsesPorts on provides port                                        got=INVALID_PORT           want=INVALID_PORT
+ok   [mac] connectUsesPorts unknown port                                            got=INVALID_PORT           want=INVALID_PORT
+ok   [mac] disconnectPorts(c_mac_phy)                                               got=OK                     want=OK
+ok   [mac] connected(c_mac_phy) after disconnect                                    got=0 want=0
+note [mac] disconnectPorts(c_mac_phy) again -> OK
+ok   [mac] connectUsesPorts(c_mac_phy) again                                        got=OK                     want=OK
+ok   [mac] connected(c_mac_phy) after reconnect                                     got=1 want=1
+ok   [mac] disconnectPorts(unknown connection)                                      got=INVALID_PORT           want=INVALID_PORT
+ok   [mac] disconnectPorts(==================
+WARNING: ThreadSanitizer: data race (pid=8209)
+  Read of size 4 at 0x55f6a1f04490 by main thread:
+    #0 AppSource_on_stop rc_8ed8dc3/u_ref_waveform_host_linux/AppSource/AppSource_linux_c.c:69 (sca_driver2+0x13b16) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #1 op_stop rc_8ed8dc3/g_ref_waveform_host_linux/gen/components/AppSource/AppSource_gen.c:270 (sca_driver2+0x130c7) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #2 comp_do snap_8ed8dc3/runtime/src/wf_app.c:306 (sca_driver2+0x1d12d) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #3 comp_call snap_8ed8dc3/runtime/src/wf_app.c:340 (sca_driver2+0x1d9df) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #4 wf_app_component_stop snap_8ed8dc3/runtime/src/wf_app.c:355 (sca_driver2+0x1daa0) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #5 wf_sca::Resource::stop() rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:203 (sca_driver2+0xec59) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #6 wf_main sca_driver/driver2.cpp:189 (sca_driver2+0xd12d) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #7 main snap_8ed8dc3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+
+  Previous write of size 4 at 0x55f6a1f04490 by thread T1:
+    #0 AppSource_on_timer_tick rc_8ed8dc3/u_ref_waveform_host_linux/AppSource/AppSource_linux_c.c:137 (sca_driver2+0x13e16) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #1 AppSource_handle_timer_tick rc_8ed8dc3/g_ref_waveform_host_linux/gen/components/AppSource/AppSource_gen.c:143 (sca_driver2+0x13901) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #2 run_timers snap_8ed8dc3/runtime/src/wf_context.c:96 (sca_driver2+0x1824d) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #3 context_main snap_8ed8dc3/runtime/src/wf_context.c:134 (sca_driver2+0x1824d)
+    #4 thread_entry snap_8ed8dc3/runtime/platform/posix/wf_osal_posix.c:216 (sca_driver2+0x6468) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+
+  As if synchronized via sleep:
+    #0 nanosleep ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:397 (libtsan.so.2+0x58cc6) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
+    #1 wf_osal_sleep_us snap_8ed8dc3/runtime/platform/posix/wf_osal_posix.c:100 (sca_driver2+0x61fd) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #2 wf_sleep_us snap_8ed8dc3/runtime/src/wf_core.c:42 (sca_driver2+0x17c6e) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #3 wf_main sca_driver/driver2.cpp:187 (sca_driver2+0xd091) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #4 main snap_8ed8dc3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+
+  Location is global 'data_app' of size 72 at 0x55f6a1f04480 (sca_driver2+0x32490)
+
+  Thread T1 'app.gen' (tid=8213, running) created by main thread at:
+    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
+    #1 wf_osal_thread_create snap_8ed8dc3/runtime/platform/posix/wf_osal_posix.c:267 (sca_driver2+0x678f) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #2 wf_context_start snap_8ed8dc3/runtime/src/wf_context.c:279 (sca_driver2+0x18b52) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #3 wf_assembly_start_contexts rc_8ed8dc3/g_ref_waveform_host_linux/gen/processes/apu_main/assembly.c:407 (sca_driver2+0xe725) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #4 wf_main sca_driver/driver2.cpp:170 (sca_driver2+0xcece) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #5 main snap_8ed8dc3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+
+SUMMARY: ThreadSanitizer: data race rc_8ed8dc3/u_ref_waveform_host_linux/AppSource/AppSource_linux_c.c:69 in AppSource_on_stop
+==================
+app: 276 of 2000 PDUs returned intact; 0 lost, 0 duplicated, 0 corrupted; sent 284, 0 full-queue retries
+==================
+WARNING: ThreadSanitizer: data race (pid=8209)
+  Atomic write of size 4 at 0x55f6a1f04934 by main thread:
+    #0 state_set snap_8ed8dc3/runtime/src/wf_app.c:132 (sca_driver2+0x1d147) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #1 comp_do snap_8ed8dc3/runtime/src/wf_app.c:307 (sca_driver2+0x1d147)
+    #2 comp_call snap_8ed8dc3/runtime/src/wf_app.c:340 (sca_driver2+0x1d9df) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #3 wf_app_component_stop snap_8ed8dc3/runtime/src/wf_app.c:355 (sca_driver2+0x1daa0) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #4 wf_sca::Resource::stop() rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:203 (sca_driver2+0xec59) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #5 wf_main sca_driver/driver2.cpp:189 (sca_driver2+0xd12d) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #6 main snap_8ed8dc3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+
+  Previous read of size 4 at 0x55f6a1f04934 by thread T5:
+    #0 wf_sca::Resource::started() const rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:178 (sca_driver2+0xeb32) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #1 operator() sca_driver/driver2.cpp:184 (sca_driver2+0x7213) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #2 __invoke_impl<void, wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:61 (sca_driver2+0x7213)
+    #3 __invoke<wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:96 (sca_driver2+0x7213)
+    #4 _M_invoke<0> /usr/include/c++/13/bits/std_thread.h:292 (sca_driver2+0x7213)
+    #5 operator() /usr/include/c++/13/bits/std_thread.h:299 (sca_driver2+0x7213)
+    #6 _M_run /usr/include/c++/13/bits/std_thread.h:244 (sca_driver2+0x7213)
+    #7 <null> <null> (libstdc++.so.6+0xecdb3) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+
+  Location is global 'comp_app' of size 200 at 0x55f6a1f04900 (sca_driver2+0x32934)
+
+  Thread T5 (tid=8217, running) created by main thread at:
+    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xeceb0) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+    #2 main snap_8ed8dc3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+
+SUMMARY: ThreadSanitizer: data race snap_8ed8dc3/runtime/src/wf_app.c:132 in state_set
+==================
+==================
+WARNING: ThreadSanitizer: data race (pid=8209)
+  Write of size 4 at 0x7ffc21c73608 by main thread:
+    #0 wf_sca::Resource::query(CF::Properties&) rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:239 (sca_driver2+0xf58d) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #1 AppSource_Resource::query_pdus_ok(unsigned int&) rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/components/AppSource/AppSource_sca.cpp:75 (sca_driver2+0x12861) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #2 wf_main sca_driver/driver2.cpp:190 (sca_driver2+0xd13a) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #3 main snap_8ed8dc3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+
+  Previous write of size 4 at 0x7ffc21c73608 by thread T5:
+    #0 wf_sca::Resource::query(CF::Properties&) rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:239 (sca_driver2+0xf58d) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #1 AppSource_Resource::query_pdus_ok(unsigned int&) rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/components/AppSource/AppSource_sca.cpp:75 (sca_driver2+0x12861) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #2 operator() sca_driver/driver2.cpp:183 (sca_driver2+0x71e8) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #3 __invoke_impl<void, wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:61 (sca_driver2+0x71e8)
+    #4 __invoke<wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:96 (sca_driver2+0x71e8)
+    #5 _M_invoke<0> /usr/include/c++/13/bits/std_thread.h:292 (sca_driver2+0x71e8)
+    #6 operator() /usr/include/c++/13/bits/std_thread.h:299 (sca_driver2+0x71e8)
+    #7 _M_run /usr/include/c++/13/bits/std_thread.h:244 (sca_driver2+0x71e8)
+    #8 <null> <null> (libstdc++.so.6+0xecdb3) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+
+  Location is stack of main thread.
+
+  Location is global '<null>' at 0x000000000000 ([stack]+0x1e608)
+
+  Thread T5 (tid=8217, running) created by main thread at:
+    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xeceb0) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+    #2 main snap_8ed8dc3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+
+SUMMARY: ThreadSanitizer: data race rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:239 in wf_sca::Resource::query(CF::Properties&)
+==================
+==================
+WARNING: ThreadSanitizer: data race (pid=8209)
+  Write of size 4 at 0x7ffc21c73608 by main thread:
+    #0 wf_sca::Resource::query(CF::Properties&) rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:239 (sca_driver2+0xf58d) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #1 AppSource_Resource::query_pdus_ok(unsigned int&) rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/components/AppSource/AppSource_sca.cpp:75 (sca_driver2+0x12861) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #2 wf_main sca_driver/driver2.cpp:194 (sca_driver2+0xd3e0) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #3 main snap_8ed8dc3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+
+  Previous write of size 4 at 0x7ffc21c73608 by thread T5:
+    #0 wf_sca::Resource::query(CF::Properties&) rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:239 (sca_driver2+0xf58d) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #1 AppSource_Resource::query_pdus_ok(unsigned int&) rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/components/AppSource/AppSource_sca.cpp:75 (sca_driver2+0x12861) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #2 operator() sca_driver/driver2.cpp:183 (sca_driver2+0x71e8) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #3 __invoke_impl<void, wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:61 (sca_driver2+0x71e8)
+    #4 __invoke<wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:96 (sca_driver2+0x71e8)
+    #5 _M_invoke<0> /usr/include/c++/13/bits/std_thread.h:292 (sca_driver2+0x71e8)
+    #6 operator() /usr/include/c++/13/bits/std_thread.h:299 (sca_driver2+0x71e8)
+    #7 _M_run /usr/include/c++/13/bits/std_thread.h:244 (sca_driver2+0x71e8)
+    #8 <null> <null> (libstdc++.so.6+0xecdb3) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+
+  As if synchronized via sleep:
+    #0 nanosleep ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:397 (libtsan.so.2+0x58cc6) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
+    #1 wf_osal_sleep_us snap_8ed8dc3/runtime/platform/posix/wf_osal_posix.c:100 (sca_driver2+0x61fd) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #2 wf_sleep_us snap_8ed8dc3/runtime/src/wf_core.c:42 (sca_driver2+0x17c6e) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #3 wf_main sca_driver/driver2.cpp:193 (sca_driver2+0xd3cd) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #4 main snap_8ed8dc3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+
+  Location is stack of main thread.
+
+  Location is global '<null>' at 0x000000000000 ([stack]+0x1e608)
+
+  Thread T5 (tid=8217, running) created by main thread at:
+    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xeceb0) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+    #2 main snap_8ed8dc3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+
+SUMMARY: ThreadSanitizer: data race rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:239 in wf_sca::Resource::query(CF::Properties&)
+==================
+==================
+WARNING: ThreadSanitizer: data race (pid=8209)
+  Write of size 4 at 0x7ffc21c73698 by main thread:
+    #0 wf_sca::Resource::query(CF::Properties&) rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:239 (sca_driver2+0xf58d) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #1 MacScheduler_Resource::query_slots(unsigned int&) rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/components/MacScheduler/MacScheduler_sca.cpp:59 (sca_driver2+0x12c1f) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #2 wf_main sca_driver/driver2.cpp:195 (sca_driver2+0xd41e) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #3 main snap_8ed8dc3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+
+  Previous write of size 4 at 0x7ffc21c73698 by thread T5:
+    #0 wf_sca::Resource::configure(CF::Properties&) rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:211 (sca_driver2+0xf216) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #1 MacScheduler_Resource::configure_slot_budget(unsigned int) rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/components/MacScheduler/MacScheduler_sca.cpp:41 (sca_driver2+0x12a50) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #2 operator() sca_driver/driver2.cpp:183 (sca_driver2+0x7202) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #3 __invoke_impl<void, wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:61 (sca_driver2+0x7202)
+    #4 __invoke<wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:96 (sca_driver2+0x7202)
+    #5 _M_invoke<0> /usr/include/c++/13/bits/std_thread.h:292 (sca_driver2+0x7202)
+    #6 operator() /usr/include/c++/13/bits/std_thread.h:299 (sca_driver2+0x7202)
+    #7 _M_run /usr/include/c++/13/bits/std_thread.h:244 (sca_driver2+0x7202)
+    #8 <null> <null> (libstdc++.so.6+0xecdb3) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+
+  Location is stack of main thread.
+
+  Location is global '<null>' at 0x000000000000 ([stack]+0x1e698)
+
+  Thread T5 (tid=8217, running) created by main thread at:
+    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xeceb0) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+    #2 main snap_8ed8dc3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+
+SUMMARY: ThreadSanitizer: data race rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:239 in wf_sca::Resource::query(CF::Properties&)
+==================
+==================
+WARNING: ThreadSanitizer: data race (pid=8209)
+  Write of size 4 at 0x7ffc21c73698 by thread T5:
+    #0 wf_sca::Resource::configure(CF::Properties&) rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:211 (sca_driver2+0xf216) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #1 MacScheduler_Resource::configure_slot_budget(unsigned int) rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/components/MacScheduler/MacScheduler_sca.cpp:41 (sca_driver2+0x12a50) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #2 operator() sca_driver/driver2.cpp:183 (sca_driver2+0x7202) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #3 __invoke_impl<void, wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:61 (sca_driver2+0x7202)
+    #4 __invoke<wf_main(int, char**)::<lambda()> > /usr/include/c++/13/bits/invoke.h:96 (sca_driver2+0x7202)
+    #5 _M_invoke<0> /usr/include/c++/13/bits/std_thread.h:292 (sca_driver2+0x7202)
+    #6 operator() /usr/include/c++/13/bits/std_thread.h:299 (sca_driver2+0x7202)
+    #7 _M_run /usr/include/c++/13/bits/std_thread.h:244 (sca_driver2+0x7202)
+    #8 <null> <null> (libstdc++.so.6+0xecdb3) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+
+  Previous write of size 4 at 0x7ffc21c73698 by main thread:
+    #0 wf_sca::Resource::start() rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:183 (sca_driver2+0xede7) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #1 wf_main sca_driver/driver2.cpp:198 (sca_driver2+0xd4dd) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+    #2 main snap_8ed8dc3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+
+  Location is stack of main thread.
+
+  Location is global '<null>' at 0x000000000000 ([stack]+0x1e698)
+
+  Thread T5 (tid=8217, running) created by main thread at:
+    #0 pthread_create ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1022 (libtsan.so.2+0x5ac1a) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
+    #1 std::thread::_M_start_thread(std::unique_ptr<std::thread::_State, std::default_delete<std::thread::_State> >, void (*)()) <null> (libstdc++.so.6+0xeceb0) (BuildId: 753c6c8608b61d4e67be8f0c890e03e0aa046b8b)
+    #2 main snap_8ed8dc3/runtime/platform/posix/wf_main_posix.c:6 (sca_driver2+0x5dcb) (BuildId: 8d93a43da190c92851efbd5637428499890d474f)
+
+SUMMARY: ThreadSanitizer: data race rc_8ed8dc3/g_ref_waveform_host_linux/gen/sca/src/Resource.cpp:211 in wf_sca::Resource::configure(CF::Properties&)
+==================
+empty list = all)                                        got=OK                     want=OK
+      table row 0: mac.from_app connection c_app_mac peer app.tx: connected after disconnect-all=0, connectUsesPorts -> INVALID_PORT, connected now=0
+      table row 1: mac.to_phy connection c_mac_phy peer phy.tx: connected after disconnect-all=0, connectUsesPorts -> OK, connected now=1
+      table row 2: mac.from_phy connection c_phy_mac peer phy.rx: connected after disconnect-all=0, connectUsesPorts -> INVALID_PORT, connected now=0
+      table row 3: mac.to_app connection c_mac_app peer app.rx: connected after disconnect-all=0, connectUsesPorts -> OK, connected now=1
+ok   [phy] getProvidesPorts(all)                                                    got=OK                     want=OK
+      provides tx repid=IDL:RefWaveform/BurstPush:1.0 handle=0x55f6a1f04740
+ok   [phy] getProvidesPorts(uses port 'rx')                                         got=INVALID_PORT           want=INVALID_PORT
+note [phy] connectUsesPorts(c_phy_mac on rx) while it is connected -> OK, connected()=1
+ok   [phy] connectUsesPorts(new connection id on rx)                                got=INVALID_PORT           want=INVALID_PORT
+ok   [phy] connectUsesPorts on provides port                                        got=INVALID_PORT           want=INVALID_PORT
+ok   [phy] connectUsesPorts unknown port                                            got=INVALID_PORT           want=INVALID_PORT
+ok   [phy] disconnectPorts(c_phy_mac)                                               got=OK                     want=OK
+ok   [phy] connected(c_phy_mac) after disconnect                                    got=0 want=0
+note [phy] disconnectPorts(c_phy_mac) again -> OK
+ok   [phy] connectUsesPorts(c_phy_mac) again                                        got=OK                     want=OK
+ok   [phy] connected(c_phy_mac) after reconnect                                     got=1 want=1
+ok   [phy] disconnectPorts(unknown connection)                                      got=INVALID_PORT           want=INVALID_PORT
+ok   [phy] disconnectPorts(empty list = all)                                        got=OK                     want=OK
+      table row 0: phy.tx connection c_mac_phy peer mac.to_phy: connected after disconnect-all=0, connectUsesPorts -> INVALID_PORT, connected now=0
+      table row 1: phy.rx connection c_phy_mac peer mac.from_phy: connected after disconnect-all=0, connectUsesPorts -> OK, connected now=1
+      runtime connection c_app_mac connected=1
+      runtime connection c_mac_phy connected=1
+      runtime connection c_phy_mac connected=1
+      runtime connection c_mac_app connected=1
+==== 5. run the assembly through the adapters
+ok   [app] configure_payload_len(64)                                                got=OK                     want=OK
+ok   [app] configure_total_pdus(2000)                                               got=OK                     want=OK
+ok   [mac] configure_slot_budget(8)                                                 got=OK                     want=OK
+ok   [phy] start                                                                    got=OK                     want=OK
+ok   [app] start                                                                    got=OK                     want=OK
+ok   [mac] start                                                                    got=OK                     want=OK
+ok   [app] start twice (idempotent)                                                 got=OK                     want=OK
+ok   [app] started()                                                                got=1 want=1
+note [app] stop() while contexts run -> STOP_ERROR (runtime ok), started()=0
+note [mac] stop() while contexts run -> OK, started()=0
+note [app] pdus_ok at stop=304, 200 ms after stop=861  => traffic CONTINUES after CF stop
+note [mac] slots 628 -> 767 in 100 ms after mac.stop() => MAC timer STILL RUNNING
+note [mac] start() again -> OK
+note [app] start() again -> START_ERROR
+note after run: app.pdus_ok=2000 phy.loop_count=2000 mac.slots=1212
+==== 6. shutdown and invalid sequences after release
+note [mac] stop -> OK
+note [app] stop -> STOP_ERROR (runtime state)
+ok   [phy] releaseObject while started                                              got=OK                     want=OK
+ok   [phy] started() after release                                                  got=0 want=0
+ok   [phy] releaseObject twice                                                      got=RELEASE_ERROR          want=RELEASE_ERROR
+ok   [mac] releaseObject                                                            got=OK                     want=OK
+note [app] releaseObject -> OK
+note [app] releaseObject twice -> RELEASE_ERROR
+ok   [mac] releaseObject twice                                                      got=RELEASE_ERROR          want=RELEASE_ERROR
+ok   [mac] initialize after release                                                 got=INITIALIZE_ERROR       want=INITIALIZE_ERROR
+ok   [mac] start after release                                                      got=START_ERROR            want=START_ERROR
+ok   [mac] stop after release                                                       got=STOP_ERROR             want=STOP_ERROR
+note [mac] configure after releaseObject -> INVALID_CONFIGURATION
+note [mac] query after releaseObject -> OK value=1212
+note [mac] runTest(0) after releaseObject -> TEST_FAILED
+==== 109 checks, 1 differ from the reviewer's expectation
+ThreadSanitizer: reported 6 warnings

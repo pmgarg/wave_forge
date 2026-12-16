@@ -2,18 +2,19 @@
 
 Each mutant is one textual change to GENERATED code of the reference waveform (never to a
 test). The generated checks alone (user directory without test_<Component>.c) must notice
-every mutant in GENERATED_CATCHES; the mutants in NEEDS_USER_TESTS change how a user hook
-is called, which only a test that knows the user's logic can see, and are checked with the
-user's tests linked in.
+every one of them: wire layout and bounds through the golden-bytes codec tests, property
+descriptors and index mapping through the descriptor checks, the configure order through the
+candidate test, and the calls of the user hooks through the hook spies (linker --wrap).
 
 The first twelve mutants are the reviewer's (docs/review/assets/02/mutate.py) with the
 patterns moved to today's generated text; M03 became "published before the hook is asked",
 which is what a missing restore turned into when configure stopped storing the candidate.
-M13 to M16 were added with the property descriptor and index checks.
+M13 to M16 were added with the property descriptor and index checks. The generated checks
+caught 3 of the reviewer's twelve when the review was written.
 
-Also runs by hand, to print the table for both builds:
+Also runs by hand, to print the table with and without the user's tests:
 
-    python3 tests/native/test_mutants.py <scratch directory>
+    python3 tests/native/test_mutants.py <empty scratch directory>
 """
 from __future__ import annotations
 
@@ -79,9 +80,6 @@ MUTANTS = [
     ("M16", "decode accepts any byte as a bool or reads a field at the wrong offset",
      [(CODEC, "    m->seq = wf_rd_u32le(p);\n    p += 4;", "    m->seq = wf_rd_u32le(p);\n    p += 2;")]),
 ]
-NEEDS_USER_TESTS = {"M06", "M08", "M09", "M10"}
-GENERATED_CATCHES = {m[0] for m in MUTANTS} - NEEDS_USER_TESTS
-
 
 def sh(cmd) -> subprocess.CompletedProcess:
     return subprocess.run([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
@@ -143,17 +141,8 @@ def test_generated_checks_catch_the_mutants_of_generated_code(tmp_path):
     gen, _user, user_nt = prepare(tmp_path)
     result = mutation_run(gen, user_nt, tmp_path / "m")
     assert result.pop("baseline") == [], "the unchanged generated tree must pass its generated tests"
-    caught = {name for name, failed in result.items() if failed}
-    assert GENERATED_CATCHES <= caught, f"not caught by the generated checks: {sorted(GENERATED_CATCHES - caught)}"
-
-
-def test_user_tests_catch_the_hook_call_mutants(tmp_path):
-    need_runtime()
-    gen, user, _user_nt = prepare(tmp_path)
-    result = mutation_run(gen, user, tmp_path / "m")
-    assert result.pop("baseline") == []
     missed = sorted(name for name, failed in result.items() if not failed)
-    assert missed == [], f"not caught even with the user's tests: {missed}"
+    assert missed == [], f"not caught by the generated checks alone: {missed}"
 
 
 def main(scratch: Path) -> int:

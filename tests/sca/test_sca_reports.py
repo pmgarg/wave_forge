@@ -14,7 +14,7 @@ from wf import compiler
 from wf.generators import sca
 
 # The only places where the three words may appear, by exact text. Everything else must
-# avoid them: the output is SCA-targeting and nothing more is claimed.
+# avoid them: the output is SCA 4.1-aligned and nothing more is claimed.
 WHITELIST = (
     "Nothing in this directory is SCA compliant, conformant or certified.",   # the explicit negation
     'type="sca_non_compliant"',            # SPD attribute, deliberately negative
@@ -28,7 +28,9 @@ TRACE_COLUMNS = ["family", "capability", "sca_interface_or_descriptor", "applies
                  "responsibility", "official_tag", "applicability", "status", "evidence"]
 REQUIRED_FAMILIES = {"component_identification", "port_connection", "lifecycle_initialize_release",
                      "start_stop_control", "property_configure_query", "testable_interface", "descriptors",
-                     "core_framework_registration", "operating_environment", "logging_events"}
+                     "application_management", "core_framework_registration", "operating_environment",
+                     "logging_events"}
+COVERAGE_STATES = ("Supported", "Partial", "Draft", "Not supported")
 
 
 def scrub(text: str) -> str:
@@ -37,8 +39,8 @@ def scrub(text: str) -> str:
     return text
 
 
-def test_restricted_words_only_in_whitelisted_negations(files):
-    for name, text in files.items():
+def test_restricted_words_only_in_whitelisted_negations(any_files):
+    for name, text in any_files.items():
         match = FORBIDDEN.search(scrub(text))
         assert match is None, f"{name}: '{match.group(0)}' near: {scrub(text)[max(0, match.start() - 60):match.end() + 60]!r}"
 
@@ -50,29 +52,98 @@ def test_whitelist_check_is_not_vacuous():
     assert not FORBIDDEN.search(scrub("Nothing in this directory is SCA compliant, conformant or certified."))
 
 
-def test_every_document_states_its_status(files):
+def test_every_document_states_its_status(any_files):
+    files = any_files
     for name in ("README.md", "sca_mapping.md", "platform.md", "traceability.md"):
         text = files[name]
-        assert "SCA-targeting" in text
-        assert "NOT validated against the official SCA 4.1 DTDs" in text
+        assert "SCA 4.1-aligned output: draft, unverified against the official files." in text
+        assert "NOT validated against the official" in text
         assert "Nothing in this directory is SCA compliant, conformant or certified." in text
+        assert "SCA-compliant" not in text and "SCA compliance" not in text
     for name in ("README.md", "sca_mapping.md", "platform.md"):
         assert "## Status and limits" in files[name]
         assert "not a standardised SCA transfer mechanism" in files[name].replace("They are not", "not")
+    for name, text in files.items():
+        if name.endswith((".idl", ".hpp")):
+            assert "SCA 4.1-aligned" in text or "draft, unverified against the official files" in text, name
 
 
-def test_readme_lists_every_generated_file(ir, files):
+def test_readme_lists_every_generated_file(any_ir, any_files):
+    ir, files = any_ir, any_files
     readme = files["README.md"]
     for name in files:
         assert f"`{name}`" in readme, f"README does not list {name}"
+    assert "`framework/`" in readme and "framework/README.md" in readme
     assert ir["model_digest"] in readme and ir["ir_digest"] in readme
     assert "What is uncertain relative to the official SCA 4.1 files" in readme
-    for topic in ("DOCTYPE", "corbaversion", "componenttype", "kindtype", "findcomponent/namingservice",
-                  "hostcollocation", "devicemanagersoftpkg", "platform deployment", "CF_base.idl",
-                  "WF_SCA_DTD_DIR", "not the standard CORBA C++ mapping", "wf_sca_adapters"):
-        assert topic in readme.replace("It is not the standard", "not the standard"), topic
+    for topic in ("DOCTYPE", "componenttype", "kindtype", "hostcollocation", "devicemanagersoftpkg",
+                  "deviceusedbythiscomponentref", "idl/CF_*.idl", "WF_SCA_DTD_DIR",
+                  "not the standard CORBA C++ mapping", "wf_sca_adapters", "wf_sca/Raising.hpp",
+                  "## Launch model: one static image per process", "`wf_main`",
+                  "## Why the SPDs say `sca_non_compliant` and `aep_non_compliant`",
+                  "`wf_app_connect`", "`wf_app_component_initialize`", "CF::PortAccessor::InvalidPort"):
+        assert topic in readme.replace("It is not the standard", "not the standard").replace(
+            "It is \nnot", "not"), topic
+    assert "STATICALLY_CONNECTED" not in readme, "connect and disconnect are real now"
+    assert "EXTERNAL_core_framework" not in "".join(files.values())
     if ir["board"]["qualification"] == "illustrative":
         assert "Nothing generated for it has run on hardware" in readme
+
+
+def test_coverage_checklist_is_complete_and_points_at_generated_files(any_ir, any_files, helpers):
+    """sca_mapping.md states every item of the checklist as Supported / Partial / Draft /
+    Not supported, with the file that implements it."""
+    everything = helpers.plan_all_files(any_ir)
+    text = any_files["sca_mapping.md"]
+    section = text.split("## Coverage checklist")[1].split("## Concepts")[0]
+    rows = [[c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+            for line in section.splitlines() if line.startswith("| ") and not line.startswith("| Area")]
+    assert len(rows) >= 30
+    items = {row[1]: row for row in rows}
+    assert len(items) == len(rows), "an item is listed twice"
+    for row in rows:
+        assert len(row) == 5 and row[2] in COVERAGE_STATES, row
+        assert row[3], f"{row[1]}: no implementing file or 'none'"
+        if row[2] in ("Supported", "Partial", "Draft"):
+            assert row[3] != "none", row
+        for path in re.findall(r"`([\w./*<>]+\.(?:idl|hpp|cpp|xml|csv|md))`", row[3]):
+            if "<" in path or "*" in path:
+                pattern = re.escape(path).replace(r"<Component>", r"\w+").replace(r"<Interface>", r"\w+").replace(r"\*", r"\w+")
+                assert any(re.fullmatch(pattern, name) for name in everything), f"{row[1]}: nothing matches {path}"
+            else:
+                assert path in everything, f"{row[1]}: {path} is not generated"
+    state = {name: row[2] for name, row in items.items()}
+    for interface in ("ComponentIdentifier", "LifeCycle", "ControllableInterface", "PropertySet"):
+        assert next(v for k, v in state.items() if f"`CF::{interface}`" in k) == "Supported"
+    assert next(v for k, v in state.items() if "TestableInterface" in k) == "Partial"
+    assert next(v for k, v in state.items() if "connectUsesPorts" in k) == "Partial"
+    assert next(v for k, v in state.items() if "LoadableInterface" in k) == "Not supported"
+    assert next(v for k, v in state.items() if "ExecutableInterface" in k) == "Not supported"
+    assert next(v for k, v in state.items() if "structsequence" in k) == "Not supported"
+    assert next(v for k, v in state.items() if "transfer mechanism" in k) == "Not supported"
+    assert next(v for k, v in state.items() if "requirement tags" in k) == "Not supported"
+    for descriptor in ("SPD", "SCD"):
+        assert state[descriptor] == "Draft", "descriptors stay Draft until checked against the official DTDs"
+    software_device = any(c["kind"] == "device" and any(
+        i["component"] == c["id"] and i["target_kind"] != "fpga" for i in any_ir["instances"])
+        for c in any_ir["components"])
+    capacity = next(v for k, v in state.items() if "CapacityManagement" in k)
+    assert capacity == ("Supported" if software_device else "Draft")
+
+
+def test_mapping_documents_the_lowering_of_request_reply_interfaces(showcase_ir, showcase_files):
+    text = showcase_files["sca_mapping.md"]
+    section = text.split("## Request/reply and operations interfaces")[1].split("## Instances")[0]
+    for src in showcase_ir["source_interfaces"]:
+        for op in src["operations"]:
+            assert f"`{op['request_interface']}`" in section
+            if op.get("reply_interface"):
+                assert f"`{op['reply_interface']}`" in section
+    for conn in showcase_ir["connections"]:
+        low = conn.get("lowered_from")
+        if low:
+            assert f"`{conn['id']}`" in section and f"| `{low['connection']}` |" in section
+    assert "have no IDL file of their own" in section
 
 
 def test_mapping_document_covers_model_and_instances(ir, files):
@@ -82,7 +153,9 @@ def test_mapping_document_covers_model_and_instances(ir, files):
     for needle in ("CF::LifeCycle::initialize", "CF::LifeCycle::releaseObject", "CF::ControllableInterface::start",
                    "CF::PropertySet::configure", "CF::TestableInterface::runTest", "connectinterface",
                    "component type `resource`", "component type `device`", "component type `service`",
-                   "`simple` property", "one operation", "`i8` has no direct SCA simple type"):
+                   "`simple` property", "`simplesequence` property", "`struct` property", "one operation",
+                   "`i8` has no direct SCA simple type", "CF::CapacityManagement", "CF::ApplicationManager",
+                   "deviceusedbythiscomponentref", "`processcollocation`"):
         assert needle in text, needle
     section = text.split("## Instances")[1].split("## Connections")[0]
     rows = [r for r in section.splitlines() if r.startswith("| `")]
@@ -120,7 +193,8 @@ def test_platform_document_explains_fpga_and_rtos(ir, files):
         assert "This deployment places no instance in an FPGA domain." in text
 
 
-def test_traceability_csv_shape_and_coverage(ir, files):
+def test_traceability_csv_shape_and_coverage(ir, files, helpers):
+    everything = helpers.plan_all_files(ir)
     rows = list(csv.reader(io.StringIO(files["traceability.csv"])))
     assert rows[0] == TRACE_COLUMNS
     body = [dict(zip(TRACE_COLUMNS, r)) for r in rows[1:]]
@@ -150,11 +224,15 @@ def test_traceability_csv_shape_and_coverage(ir, files):
     assert has("start_stop_control", "runtime", "wf_app_stop")
     assert has("property_configure_query", "runtime", "wf_app_configure")
     assert has("property_configure_query", "runtime", "wf_app_query")
-    assert has("property_configure_query", "generated", "read-only property is rejected")
-    assert has("property_configure_query", "generated", "unknown property id or a wrong type")
+    assert has("property_configure_query", "generated", "read-only or non-configure property is rejected")
+    assert has("property_configure_query", "generated", "unknown property id, a wrong type")
     assert has("port_connection", "generated", "connectUsesPorts")
     assert has("port_connection", "runtime", "disconnectPorts")
-    assert has("core_framework_registration", "external_core_framework", "registerComponent")
+    assert has("core_framework_registration", "generated", "registerComponent")
+    assert has("core_framework_registration", "external_core_framework", "core framework product")
+    assert has("application_management", "generated", "CF::ApplicationManager")
+    assert has("port_connection", "runtime", "wf_conn_stats.refused")
+    assert has("lifecycle_initialize_release", "generated", "wf_app_component_initialize")
     assert has("operating_environment", "user", "user/<Component>/")
     assert has("operating_environment", "external_core_framework", "transfer mechanism")
     assert has("logging_events", "external_core_framework", "log service")
@@ -165,8 +243,16 @@ def test_traceability_csv_shape_and_coverage(ir, files):
     # files named in realised_by under gen/sca exist in this output
     for row in body:
         for path in re.findall(r"gen/sca/([\w./]+\.(?:xml|idl|cpp|hpp))", row["realised_by"]):
-            assert path in files, f"{row['capability']}: {path} is not generated"
+            assert path in everything, f"{row['capability']}: {path} is not generated"
     software = {i["component"] for i in ir["instances"] if i["target_kind"] != "fpga"}
+    for comp in ir["components"]:
+        mine = [r for r in body if r["applies_to"] == comp["id"] and r["family"] == "device_management"]
+        if comp["kind"] == "device" and comp["id"] in software:
+            assert any("allocateCapacity" in r["sca_interface_or_descriptor"] for r in mine)
+            assert any("LoadableInterface" in r["sca_interface_or_descriptor"]
+                       and r["responsibility"] == "external_core_framework" for r in mine)
+        else:
+            assert not mine
     for cid in comp_ids:
         mine = [r for r in body if r["applies_to"] == cid]
         assert any(r["realised_by"] == f"gen/sca/{cid}.spd.xml" for r in mine)
@@ -245,7 +331,7 @@ def test_wf_generate_writes_the_sca_tree(helpers, tmp_path, model_attr, expect_s
         assert not sca_dir.exists()
         return
     ir, _ = compiler.compile_file(helpers.REF_MODEL, "host_split")
-    planned = helpers.plan_files(ir)
+    planned = helpers.plan_all_files(ir)
     on_disk = {p.relative_to(sca_dir).as_posix(): p.read_text(encoding="utf-8")
                for p in sca_dir.rglob("*") if p.is_file()}
     assert on_disk == planned
