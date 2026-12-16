@@ -1935,6 +1935,25 @@
      "timeout": 1800
     }
    ]
+  },
+  {
+   "id": "DEL-08",
+   "group": "DEL",
+   "title": "Fallback state verified on a separate checkout (suite and showcase script)",
+   "source": "review 04 B2",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/plan/fallback-verification.md"
+     ]
+    },
+    {
+     "type": "cmd",
+     "run": "git cat-file -e 4fa8028^{commit}"
+    }
+   ]
   }
  ]
 }

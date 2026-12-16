@@ -438,8 +438,8 @@ export function StudioProvider({ session: initialSession, children }: { session:
       } else {
         title += `exit code ${result.exit_code}` + (result.timed_out ? " (timed out)" : "");
       }
-      const run = kind === "test" && isRecord(result.report) && isRecord(result.report.system) ? result.report.system.run : result.report;
-      if (kind !== "build" && isRecord(run) && run.timed_out === true) title = `${label} ${deploymentIdRef.current}: stopped by the ${String(run.timeout_s ?? "")} s time limit`;
+      const run = kind === "test" && isObj(result.report) && isObj(result.report.system) ? result.report.system.run : result.report;
+      if (kind !== "build" && isObj(run) && run.timed_out === true) title = `${label} ${deploymentIdRef.current}: stopped by the ${String(run.timeout_s ?? "")} s time limit`;
       push({ kind: "job", status, title, job: kind, result });
       if (result.available) record(kind, status === "ok");
       if (kind === "test" && result.available && result.exit_code !== null && result.exit_code !== undefined) record("build", testBuildOk(result.report));

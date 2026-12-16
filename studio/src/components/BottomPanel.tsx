@@ -137,22 +137,49 @@ function ProcessNotes({ wrapper }: { wrapper: unknown }) {
   );
 }
 
+/** Plain words for the two results a first run usually gives: it never stopped, or nothing was sent. */
+export function runExplanations(report: unknown): { kind: "problem" | "note"; text: string }[] {
+  if (!isObject(report)) return [];
+  const out: { kind: "problem" | "note"; text: string }[] = [];
+  const duration = typeof report.duration_ms === "number" ? report.duration_ms : 0;
+  if (report.timed_out === true) {
+    out.push({ kind: "problem", text: `The run was ended by the ${String(report.timeout_s ?? "")} s time limit: no component requested stop and no duration was given. `
+      + "Set \"run for\" in the toolbar so that a waveform without stop logic ends normally, or call <Component>_request_stop(self) in your code when the work is done." });
+  } else if (duration > 0 && typeof report.elapsed_s === "number" && report.elapsed_s * 1000 >= duration * 0.95) {
+    out.push({ kind: "note", text: `Ended normally after the requested ${duration} ms; no component requested stop earlier.` });
+  }
+  const summary = isObject(report.summary) && isObject(report.summary.connections) ? Object.values(report.summary.connections).filter(isObject) : [];
+  if (summary.length > 0 && summary.every((c) => !c.sent && !c.delivered)) {
+    out.push({ kind: "problem", text: "No message crossed any connection. Freshly generated skeletons contain no logic yet: select a block, open the Code tab and fill in \"Your code\". "
+      + "Templates and library components come with reference logic that sends and counts messages." });
+  }
+  return out;
+}
+
+function HeapFacts({ proc }: { proc: Json }) {
+  if (!("heap_guard" in proc)) return null;
+  if (!proc.heap_guard) return <span className="warn-text" data-testid="heap-fact">heap guard off: not measured</span>;
+  const violations = Number(proc.heap_violations ?? 0);
+  return <span className={violations > 0 ? "problem" : "ok-text"} data-testid="heap-fact">heap guard on: {violations} violation{violations === 1 ? "" : "s"}</span>;
+}
+
 function ReportView({ report }: { report: unknown }) {
   const processes = processResults(report);
+  const explained = runExplanations(report);
   const top = isObject(report) ? Object.entries(report).filter(([, v]) => ["string", "number", "boolean"].includes(typeof v)) : [];
   if (processes.length === 0) {
     return <pre className="log" data-testid="report-raw">{JSON.stringify(report, null, 2)}</pre>;
   }
   return (
     <div className="report" data-testid="report">
+      {explained.map((e, i) => <div key={i} className={e.kind === "problem" ? "explain explain-problem" : "explain"} data-testid="run-explanation">{e.text}</div>)}
       {top.length > 0 ? <div className="report-top">{top.map(([k, v]) => <span key={k}><span className="muted">{k.replace(/_/g, " ")}</span> <span className="mono">{String(v)}</span></span>)}</div> : null}
       {processes.map((proc, index) => (
         <div className="report-process" key={index}>
           <div className="report-head">
             <span className="mono">{String(proc.process)}</span>
             <span className={`badge ${proc.status === "ok" ? "sev-ok" : "sev-error"}`}>{String(proc.status ?? "?")}</span>
-            {"heap_guard" in proc ? <span className="muted">heap guard {proc.heap_guard ? "on" : "off"}</span> : null}
-            {"heap_violations" in proc ? <span className={Number(proc.heap_violations) > 0 ? "problem" : "muted"}>{String(proc.heap_violations)} heap violation(s)</span> : null}
+            <HeapFacts proc={proc} />
           </div>
           <ProcessNotes wrapper={isObject(report) && isObject(report.processes) ? report.processes[String(proc.process)] : undefined} />
           {isObject(proc.instances) ? <StatTable title="Instances" first="instance" rows={proc.instances} columns={["state", "properties"]} /> : null}
@@ -178,7 +205,9 @@ function TestReportView({ report }: { report: unknown }) {
         <span className={`badge ${report.verdict === "PASS" ? "sev-ok" : "sev-error"}`} data-testid="test-verdict">{String(report.verdict ?? "?")}</span>
         <span><span className="muted">component tests</span> <span className="mono">{String(component.passed ?? 0)} passed, {String(component.failed ?? 0)} failed</span></span>
         {acceptance.map(([k, v]) => <span key={k}><span className="muted">{k.replace(/_/g, " ")}</span> <span className={"mono" + (v === true ? " ok-text" : " problem")}>{v === true ? "yes" : "no"}</span></span>)}
-        <span><span className="muted">heap violations</span> <span className="mono">{String(report.heap_violations ?? 0)}</span></span>
+        {report.strict === true
+          ? <span data-testid="test-heap"><span className="muted">heap guard on, violations</span> <span className={"mono" + (Number(report.heap_violations ?? 0) > 0 ? " problem" : " ok-text")}>{String(report.heap_violations ?? 0)}</span></span>
+          : <span className="warn-text" data-testid="test-heap">heap guard off: not measured</span>}
       </div>
       {tests.length > 0 ? (
         <table className="table report-table" data-testid="component-tests">
@@ -243,6 +272,11 @@ function OutputEntryView({ entry }: { entry: OutputEntry }) {
                 {entry.result.summary.orphan_user_files.length ? ` · ${entry.result.summary.orphan_user_files.length} orphan user file(s)` : ""}
               </div>
               {entry.result.message ? <div className="problem">{entry.result.message}</div> : null}
+              {(entry.result.seeded ?? []).filter((s) => s.files.length > 0).map((s) => (
+                <div key={s.component} className="explain" data-testid="seeded-logic">
+                  Reference logic copied for <span className="mono">{s.component}</span> ({s.source}) into <span className="mono">{s.dir}</span>: {s.files.join(", ")}. The files are yours now and are never overwritten.
+                </div>
+              ))}
               {entry.result.board_qualification === "illustrative" ? <div className="banner-inline">Illustrative pack: generated code has not run on hardware.</div> : null}
               <FileLinks label="written" base={entry.result.out ?? ""} files={entry.result.summary.written.filter((f) => !f.startsWith("user/"))} />
               <FileLinks label="user files created" base={entry.result.user_dir ?? "user"} files={entry.result.summary.written.filter((f) => f.startsWith("user/")).map((f) => f.slice(5))} />

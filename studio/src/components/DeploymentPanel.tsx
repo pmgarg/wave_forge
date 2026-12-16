@@ -50,8 +50,15 @@ export function DeploymentPanel() {
     if (target) fn(target);
   });
 
-  const addDeployment = (copyFrom?: Deployment) => {
-    const id = uniqueId(copyFrom ? `${copyFrom.id}_copy` : "deployment", model.deployments.map((d) => d.id));
+  // Adding a deployment asks for its id first: the id names the output directory out/<id>.
+  const [adding, setAdding] = useState<{ copyFrom?: Deployment; id: string } | null>(null);
+  const takenIds = model.deployments.map((d) => d.id);
+  const startAdding = (copyFrom?: Deployment) => setAdding({
+    copyFrom, id: uniqueId(copyFrom ? `${copyFrom.id}_copy` : `${(deployment?.board ?? packs[0]?.id ?? "host").replace(/[^A-Za-z0-9_]/g, "_")}_new`, takenIds),
+  });
+  const addingProblem = adding ? idCheck(takenIds, "deployment")(adding.id) : null;
+  const addDeployment = (copyFrom: Deployment | undefined, id: string) => {
+    setAdding(null);
     edit((draft) => {
       if (copyFrom) draft.deployments.push({ ...structuredClone(copyFrom), id });
       else draft.deployments.push(newDeployment(draft, id, deployment?.board ?? packs[0]?.id ?? "host_sim", session.packs));
@@ -63,7 +70,7 @@ export function DeploymentPanel() {
   if (!deployment) {
     return (
       <div className="empty">
-        This model has no deployment. <Button small onClick={() => addDeployment()}>Add deployment</Button>
+        This model has no deployment. <Button small onClick={() => addDeployment(undefined, uniqueId("host_linux", takenIds))} testId="add-first-deployment">Add deployment</Button>
       </div>
     );
   }
@@ -98,12 +105,24 @@ export function DeploymentPanel() {
       <Section
         title="Deployment"
         actions={<>
-          <button type="button" className="link-btn" onClick={() => addDeployment()} data-testid="add-deployment">Add</button>
-          <button type="button" className="link-btn" onClick={() => addDeployment(deployment)}>Duplicate</button>
+          <button type="button" className="link-btn" onClick={() => startAdding()} data-testid="add-deployment">Add</button>
+          <button type="button" className="link-btn" onClick={() => startAdding(deployment)} data-testid="duplicate-deployment">Duplicate</button>
           <button type="button" className="link-btn danger" disabled={model.deployments.length <= 1}
             onClick={() => edit((draft) => { draft.deployments = draft.deployments.filter((d) => d.id !== deployment.id); })}>Remove</button>
         </>}
       >
+        {adding ? (
+          <form className="add-deployment" data-testid="add-deployment-form"
+            onSubmit={(e) => { e.preventDefault(); if (!addingProblem) addDeployment(adding.copyFrom, adding.id); }}>
+            <span className="muted">{adding.copyFrom ? `Copy of ${adding.copyFrom.id}, new id` : "New deployment id"}</span>
+            <input className={"input mono" + (addingProblem ? " invalid" : "")} value={adding.id} autoFocus spellCheck={false} aria-label="new deployment id"
+              data-testid="add-deployment-id" onChange={(e) => setAdding({ ...adding, id: e.target.value })}
+              onKeyDown={(e) => { if (e.key === "Escape") setAdding(null); e.stopPropagation(); }} />
+            <Button small kind="primary" onClick={() => { if (!addingProblem) addDeployment(adding.copyFrom, adding.id); }} disabled={Boolean(addingProblem)} testId="add-deployment-create">Create</Button>
+            <Button small onClick={() => setAdding(null)}>Cancel</Button>
+            {addingProblem ? <span className="problem small" role="alert">{addingProblem}</span> : <span className="muted small">names the output directory out/{adding.id}</span>}
+          </form>
+        ) : null}
         <Row label="deployment">
           <Select value={deployment.id} testId="deployment-panel-select" options={model.deployments.map((d) => ({ value: d.id }))}
             onChange={(next) => studio.setDeploymentId(next)} />
@@ -164,13 +183,21 @@ export function DeploymentPanel() {
                           const possible = implementationsFor(component, d.kind).length > 0;
                           return { value: d.id, label: `${d.id} · ${d.kind}`, disabled: !possible, title: possible ? undefined : `${instance.component} has no ${d.kind} implementation` };
                         })}
-                        onChange={(next) => setPlacement(instance.id, (p) => {
-                          p.domain = next;
-                          const kind = domains.find((d) => d.id === next)?.kind;
-                          const fits = implementationsFor(component, kind);
-                          if (!fits.some((i) => i.id === p.implementation) && fits.length > 0) p.implementation = fits[0].id;
-                          delete p.process;
-                        })}
+                        onChange={(next) => {
+                          const changed = setPlacement(instance.id, (p) => {
+                            p.domain = next;
+                            const kind = domains.find((d) => d.id === next)?.kind;
+                            const fits = implementationsFor(component, kind);
+                            if (!fits.some((i) => i.id === p.implementation) && fits.length > 0) p.implementation = fits[0].id;
+                            delete p.process;
+                          });
+                          // A move to another domain changes which transports are legal: rebind the links of this instance.
+                          if (changed) {
+                            const touched = model.assembly.connections
+                              .filter((c) => c.from.split(".")[0] === instance.id || c.to.split(".")[0] === instance.id).map((c) => c.id);
+                            void studio.autoBind([deployment.id], touched, true);
+                          }
+                        }}
                       />
                     </span>
                   </td>

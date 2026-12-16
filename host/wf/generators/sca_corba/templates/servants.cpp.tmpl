@@ -555,12 +555,25 @@ const wf_property_desc *ComponentCore::findProperty(const char *id, std::uint32_
     return nullptr;
 }
 
+// The current value of a string, struct or sequence property, in memory layout.
+bool ComponentCore::queryRaw(const wf_property_desc &desc, unsigned char *value)
+{
+    WFCF::DataType item{};
+    item.id = desc.id;
+    item.type = static_cast<WFCF::PropertyType>(desc.type);
+    item.data = value;
+    item.bytes = desc.bytes;
+    WFCF::Properties span{&item, 1, 1};
+    return resource_.query(span) == WFCF::Status::OK && !item.invalid;
+}
+
 void ComponentCore::configure(const CF::Properties &configProperties)
 {
     Guard guard(host_.mutex());
     const CORBA::ULong count = configProperties.length();
-    std::vector<WFCF::DataType> items;       // the entries handed to the adapter
-    std::vector<CORBA::ULong> origin;        // their index in configProperties
+    std::vector<WFCF::DataType> items;                  // the entries handed to the adapter
+    std::vector<CORBA::ULong> origin;                   // their index in configProperties
+    std::vector<std::vector<unsigned char>> storage;    // values of string, struct, sequence entries
     std::vector<bool> rejected(count, false);
     std::string reasons;
 
@@ -570,22 +583,43 @@ void ComponentCore::configure(const CF::Properties &configProperties)
     };
 
     items.reserve(count);
+    storage.reserve(count);
     for (CORBA::ULong n = 0; n < count; ++n) {
         std::uint32_t index = 0;
         const wf_property_desc *desc = findProperty(configProperties[n].id, index);
         WFCF::DataType item{};
         if (desc == nullptr) {
             reject(n, "unknown property");
-        } else if (desc->readonly) {
-            reject(n, "read-only property");
-        } else if (!anyToValue(configProperties[n].value, desc->type, item.value)) {
-            reject(n, std::string("the value is not of type ") + idlTypeName(desc->type));
-        } else {
-            item.id = desc->id;
-            item.type = static_cast<WFCF::PropertyType>(desc->type);
-            items.push_back(item);
-            origin.push_back(n);
+            continue;
         }
+        if (desc->readonly) {
+            reject(n, "read-only property");
+            continue;
+        }
+        item.id = desc->id;
+        item.type = static_cast<WFCF::PropertyType>(desc->type);
+        if (isScalar(desc->type)) {
+            if (!anyToValue(configProperties[n].value, desc->type, item.value)) {
+                reject(n, std::string("the value is not of type ") + idlTypeName(desc->type));
+                continue;
+            }
+        } else {
+            std::vector<unsigned char> value(desc->bytes, 0);
+            std::string why;
+            // A struct may be configured field by field: the fields not named keep their value.
+            if (static_cast<int>(desc->type) == WF_T_STRUCT) {
+                (void)queryRaw(*desc, value.data());
+            }
+            if (!anyToMemory(configProperties[n].value, *desc, findLayout(component_type_, desc->id), value.data(), why)) {
+                reject(n, why);
+                continue;
+            }
+            storage.push_back(std::move(value));
+            item.data = storage.back().data();
+            item.bytes = desc->bytes;
+        }
+        items.push_back(item);
+        origin.push_back(n);
     }
 
     std::size_t applied = 0;
@@ -623,12 +657,37 @@ void ComponentCore::query(CF::Properties &configProperties)
     Guard guard(host_.mutex());
     const wf_component &c = resource_.component();
     const bool all = configProperties.length() == 0;
-    const std::size_t count = all ? c.property_count : configProperties.length();
+    std::vector<const char *> ids;
+    if (all) {
+        // An empty request asks for every property that can be queried, in table order.
+        for (std::uint32_t i = 0; c.properties != nullptr && i < c.property_count; ++i) {
+            if (queryable(c.properties[i])) {
+                ids.push_back(c.properties[i].id);
+            }
+        }
+    } else {
+        for (CORBA::ULong n = 0; n < configProperties.length(); ++n) {
+            ids.push_back(configProperties[n].id);
+        }
+    }
+    const std::size_t count = ids.size();
     std::vector<WFCF::DataType> items(count);
+    std::vector<const wf_property_desc *> descs(count, nullptr);
+    std::vector<std::vector<unsigned char>> storage(count);
 
     for (std::size_t n = 0; n < count; ++n) {
+        std::uint32_t index = 0;
         items[n] = WFCF::DataType{};
-        items[n].id = all ? c.properties[n].id : static_cast<const char *>(configProperties[n].id);
+        items[n].id = ids[n];
+        descs[n] = findProperty(ids[n], index);
+        if (descs[n] != nullptr) {
+            items[n].type = static_cast<WFCF::PropertyType>(descs[n]->type);
+            if (!isScalar(descs[n]->type)) {
+                storage[n].assign(descs[n]->bytes, 0);
+                items[n].data = storage[n].data();
+                items[n].bytes = descs[n]->bytes;
+            }
+        }
     }
     WFCF::Properties span{items.data(), count, count};
     if (count > 0) {
@@ -640,12 +699,17 @@ void ComponentCore::query(CF::Properties &configProperties)
     result.length(static_cast<CORBA::ULong>(count));
     for (std::size_t n = 0; n < count; ++n) {
         const CORBA::ULong i = static_cast<CORBA::ULong>(n);
-        result[i].id = items[n].id;
-        std::uint32_t index = 0;
-        const wf_property_desc *desc = findProperty(items[n].id, index);
-        if (items[n].invalid || desc == nullptr || !valueToAny(desc->type, items[n].value, result[i].value)) {
+        const wf_property_desc *desc = descs[n];
+        result[i].id = ids[n];
+        bool ok = desc != nullptr && !items[n].invalid;
+        if (ok && isScalar(desc->type)) {
+            ok = valueToAny(desc->type, items[n].value, result[i].value);
+        } else if (ok) {
+            ok = memoryToAny(*desc, findLayout(component_type_, desc->id), storage[n].data(), result[i].value);
+        }
+        if (!ok) {
             CORBA::Any empty;
-            append(unknown, items[n].id, all ? empty : configProperties[i].value);
+            append(unknown, ids[n], all ? empty : configProperties[i].value);
         }
     }
     if (unknown.length() > 0) {
@@ -684,65 +748,75 @@ void ComponentCore::runTest(CORBA::ULong testid, CF::Properties &testValues)
 void ComponentCore::connectUsesPorts(const CF::PortAccessor::Connections &portConnections)
 {
     Guard guard(host_.mutex());
-    const CORBA::ULong count = portConnections.length();
-    std::vector<WFCF::PortAccessor::ConnectionType> items(count);
-    for (CORBA::ULong n = 0; n < count; ++n) {
-        items[n].portConnectionId.connectionId = portConnections[n].portConnectionId.connectionId;
-        items[n].portConnectionId.portName = portConnections[n].portConnectionId.portName;
-        items[n].portReference.interfaceRepId = nullptr;
-        items[n].portReference.handle = nullptr;
-    }
-    const WFCF::PortAccessor::Connections span{items.data(), count, count};
-    const WFCF::Status status = resource_.connectUsesPorts(span);
-    if (!WFCF::succeeded(status)) {
-        throw CF::PortAccessor::InvalidPort(
-            1, (std::string("connectUsesPorts on '") + text(resource_.identifier())
-                + "': a port name or connection id is not one of this component (" + WFCF::to_string(status) + ")").c_str());
+    // One entry at a time (the adapter's operation is idempotent), so that the exception can
+    // name the entry that was refused.
+    for (CORBA::ULong n = 0; n < portConnections.length(); ++n) {
+        WFCF::PortAccessor::ConnectionType item{};
+        item.portConnectionId.connectionId = portConnections[n].portConnectionId.connectionId;
+        item.portConnectionId.portName = portConnections[n].portConnectionId.portName;
+        const WFCF::PortAccessor::Connections span{&item, 1, 1};
+        const WFCF::Status status = resource_.connectUsesPorts(span);
+        if (!WFCF::succeeded(status)) {
+            throwInvalidPort(1, item.portConnectionId.connectionId, item.portConnectionId.portName,
+                             std::string("connectUsesPorts on '") + text(resource_.identifier()) + "': port '"
+                             + text(item.portConnectionId.portName) + "' with connection '"
+                             + text(item.portConnectionId.connectionId) + "' is not one of this component ("
+                             + WFCF::to_string(status) + ")");
+        }
     }
 }
 
 void ComponentCore::disconnectPorts(const CF::PortAccessor::Disconnections &portDisconnections)
 {
     Guard guard(host_.mutex());
-    const CORBA::ULong count = portDisconnections.length();
-    std::vector<WFCF::PortAccessor::ConnectionIdType> items(count);
-    for (CORBA::ULong n = 0; n < count; ++n) {
-        items[n].connectionId = portDisconnections[n].connectionId;
-        items[n].portName = portDisconnections[n].portName;
-    }
-    const WFCF::PortAccessor::Disconnections span{items.data(), count};
-    const WFCF::Status status = resource_.disconnectPorts(span);
-    if (!WFCF::succeeded(status)) {
-        throw CF::PortAccessor::InvalidPort(
-            1, (std::string("disconnectPorts on '") + text(resource_.identifier())
-                + "': a port name or connection id is not one of this component (" + WFCF::to_string(status) + ")").c_str());
+    for (CORBA::ULong n = 0; n < portDisconnections.length(); ++n) {
+        WFCF::PortAccessor::ConnectionIdType item{};
+        item.connectionId = portDisconnections[n].connectionId;
+        item.portName = portDisconnections[n].portName;
+        const WFCF::PortAccessor::Disconnections span{&item, 1};
+        const WFCF::Status status = resource_.disconnectPorts(span);
+        if (!WFCF::succeeded(status)) {
+            throwInvalidPort(1, item.connectionId, item.portName,
+                             std::string("disconnectPorts on '") + text(resource_.identifier()) + "': port '"
+                             + text(item.portName) + "' with connection '" + text(item.connectionId)
+                             + "' is not one of this component (" + WFCF::to_string(status) + ")");
+        }
     }
 }
 
 void ComponentCore::getProvidesPorts(CF::PortAccessor::Connections &portConnections)
 {
     Guard guard(host_.mutex());
-    const bool all = portConnections.length() == 0;
-    const std::size_t capacity = all ? resource_.portCount() : portConnections.length();
-    std::vector<WFCF::PortAccessor::ConnectionType> items(capacity);
-    for (std::size_t n = 0; n < capacity; ++n) {
-        items[n] = WFCF::PortAccessor::ConnectionType{};
-        if (!all) {
-            const CORBA::ULong i = static_cast<CORBA::ULong>(n);
-            items[n].portConnectionId.connectionId = portConnections[i].portConnectionId.connectionId;
-            items[n].portConnectionId.portName = portConnections[i].portConnectionId.portName;
+    std::vector<WFCF::PortAccessor::ConnectionType> items;
+    if (portConnections.length() == 0) {
+        // An empty request asks for every provides port.
+        items.assign(resource_.portCount() + 1, WFCF::PortAccessor::ConnectionType{});
+        WFCF::PortAccessor::Connections span{items.data(), 0, items.size()};
+        const WFCF::Status status = resource_.getProvidesPorts(span);
+        if (status != WFCF::Status::OK) {
+            throwInvalidPort(2, "", "", std::string("getProvidesPorts on '") + text(resource_.identifier())
+                                        + "' failed (" + WFCF::to_string(status) + ")");
+        }
+        items.resize(span.length);
+    } else {
+        for (CORBA::ULong n = 0; n < portConnections.length(); ++n) {
+            WFCF::PortAccessor::ConnectionType item{};
+            item.portConnectionId.connectionId = portConnections[n].portConnectionId.connectionId;
+            item.portConnectionId.portName = portConnections[n].portConnectionId.portName;
+            WFCF::PortAccessor::Connections span{&item, 1, 1};
+            const WFCF::Status status = resource_.getProvidesPorts(span);
+            if (status != WFCF::Status::OK) {
+                throwInvalidPort(2, item.portConnectionId.connectionId, item.portConnectionId.portName,
+                                 std::string("getProvidesPorts on '") + text(resource_.identifier()) + "': '"
+                                 + text(item.portConnectionId.portName) + "' is not a provides port of this component ("
+                                 + WFCF::to_string(status) + ")");
+            }
+            items.push_back(item);
         }
     }
-    WFCF::PortAccessor::Connections span{items.data(), all ? 0 : capacity, capacity};
-    const WFCF::Status status = resource_.getProvidesPorts(span);
-    if (status != WFCF::Status::OK) {
-        throw CF::PortAccessor::InvalidPort(
-            2, (std::string("getProvidesPorts on '") + text(resource_.identifier())
-                + "': not a provides port of this component (" + WFCF::to_string(status) + ")").c_str());
-    }
     CF::PortAccessor::Connections result;
-    result.length(static_cast<CORBA::ULong>(span.length));
-    for (std::size_t n = 0; n < span.length; ++n) {
+    result.length(static_cast<CORBA::ULong>(items.size()));
+    for (std::size_t n = 0; n < items.size(); ++n) {
         const CORBA::ULong i = static_cast<CORBA::ULong>(n);
         const char *connection = items[n].portConnectionId.connectionId;
         result[i].portConnectionId.connectionId = connection != nullptr ? connection : "";
@@ -981,21 +1055,24 @@ void ApplicationServant::runTest(CORBA::ULong testid, CF::Properties &testValues
 void ApplicationServant::connectUsesPorts(const CF::PortAccessor::Connections &portConnections)
 {
     if (portConnections.length() > 0) {
-        throw CF::PortAccessor::InvalidPort(1, "the assembly has no external ports");
+        throwInvalidPort(3, portConnections[0].portConnectionId.connectionId, portConnections[0].portConnectionId.portName,
+                         "the assembly has no external ports");
     }
 }
 
 void ApplicationServant::disconnectPorts(const CF::PortAccessor::Disconnections &portDisconnections)
 {
     if (portDisconnections.length() > 0) {
-        throw CF::PortAccessor::InvalidPort(1, "the assembly has no external ports");
+        throwInvalidPort(3, portDisconnections[0].connectionId, portDisconnections[0].portName,
+                         "the assembly has no external ports");
     }
 }
 
 void ApplicationServant::getProvidesPorts(CF::PortAccessor::Connections &portConnections)
 {
     if (portConnections.length() > 0) {
-        throw CF::PortAccessor::InvalidPort(2, "the assembly has no external ports");
+        throwInvalidPort(3, portConnections[0].portConnectionId.connectionId, portConnections[0].portConnectionId.portName,
+                         "the assembly has no external ports");
     }
 }
 
