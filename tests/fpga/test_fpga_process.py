@@ -32,13 +32,14 @@ def burst_args(ir: dict, count: int) -> list[str]:
             f"{depth['c_mac_phy']}:{depth['c_phy_mac']}", str(count)]
 
 
-def run_pair(build, ir, count, mode=None, pl_args=()):
+def run_pair(build, ir, count, mode=None, pl_args=(), cpu_delay_s=0.0, cpu_args=None):
     """Start wf_pl_sim, run cpu_side against it, stop wf_pl_sim with SIGTERM. Returns both results."""
     run_id = "t" + uuid.uuid4().hex[:12]
     env = env_with(WF_RUN_ID=run_id)
     pl = subprocess.Popen([str(build / "wf_pl_sim"), *pl_args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
-        cpu = run([build / "cpu_side", *burst_args(ir, count), *([mode] if mode else [])], timeout=120, env=env)
+        time.sleep(cpu_delay_s)
+        cpu = run([build / "cpu_side", *(cpu_args or burst_args(ir, count)), *([mode] if mode else [])], timeout=120, env=env)
         time.sleep(0.2)
         assert pl.poll() is None, f"wf_pl_sim exited early with {pl.returncode}: {pl.stderr.read()}"
         pl.send_signal(signal.SIGTERM)
@@ -61,6 +62,7 @@ def check_clean_round_trip(res, count):
     assert pl["heap_violations"] == 0
     rx, tx = pl["connections"]["c_mac_phy"], pl["connections"]["c_phy_mac"]
     assert rx["role"] == "rx" and rx["received"] == count and rx["delivered"] == count
+    assert rx["link"] == "up" and tx["link"] == "up"
     assert rx["malformed"] == 0 and rx["version_mismatch"] == 0 and rx["seq_gaps"] == 0 and rx["dropped"] == 0
     assert tx["role"] == "tx" and tx["sent"] == count and tx["dropped"] == 0 and tx["errors"] == 0 and tx["unsent"] == 0
     for key in ("sent", "delivered", "full", "dropped", "deadline_miss"):
@@ -262,3 +264,56 @@ def test_bridge_bad_frames_real_runtime(host_full, runtime_build):
     pl = res["pl_result"]
     assert pl["status"] == "failed" and pl["connections"]["c_mac_phy"]["delivered"] == 50
     assert pl["connections"]["c_mac_phy"]["version_mismatch"] == 1 and pl["connections"]["c_mac_phy"]["malformed"] == 1
+
+
+def test_peer_that_starts_late_is_picked_up_real_runtime(host_full, runtime_build):
+    """wf_pl_sim is already idle (sleeping between clock bursts) when the software side creates its ring."""
+    res = run_pair(runtime_build, host_full["ir"], 200, cpu_delay_s=1.0)
+    check_clean_round_trip(res, 200)
+    assert res["pl_result"]["sim"]["idle_sleeps"] > 0
+
+
+def test_fpga_process_started_second_real_runtime(host_full, runtime_build):
+    """The other start order: the software side is up first and waits for the FPGA process."""
+    run_id = "t" + uuid.uuid4().hex[:12]
+    env = env_with(WF_RUN_ID=run_id)
+    cpu = subprocess.Popen([str(runtime_build / "cpu_side"), *burst_args(host_full["ir"], 200)], stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True, env=env)
+    time.sleep(0.5)
+    pl = subprocess.Popen([str(runtime_build / "wf_pl_sim")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    try:
+        cpu_out, _ = cpu.communicate(timeout=120)
+        time.sleep(0.2)
+        pl.send_signal(signal.SIGTERM)
+        pl_out, pl_err = pl.communicate(timeout=30)
+    finally:
+        for proc in (cpu, pl):
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+    cpu_result, pl_result = result_line(cpu_out, "CPU_RESULT"), result_line(pl_out, "WF_RESULT")
+    assert cpu.returncode == 0 and cpu_result["status"] == "ok" and cpu_result["received"] == 200, cpu_out + pl_err
+    assert pl.returncode == 0 and pl_result["status"] == "ok", pl_out + pl_err
+    assert pl_result["instances"]["phy"]["properties"]["loop_count"] == 200
+
+
+def test_ring_made_with_another_geometry_is_reported_real_runtime(host_full, runtime_build):
+    """A software side generated from another model (here: other queue depths) must not be talked to."""
+    args = burst_args(host_full["ir"], 10)
+    args[5] = "4:8"
+    assert args[5] != burst_args(host_full["ir"], 10)[5]
+    res = run_pair(runtime_build, host_full["ir"], 10, cpu_args=args)
+    assert res["cpu"].returncode == 1 and res["cpu_result"]["geometry_mismatch"] is True
+    pl = res["pl_result"]
+    assert res["pl_rc"] == 1 and pl["status"] == "failed" and pl["failed_step"] == "link"
+    assert pl["connections"]["c_mac_phy"]["link"] == "mismatch" and pl["connections"]["c_mac_phy"]["received"] == 0
+    assert "does not match" in res["pl_err"]
+
+
+def test_no_shared_memory_object_is_left_behind_real_runtime(host_full, runtime_build):
+    res = run_pair(runtime_build, host_full["ir"], 20)
+    check_clean_round_trip(res, 20)
+    shm = Path("/dev/shm")
+    if not shm.is_dir():
+        pytest.skip("/dev/shm is not visible here")
+    assert [p.name for p in shm.iterdir() if res["run_id"] in p.name] == []

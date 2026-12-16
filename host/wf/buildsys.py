@@ -660,6 +660,8 @@ def test(o: Output, strict: bool = False, jobs: int | None = None, duration_ms: 
     if build_code == EXIT_TOOL:
         report["ok"] = False
         report["exit_code"] = EXIT_TOOL
+        report["executed"] = {"component_tests": 0, "system_run": False}
+        report["verdict"] = "FAIL"
         report["build"]["log_tail"] = {r.unit: _tail(r.log, 30) for r in results if r.status == "failed"}
         return EXIT_TOOL, report
 
@@ -701,7 +703,24 @@ def test(o: Output, strict: bool = False, jobs: int | None = None, duration_ms: 
     else:
         code = EXIT_OK
     report["exit_code"] = code
+    # What was really executed: a target deployment is only built, and that is not a pass.
+    report["executed"] = {"component_tests": len(ctest["tests"]), "system_run": report["system"] is not None}
+    report["verdict"] = _verdict(report)
     return code, report
+
+
+def _verdict(report: dict) -> str:
+    code = report.get("exit_code")
+    if code == EXIT_MISSING:
+        return "INCOMPLETE (a capability is missing; nothing that ran failed)"
+    if code != EXIT_OK:
+        return "FAIL"
+    executed = report.get("executed") or {}
+    if not executed.get("component_tests") and not executed.get("system_run"):
+        return "BUILD ONLY (the build succeeded; nothing was executed on this host)"
+    if not executed.get("system_run"):
+        return "PASS (component tests only; the deployment itself was not run)"
+    return "PASS"
 
 
 def print_test(report: dict, stream=None) -> None:
@@ -729,13 +748,20 @@ def print_test(report: dict, stream=None) -> None:
         rows.append(("system run", "passed" if system["ok"] else "failed",
                      f"processes {'ok' if acc['processes_ok'] else 'FAILED'}, "
                      f"dropped {run_report['summary']['dropped']}, "
-                     f"deadline misses {run_report['summary']['deadline_miss']}, {run_report['elapsed_s']} s"))
+                     f"deadline misses {run_report['summary']['deadline_miss']} (host timing, informational), "
+                     f"{run_report['elapsed_s']} s"))
         rows.append(("  properties", "", status))
         for pid, rep in run_report["processes"].items():
             if not rep["ok"]:
                 rows.append((f"  process {pid}", "failed", rep["problem"] or ""))
-    heap = "armed" if report["strict"] else "not linked (use --strict)"
-    rows.append(("heap violations", str(report.get("heap_violations", "?")), f"heap guard {heap}"))
+    executed = report.get("executed") or {}
+    if not executed.get("component_tests") and not executed.get("system_run"):
+        rows.append(("heap violations", "n/a", "nothing was executed"))
+    elif report["strict"]:
+        rows.append(("heap violations", str(report.get("heap_violations", "?")),
+                     "heap guard armed: allocator calls from strict contexts after start-up are counted"))
+    else:
+        rows.append(("heap violations", "n/a", "heap guard not linked (use --strict)"))
     width = max(len(r[0]) for r in rows)
     print(f"WaveForge test summary: {report['model']} / {report['deployment']}"
           f"{' (strict)' if report['strict'] else ''}", file=stream)
@@ -749,5 +775,4 @@ def print_test(report: dict, stream=None) -> None:
                 print(f"      {name}: {line}", file=stream)
     for unit, tail in (report["build"].get("log_tail") or {}).items():
         print(f"---- build log of {unit} (tail) ----\n{tail}", file=stream)
-    verdict = {EXIT_OK: "PASS", EXIT_MISSING: "INCOMPLETE (a capability is missing; nothing that ran failed)"}
-    print(f"RESULT: {verdict.get(report.get('exit_code'), 'FAIL')}", file=stream)
+    print(f"RESULT: {report.get('verdict', 'FAIL')}", file=stream)
