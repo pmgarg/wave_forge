@@ -88,9 +88,15 @@ active-low reset; one cycle low is enough. The core's reset is `rst_n` (taken di
 core enters reset in the same cycle as the rest of the shell) or `CONTROL.SOFT_RESET`, held for
 4 more cycles after both are released. While the core is in reset no beat passes between the
 core and the register slices, and the slices accept nothing while `rst_n` is low. The register
-block and the stream register slices are reset by `rst_n` only. A
-packet that is inside the core when soft reset is asserted is lost or truncated: disable the
-core and let it drain first.
+block and the stream register slices are reset by `rst_n` only.
+
+`CONTROL.SOFT_RESET` takes effect at a packet boundary: from the moment it is set no new input
+packet enters the core (one that has started is finished), output continues, and the core is
+reset in the first cycle in which no packet is open on any of its stream ports. Packets inside
+the core are then lost whole; no packet on the shell's ports is ever spliced or truncated by a
+soft reset. A soft reset that is set and released before that cycle still happens then. A core
+that can only finish an output packet after a new input packet arrives would keep the soft
+reset waiting: set `CONTROL.ENABLE` to 0 and let the core drain first if that can happen.
 
 ## Files
 

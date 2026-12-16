@@ -40,5 +40,7 @@ The reference waveform has four deployments of the same model and the same user 
 
 ## Wording
 
-Output is SCA-targeting. It is not SCA compliant or certified; that is decided by an accredited
-laboratory. The `zcu102` board pack is illustrative: nothing generated for it has run on hardware.
+Output is SCA 4.1-aligned (SCA-targeting) and is not a compliance claim: compliance is decided by
+an accredited laboratory. Descriptors are checked against a third-party copy of the SCA 4.1 DTDs,
+not the official distribution (see [docs/status.md](docs/status.md)). The `zcu102` board pack is
+illustrative: nothing generated for it has run on hardware.

@@ -296,16 +296,31 @@ The model was shaped so that the SCA concepts are in it rather than added afterw
 | Assembly and start order | Software assembly descriptor with an assembly controller |
 | Device instances and FPGA proxies per CPU domain | Device configuration descriptor |
 
-The SCA backend writes SPD, SCD, PRF, SAD and DCD files, a mapping document and a traceability
-matrix organised by capability. The runtime's application manager drives components through the
-same lifecycle operations.
+The SCA backend writes the nine SCA 4.1 descriptor types (SPD, SCD, PRF, SAD, DCD, DMD, DPD, PDD,
+ADD), IDL for the base interfaces and for every model interface, C++ adapters per component
+(`<Component>_Resource` or `_Device`, and `wf_sca::ApplicationManager` over the assembly), a mapping
+document and a traceability matrix organised by capability. The runtime's application manager
+drives components through the same lifecycle operations. Two further outputs run that life cycle:
 
-The wording matters. The output is SCA-targeting. It is not compliant or certified: that is decided
-by an accredited test laboratory against the official requirements, on a real operating
-environment with a core framework. The transports in this design are WaveForge transports, not a
-standardised SCA transfer mechanism. The official descriptor DTDs and the application requirements
-list could not be downloaded in the build environment, so the descriptors have not been validated
-against them, and the matrix leaves the official tag column empty.
+- `gen/sca/framework`: an in-process framework facade (`wf_sca::framework`: domain manager, device
+  manager, application factory, application) and the program `sca_demo`, built by `wf build` for a
+  deployment with one Linux process. It links the facade with the real components and user code
+  and drives install, create, initialize, configure, start, run-time disconnect and connect,
+  stop, release and uninstall. The facade calls `wf_app` directly; the per-component adapters are
+  not used by it. The ordinary process executables do not link any SCA code.
+- `gen/sca_corba` (optional, needs omniORB): a CORBA server per model that exposes the adapters
+  as CORBA objects, and a client that runs the same life cycle over CORBA. The messages of the
+  waveform still travel over the WaveForge transports.
+
+The wording matters. The output is SCA 4.1-aligned (SCA-targeting) and is not a compliance claim:
+compliance is decided by an accredited test laboratory against the official requirements, on a
+real operating environment with a core framework. The facade is a static, in-process stand-in,
+not a core framework product. The data-path transports in this design are WaveForge transports, not
+a standardised SCA transfer mechanism. The descriptors are validated in the tests against a
+third-party copy of the SCA 4.1 DTDs (Geontech/sca-jtnc, commit 9059fc29, fetched by
+`third_party/fetch_sca41_reference.sh`), not against the official distribution, which could not be
+downloaded in the build environment. The official requirement list was not available either, so
+the matrix leaves the official tag column empty.
 
 IRSA, the second priority, is planned as a second profile over the same model with its own
 descriptor and traceability output.
@@ -404,8 +419,9 @@ This section is updated at delivery with what was built and run. See `docs/statu
 
 1. Bring up `zcu102` on hardware or in QEMU: import the hardware export into the pack, write the
    board support transports (reserved memory with IPI, AXI DMA, UIO), run the acceptance suite.
-2. Validate the SCA descriptors against the official DTDs and fill the traceability matrix from
-   the official requirements list; choose the core framework for the operating environment.
+2. Validate the SCA descriptors against the official DTDs (today: a third-party copy) and fill
+   the traceability matrix from the official requirements list; choose the core framework for the
+   operating environment.
 3. Zephyr port of the OS abstraction; C++ component API with polymorphic memory resources.
 4. IRSA profile.
 5. Request and reply interfaces, and streams with sample-rate metadata, in addition to push.

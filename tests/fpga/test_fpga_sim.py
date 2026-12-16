@@ -151,47 +151,75 @@ def test_stream_loopback_testbench_passes(host_full_tb):
     # Review 05 F-01: one check of a one-cycle reset, then 24 rounds of traffic cut by a single-cycle
     # (some two-cycle) rst_n pulse, each followed by fresh packets that must come back alone and intact.
     assert res["short_resets"] == "25"
+    assert res["soft_resets"] == "16"        # review 05 F-02: soft resets during traffic, see below
 
 
-def test_one_cycle_reset_bug_of_review_05_is_detected(host_full, tmp_path):
-    """Mutation check (review 05 F-01): restore the original shell (core reset registered one cycle
-    late, no gating at the core boundary) and the library without READY/VALID gating in reset. The
-    one-cycle reset rounds of the testbench must see a stale beat come out after the reset."""
+def _old_reset_wrapper(text: str) -> str:
+    """The shell as review 05 found it: core reset registered one cycle late, nothing gated at the
+    core boundary, soft reset applied at once (not at a packet boundary)."""
+    for old, new in (("assign core_rst_n = core_rst_n_q && rst_n && !soft_hold_q;", "assign core_rst_n = core_rst_n_q;"),
+                     ("if (!rst_n || soft_hold_q) begin", "if (!rst_n || ctrl_soft_reset) begin")):
+        assert old in text
+        text = text.replace(old, new)
+    text, n = re.subn(r"assign pass_(\w+) = core_rst_n && .*?;", r"assign pass_\1 = 1'b1;", text)
+    assert n == 2
+    return text
+
+
+def _immediate_soft_reset_wrapper(text: str) -> str:
+    """Only the soft reset as review 05 found it: applied at once, mid-packet."""
+    old = "if (!rst_n || soft_hold_q) begin"
+    assert old in text
+    text = text.replace(old, "if (!rst_n || ctrl_soft_reset) begin")
+    text = text.replace("assign core_rst_n = core_rst_n_q && rst_n && !soft_hold_q;", "assign core_rst_n = core_rst_n_q && rst_n;")
+    text, n = re.subn(r"assign pass_(\w+) = core_rst_n && .*?;", r"assign pass_\1 = core_rst_n;", text)
+    assert n == 2
+    return text
+
+
+def _run_mutant(host_full, tmp_path, wrapper_fn, old_library: bool):
     fpga = tmp_path / "fpga"
     shutil.copytree(host_full["fpga"], fpga, ignore=shutil.ignore_patterns("obj_dir"))
     wrapper = fpga / "rtl" / "PhyLoopback_wrapper.sv"
-    text = wrapper.read_text()
-    assert "assign core_rst_n = core_rst_n_q && rst_n;" in text
-    text = text.replace("assign core_rst_n = core_rst_n_q && rst_n;", "assign core_rst_n = core_rst_n_q;")
-    text = text.replace(" && core_rst_n;", ";")
-    text, n = re.subn(r"always_ff @\(posedge clk\) begin\n        if \(!rst_n \|\| ctrl_soft_reset\) begin.*?\n    end\n",
-                      "always_ff @(posedge clk) core_rst_n_q <= rst_n && !ctrl_soft_reset;\n"
-                      "    assign core_rst_cnt_q = 3'd0;\n", text, flags=re.S)
-    assert n == 1
-    wrapper.write_text(text)
-    for name, pairs in (("wf_sync_fifo.sv", [("rst_n && !level", "!level"), ("rst_n && (level", "(level")]),
-                        ("wf_axis_register_slice.sv", [("rst_n && !skid_valid_q", "!skid_valid_q"),
-                                                       ("rst_n && out_valid_q", "out_valid_q")])):
-        lib = fpga / "rtl" / "lib" / name
-        src = lib.read_text()
-        for old, new in pairs:
-            assert old in src
-            src = src.replace(old, new)
-        lib.write_text(src)
+    wrapper.write_text(wrapper_fn(wrapper.read_text()))
+    if old_library:
+        for name, pairs in (("wf_sync_fifo.sv", [("rst_n && !level", "!level"), ("rst_n && (level", "(level")]),
+                            ("wf_axis_register_slice.sv", [("rst_n && !skid_valid_q", "!skid_valid_q"),
+                                                           ("rst_n && out_valid_q", "out_valid_q")])):
+            lib = fpga / "rtl" / "lib" / name
+            src = lib.read_text()
+            for old, new in pairs:
+                assert old in src
+                src = src.replace(old, new)
+            lib.write_text(src)
     proc = run(["make", "-C", fpga / "sim", "test", f"USER_DIR={host_full['user']}", f"OBJ_DIR={tmp_path / 'obj'}"])
-    assert proc.returncode != 0, "the one-cycle reset bug passed the testbench"
-    res = summary(proc.stdout, "tb_PhyLoopback")
-    assert res["verdict"] == "FAIL"
-    assert "tready is high while rst_n is low" in proc.stdout
-    assert re.search(r"packet \d+ differs|that nobody sent", proc.stdout), proc.stdout[-3000:]
+    assert proc.returncode != 0, "the mutant passed the testbench"
+    assert summary(proc.stdout, "tb_PhyLoopback")["verdict"] == "FAIL"
+    return proc.stdout
 
 
-@pytest.mark.parametrize("seed", [2, 3, 99])
-def test_stream_loopback_other_seeds_and_sizes(host_full_tb, seed):
-    proc = run([host_full_tb["binary"], f"seed={seed}", "packets=400", "stream-model=loopback", "packet-counter=loop_count"])
+def test_one_cycle_reset_bug_of_review_05_is_detected(host_full, tmp_path):
+    """Mutation check (review 05 F-01): the original shell and a library without READY/VALID gating
+    in reset. The one-cycle reset rounds of the testbench must see a stale beat come out after a reset."""
+    out = _run_mutant(host_full, tmp_path, _old_reset_wrapper, old_library=True)
+    assert "tready is high while rst_n is low" in out
+    assert re.search(r"packet \d+ differs|that nobody sent", out), out[-3000:]
+
+
+def test_soft_reset_splice_of_review_05_is_detected(host_full, tmp_path):
+    """Mutation check (review 05 F-02): a soft reset applied at once, in the middle of a packet, must
+    be caught by the soft-reset rounds of the testbench as a spliced or truncated packet."""
+    out = _run_mutant(host_full, tmp_path, _immediate_soft_reset_wrapper, old_library=False)
+    assert "is not one that was sent (spliced or truncated)" in out, out[-3000:]
+
+
+@pytest.mark.parametrize("seed", [4, 17, 23])
+def test_soft_reset_during_traffic_never_splices_or_truncates(host_full_tb, seed):
+    """Review 05 F-02: 16 rounds of CONTROL.SOFT_RESET set and released at random moments during
+    traffic; every packet that comes out is one that was sent, whole; those sent after it all return."""
+    proc = run([host_full_tb["binary"], f"seed={seed}", "packets=60", "stream-model=loopback", "packet-counter=loop_count"])
     res = summary(proc.stdout, "tb_PhyLoopback")
-    assert proc.returncode == 0 and res["verdict"] == "PASS" and res["packets"] == "416", proc.stdout
-    assert res["seed"] == str(seed)
+    assert proc.returncode == 0 and res["verdict"] == "PASS" and res["soft_resets"] == "16", proc.stdout
 
 
 def test_testbench_rejects_unknown_arguments(host_full_tb):

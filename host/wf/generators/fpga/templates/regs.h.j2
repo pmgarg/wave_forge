@@ -101,7 +101,8 @@ static inline void {{ c.id }}_regs_enable(const wf_reg_io *io, bool on)
     WF_REG_UNLOCK(io);
 }
 
-/* CONTROL.SOFT_RESET is a level: assert it, then release it. */
+/* CONTROL.SOFT_RESET is a level: assert it, then release it. The shell applies it at the next
+ * packet boundary of the core's stream ports (see {{ c.id }}_regs.md). */
 static inline void {{ c.id }}_regs_soft_reset(const wf_reg_io *io, bool on)
 {
     WF_REG_LOCK(io);

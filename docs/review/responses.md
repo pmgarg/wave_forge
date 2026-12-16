@@ -37,14 +37,14 @@ Last update: 16 December 2026, 18:30 UTC.
 <!-- summary -->
 | Review | FIXED | PARTLY FIXED | OPEN | WONT FIX | OWNER DECISION | Total |
 |---|---|---|---|---|---|---|
-| 01 | 35 | 3 | 1 | 1 | 0 | 40 |
+| 01 | 37 | 2 | 0 | 1 | 0 | 40 |
 | 02 | 24 | 3 | 1 | 4 | 0 | 32 |
 | 04 (blockers and majors) | 7 | 1 | 2 | 1 | 1 | 12 |
 | 04 (minors) | 10 | 1 | 2 | 0 | 0 | 13 |
 | 04 (notes) | 0 | 0 | 0 | 9 | 0 | 9 |
 | 05 (sca) | 7 | 5 | 6 | 4 | 0 | 22 |
 | 05 (fpga) | 4 | 2 | 4 | 3 | 0 | 13 |
-| all | 87 | 15 | 16 | 22 | 1 | 141 |
+| all | 89 | 14 | 15 | 22 | 1 | 141 |
 <!-- /summary -->
 
 ## Review 01: new user walkthrough
@@ -61,8 +61,8 @@ Last update: 16 December 2026, 18:30 UTC.
 | F-08 | FIXED | `wf studio <new path>` opens the template gallery and creates the model from the choice; the guide describes it (`docs/user-guide.md`, "template gallery") | REV-01-DOC check on "template gallery"; REV-04-M2 DONE; tests/studio template tests |
 | F-09 | FIXED | Fixed during the review (reviewer verified): `wf build` builds `build/sca/libwf_sca_adapters.a` | `tests/sca` adapter build tests; status `docs/status.md` |
 | F-10 | FIXED | IDL parameter names cannot collide with type names; an interface id equal to a message id is refused or renamed. `host/wf/generators/sca/code.py` | REV-01-F10 DONE; `tests/sca/test_sca_code.py::test_idl_names_cannot_collide`, `test_all_generated_idl_compiles_with_omniidl` |
-| F-11 | OPEN | The guide example (section 4 of `docs/user-guide.md`, owned by the integrator) still sets `st->head`, `st->tail` and `st->count`; the reference `MacScheduler_state` has `tx.head` and `tx.count` and no `tail`, so the example still does not compile against the reference | read at 18:15 UTC: `docs/user-guide.md` section 4 against `examples/ref_waveform/user/MacScheduler/MacScheduler_state.h`; REV-01-DOC passes only on keywords |
-| F-12 | FIXED | The generated CMake compiles every `.c` file in `user/<Component>/` into the component except tests and other implementations' hook files (`wf_shared_user_sources` in `host/wf/generators/native/templates/CMakeLists.txt.j2`); the template creates `<Component>_logic.h`, included by every hook file; the guide (section 4) and `gen/README.md` document it, with `MacScheduler_logic.h` and `Modem_logic.h` as examples | REV-01-F12 (`_logic.h` in `docs/user-guide.md`); `host/wf/generators/native/templates/user_impl.c.j2` lines 7 to 10 |
+| F-11 | FIXED | The section 4 example of `docs/user-guide.md` now uses the reference state (`tx.items`, `tx.head`, `tx.count`) | Example extracted from the guide and compiled at 18:25 UTC with `gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -fsyntax-only` against a freshly generated `host_linux` tree and `examples/ref_waveform/user/MacScheduler`: exit 0 |
+| F-12 | FIXED | The generated CMake compiles every `.c` file in `user/<Component>/` into the component except tests and other implementations' hook files (`wf_shared_user_sources` in `host/wf/generators/native/templates/CMakeLists.txt.j2`); `wf generate` creates `user/<Component>/<Component>_logic.h` from `user_logic.h.j2`, included by every hook file; the guide subsection "Logic shared by several implementations" and `gen/README.md` document it | REV-01-F12; `tests/native/test_shared_user_sources_are_compiled_and_other_implementations_are_not`, `test_showcase_modem_shares_logic_between_linux_and_rtos` |
 | F-13 | FIXED | One exit-code table, implemented and documented: 1 run or test failed, 6 build failed, 130/143 interrupted. `host/wf/buildsys.py`, `host/wf/cli.py`, `docs/user-guide.md` "Exit codes" | REV-01-F13; `test_tooling_run.py::test_exit_code_table_is_complete`, `test_compile_error_in_user_code_is_exit_6_with_a_hint`, `test_link_error_and_generated_code_error_are_told_apart` |
 | F-14 | FIXED | `wf validate` without `--deployment` judges every deployment on its own and reports all errors | REV-01-F14 DONE; `test_review01_rules.py::test_validate_reports_every_deployment`, `test_validate_cli_reports_errors_of_all_deployments_f14` |
 | F-15 | FIXED | `NaN`, `Infinity` and `-Infinity` are refused at parse (`parse_constant` in `host/wf/model.py`) | REV-01-F15 DONE; `test_review01_rules.py::test_nan_and_infinity_are_refused_at_parse`, `test_non_finite_value_in_a_model_built_in_memory` |
@@ -86,7 +86,7 @@ Last update: 16 December 2026, 18:30 UTC.
 | F-33 | FIXED | A UTF-8 byte-order mark is accepted; missing files and directories get plain messages | `test_review01_rules.py::test_utf8_bom_is_accepted`, `test_plain_parse_messages`, `test_missing_file_and_directory` |
 | F-34 | FIXED | `scripts/demo.sh` removes its temporary directory | `test_tooling_run.py::test_demo_script_leaves_no_temporary_directory` |
 | F-35 | FIXED | The guide documents a virtual environment and `WF_HOME` for a second checkout | REV-01-DOC check on `WF_HOME`; `docs/user-guide.md` installation section |
-| F-36 | PARTLY FIXED | The guide tree (section 3) now shows the user tree with `<Component>_logic.h` and the SCA and FPGA parts of `gen/`. It still omits `gen/wf-ir.json`, `<Component>_internal.h`, `assembly.h`, `gen/target_stubs/`, `build/` and `run/` | `docs/user-guide.md` section 3, read at 18:15 UTC |
+| F-36 | FIXED | The section 3 tree of the guide now lists `gen/wf-ir.json`, `<Component>_internal.h`, `assembly.h`, `gen/sca/framework`, `gen/sca_corba`, `target_stubs/`, `build/` and `run/<run id>/` | `docs/user-guide.md` section 3, read at 18:25 UTC |
 | F-37 | FIXED | Without `--strict` the report says "heap guard off: heap use not measured" instead of 0 | REV-04-M4 DONE; `test_tooling_run.py::test_heap_is_not_reported_when_it_was_not_measured`; `host/wf/buildsys.py` line 1242 |
 | F-38 | FIXED | The conflict message lists every hand-edited generated file | `test_tooling_generate.py::test_every_hand_edited_file_is_listed` |
 | F-40 | FIXED | Ordinary prose in descriptions is accepted again; text is escaped where it is written (C comments, strings, XML, Markdown) | REV-01-F40 DONE; `tests/core/test_compiler.py` "frame size < 64" case |
@@ -127,9 +127,9 @@ tree, model evolution, Ctrl+C) is covered by F-08, F-11, F-35, F-36 and the guid
 | R23 | FIXED | The result buffer size now includes the length of the ids (`result_bytes` in `host/wf/generators/native/view.py`); a too-small buffer is still reported cleanly | `host/wf/generators/native/view.py` line 719 |
 | R24 | OPEN | The newlib dependencies of generated code on the Cortex-R5 (`strtod`, floating-point `printf`) are not yet stated next to the zero-heap statement for targets | no target build with newlib exists yet (REQ-15 BLOCKED) |
 | R25 | WONT FIX | Kept: `wf run` removes leftovers and reports `leftover_shm_removed`; a leak in the processes shows as a non-zero value there, which the tooling tests check after interrupted runs | `host/wf/buildsys.py` line 1224; `test_tooling_run.py::test_reference_three_process_run_stays_clean` |
-| G3 | FIXED | The generated JSON writer replaces every byte outside printable ASCII, so `WF_RESULT` stays valid JSON | `host/wf/generators/native/templates/wf_support.c.j2` lines 70 to 80 |
-| G4 | FIXED | `--set` and `--duration-ms` read decimal, or hex with `0x`; a leading `0` is decimal | `wf_support.c.j2::number_base`; commit 82bcf49 test change; `test_tooling_run.py::test_value_rules_match_the_generated_parser` |
-| G5 | FIXED | `--help` prints the usage and exits 0 without a `WF_RESULT` line; the duration end is mapped explicitly | `host/wf/generators/native/templates/wf_main.c.j2` lines 274 to 276 and 316 |
+| G3 | FIXED | The generated JSON writer replaces every byte outside printable ASCII, so `WF_RESULT` stays valid JSON | `tests/native/test_showcase.py::test_result_line_is_valid_json_for_any_run_id`; `host/wf/generators/native/templates/wf_support.c.j2` lines 70 to 80 |
+| G4 | FIXED | `--set` and `--duration-ms` read decimal, or hex with `0x`; a leading `0` is decimal | `tests/native/test_showcase.py::test_numbers_are_decimal_or_explicit_hex`; `test_tooling_run.py::test_value_rules_match_the_generated_parser` |
+| G5 | FIXED | `--help` prints the usage and exits 0 without a `WF_RESULT` line; the duration end is mapped explicitly | `tests/native/test_showcase.py::test_help_exits_zero_without_a_result_line`; `host/wf/generators/native/templates/wf_main.c.j2` lines 274 to 276 |
 | G6 | WONT FIX | Reviewer confirmed `--set` parsing held up in 22 cases; nothing to change | review 02, G6 |
 | G7 | FIXED | Reviewer confirmed a process whose peer never appears fails cleanly; that behaviour is kept, and since R10 the wait also ends on a signal | review 02, G7; `runtime/tests/test_signal.c` |
 

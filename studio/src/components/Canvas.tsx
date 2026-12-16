@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DragEvent, MouseEvent as ReactMouseEvent } from "react";
 import {
-  Background, BackgroundVariant, Controls, MarkerType, MiniMap, Panel, ReactFlow, applyEdgeChanges, applyNodeChanges, useReactFlow,
+  Background, BackgroundVariant, Controls, MarkerType, MiniMap, Panel, ReactFlow, applyEdgeChanges, applyNodeChanges, useReactFlow, useUpdateNodeInternals,
 } from "@xyflow/react";
 import type { Connection as FlowConnection, EdgeChange, FinalConnectionState, NodeChange, OnSelectionChangeParams } from "@xyflow/react";
 import { useStudio } from "../studio";
@@ -446,12 +446,22 @@ export function Canvas() {
   }, [flow]);
   const fitSoon = useCallback(() => window.setTimeout(fit, 120), [fit]);
   const fitted = useRef(false);
+  const updateNodeInternals = useUpdateNodeInternals();
   useEffect(() => {
     if (fitted.current || nodes.length === 0 || !nodes.filter(isInstance).every((n) => n.measured?.width)) return;
     fitted.current = true;
     const bounds = flow.getNodesBounds(nodes);
     void flow.fitBounds({ x: bounds.x - 48, y: bounds.y - 28, width: bounds.width + 96, height: bounds.height + 150 }, { padding: 0.02 });
-  }, [nodes, flow]);
+    // The first measurement of a block can happen before its port handles are laid out (fonts still
+    // loading); React Flow then has no handle positions and draws none of its links. Measure again once
+    // the page has settled so every link of a freshly opened model is drawn.
+    const ids = nodes.filter(isInstance).map((n) => n.id);
+    const again = () => updateNodeInternals(ids);
+    const frame = window.requestAnimationFrame(again);
+    const later = window.setTimeout(again, 400);
+    void document.fonts?.ready.then(again);
+    return () => { window.cancelAnimationFrame(frame); window.clearTimeout(later); };
+  }, [nodes, flow, updateNodeInternals]);
 
   const autoArrange = useCallback(() => {
     if (layoutMode === "lanes") {

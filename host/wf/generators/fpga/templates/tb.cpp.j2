@@ -14,7 +14,9 @@
 //                          with packet-counter=<property> that read-only property must
 //                          equal the number of looped packets and clear on soft reset.
 //                          Then rounds of traffic cut by a one-cycle (or two-cycle) rst_n
-//                          pulse: nothing sent before a reset may come out after it.
+//                          pulse: nothing sent before a reset may come out after it. Then
+//                          rounds of CONTROL.SOFT_RESET set and released during traffic:
+//                          packets may be lost whole, never spliced or truncated.
 //   reset      in every model: while rst_n is low (one cycle is enough) no provides port
 //              asserts TREADY and no uses port asserts TVALID.
 //
@@ -422,6 +424,66 @@ void test_loopback(Bench &t, const Options &opt, uint64_t *total_packets) {
 // pulse; afterwards fresh packets must come back intact and alone (a stale beat would be
 // joined to the first of them or arrive as a packet nobody sent), and the packet counter
 // must count only them.
+// Review 05, F-02: CONTROL.SOFT_RESET set and released at random moments during traffic. Every
+// packet that comes out must be one that was sent, complete, and in order; packets that were
+// inside the core may be lost whole. Packets sent after the release must all come back.
+unsigned test_soft_resets(Bench &t) {
+    Checker &chk = t.chk;
+    const std::size_t pairs = t.sources.size();
+    std::vector<std::deque<std::vector<uint8_t>>> sent(pairs);
+    std::vector<unsigned long> lost(pairs, 0);
+    for (std::size_t i = 0; i < pairs; i++) {
+        const char *id = t.sink_ids[i];
+        t.sinks[i]->on_packet = [&, i, id](std::vector<uint8_t> &pkt) {
+            // Whole packets may be missing; skip them. A packet that matches none is spliced or truncated.
+            std::size_t k = 0;
+            while (k < sent[i].size() && sent[i][k] != pkt) k++;
+            if (k == sent[i].size()) {
+                chk(false, "port %s: a %zu-byte packet after a soft reset is not one that was sent (spliced or truncated)",
+                    id, pkt.size());
+                return;
+            }
+            lost[i] += k;
+            sent[i].erase(sent[i].begin(), sent[i].begin() + static_cast<std::ptrdiff_t>(k) + 1);
+        };
+        t.sinks[i]->may_accept = [&t]() { return t.rng.chance(60); };
+        t.sources[i]->may_start = [&t]() { return t.rng.chance(70); };
+    }
+    auto offer = [&](unsigned count) {
+        for (unsigned n = 0; n < count; n++)
+            for (std::size_t i = 0; i < pairs; i++) {
+                std::vector<uint8_t> pkt = random_packet(t.rng, packet_length(t.rng, 200u + n, std::min(t.source_max[i], t.sink_max[i])));
+                sent[i].push_back(pkt);
+                t.sources[i]->push(std::move(pkt));
+            }
+    };
+    const unsigned rounds = 16;
+    t.wr(kRegControl, kControlEnable);
+    for (unsigned round = 0; round < rounds; round++) {
+        offer(6);
+        t.h.run(20u + t.rng.below(600u));
+        t.wr(kRegControl, kControlEnable | kControlSoftReset);
+        t.h.run(t.rng.below(round % 2u ? 200u : 3u));       // sometimes released at once: it must still happen
+        t.wr(kRegControl, kControlEnable);
+    }
+    // After the last release: these must all come back, and the stream must end on a packet boundary.
+    offer(4);
+    const uint64_t budget = t.h.cycles + 400000u;
+    auto pending = [&]() {
+        for (std::size_t i = 0; i < pairs; i++)
+            if (!sent[i].empty()) return true;
+        return false;
+    };
+    while (pending() && t.h.cycles < budget) t.h.tick();
+    t.h.run(200);
+    for (std::size_t i = 0; i < pairs; i++) {
+        chk(sent[i].empty(), "port %s: %zu packet(s) sent after the last soft reset never came back", t.sink_ids[i], sent[i].size());
+        chk(!t.sinks[i]->in_packet(), "port %s stopped in the middle of a packet after soft resets", t.sink_ids[i]);
+        t.sinks[i]->on_packet = nullptr;
+    }
+    return rounds;
+}
+
 unsigned test_short_resets(Bench &t, const Options &opt) {
     const Prop *counter = opt.packet_counter.empty() ? nullptr : t.find_prop(opt.packet_counter);
     if (counter && counter->writable) counter = nullptr;
@@ -477,9 +539,10 @@ int main(int argc, char **argv) {
     t.h.run(8);
 
     uint64_t packets = 0;
-    unsigned short_resets = 1;
+    unsigned short_resets = 1, soft_resets = 0;
     if (opt.stream_model == "loopback") {
         test_loopback(t, opt, &packets);
+        soft_resets = test_soft_resets(t);
         short_resets += test_short_resets(t, opt);
     } else {
         t.h.run(200);
@@ -499,11 +562,11 @@ int main(int argc, char **argv) {
 
     const bool ok = t.chk.errors == 0;
     std::printf("%s tb_{{ c.id }}: registers=%zu register_checks=%lu axil_writes=%llu axil_reads=%llu stream_model=%s "
-                "packets=%llu beats=%llu short_resets=%u cycles=%llu seed=%llu errors=%lu\n",
+                "packets=%llu beats=%llu short_resets=%u soft_resets=%u cycles=%llu seed=%llu errors=%lu\n",
                 ok ? "PASS" : "FAIL", sizeof(kRegs) / sizeof(kRegs[0]), reg_checks,
                 static_cast<unsigned long long>(t.axil.writes), static_cast<unsigned long long>(t.axil.reads),
                 opt.stream_model.c_str(), static_cast<unsigned long long>(packets), static_cast<unsigned long long>(beats),
-                short_resets,
+                short_resets, soft_resets,
                 static_cast<unsigned long long>(t.h.cycles), static_cast<unsigned long long>(opt.seed), t.chk.errors);
     return ok ? 0 : 1;
 }

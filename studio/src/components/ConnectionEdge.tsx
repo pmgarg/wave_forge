@@ -87,8 +87,9 @@ function ConnectionEdgeView(props: EdgeProps<ConnectionFlowEdge>) {
           data-style={data?.style ?? "push"}
           title={`${id}: ${KIND_TEXT[linkKind]}${data?.scope ? ` (${data.scope.replace(/_/g, " ")})` : ""}${data?.style && data.style !== "push" ? `. ${data.style === "request_reply" ? "Request/reply" : "Operations"}: ${data.detail}` : ""}`}
         >
+          {/* The style sits on its own line so a request/reply label stays narrow enough to fit between blocks. */}
+          {data?.style && data.style !== "push" ? <span className="edge-style" title={data.detail}>{data.twoWay ? "\u21c4" : "\u2192"} {data.style === "request_reply" ? "request/reply" : "operations"}</span> : null}
           <span className="edge-line">
-            {data?.style && data.style !== "push" ? <span className="edge-style" title={data.detail}>{data.twoWay ? "\u21c4" : "\u2192"} {data.style === "request_reply" ? "request/reply" : "operations"}</span> : null}
             <span className="edge-msg">{data?.message || "?"}</span>
             <span className="edge-class">{linkClass}</span>
           </span>

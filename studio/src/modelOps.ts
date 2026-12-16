@@ -554,7 +554,7 @@ export function estimateNodeHeight(component: Component | undefined, withResults
   const rows = Math.max(provides, uses);
   return 62 + (rows > 0 ? rows * 36 + 7 : 34) + 27 + (withResults ? 26 : 0);
 }
-export const NODE_PITCH_X = 400;
+export const NODE_PITCH_X = 440;
 
 /** Left-to-right ranks by link direction (back edges do not push anything right). */
 export function ranksOf(instances: Instance[], connections: Connection[]): Map<string, number> {

@@ -249,8 +249,13 @@ For a deployment with one Linux process, `wf build` also builds `sca_demo` from
 application factory) into the same process as the waveform and runs the SCA sequence through it:
 the device manager registers the devices, the domain manager installs the application,
 `ApplicationFactory::create`, configure, start, traffic with counters read through `query`,
-disconnect and reconnect of a connection, stop, `releaseObject`, uninstall. The per-component CF
-interfaces (`<Component>_Resource`, `<Component>_Device`) are exercised by the CORBA server below.
+disconnect and reconnect of a connection, stop, `releaseObject`, uninstall. Before the application
+starts, it also takes every component of the process from the generated SCA assembly and calls it
+through its CF interfaces (`<Component>_Resource` or `_Device`): `identifier`, `query` of every
+property, `configure`, `runTest`, and, on one component that is not the assembly controller,
+`start`/`stop`/`start` and `disconnectPorts`/`connectUsesPorts`. The facade itself still calls the C
+runtime directly; `gen/sca/framework/README.md` says exactly what is linked and called. On the
+showcase that is 42 steps. The CORBA server below exposes the same adapters over IIOP.
 
 ```
 out/showcase/build/sca/framework/sca_demo                 # every step, then SCA_DEMO_RESULT

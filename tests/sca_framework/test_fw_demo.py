@@ -149,7 +149,9 @@ def assert_drives_the_adapters(built: dict) -> None:
     """Review 04, B1: sca_demo links the per-component adapters and calls every one of them through the CF
     base classes, and each of those calls is a step that is ok."""
     classes = adapter_classes(built)
-    symbols = sca_symbols(built["exe"])
+    sca_symbols(built["exe"])   # skips when nm is missing
+    symbols = subprocess.run(["nm", "-C", str(built["exe"])], capture_output=True, text=True,
+                             timeout=120).stdout.splitlines()
     text = "\n".join(symbols)
     adapters = [line for line in symbols if re.search(r"_Resource::|wf_sca::ApplicationManager::", line)]
     assert adapters, "nm -C sca_demo | grep -e _Resource:: -e wf_sca::ApplicationManager:: counts nothing"
@@ -158,7 +160,10 @@ def assert_drives_the_adapters(built: dict) -> None:
                  "wf_sca::Resource::disconnectPorts", "wf_sca::Resource::connectUsesPorts"):
         assert name in text, f"{name} is not linked into sca_demo"
     for cls in set(classes.values()):
-        assert f"{cls}::{cls}(" in text, f"the constructor of {cls} is not linked into sca_demo"
+        # <C>_Device / <C>_Service construct inline over <C>_Resource: their vtable is what is linked.
+        base = re.sub(r"_(Device|Service)$", "_Resource", cls)
+        assert f"{base}::{base}(" in text, f"the constructor of {base} is not linked into sca_demo"
+        assert f"vtable for {cls}" in text, f"{cls} is not linked into sca_demo"
     assert re.search(r"\w+_ScaAssembly::\w+_ScaAssembly\(", text), "the process assembly of adapters is not linked"
 
     code, lines, result = run_demo(built["exe"])

@@ -23,8 +23,10 @@
 // released. While the core is in reset no beat crosses between it and the register slices,
 // so nothing from before a reset comes out after it and nothing offered is lost (the input
 // slice holds it). The register block and the slices are reset by `rst_n` only, so a soft
-// reset never breaks the AXI4-Stream rules on the shell's ports; a packet that is in flight
-// inside the core when soft reset is asserted is lost or truncated. Quiesce first.
+// reset never breaks the AXI4-Stream rules on the shell's ports. A soft reset is applied at
+// a packet boundary on every port of the core (see below): packets inside the core are lost
+// whole, never spliced or truncated. A core that needs a new input packet to finish an output
+// packet would keep the soft reset waiting; quiesce first (ENABLE = 0, drained) to be sure.
 `default_nettype none
 
 module {{ c.id }}_wrapper
@@ -111,9 +113,52 @@ module {{ c.id }}_wrapper
 {% endfor %}
     );
 
+    // ------------------------------------------------------------------ soft reset at packet boundaries
+    // CONTROL.SOFT_RESET is applied to the core only in a cycle in which no packet is open at
+    // the boundary between the core and its register slices, on any stream port. From the
+    // moment it is set no new input packet may enter the core (one that has started is taken
+    // to its last beat); output continues, so the core can drain, and in the cycle the reset
+    // is applied no new output packet may start. So a soft reset never splices or truncates a
+    // packet on the shell's ports: what is inside the core is lost whole, what waits in an
+    // input slice enters the core after the reset as a complete packet. A soft reset that is
+    // set and released before such a cycle comes still takes place then (soft_req_q).
+{% for p in c.ports %}
+    logic open_{{ p.sig }}_q;          // a packet has started on '{{ p.id }}' at the core boundary and not ended
+{% endfor %}
+    logic soft_req_q;                  // soft reset requested, not yet applied
+    logic soft_hold_q;                 // soft reset applied: the core is held in reset
+    logic core_idle;                   // no packet open at the core boundary
+    logic soft_apply;                  // apply the soft reset at the end of this cycle
+{% if c.provides %}
+    logic soft_pending;                // no new input packet may enter the core
+{% endif %}
+
+{% if c.ports %}
+    assign core_idle    = !({% for p in c.ports %}open_{{ p.sig }}_q{{ ' || ' if not loop.last }}{% endfor %});
+{% else %}
+    assign core_idle    = 1'b1;
+{% endif %}
+    assign soft_apply   = (ctrl_soft_reset || soft_req_q) && !soft_hold_q && core_idle;
+{% if c.provides %}
+    assign soft_pending = ctrl_soft_reset || soft_req_q || soft_hold_q;
+{% endif %}
+
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            soft_req_q  <= 1'b0;
+            soft_hold_q <= 1'b0;
+        end else if (soft_hold_q && !ctrl_soft_reset) begin
+            soft_req_q  <= 1'b0;
+            soft_hold_q <= 1'b0;
+        end else begin
+            if (ctrl_soft_reset) soft_req_q <= 1'b1;
+            if (soft_apply) soft_hold_q <= 1'b1;
+        end
+    end
+
     // ------------------------------------------------------------------ core reset
     // Synchronous reset of the core: `rst_n` (direct, so it starts in the same cycle as the
-    // reset of the slices) or CONTROL.SOFT_RESET, stretched by a counter so that the core
+    // reset of the slices) or the applied soft reset, stretched by a counter so that the core
     // leaves reset CORE_RST_HOLD cycles after both are released, never before the slices.
     localparam int unsigned CORE_RST_HOLD = 4;
 
@@ -122,7 +167,7 @@ module {{ c.id }}_wrapper
     logic       core_rst_n;
 
     always_ff @(posedge clk) begin
-        if (!rst_n || ctrl_soft_reset) begin
+        if (!rst_n || soft_hold_q) begin
             core_rst_cnt_q <= 3'd0;
             core_rst_n_q   <= 1'b0;
         end else if (core_rst_cnt_q != 3'(CORE_RST_HOLD)) begin
@@ -133,7 +178,8 @@ module {{ c.id }}_wrapper
         end
     end
 
-    assign core_rst_n = core_rst_n_q && rst_n;
+    // rst_n and the applied soft reset act at once; the register only holds the core in reset.
+    assign core_rst_n = core_rst_n_q && rst_n && !soft_hold_q;
 {% for p in c.ports %}
 
     // ------------------------------------------------------------------ {{ 'provides' if p.role == 's' else 'uses' }} port '{{ p.id }}'
@@ -144,15 +190,30 @@ module {{ c.id }}_wrapper
     logic                     core_{{ p.sig }}_tready;
     logic                     slice_{{ p.sig }}_tvalid;
     logic                     slice_{{ p.sig }}_tready;
+    logic                     pass_{{ p.sig }};
 
-    // No handshake between the slice and the core while the core is in reset.
+    // No handshake between the slice and the core while the core is in reset; while a soft
+    // reset is pending no new {{ 'input packet (an open one is finished)' if p.role == 's' else 'output packet in the cycle it is applied' }}.
 {% if p.role == 's' %}
-    assign core_{{ p.sig }}_tvalid  = slice_{{ p.sig }}_tvalid && core_rst_n;
-    assign slice_{{ p.sig }}_tready = core_{{ p.sig }}_tready && core_rst_n;
+    assign pass_{{ p.sig }} = core_rst_n && (!soft_pending || open_{{ p.sig }}_q);
 {% else %}
-    assign slice_{{ p.sig }}_tvalid = core_{{ p.sig }}_tvalid && core_rst_n;
-    assign core_{{ p.sig }}_tready  = slice_{{ p.sig }}_tready && core_rst_n;
+    assign pass_{{ p.sig }} = core_rst_n && !soft_apply;
 {% endif %}
+{% if p.role == 's' %}
+    assign core_{{ p.sig }}_tvalid  = slice_{{ p.sig }}_tvalid && pass_{{ p.sig }};
+    assign slice_{{ p.sig }}_tready = core_{{ p.sig }}_tready && pass_{{ p.sig }};
+{% else %}
+    assign slice_{{ p.sig }}_tvalid = core_{{ p.sig }}_tvalid && pass_{{ p.sig }};
+    assign core_{{ p.sig }}_tready  = slice_{{ p.sig }}_tready && pass_{{ p.sig }};
+{% endif %}
+
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            open_{{ p.sig }}_q <= 1'b0;
+        end else if ({{ 'core_' ~ p.sig ~ '_tvalid && core_' ~ p.sig ~ '_tready' if p.role == 's' else 'slice_' ~ p.sig ~ '_tvalid && slice_' ~ p.sig ~ '_tready' }}) begin
+            open_{{ p.sig }}_q <= !core_{{ p.sig }}_tlast;
+        end
+    end
 
     wf_axis_register_slice #(
         .DATA_W (STREAM_DATA_W)
