@@ -2780,6 +2780,26 @@
      "paths": [
       "docs/review/wp/WINNF-TIME2.md"
      ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "runtime/src/wf_time_sync.c",
+       "pattern": "uncertainty"
+      },
+      {
+       "file": "docs/review/wp/WINNF-TIME2.md",
+       "pattern": "TimeService"
+      }
+     ]
+    },
+    {
+     "type": "cmd",
+     "slow": true,
+     "timeout": 2400,
+     "run": "python3 -m pytest tests/native/test_time_shared.py tests/native/test_time_type.py tests/sca/test_sca_time_type.py tests/sca_framework/test_fw_time.py -q -p no:cacheprovider",
+     "expect": " passed"
     }
    ]
   },
@@ -2840,6 +2860,13 @@
      "paths": [
       "docs/review/wp/AGENT-SEC.md"
      ]
+    },
+    {
+     "type": "cmd",
+     "slow": true,
+     "timeout": 2400,
+     "run": "python3 -m pytest tests/agent/test_agent_sec_approval.py tests/agent/test_agent_sec_audit.py tests/agent/test_agent_sec_runner.py tests/studio/test_studio_agent_sec.py -q -p no:cacheprovider",
+     "expect": " passed"
     }
    ]
   }
