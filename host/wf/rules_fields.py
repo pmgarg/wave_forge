@@ -4,7 +4,7 @@ A message field of a numeric scalar type, or an array of one, may declare ``"ran
 "max": ..}`` like a property does. The native generator turns it into
 ``<Message>_range_violation()`` and into a check in the receive shim of every provides port that
 carries the message: an out-of-range message never reaches ``on_<port>``; the generated code
-counts it and calls ``on_<port>_out_of_range`` instead (see docs/user-guide.md).
+counts it and calls ``on_<port>_out_of_range`` instead (see docs/review/wp/WINNF-XCVR2.md).
 
 Rules
   E-MSG-01  a field range that cannot be honoured: on a bool or bytes field (or an array of bool),
@@ -57,4 +57,4 @@ def check_field_ranges(model: dict, diags: Diagnostics) -> None:
                             f"above max {rng['max']}")
 
 
-__all__ = ["check_field_ranges", "numeric_type", "INT_RANGES"]
+__all__ = ["INT_RANGES", "check_field_ranges", "numeric_type"]

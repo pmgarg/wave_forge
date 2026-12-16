@@ -447,6 +447,11 @@ def _implementation(view: View, comp: dict, rec: dict, parent: Element) -> None:
         for refid, value in deployment_data.domain_match_values(view, rec["domain"]):
             dep = node.add("dependency", [("type", f"allocation {deployment_data.MATCH_NAMES[refid]}")])
             dep.add("propertyref", [("refid", refid), ("value", value)])
+        # SCA-REST hook (gap row 65): why there is no softpkgref dependency (D-1.6.1.6.10.1).
+        node.comment("No softpkgref dependency: softpkgref is a file-load dependency on another package's file. "
+                     "The model declares no shared library, and the runtime and SCA libraries (wf_runtime, "
+                     "wf_sca_adapters, wf_sca_framework) are static archives linked into the executable above, "
+                     "so no other file must be resident to load it.")
     else:
         node.comment(f"No software package dependency: the logic of FPGA domain {rec['fpga_domain']} is built "
                      "into the bitstream, which has no software package descriptor of its own.")
@@ -572,6 +577,9 @@ def _placement(view: View, parent: Element, inst: dict, in_sad: bool) -> None:
     if not in_sad:
         ci.add("usagename", text=inst["id"])
     _componentproperties(view, ci, inst, platform=not in_sad)
+    if not in_sad and has_framework(view):   # SCA-REST hook: componentfactoryref to the platform component factory
+        from wf.generators.sca.framework import platform_factory
+        platform_factory.componentfactoryref_hook(view, ci, inst)
     _deployment_data(view, ci, inst, in_sad)
 
 
@@ -779,6 +787,8 @@ def dcd(view: View, domain: str) -> Artifact:
     if has_framework(view):   # WP-C hook: board aggregate, executable device, compositepartofdevice
         from wf.generators.sca import platform_devices
         platform_devices.dcd_hook(view, domain, root)
+        from wf.generators.sca.framework import platform_factory   # SCA-REST hook: PlatformComponentFactory
+        platform_factory.dcd_hook(view, domain, root)
     _connections(view, root, domain)
     if has_framework(view):
         root.comment("The domain manager of the generated domain manager configuration descriptor "

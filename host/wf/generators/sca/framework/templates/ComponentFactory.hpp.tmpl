@@ -65,8 +65,11 @@ struct ComponentFactoryEntry {
 struct ComponentFactoryTables {
     const ComponentFactoryEntry *factories;
     std::size_t factoryCount;
-    const char *const *channels;         // the channel names of this deployment's PDD
+    const char *const *channels;         // the channel names of this deployment's PDD, in ADD precedence order
     std::size_t channelCount;
+    // SCA-REST hook: per channel, true when it holds every device and service the application uses
+    // (create() can allocate the application to it); null: every channel can.
+    const bool *channelHosts;
 };
 
 // The generated tables of this deployment (src/framework_tables.cpp).
@@ -154,6 +157,11 @@ bool releaseComponentFactories(Node &node) noexcept;
 // used). False, with `rejected` naming the property or the last alternative, otherwise.
 bool deploymentChannelAccepted(const CF::Properties &deploymentDependencies, const char *&rejected,
                                const char *&selected) noexcept;
+// SCA-REST hook (SCA92, SCA95): without DEPLOYMENT_CHANNEL, the channel create() uses: the first
+// channel of the ADD's precedence list that holds every device and service the application uses;
+// null when none does. An alternative that names a channel which does not hold them is skipped
+// by deploymentChannelAccepted like an unknown name (SCA95: the next alternative is tried).
+const char *addChannel() noexcept;
 // SCA576: specializedInfo holding COMPONENTS_ID with the application's deployed components.
 // The returned view points to static storage that stays valid until the next call.
 CF::Properties componentsInfo(const CF::ComponentSequence &components) noexcept;

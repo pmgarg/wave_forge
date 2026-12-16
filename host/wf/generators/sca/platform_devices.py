@@ -164,8 +164,8 @@ def deployondevice_hook(view: View, node: Element, inst: dict) -> None:
     of its CPU domain, placed in the same DCD by dcd_hook. Called by descriptors._placement right
     after componentfileref (the DTD order: deployondevice before compositepartofdevice)."""
     domain = view.placed_in.get(inst["id"])
-    if domain is None or domain == "sad" or view.domains[domain]["kind"] == "fpga":
-        return
+    if domain is None or domain == "sad" or view.domains[domain]["kind"] == "fpga" or view.is_fpga(inst):
+        return   # an FPGA device is part of the board aggregate (compositepartofdevice), not on a CPU
     exe = executable_device_id(domain)
     node.comment(f"deployondevice: linked into the image that executable device {exe} of CPU domain {domain} runs "
                  "(nothing is loaded); the facade's DeviceManager deploys that device first.")

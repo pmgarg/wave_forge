@@ -147,6 +147,8 @@ def test_split_demo_drives_the_remote_component(built):
     assert any("refused" in t and "configure(no_such_property)" in t for t in titles)
     # a zero-length query: every property of kind query, the value written before among them
     assert any(t.startswith("RemoteResource(") and ").query() every property -> OK" in t for t in titles)
+    assert any(").query() every property with room for 1 ->" in t for t in titles)
+    assert any(").query() every property on rpu_main refused -> INVALID_OBJECT_REFERENCE" in t for t in titles)
     assert any("on rpu_main refused" in t for t in titles)
     assert any("shutdown of the remote run" in t for t in titles)
     assert any(t.startswith("DomainManager.unregisterComponent(DeviceManager") and "1 left" in t for t in titles)
@@ -396,3 +398,56 @@ def _pids_of(exe):
             except OSError:
                 pass
     return found
+
+
+def test_wf_run_sca_on_three_processes(tmp_path):
+    """The reference waveform's host_full: the Linux process under the facade, the RTOS-simulator
+    process driven over the control link, the FPGA simulation process as it is."""
+    import shutil
+    if shutil.which("verilator") is None:
+        pytest.skip("host_full needs verilator for its FPGA simulation process")
+    need_build_tools()
+    out = tmp_path / "out"
+    proc = wf("generate", REF_MODEL, "--deployment", "host_full", "--out", out)
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    proc = wf("build", out, "--strict", "--jobs", "2")
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-6000:]
+    proc = wf("run", out, "--sca", "--json", timeout=300)
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    report = json.loads(proc.stdout)
+    assert report["ok"]
+    procs = report["processes"]
+    assert procs["rpu_main"]["sca_control"] is True and procs["rpu_main"]["result"]["status"] == "ok"
+    assert [pid for pid, p in procs.items() if p["sca_control"]] == ["rpu_main"]
+    facade = procs["apu_main"]["result"]
+    assert facade["status"] == "ok" and facade["heap_violations"] == 0
+    assert facade["sca"]["adapter_calls"]["mac"] == {"adapter": True, "remote": True, "initialize": 1, "start": 1,
+                                                    "stop": 1, "release": 1}
+    assert facade["sca"]["remote_processes"]["rpu_main"]["lost"] is False
+
+
+def test_facade_refuses_a_remote_process_without_control(built, tmp_path):
+    """The RTOS-simulator process runs as usual (no --control): the data links come up, but no agent
+    answers on the control link, so the facade's process fails at attachRemoteProcesses (after the peer
+    wait) and ends in order, with no heap violation."""
+    demo, rpu, out = built
+    run_id = f"wpfn{uuid.uuid4().hex[:10]}"
+    env = dict(os.environ, WF_RUN_ID=run_id)
+    remote = subprocess.Popen([str(rpu), "--duration-ms", "60000", "--quiet"], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, env=env, cwd=tmp_path)
+    try:
+        proc = subprocess.run([str(_sca_main_of(out)), "--quiet"], capture_output=True, text=True, timeout=120,
+                              env=env, cwd=tmp_path)
+    finally:
+        remote.kill()
+        remote.wait()
+        _remove_shm(run_id)
+    assert proc.returncode == 1, proc.stdout[-3000:] + proc.stderr[-3000:]
+    lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("WF_RESULT ")]
+    assert len(lines) == 1, proc.stdout[-3000:]
+    result = json.loads(lines[0][len("WF_RESULT "):])
+    assert result["status"] == "failed" and result["failed_step"] == "attachRemoteProcesses"
+    assert result["error"] == "timeout" and "--control" in result["sca"]["reason"]
+    assert result["heap_violations"] == 0
+    (link,) = result["sca"]["remote_processes"].values()
+    assert link["sent"] == 0

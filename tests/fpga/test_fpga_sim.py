@@ -23,7 +23,8 @@ def summary(stdout: str, name: str) -> dict:
 
 # ---------------------------------------------------------------------------- lint
 @pytest.mark.parametrize("module", ["wf_sync_fifo", "wf_axis_register_slice", "wf_time_counter",
-                                    "wf_axis_time_gate"])   # WINNF-XCVR: time gate
+                                    "wf_axis_time_gate",    # WINNF-XCVR: time gate
+                                    "wf_cmd_mailbox", "wf_axis_stamp"])   # FPGA-XCVR
 def test_library_lint_clean(module):
     proc = lint([HDL / f"{module}.sv"], module)
     assert proc.returncode == 0 and proc.stderr.strip() == "" and proc.stdout.strip() == "", proc.stderr + proc.stdout
@@ -98,6 +99,16 @@ def test_library_testbenches_pass(tmp_path):
     tg = summary(proc.stdout, "tb_wf_axis_time_gate")
     assert tg["verdict"] == "PASS" and int(tg["errors"]) == 0
     assert int(tg["packets_out"]) >= 400 and int(tg["late_pulses"]) == 2
+    # FPGA-XCVR: command mailbox, TUSER stamp, PL time counter behind AXI4-Lite (coupled and counting)
+    mb = summary(proc.stdout, "tb_wf_cmd_mailbox")
+    assert mb["verdict"] == "PASS" and int(mb["errors"]) == 0 and int(mb["replies"]) >= 200
+    st = summary(proc.stdout, "tb_wf_axis_stamp")
+    assert st["verdict"] == "PASS" and int(st["errors"]) == 0 and int(st["packets"]) > 10000
+    assert int(st["back_to_back"]) > 0 and int(st["gap_checks"]) > 0 and int(st["resets"]) > 0
+    for name in ("tb_wf_axil_time_counter_coupled", "tb_wf_axil_time_counter_incr"):
+        at = summary(proc.stdout, name)
+        assert at["verdict"] == "PASS" and int(at["errors"]) == 0, name
+        assert int(at["latch_checks"]) >= 400 and int(at["read_stalls"]) > 0, name
 
 
 @pytest.mark.parametrize("old,new,expect", [

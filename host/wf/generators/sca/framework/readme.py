@@ -17,11 +17,18 @@ DESCRIPTIONS = {
     "EventConnections.hpp": "Event-channel connections of the SAD and DCDs (`domainfinder type=\"eventchannel\"`): "
                             "made by `create()`, broken by `releaseObject()`",
     "EventConnections.cpp": "Their table, read back from the generated SAD and DCDs, and the connect / disconnect code",
-    "sca_demo_screst.inc": "The steps of `sca_demo` for the event-channel connections and the child-device exec params",
+    "sca_demo_screst.inc": "The steps of `sca_demo` for the event-channel connections, the platform devices and their "
+                           "exec params, the PDD channels and the platform component factory",
     "PlatformDeployment.hpp": "The platform devices of the DCDs (board aggregate, executable devices), started by the "
                               "DeviceManagers with the execute parameters DEVICE_ID, COMPOSITE_DEVICE_IOR and "
                               "COMPONENT_REGISTRY_IOR (SCA442); deployondevice of the model's components",
     "PlatformDeployment.cpp": "Their tables, read back from the generated DCDs, and the deployment and release code",
+    "PlatformComponentFactory.hpp": "`pcf::PlatformComponentFactory`: the platform component factory of a DCD, "
+                                    "started with COMPONENT_IDENTIFIER and COMPONENT_REGISTRY_IOR (SCA449); "
+                                    "createComponent of a device or service with DEVICE_ID / SERVICE_NAME (SCA438, "
+                                    "SCA439, SCA416)",
+    "PlatformComponentFactory.cpp": "Its table, read back from the generated DCDs (componentfactoryref), and its code",
+    "PlatformComponentFactory.spd.xml": "Software Package Descriptor of the facade's platform component factory",
     "CFFramework.hpp": "SCA 4.1 framework control interfaces as C++ abstract classes (namespace `CF`)",
     "Framework.hpp": "The facade classes: `Node`, `DeviceManager`, `DomainManager`, `ApplicationFactory`, `Application`",
     "Framework.cpp": "Their implementation over the runtime's `wf_app_*` functions",
@@ -48,6 +55,10 @@ DESCRIPTIONS = {
     "RemoteControl.hpp": "The components of other processes in the facade's life cycle: attach, start and stop "
                          "across processes, release (no remote process: every function does nothing)",
     "remote_control.cpp": "Its implementation for this deployment: the control links and the proxies, static storage",
+    # FIX-SCA S-08
+    "sca_demo_ports.inc": "The steps of `sca_demo` for a connection made at run time through `CF::PortAccessor` "
+                          "(SCA7): a uses port connected to another provides port of its interface, the refusals "
+                          "with the `errorCode` values of SCA 4.1 section 3.1.3.2.1.2.3.6, the model connection again",
 }
 
 
@@ -61,7 +72,8 @@ def _describe(path: str) -> str:
         return f"Platform Deployment Descriptor (PDD): {DRAFT}"
     if name.endswith(".add.xml"):
         return f"Application Deployment Descriptor (ADD): {DRAFT}"
-    return DESCRIPTIONS.get(name, "")
+    from wf.generators.sca.framework import time_service   # WINNF-TIME2 hook
+    return DESCRIPTIONS.get(name, time_service.DESCRIPTIONS.get(name, ""))
 
 
 def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str) -> str:
@@ -160,7 +172,9 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
         ["`LifeCycle::releaseObject` of a component factory", "`ApplicationComponentFactory::releaseObject`, called by "
          "`Application::releaseObject`", "`wf_app_component_stop` when running, `wf_app_component_release`"],
         ["`create()` `deploymentDependencies` `DEPLOYMENT_CHANNEL`", "`deploymentChannelAccepted`: the first alternative "
-         "that is the PDD channel is used; none is `CREATE_APPLICATION_REQUEST_ERROR`", "none"],
+         "that is a PDD channel holding every device and service the application uses is used; none is "
+         "`CREATE_APPLICATION_REQUEST_ERROR`. Without the property, `addChannel()`: the first such channel in the "
+         "ADD's order (SCA-REST, SCA92, SCA95, SCA96)", "none"],
         ["`create()` result `specializedInfo` `COMPONENTS_ID`", "`componentsInfo` / `componentsOf`: the deployed "
          "components", "none"],
         ["install and uninstall notifications (DomainInstallation)", "`setInstallationObserver`, called after a "
@@ -258,6 +272,8 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
           "their model values): "
           + ", ".join(f"`{c}.{p}` ({t})" for c, p, t in fw.skipped_properties) + ".")
     w("")
+    from wf.generators.sca.framework import time_service   # WINNF-TIME2 hook: the time service section
+    out.extend(time_service.readme_lines(fw, paths))
     w("## This deployment")
     w("")
     w(f"Domain `{fw.domain_name}` (`{fw.dmd_name}`), application `{fw.model}` "
@@ -335,10 +351,15 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
          "nothing"],
         [f"`{fw.dmd_name}`", "`domainmanagerconfiguration`", "The domain and what its manager supports",
          f"`{fw.domain_manager_spd}`, `{fw.pdd_name}`"],
-        [f"`{fw.pdd_name}`", "`deploymentplatform`", f"One channel `{fw.channel}`: the devices and services of this deployment",
+        [f"`{fw.pdd_name}`", "`deploymentplatform`",   # SCA-REST hook: several channels
+         f"One channel `{fw.channel}`: the devices and services of this deployment" if len(fw.channels) == 1 else
+         f"{len(fw.channels)} channels (" + ", ".join(f"`{c['name']}`" for c in fw.channels) + "), each with its devices "
+         "and services",
          "`componentinstantiation` ids and usage names of the DCD files"],
         [f"`{fw.add_name}`" if fw.has_application else "(no ADD: no application)", "`deploymentprecedence`",
-         "One deployment option for the application", f"channel `{fw.channel}` of the PDD, the name of the SAD"],
+         "One deployment option for the application",
+         (f"channel `{fw.channel}` of the PDD" if len(fw.channels) == 1 else "the PDD channels in precedence order")
+         + ", the name of the SAD"],
     ]))
     w("")
     w("How they were checked:")

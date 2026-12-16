@@ -177,11 +177,16 @@ def readme_lines(fw) -> list[str]:
         "",
         f"`sca_split_demo` is process `{fw.process_id}` with the facade. It drives the components of the RTOS-simulator "
         f"process `{remote['id']}` (domain `{remote['domain']}`) over a control link: RPMsg-style request/reply "
-        "messages (`wf/wf_ctl.h` of the runtime) on two shm_ring transports. The remote process registers, one "
-        "DeviceManager per CPU domain registers with the DomainManager (SCA216), the application of this process is "
-        f"created and started through the facade, and `RemoteResource` (`include/wf_sca/RemoteResource.hpp`) calls "
-        f"initialize, configure (`{prop['id']}`), query, start, runTest and stop on `{comp['identifier']}`. "
-        "Start the remote process with `--control` first, under the same `WF_RUN_ID`:",
+        "messages (`wf/wf_ctl.h` of the runtime) on two shm_ring transports. `attachRemoteProcesses` "
+        "(`include/wf_sca/RemoteControl.hpp`) opens the link, takes the remote registration and makes one "
+        "`RemoteResource` proxy (`include/wf_sca/RemoteResource.hpp`) per remote component. One DeviceManager per "
+        "CPU domain registers with the DomainManager (SCA216). `ApplicationFactory.create` initializes the remote "
+        f"components through their proxies; the demo then configures and queries `{comp['identifier']}` "
+        f"(`{prop['id']}`, and every property at once); one `ApplicationManager.start` starts the components of both "
+        "processes in start order, `stop` and `releaseObject` stop and release them all. A remote process that "
+        "dies is noticed through the link's heartbeat: the facade's calls on it then fail at once. "
+        "Start the remote process with `--control` first, under the same `WF_RUN_ID`, or run the whole deployment "
+        f"with `wf run <out> --sca` (it starts `wf_{remote['id']}` with `--control` and `wf_{fw.process_id}_sca`):",
         "",
         "```",
         f"WF_RUN_ID=demo <build>/wf_{remote['id']} --control &",

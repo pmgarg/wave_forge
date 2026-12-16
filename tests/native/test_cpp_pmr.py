@@ -83,6 +83,17 @@ def test_rtos_variant_gets_its_own_arena_settings():
     assert "kArenaBytes = 8192u" in text and "wf::pmr::arena_kind::monotonic" in text
 
 
+def test_arena_is_shared_only_with_several_contexts(tmp_path):
+    _, arts = native_plan(DEMO_MODEL, "host_linux")
+    assert "false);   /* shared: the hooks run in 1 context(s) */" in arts["gen/components/Stats/Stats.hpp"].content
+
+    def two_contexts(model):
+        impl = stats_impl(model, "linux_cpp")
+        impl["contexts"].append({"id": "aux", "priority": 30, "stack_bytes": 65536})
+    _, arts = native_plan(write_model(tmp_path, two_contexts), "host_linux")
+    assert "true);   /* shared: the hooks run in 2 context(s) */" in arts["gen/components/Stats/Stats.hpp"].content
+
+
 def test_memory_defaults(tmp_path):
     def drop_memory(model):
         stats_impl(model, "linux_cpp").pop("memory")
@@ -279,6 +290,19 @@ def test_arena_statistics_and_pool_options(probes):
     assert v["largest_block"] == 1024 and v["blocks_per_chunk"] == 2
 
 
+def test_shared_arena_is_safe_across_threads(probes):
+    """An arena used by two contexts locks (wf_osal_lock): clean under TSan; without the lock TSan sees the race."""
+    if not (probes / "probe_tsan").is_file():
+        pytest.skip("the compiler has no thread sanitizer")
+    code, v, text = probe(probes, "probe_tsan", "shared_threads")
+    assert code == 0 and "ThreadSanitizer" not in text, text[-3000:]
+    assert v["shared"] == 1 and v["in_use"] == 0 and v["allocations"] == 40000
+    _, _, text = probe(probes, "probe_tsan", "unshared_threads")
+    assert "ThreadSanitizer: data race" in text, "the probe must show why the lock is needed"
+    code, v, text = probe(probes, "probe_noexc", "shared_threads")
+    assert code == 0 and v["in_use"] == 0, text
+
+
 def test_wf_pmr_links_for_cortex_r5(tmp_path):
     """The newlib-based arm-none-eabi tool chain has std::pmr: the arena links for the zcu102 R5."""
     need_tools("arm-none-eabi-g++")
@@ -286,9 +310,14 @@ def test_wf_pmr_links_for_cortex_r5(tmp_path):
     src.write_text(
         '#include "wf/wf_pmr.hpp"\n#include <string>\n#include <vector>\n'
         "alignas(std::max_align_t) static unsigned char buf[8192];\n"
+        '// stand-ins for the runtime the FreeRTOS target links (wf_log, OSAL lock)\n'
         'extern "C" void wf_log(const char *, ...) {}\n'
+        'extern "C" wf_status wf_osal_lock_init(wf_osal_lock *) { return WF_OK; }\n'
+        'extern "C" void wf_osal_lock_acquire(wf_osal_lock *) {}\n'
+        'extern "C" void wf_osal_lock_release(wf_osal_lock *) {}\n'
+        'extern "C" void wf_osal_lock_destroy(wf_osal_lock *) {}\n'
         "int main() {\n"
-        '    wf::pmr::arena_resource a(buf, sizeof buf, wf::pmr::arena_kind::pool, "r5");\n'
+        '    wf::pmr::arena_resource a(buf, sizeof buf, wf::pmr::arena_kind::pool, "r5", true);\n'
         "    wf::pmr::forbid_default_resource();\n"
         "    std::pmr::vector<int> v(&a); v.resize(100);\n"
         '    std::pmr::string s("longer than the small string buffer of std::string", &a);\n'

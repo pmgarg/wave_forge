@@ -845,6 +845,43 @@ def runtime_connection_slots(view: View) -> int:
     return max([1, *counts.values()])
 
 
+def runtime_connection_pair(ir: dict, process: str | None = None) -> dict | None:
+    """FIX-SCA S-08: a uses port and another provides port it could be connected to at run time.
+
+    The first connection of the model (in model order) that is in one process, uses a local queue and
+    is not lowered from a request/reply port, with the first provides port of the same interface in
+    that process that is not the connection's own destination. None when the model has no such pair
+    (or none in `process`). Used for the run-time connection steps of sca_demo and the CORBA client.
+    Returns {"connection", "uses": (instance, port), "model_target": (instance, port),
+    "target": (instance, port), "other": (instance, port) or None}; "other" is a provides port of
+    another interface in that process (not a request/reply part), for the refusal with errorCode 1.
+    """
+    members: dict[str, str] = {}
+    for proc in ir.get("processes", []):
+        for inst in proc.get("instances", []):
+            members[inst] = proc["id"]
+
+    def provides(process_id: str) -> list[tuple[str, str, str]]:
+        return [(inst["id"], port["id"], port["interface"]) for inst in ir["instances"]
+                if members.get(inst["id"]) == process_id for port in inst["ports"]
+                if port["direction"] == "provides" and "lowered_from" not in port]
+
+    for conn in ir.get("connections", []):
+        frm, to = conn["from"], conn["to"]
+        if (conn["scope"] != "intra_process" or "lowered_from" in conn
+                or conn["transport"]["id"] != "local_queue"
+                or (process is not None and frm["process"] != process)):
+            continue
+        ports = provides(frm["process"])
+        target = next(((i, p) for i, p, itf in ports
+                       if itf == conn["interface"] and (i, p) != (to["instance"], to["port"])), None)
+        if target is not None:
+            other = next(((i, p) for i, p, itf in ports if itf != conn["interface"]), None)
+            return {"connection": conn["id"], "uses": (frm["instance"], frm["port"]),
+                    "model_target": (to["instance"], to["port"]), "target": target, "other": other}
+    return None
+
+
 def runtime_connection_lines(view: View) -> list[str]:
     n = runtime_connection_slots(view)
     return [

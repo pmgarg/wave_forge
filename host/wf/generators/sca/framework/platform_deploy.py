@@ -113,6 +113,10 @@ bool releaseUnregistered(const char *identifier) noexcept;
 // deviceAttributes of a platform device; false when `identifier` is none of this manager's.
 bool attributes(const char *deviceManager, const char *identifier, bool registered,
                 DeviceAttributes &attributes) noexcept;
+// COMPONENT_REGISTRY_IOR of `manager` (bound on first use): false when it cannot be bound or `bytes`
+// is too small. managerOfRegistry: the manager such a reference names, or null.
+bool registryReference(DeviceManager &manager, char *out, std::size_t bytes) noexcept;
+DeviceManager *managerOfRegistry(const char *reference) noexcept;
 // deployondevice of a model component: true when nothing is declared, the platform devices are
 // not deployed in this process, or the device it names is started and registered; `device`
 // names the device the DCD declares (null when none).
@@ -393,6 +397,21 @@ bool platform::deployedOnReady(const char *component, const char *&deviceId) noe
     const std::size_t i = indexOf(p->deployedOn);
     const wf_sca::PlatformDevice *dev = device(p->deployedOn);
     return i < k_tables.deviceCount && g_started[i] && dev != nullptr && !dev->released() && dev->registered();
+}
+
+bool platform::registryReference(DeviceManager &manager, char *out, std::size_t bytes) noexcept {
+    const wf_sca::DeviceRegistrar *registrar = registrarOf(manager);
+    return registrar != nullptr && wf_sca::ObjectReferences::stringify(registrar, out, bytes);
+}
+
+DeviceManager *platform::managerOfRegistry(const char *reference) noexcept {
+    const void *object = wf_sca::ObjectReferences::resolve(reference, wf_sca::ReferenceKind::COMPONENT_REGISTRY);
+    for (const Registrar &r : g_registrars) {
+        if (r.manager != nullptr && object == &r.registrar) {
+            return r.manager;
+        }
+    }
+    return nullptr;
 }
 
 const platform::BoardRelease &platform::boardRelease() noexcept {

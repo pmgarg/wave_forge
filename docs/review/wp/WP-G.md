@@ -87,8 +87,118 @@ and `framework/src/{FileServices,framework_files}.cpp`), `Plan.has_framework` is
   `CF::EventChannelRegistry`, `CF::FileException` and the five StandardEvent types of the
   generated framework IDL with the official Appendix C IDL in `third_party/sca41-official/idl`
   (read in place, nothing copied): no difference (a forward declaration of `CF::FileSystem` in
-  `CF_device.idl` is ignored). `CosEventComm.idl` is not in Appendix C; its repository ids have no
-  `omg.org` prefix (WP-B file, left as is), so a third-party OMG event service would not match them.
+  `CF_device.idl` is ignored). `CosEventComm.idl` is not in Appendix C; since the follow-up (4.1)
+  it carries `#pragma prefix "omg.org"`.
+
+## 4. Follow-up: core framework over CORBA, channel administration, file systems, Java consumer
+
+### 4.1 OMG repository ids of CosEventComm
+
+`host/wf/generators/sca/framework/events.py` (WP-B file, one line): `COS_EVENT_COMM_IDL` has
+`#pragma prefix "omg.org"`, so the ids are `IDL:omg.org/CosEventComm/PushConsumer:1.0` etc. Every
+user was checked: the C++ stubs (omniidl), the server's `_narrow` / `_is_a`, the client servants
+and the JacORB client (DSI `_all_interfaces` uses the OMG id). Test:
+`test_sca_corba_framework.py::test_cos_event_comm_has_the_omg_repository_ids` (compiles the IDL
+with omniidl and reads the ids from the stubs).
+
+### 4.2 CosEventChannelAdmin (push model) on IDM_Channel and ODM_Channel
+
+- New `idl/CosEventChannelAdmin.idl` (sca_corba, written for WaveForge from the OMG Event Service
+  names; push subset: `AlreadyConnected`, `TypeError`, `ProxyPushConsumer`, `ProxyPushSupplier`,
+  `ConsumerAdmin`, `SupplierAdmin`, `EventChannel`; `#pragma prefix "omg.org"`).
+- `framework.cpp`: two more objects in the reference file / naming context, `IDM_Channel` and
+  `ODM_Channel` (`EventChannelServant`). `for_consumers().obtain_push_supplier()` gives a
+  `ProxyPushSupplier`; `connect_push_consumer` connects the consumer to the runtime channel through
+  the same slots and dispatcher as `EventChannelRegistry` (nil -> `BAD_PARAM`, twice ->
+  `AlreadyConnected`, no free slot -> `NO_RESOURCES`); `disconnect_push_supplier` leaves.
+  `for_suppliers().obtain_push_consumer()` gives a `ProxyPushConsumer`: `connect_push_supplier`
+  (nil allowed) registers a runtime supplier; `push` before it -> `CosEventComm::Disconnected`;
+  `push` takes a StateChangeEventType, a ComponentChangeEventType or an `unsigned long` (user
+  event) and calls `wf_event_push`; anything else, or an id longer than the runtime's 64 octets,
+  -> `BAD_PARAM`. At most 64 proxies (`NO_RESOURCES`); `destroy` -> `NO_PERMISSION` (the channels
+  are static, SCA3). When the server stops it calls `disconnect_push_consumer` /
+  `disconnect_push_supplier` of the connected peers (2 s call timeout) before the dispatcher ends.
+- The runtime callback is unchanged (copy into the fixed ring, no heap; its pytest still passes).
+
+### 4.3 The domain server: DomainManager, DeviceManager, ApplicationFactory, ApplicationManager
+
+`<model>_corba_domain` (new templates `domain.hpp.tmpl`, `domain.cpp.tmpl`, `WFDomain.idl.tmpl`;
+generated when the facade has the application manager and one served process has a facade main).
+It links the facade (`wf_corba_facade`: the `wf_sca_framework` sources with `CF=WFCF`, without
+the file services already in `wf_corba_file_services`) and boots it like
+`gen/sca/framework/main/<process>_sca_main.cpp`: `Node.boot`, `attachRemoteProcesses` when the
+deployment has RTOS-simulator processes, the DeviceManagers (placement new) with
+`createFileSystem(<fs-root>/<label>)`, `registerDevice`, `registerComponent`, then
+`installApplication`. Then it serves (each object also in the naming context `<model>.domain`):
+
+- `domainManager` (`WFDomain::DomainManagerComponent : CF::DomainManager, CF::DomainInstallation,
+  CF::EventChannelRegistry`): `identifier`, `domainManagerProfile`, `managers`, `applications`,
+  `applicationFactories`, `fileMgr` (also writes the facade's SCA182 record),
+  `installApplication` (`CF::InvalidProfile`, `CF::InvalidFileName`, `ApplicationAlreadyInstalled`,
+  `ApplicationInstallationError`), `uninstallApplication` (`InvalidIdentifier`,
+  `ApplicationUninstallationError`), the registry operations.
+- `deviceManager:<label>` (`WFDomain::DeviceManagerComponent`): `identifier`, `label`,
+  `deviceConfigurationProfile`, `deployedComponents`, `fileSys`, `shutdown` (refused with
+  `BAD_INV_ORDER` while an application exists, `ReleasableManager::shutdown` has no raises
+  clause). The last shutdown ends the server.
+- The ApplicationFactory (`WFDomain::ApplicationFactoryComponent`, from `applicationFactories`;
+  gone with `OBJECT_NOT_EXIST` after uninstall): `create` converts `initConfiguration` (typed,
+  per property; unconvertible -> `InvalidInitConfiguration`), `deviceAssignments`,
+  `deploymentDependencies` (string, string sequence, scalar; else `CreateApplicationError`
+  `CF_EINVAL`) and `executionAffinityAssignments`, and maps the facade's refusals to
+  `InvalidInitConfiguration` (with the invalid items), `CreateApplicationRequestError` (the
+  assignments the facade names) and `CreateApplicationError`.
+- The ApplicationManager (`WFDomain::ApplicationManagerComponent : CF::ApplicationManager`):
+  `start` (the heap freeze on the first one), `stop`, `configure` / `query` (`<inst>.<prop>` or a
+  property of the assembly controller, exact type), `runTest`, `connectUsesPorts` /
+  `disconnectPorts` / `getProvidesPorts`, `deployedComponents`, `releaseObject` (deactivates the
+  object: later calls -> `OBJECT_NOT_EXIST`).
+- Serialisation (FIX-SCA S-12): every servant operation takes the server's facade lock
+  (`wf_corba::facadeMutex()`, shared with the framework servants); facade calls after the freeze
+  run inside a `wf_heap_thread_strict` scope, so an allocation on that path would be counted.
+- End: last DeviceManager shut down, or SIGINT/SIGTERM. Requests are discarded, then the server
+  stops and releases a remaining application, uninstalls, shuts the managers down, detaches the
+  remote processes, halts the node and prints `WF_RESULT` (`"sca": {"entry": "corba domain
+  server", "application": ...}`); exit 0 only when nothing failed and `heap_violations` is 0.
+- Options: `--ior-file`, `--naming`, `--fs-root DIR` (default `sca_fs`), `--quiet`, `-ORB...`.
+
+### 4.4 POSIX file systems of the DeviceManagers over CORBA
+
+`FileManagerServant` is now generic over any `WFCF::FileManager`: in the domain server it serves
+the DomainManager's `MountFileManager` (`/domain` plus `/<label>` of each DeviceManager, the
+facade's `PosixFileSystem`, read-write). Each mounted file system gets one `FileSystem` servant
+(created when first needed); `getMounts` and `DeviceManager.fileSys` return them; `mount` accepts
+any object this server serves (`_is_equivalent`), anything else -> `InvalidFileSystem`. `.`/`..`
+in names are refused by the facade (`CF::InvalidFileName`).
+
+### 4.5 Client `--scenario domain`
+
+`client/sca_corba_client_domain.inc` (50 steps against the reference waveform): resolve and narrow
+the DomainManager, managers, deployedComponents, factories, applications; files (create + write in
+`/<label>`, read back through `DeviceManager.fileSys`, mount + unmount `/extra`, four refusals,
+remove); ODM_Channel through CosEventChannelAdmin; registry on the DomainManager; four refused
+creates (unknown initConfiguration, unknown device, unknown DEPLOYMENT_CHANNEL, structured
+deploymentDependency); create with `--set` values as initConfiguration (read back); ODM ADDED;
+five refusals on the application (configure, query, connectUsesPorts, DeviceManager.shutdown,
+second create); start, wait for `--expect` values (else `--run-ms`), query, stop, refused restart,
+releaseObject, ODM REMOVED, `OBJECT_NOT_EXIST` after release, refused create after release;
+uninstall / install with four refusals; disconnect, unregister, DeviceManager.shutdown.
+`k_domain_properties` lists the scalar properties of the process (writable flag): `--set` takes a
+writable one, `--expect` any. The `full`, `per-component`, `negative` scenarios are unchanged
+(`application` object path); `full` gained the CosEventChannelAdmin steps on IDM_Channel (4.2).
+
+### 4.6 Java event consumer (JacORB)
+
+`tests/sca_corba/jacorb_client/.../OdmConsumer.java`: a `CosEventComm::PushConsumer` written as a
+DSI servant (`DynamicImplementation`), connected to `ODM_Channel` with DII requests
+(`for_consumers`, `obtain_push_supplier`, `connect_push_consumer`), so no CosEvent stub is needed
+and the client still compiles from any generated tree. It decodes the ComponentChangeEventType
+from the `any` with the TypeCode it carries (member and enumerator names). Against the omniORB
+server of examples/sca_showcase: `ODM_Channel connect_push_consumer ok`, refused
+`connect_push_consumer again` (CosEventChannelAdmin::AlreadyConnected, via the DII exception
+list), `ODM_Channel event ok  ComponentChangeEventType ADDED ScaShowcase.apu_main
+(APPLICATION_MANAGER_COMPONENT) from ScaShowcase.apu_main`, `disconnect_push_supplier ok  1
+event(s) received`; the server logs 1 pushed, 0 failed.
 
 ## Requirement ids / gap rows
 
@@ -96,13 +206,35 @@ and `framework/src/{FileServices,framework_files}.cpp`), `Plan.has_framework` is
 |---|---|---|
 | 37 DomainInstallation | SCA114, SCA115, SCA116, SCA119, SCA121, SCA123, SCA124, SCA125 | FULL for the events and records (the facade still installs only the compiled-in SAD, SCA113 unchanged) |
 | 55 Domain events | SCA116, SCA125 (install/uninstall) | FULL now for create, release, register, unregister, install, uninstall |
-| 53 Event service push model | SCA454 | PARTIAL -> push model over CORBA for remote consumers (PushConsumer); no CosEventChannelAdmin, no pull model |
+| 53 Event service push model | SCA454 | PARTIAL -> push model over CORBA for remote consumers and suppliers: EventChannelRegistry and CosEventChannelAdmin push proxies on IDM_Channel / ODM_Channel, OMG repository ids; no pull model, no typed channels, channels static |
 | 40 EventChannelRegistry | SCA136-SCA142 | FULL in-process (WP-B) and now also served over CORBA |
-| 48, 49, 47 FileSystem / FileManager / File | SCA320-SCA384 (as WP-E) | served over CORBA for the read-only domain profile; host directories are not exported |
-| 85 CORBA PSM, control plane | SCA452 | PARTIAL: components + application (before) and now FileManager and EventChannelRegistry; DomainManager, ApplicationFactory, DeviceManager are still not served |
+| 48, 49, 47 FileSystem / FileManager / File | SCA320-SCA384 (as WP-E) | served over CORBA: the read-only domain profile, and in the domain server each DeviceManager's POSIX directory (read-write) and its `fileSys`; `mount` takes file systems of this server only |
+| 85 CORBA PSM, control plane | SCA452 | PARTIAL -> much narrower: components + application (before); FileManager, EventChannelRegistry, event channels; and the domain server serves DomainManager (+ DomainInstallation, EventChannelRegistry), DeviceManager, ApplicationFactory and ApplicationManager over CORBA. Still missing: ComponentRegistry registration from outside the process, more than the one compiled-in domain / application, Loadable/Executable devices over CORBA |
 | 57 Log service | SCA453 | PARTIAL (as WP-B) + query over CORBA through a WaveForge interface (`WFLog::LogConsumer`), not CosLwLog |
 
 ## Files changed
+
+Follow-up (section 4), new:
+- `host/wf/generators/sca_corba/templates/CosEventChannelAdmin.idl.tmpl`, `WFDomain.idl.tmpl`,
+  `domain.hpp.tmpl`, `domain.cpp.tmpl`, `client_domain.inc.tmpl`
+- `tests/sca_corba/test_sca_corba_domain.py`
+- `tests/sca_corba/jacorb_client/src/main/java/wfinterop/OdmConsumer.java`
+
+Follow-up, edited:
+- `host/wf/generators/sca/framework/events.py` (WP-B file: `#pragma prefix "omg.org"`, one line)
+- `host/wf/generators/sca_corba/__init__.py` (IDL list, `WF_CORBA_HAS_DOMAIN`, `_find_domain`,
+  `_domain_cmake` / `_domain_main` / `_domain_client`, artifacts; `_adapter_library` now takes every
+  `target_sources` / `target_include_directories` of `wf_sca_adapters`, needed by the platform
+  sources another package added)
+- `host/wf/generators/sca_corba/readme.py` (domain server section, limits, files)
+- `host/wf/generators/sca_corba/templates/framework.hpp.tmpl`, `framework.cpp.tmpl` (facade mutex,
+  generic FileManager servant, `useFileManager`, `fileSystem`, channel administration)
+- `host/wf/generators/sca_corba/templates/client_framework.inc.tmpl` (channel steps, exception names),
+  `client.cpp.tmpl` (hooks: includes, `--scenario domain`, system exception text)
+- `tests/sca_corba/test_sca_corba_generate.py`, `test_sca_corba_orb.py`, `test_sca_corba_framework.py`,
+  `test_jacorb_interop.py`, `jacorb_client/.../JacorbInteropClient.java`
+
+Original WP-G:
 
 New:
 - `host/wf/generators/sca_corba/templates/framework.hpp.tmpl`, `framework.cpp.tmpl`, `client_framework.inc.tmpl`,
@@ -157,13 +289,23 @@ JacORB compiles `CF_framework.idl` instead of the placeholder.
 
 ## What remains
 
-- DomainManager / ApplicationFactory / DeviceManager over CORBA (row 85).
-- Exporting a DeviceManager's POSIX file system over CORBA; mounting remote file systems.
-- CosEventChannelAdmin (event channel objects, pull model); `CosEventComm.idl` repository ids have no
-  `omg.org` prefix (WP-B file), so a third-party OMG event service would not interoperate.
+- Row 85: `CF::ComponentRegistry` (`registerComponent` from another process over CORBA), installing
+  another SAD than the compiled one, a second `create` per run, `LoadableInterface` /
+  `ExecutableInterface` devices over CORBA. The domain server and the application server are two
+  alternatives; the application server is not registered with a domain.
+- Mounting a file system of another server (only this server's own file systems can be mounted:
+  the static facade calls file systems in-process).
+- Event service: no pull model, no typed channels, channels cannot be created or destroyed.
 - The log over CORBA is a WaveForge interface; a CosLwLog-compatible LogConsumer/LogProducer/
   LogAdministrator needs the OMG IDL (not in the repository).
-- The JacORB client covers FileManager.list only (no event consumer in Java).
+- The domain server was run with `host_linux`; `host_split` / `host_full` generate and compile the
+  same code (with `attachRemoteProcesses`) but have no automated run.
+- Found while testing, not WP-G code: stopping the reference waveform while its traffic is still
+  running fails with a runtime `timeout` in both servers (`application.stop` /
+  `ApplicationManager.stop`: "ControllableInterface::stop failed (runtime status timeout)", then
+  `releaseObject` times out too). Reproduce: `refwaveform_corba_server --ior-file s.ior` and
+  `sca_corba_client --ior-file s.ior --run-ms 300`. It comes from the generated components' stop
+  gate (`STOP_DRAIN_TIMEOUT_US`, a call stays in progress). The WP-G tests stop after the traffic.
 
 ## User-guide text (for docs/user-guide.md)
 

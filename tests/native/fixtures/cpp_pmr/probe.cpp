@@ -21,6 +21,7 @@ namespace {
 
 alignas(std::max_align_t) unsigned char g_buffer[16384];
 const void *volatile g_sink = nullptr;   // keeps the compiler from eliding allocations
+thread_local const void *volatile g_thread_sink = nullptr;   // the same, per thread
 
 void report(const char *key, unsigned long long value)
 {
@@ -211,13 +212,15 @@ int run(const char *mode)
         report("blocks_per_chunk", opts.max_blocks_per_chunk);
         return 0;
     }
-    if (std::strcmp(mode, "shared_threads") == 0) {   // two contexts, one shared arena
-        static arena_resource arena(g_buffer, sizeof g_buffer, arena_kind::pool, "shared", true);
+    if (std::strcmp(mode, "shared_threads") == 0 || std::strcmp(mode, "unshared_threads") == 0) {
+        // two contexts, one arena: with shared = true the arena locks; without, TSan sees the race
+        static arena_resource arena(g_buffer, sizeof g_buffer, arena_kind::pool, "shared",
+                                    std::strcmp(mode, "shared_threads") == 0);
         auto work = [] {
             for (int i = 0; i < 20000; i++) {
                 std::pmr::vector<int> v(&arena);
                 v.reserve(static_cast<std::size_t>(1 + i % 40));
-                g_sink = v.data();
+                g_thread_sink = v.data();
             }
         };
         std::thread a(work);

@@ -42,8 +42,8 @@ CF::Properties wpa_channel(const char *first, const char *second) {
 }
 
 const char *wpa_deployment_channel() {
-    const fw::ComponentFactoryTables &t = fw::componentFactoryTables();
-    return t.channelCount > 0 ? t.channels[0] : "none";
+    const char *channel = fw::addChannel();   // SCA-REST hook: the first channel that can host the application
+    return channel != nullptr ? channel : "none";
 }
 
 // create() with a channel the PDD does not have: refused as a request error, nothing changes.

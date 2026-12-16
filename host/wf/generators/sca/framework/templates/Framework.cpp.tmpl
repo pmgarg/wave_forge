@@ -13,6 +13,7 @@
 #include "wf_sca/RemoteControl.hpp"      // WP-F hook: components of other processes, through their proxies
 #include "wf_sca/EventConnections.hpp"   // SCA-REST hook: event-channel connections (SCA88, SCA89)
 #include "wf_sca/PlatformDeployment.hpp"   // SCA-REST hook: platform devices, execute parameters (SCA442)
+#include "wf_sca/PlatformComponentFactory.hpp"   // SCA-REST hook: PlatformComponentFactory (SCA449, SCA438)
 
 #include <cstring>
 
@@ -254,6 +255,35 @@ CF::FrameworkStatus DeviceManager::registerDevice(const char *identifier) noexce
         }
     }
     wf_component *component = node_->runtimeComponent(*entry);
+    struct FactoryGuard {   // SCA-REST hook: a component the factory created is given back on failure
+        pcf::PlatformComponentFactory *factory;
+        const char *identifier;
+        bool keep;
+        ~FactoryGuard() {
+            if (factory != nullptr && !keep) {
+                (void)factory->discard(identifier);
+            }
+        }
+    } factoryGuard{nullptr, identifier, false};
+    if (const pcf::FactoryEntry *factoryEntry = pcf::entryOf(identifier)) {
+        // SCA-REST hook: the DCD's componentfactoryref: deploy the platform component factory
+        // (SCA449), then createComponent with the SCA438 / SCA439 qualifiers.
+        CF::Status started = CF::Status::OK;
+        if (pcf::deploy(*this, *node_, *factoryEntry, started) != CF::FrameworkStatus::OK) {
+            pcf::PlatformComponentFactory *f = pcf::factory(factoryEntry->identifier);
+            error_ = f != nullptr && f->lastError().operation != nullptr ? f->lastError()
+                : ErrorInfo{"execute", factoryEntry->identifier, WF_STATE, "the platform component factory did not start"};
+            return CF::FrameworkStatus::REGISTER_ERROR;
+        }
+        CF::ComponentType created = {};
+        if (pcf::factory(factoryEntry->identifier)->createComponent(identifier, pcf::qualifiers(*entry), created)
+            != CF::FrameworkStatus::OK) {
+            error_ = pcf::factory(factoryEntry->identifier)->lastError();
+            return CF::FrameworkStatus::REGISTER_ERROR;
+        }
+        component = static_cast<wf_component *>(created.componentObject);
+        factoryGuard.factory = pcf::factory(factoryEntry->identifier);
+    }
     if (entry->local) {
         if (component == nullptr) {
             error_ = {"registerDevice", identifier, WF_INVALID, "the process has no such component"};
@@ -281,6 +311,7 @@ CF::FrameworkStatus DeviceManager::registerDevice(const char *identifier) noexce
     }
     const CF::ComponentType registering = {entry->identifier, entry->softwareProfile, entry->type, component};
     const CF::FrameworkStatus status = registerComponent(registering);
+    factoryGuard.keep = status == CF::FrameworkStatus::OK;
     if (status != CF::FrameworkStatus::OK && entry->local) {
         (void)componentLifecycle(node_->app(), identifier, LifecycleOp::RELEASE);   // B1 hook
     }
@@ -290,7 +321,8 @@ CF::FrameworkStatus DeviceManager::registerDevice(const char *identifier) noexce
 CF::FrameworkStatus DeviceManager::registerComponent(const CF::ComponentType &registeringComponent) noexcept {
     const ComponentEntry *entry = node_->findComponent(registeringComponent.identifier);
     // SCA-REST hook: a platform device of this manager's DCD (board aggregate, executable device)
-    const bool platformDevice = entry == nullptr && platform::belongsTo(entry_->identifier, registeringComponent.identifier);
+    const bool platformDevice = entry == nullptr && (platform::belongsTo(entry_->identifier, registeringComponent.identifier)
+        || pcf::belongsTo(entry_->identifier, registeringComponent.identifier));   // SCA-REST hook: its factory
     if (!platformDevice && (entry == nullptr || !same(entry->deviceManager, entry_->identifier))) {
         error_ = {"registerComponent", registeringComponent.identifier, WF_INVALID,
                   "a static deployment registers only the components of its device configuration"};
@@ -358,6 +390,7 @@ CF::FrameworkStatus DeviceManager::unregisterComponent(const char *identifier) n
         if (platform::releaseUnregistered(identifier)) {
             node_->trace("releaseObject", identifier, WF_OK, "platform device");
         }
+        (void)pcf::releaseUnregistered(identifier);   // SCA-REST hook: the platform component factory
     }
     return result;
 }
@@ -932,10 +965,18 @@ CF::FrameworkStatus ApplicationFactory::create(
         const char *selected = nullptr;
         if (!deploymentChannelAccepted(deploymentDependencies, rejected, selected)) {
             return refuse(CF::FrameworkStatus::CREATE_APPLICATION_REQUEST_ERROR, "create", rejected, WF_INVALID,
-                          "no DEPLOYMENT_CHANNEL alternative is a channel of this deployment's PDD");
+                          "no DEPLOYMENT_CHANNEL alternative is a channel of this deployment's PDD that holds "
+                          "every device and service the application uses");
         }
         if (selected != nullptr) {
             node_->trace("deploymentChannel", selected, WF_OK, "DEPLOYMENT_CHANNEL");
+        } else {   // SCA-REST hook: the ADD's precedence list (SCA92, SCA95)
+            selected = addChannel();
+            if (selected == nullptr) {
+                return refuse(CF::FrameworkStatus::CREATE_APPLICATION_ERROR, "create", name, WF_INVALID,
+                              "no channel of the ADD holds every device and service the application uses");
+            }
+            node_->trace("deploymentChannel", selected, WF_OK, "ADD precedence");
         }
     }
     for (std::size_t i = 0; i < deviceAssignments.length; i++) {
@@ -1278,13 +1319,14 @@ CF::FrameworkStatus DomainManager::registerComponent(const CF::ComponentType &re
         return CF::FrameworkStatus::OK;
     }
     const ComponentEntry *entry = node_->findComponent(registeringComponent.identifier);
-    const platform::DeviceEntry *platformDevice = entry == nullptr   // SCA-REST hook: board, executable devices
-        ? platform::findEntry(registeringComponent.identifier) : nullptr;
-    if (platformDevice != nullptr && registeringComponent.componentObject == nullptr) {
+    const bool platformDevice = entry == nullptr   // SCA-REST hook: board, executable devices, factories
+        && (platform::findEntry(registeringComponent.identifier) != nullptr
+            || pcf::findEntry(registeringComponent.identifier) != nullptr);
+    if (platformDevice && registeringComponent.componentObject == nullptr) {
         return refuse(CF::FrameworkStatus::INVALID_OBJECT_REFERENCE, "registerComponent",
                       registeringComponent.identifier, "null platform device object");
     }
-    if (platformDevice == nullptr && (entry == nullptr || !isPlatform(*entry))) {
+    if (!platformDevice && (entry == nullptr || !isPlatform(*entry))) {
         return refuse(CF::FrameworkStatus::REGISTER_ERROR, "registerComponent", registeringComponent.identifier,
                       "not a device or service of this deployment");
     }

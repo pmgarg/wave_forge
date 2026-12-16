@@ -119,6 +119,14 @@ def test_generated_top_lints_and_register_testbench_passes(mbox):
     assert "PASS tb_EchoCore" in proc.stdout
 
 
+@pytest.mark.skipif(not HAVE_VERILATOR, reason="verilator is not installed")
+@pytest.mark.parametrize("coupled", [0, 1])
+def test_time_counter_slave_lint_clean(coupled):
+    proc = run(["verilator", "--lint-only", "-Wall", f"-GHOST_COUPLED={coupled}", "--top-module", "wf_axil_time_counter",
+                REPO / "hdl" / "wf_axil_time_counter.sv", REPO / "hdl" / "wf_time_counter.sv"])
+    assert proc.returncode == 0 and proc.stderr.strip() == "", proc.stderr
+
+
 # ---- rules and backend errors -------------------------------------------------------------------
 
 def test_fixture_validates_without_warnings(tmp_path):

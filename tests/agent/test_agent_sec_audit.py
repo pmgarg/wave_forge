@@ -45,7 +45,7 @@ def logged(make_kernel, project: Path) -> Path:
     k = make_kernel()
     k.call("validate", {"deployment": "zcu102"})
     k.call("project_summary")
-    p = k.call("set_connection_qos", QOS)
+    k.call("set_connection_qos", QOS)
     k.call_safe("validate", {"deployment": 7})
     k.call("proposal_list")
     k.call("explain_rule", {"rule_id": "A-ARCH-03"})

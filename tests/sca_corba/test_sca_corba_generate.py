@@ -206,6 +206,38 @@ def test_client_knows_the_read_only_properties_of_the_model():
             assert client.count(row) == int(prop["access"] == "readonly") + int(allocation), row
 
 
+def test_run_time_connections_through_provides_port_objects():
+    """FIX-SCA S-08: getProvidesPorts returns WFRemote::ProvidesPort objects; connectUsesPorts takes
+    one with a new connectionId (SCA7). The client gets a pair from the model, or none."""
+    files = plan_files(load_ir("host_linux"))
+    idl = files["idl/WFRemote.idl"]
+    assert "interface ProvidesPort {" in idl
+    assert "readonly attribute string componentIdentifier;" in idl and "readonly attribute string portName;" in idl
+    servants = files["src/servants.cpp"]
+    assert "result[i].portReference = providesPortObject(items[n].portConnectionId.portName);" in servants
+    assert "findPortObject(reference)" in servants and "ERROR_INVALID_REFERENCE" in servants
+    assert "_is_equivalent" in servants
+    # the whole request goes to the adapter at once (SCA519), the refused entry is named
+    connect = servants[servants.index("void ComponentCore::connectUsesPorts("):]
+    connect = connect[:connect.index("\n}\n")]
+    assert "const WFCF::PortAccessor::Connections span{items.data(), count, count};" in connect
+    assert "lastInvalidConnection().portConnectionId" in connect
+    assert "the SCA 4.1 text leaves the values" not in servants
+    client = files["client/sca_corba_client.cpp"]
+    assert ('const RuntimePair k_runtime_pair = {"c_app_mac", "app", "tx", "app", "rx", "mac", "from_phy"};'
+            in client)
+    readme = files["README.md"]
+    assert "`WFRemote::ProvidesPort`" in readme and "3.1.3.2.1.2.3.6" in readme
+    assert "returns nil" not in readme
+    # no pair in a split deployment: one component per process (the steps are skipped)
+    split = plan_files(load_ir("host_split"))["client/sca_corba_client.cpp"]
+    assert 'const RuntimePair k_runtime_pair = {"", "", "", "", "", "", ""};' in split
+    if SHOWCASE_MODEL.is_file():
+        showcase = plan_files(load_ir("host_linux", SHOWCASE_MODEL))["client/sca_corba_client.cpp"]
+        assert ('const RuntimePair k_runtime_pair = {"c_tx", "modem", "to_radio", "modem", "from_radio", "", ""};'
+                in showcase)
+
+
 def test_no_unreplaced_placeholders_and_wording():
     models = [(REF_MODEL, d) for d in REF_DEPLOYMENTS]
     if SHOWCASE_MODEL.is_file():
@@ -232,7 +264,11 @@ def test_readme_states_the_limits():
         assert needle in readme, needle
     # WP-G: with the framework facade the file manager and the event channel registry are served
     if "#define WF_CORBA_HAS_FRAMEWORK 1" in plan_files(load_ir("host_linux"))["include/wf_corba/idl_features.hpp"]:
-        assert "File services: the domain profile only" in readme and "Event channels: registration and push only" in readme
+        assert "File services: the domain profile, and the device managers' directories" in readme
+        assert "Event channels: registration and the push model" in readme and "`destroy` raises `NO_PERMISSION`" in readme
+        assert "No Core Framework over CORBA" not in readme
+        assert "### Domain server" in readme and "refwaveform_corba_domain" in readme and "--scenario domain" in readme
+        assert "Core framework: one static domain" in readme
     else:
         assert "No file services" in readme and "No event channels" in readme
 

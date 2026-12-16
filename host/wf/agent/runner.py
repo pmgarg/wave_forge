@@ -57,7 +57,7 @@ class Limits:
     cpu_s: int = 600
     as_bytes: int = 4 << 30
     fsize_bytes: int = 1 << 30
-    nproc: int = 512
+    nproc: int = 4096
     nofile: int = 1024
     core_bytes: int = 0
 

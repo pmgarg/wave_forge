@@ -149,6 +149,20 @@ class FwView:
         self.platform = [c for c in self.components if c["device_manager"]]
         self.application = [c for c in self.components if not c["device_manager"]]
 
+        # -- SCA-REST hook: the PDD channels in ADD precedence order (SCA92-SCA96). Without a declaration,
+        # one channel ch_<deployment> with every device and service. `hosts`: the channel holds every
+        # device and service an application component is connected to; `lacks`: those it does not hold.
+        from wf.resolve import sca_channels_used
+        used = [u for u in sca_channels_used(ir) if u in self.by_id]
+        declared = ir.get("sca_channels") or [{"name": self.channel, "devices": [c["identifier"] for c in self.platform]}]
+        self.channels = []
+        for ch in declared:
+            members = [self.by_id[d] for d in ch["devices"] if d in self.by_id and self.by_id[d]["device_manager"]]
+            lacks = [u for u in used if u not in ch["devices"]]
+            self.channels.append({"name": ch["name"], "description": ch.get("description", ""), "members": members,
+                                  "hosts": not lacks, "lacks": lacks})
+        self.channel = self.channels[0]["name"]   # the ADD's first preference
+
         # -- what the adapter layer's descriptors say (they are read, never assumed)
         self.dcd_instantiations = {name: instantiations(text) for name, text in sorted((dcd_texts or {}).items())}
         sad_instantiations = instantiations(sad_text) if sad_text else []

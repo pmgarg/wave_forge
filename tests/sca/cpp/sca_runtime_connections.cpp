@@ -321,6 +321,9 @@ void walk(wf_sca::Resource &src, wf_sca::Resource &a, wf_sca::Resource &b, wf_sc
         CHECK(b.getProvidesPorts(list) == CF::Status::OK);   // SCA13: the id is known at the provides end
         e.portConnectionId = {"rt1", "alt"};
         CHECK(refused(b.getProvidesPorts(list), b, PortAccessor::ERROR_INVALID_CONNECTION));   // SCA14
+        e = {};
+        e.portConnectionId = {"", "alt"};   // "" names no connection (a CORBA string is never null)
+        CHECK(b.getProvidesPorts(list) == CF::Status::OK && e.portReference.handle == &g_comp[2]);
     }
     for (std::uint32_t i = 0; i < 5; ++i) {
         CHECK(send(0, 100 + i) == WF_OK);

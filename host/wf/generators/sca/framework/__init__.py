@@ -100,6 +100,14 @@ def plan(view: View, backend_artifacts: list[Artifact]) -> list[Artifact]:
     out += event_conns.plan(fw, has_code, by_path, lambda path, text, origin: _art(path, text, origin))
     from wf.generators.sca.framework import platform_deploy   # SCA-REST hook: platform devices, exec params
     out += platform_deploy.plan(fw, has_code, by_path, lambda path, text, origin: _art(path, text, origin))
+    from wf.generators.sca.framework import platform_factory   # SCA-REST hook: PlatformComponentFactory (row 28)
+    out.append(_art(platform_factory.FACTORY_SPD, descriptors.manager_spd(fw, "PlatformComponentFactory"),
+                    "standard:sca"))
+    out += platform_factory.plan(fw, has_code, by_path, lambda path, text, origin: _art(path, text, origin))
+    from wf.generators.sca.framework import time_service   # WINNF-TIME2 hook: TS-3004-aligned time queries
+    out += time_service.plan(fw, has_code, lambda path, text, origin: _art(path, text, origin))
+    from wf.generators.sca.framework import runtime_ports   # FIX-SCA S-08 hook: run-time connection steps
+    out += runtime_ports.plan(fw, has_code, lambda path, text, origin: _art(path, text, origin))
     out.append(_art("framework/README.md", readme.readme(fw, [a.path for a in out], skipped, REFERENCE), model))
     return out
 

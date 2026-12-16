@@ -561,6 +561,17 @@ which feeds references into the runtime, and `SimGnssSource`, a host-only stand-
 receiver. `hdl/wf_time_counter.sv` is a time-stamp counter for the FPGA, simulated in Verilator.
 Real PPS, GNSS and PTP inputs, and one time base shared by the A53, R5 and FPGA, need the board.
 
+<!-- WINNF-TIME2 -->
+More time features (runtime/README.md, "Time service, package 2"):
+- `"time": {"shared": true}` in a host deployment gives its processes one time table: TAI read in
+  the RTOS-simulator process is the TAI a Linux process provided.
+- A `time` type for message fields and properties: a value with its timebase and uncertainty.
+  Write property values as `{"ns": 0, "timebase": "tai", "uncertainty_ns": 1000}`.
+- Remote messages carry their send time in ns; `wf_time_msg_stamp` reads it in a handler.
+- `wf_time_sync_estimate` estimates offset and rate between two clocks from paired reads, with a
+  drift simulation for host tests.
+- In the SCA output, `wf_sca/TimeService.hpp` answers TS-3004-style queries (`getCurrentTAI`, ...).
+
 **Transceiver.** The library entry `Transceiver` (`library/components/transceiver.json`) is a
 transceiver device. It provides:
 - sample blocks (`XcvrSampleBlock`), each with a burst id, its first-sample index and a `time_ns`

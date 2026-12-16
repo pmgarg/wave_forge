@@ -98,23 +98,27 @@
       }
     },
     "interface": {
-      "$comment": "style push: one message. style request_reply: request and reply messages. style operations: a list of operations, each with a request and an optional reply. The last two are lowered to push interfaces before semantic validation (host/wf/lower.py); keys that do not belong to the style are refused by rule E-IFACE-01.",
+      "$comment": "style push: one message. style request_reply: request and reply messages. style operations: a list of operations, each with a request and an optional reply. The last two are lowered to push interfaces before semantic validation (host/wf/lower.py); keys that do not belong to the style are refused by rule E-IFACE-01. style stream (WINNF-XCVR2): sample_type, block_samples and rate_hz; lowered to push with a generated sample block message (host/wf/streams.py, rule E-STREAM-01).",
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "version", "style"],
       "properties": {
         "id": {"$ref": "#/$defs/id"},
         "version": {"$ref": "#/$defs/semver"},
-        "style": {"enum": ["push", "request_reply", "operations"]},
+        "style": {"enum": ["push", "request_reply", "operations", "stream"]},
         "message": {"$ref": "#/$defs/id"},
         "request": {"$ref": "#/$defs/id"},
         "reply": {"$ref": "#/$defs/id"},
         "operations": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/operation"}},
         "description": {"$ref": "#/$defs/text500"},
-        "lowered_from": {"$ref": "#/$defs/lowered_from"}
+        "lowered_from": {"$ref": "#/$defs/lowered_from"},
+        "sample_type": {"enum": ["ci16", "ci32", "cf32"], "description": "WINNF-XCVR2, style stream: complex samples of 16-bit or 32-bit integers or 32-bit floats"},
+        "block_samples": {"type": "integer", "minimum": 1, "maximum": 32767, "description": "WINNF-XCVR2, style stream: most samples in one block"},
+        "rate_hz": {"type": "number", "exclusiveMinimum": 0, "description": "WINNF-XCVR2, style stream: sample rate"}
       },
       "allOf": [
         {"if": {"properties": {"style": {"const": "push"}}}, "then": {"required": ["message"]}},
+        {"if": {"properties": {"style": {"const": "stream"}}, "required": ["style"]}, "then": {"required": ["sample_type", "block_samples", "rate_hz"]}},
         {"if": {"properties": {"style": {"const": "request_reply"}}, "required": ["style"]}, "then": {"required": ["request", "reply"]}},
         {"if": {"properties": {"style": {"const": "operations"}}, "required": ["style"]}, "then": {"required": ["operations"]}}
       ]
@@ -355,6 +359,23 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {"shared": {"type": "boolean"}}
+        },
+        "sca_channels": {
+          "$comment": "SCA-REST: the channels of the SCA platform deployment descriptor (PDD), in the precedence order of the application deployment descriptor (ADD). Omitted: one channel ch_<deployment> with every device and service.",
+          "description": "SCA channels of this deployment, in preference order (SCA92-SCA96). devices: the device and service instances of the channel; omitted means all of them.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": {"$ref": "#/$defs/id"},
+              "description": {"$ref": "#/$defs/text500"},
+              "devices": {"type": "array", "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}}
+            }
+          }
         }
       }
     }

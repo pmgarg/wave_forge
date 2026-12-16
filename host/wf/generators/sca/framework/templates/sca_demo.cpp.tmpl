@@ -53,6 +53,7 @@ extern "C" {
 #include "wf_sca/ProcessAdapters.hpp"    // B1 hook: the facade's adapters and their call counts
 #include "wf_sca/EventConnections.hpp"   // SCA-REST hook: SAD/DCD event-channel connections
 #include "wf_sca/PlatformDeployment.hpp"   // SCA-REST hook: platform devices and their exec params
+#include "wf_sca/PlatformComponentFactory.hpp"   // SCA-REST hook: the platform component factory
 #include "wf_sca_platform.hpp"           // WP-C hook: board aggregate and executable devices (gen/sca/platform)
 #include "@PROCESS@_sca.hpp"
 
@@ -711,6 +712,8 @@ void adapter_switch(wf_sca::Resource &resource, const wf_sca::StaticConnection &
     }
 }
 
+void adapter_runtime_connection();   // FIX-SCA S-08: sca_demo_ports.inc
+
 // Every component of the process through its adapter. Runs after create() and before the start.
 void adapter_phase(const fw::Deployment &d) {
     if (g_assembly == nullptr) {
@@ -768,6 +771,7 @@ void adapter_phase(const fw::Deployment &d) {
     } else {
         adapter_switch(*owner, *connection);
     }
+    adapter_runtime_connection();   // FIX-SCA S-08 hook: sca_demo_ports.inc
     if (g_restarted != nullptr) {
         g_restarted_sent_before = sent_at(g_restarted->instanceId());   // FIX-SCA S-13
     }
@@ -787,6 +791,10 @@ void adapter_phase(const fw::Deployment &d) {
 #include "sca_demo_lifecycle.inc"
 // SCA-REST hook: steps of the SAD/DCD event-channel connections (SCA88, SCA89).
 #include "sca_demo_screst.inc"
+// WINNF-TIME2 hook: steps of the time service queries (TAI and UTC with their uncertainty).
+#include "sca_demo_time.inc"
+// FIX-SCA S-08 hook: a connection made at run time through CF::PortAccessor (SCA7).
+#include "sca_demo_ports.inc"
 
 // ---- the sequence ------------------------------------------------------------------------
 // Steps that tear the domain down again; also run after a failed create().
@@ -834,6 +842,7 @@ void tear_down(bool installed) {
             why(manager.lastError());
         }
     }
+    screst_factories_released();   // SCA-REST hook: the platform component factory released by shutdown
     wpc_board_release();   // WP-C hook: the board aggregate releases its children (SCA238)
     step(g_domain.managers().length == 0 && g_domain.registeredComponents().length == 0,
          "DomainManager: managers=%u, registered components=%u",
@@ -937,6 +946,7 @@ int run(const Options &opt) {
          static_cast<unsigned>(g_domain.registeredComponents().length));
     wpe_mounts();   // WP-E hook: fileMgr().list("/") shows the mounts
     screst_platform_registered();   // SCA-REST hook: devices without a DCD, registeredDevices, deployondevice
+    screst_factories();   // SCA-REST hook: the platform component factory (SCA449, SCA438, SCA416)
     wpc_platform();   // WP-C hook: the board aggregate and the executable devices (SCA313, D-1 Attachment 1)
 
     // -- DomainManager installs the application ---------------------------------------------
@@ -977,6 +987,7 @@ int run(const Options &opt) {
     (void)std::snprintf(application_name, sizeof application_name, "%.50s_1", factory.name());
     CF::ComponentType application_entry = {};
     wpa_wrong_channel(factory, application_name);   // WP-A hook: DEPLOYMENT_CHANNEL of another platform
+    screst_channels();   // SCA-REST hook: the PDD channels in ADD precedence order (SCA92-SCA96)
     wpd_plan_refusals(factory, application_name);   // WP-D hook: capacity too small, affinity, device assignment
     {
         // WP-A hook: create() with DEPLOYMENT_CHANNEL naming the channel of this deployment's PDD.
@@ -1040,6 +1051,7 @@ int run(const Options &opt) {
     wpe_after_freeze();             // WP-E hook: the SAD through fileMgr, file operations, escapes
     wpb_state_events();             // WP-B hook: StateChangeEventType on IDM_Channel
     wpb_log_level(*application);    // WP-B hook: PRODUCER_LOG_LEVEL
+    tsf_steps();                    // WINNF-TIME2 hook: TimeService queries (TS-3004-aligned)
 
     // -- configure --------------------------------------------------------------------------
     {

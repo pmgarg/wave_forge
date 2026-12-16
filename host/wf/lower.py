@@ -26,6 +26,7 @@ import copy
 import re
 
 from wf.diagnostics import Diagnostics
+from wf.streams import lower_streams   # WINNF-XCVR2
 from wf.time_types import lower_time_properties   # WINNF-TIME2
 
 LOWERED_STYLES = ("request_reply", "operations")
@@ -336,8 +337,13 @@ def lower_model(model: dict, diags: Diagnostics) -> dict | None:
 
     WINNF-TIME2: properties of type ``time`` are lowered as well, to their struct form
     (wf.time_types, rule E-PROP-07); a model without them is unchanged by that step.
+    WINNF-XCVR2: interfaces of style ``stream`` are lowered first, each to a push interface and a
+    generated sample block message (wf.streams, rule E-STREAM-01).
     """
-    return lower_time_properties(_lower_interfaces(model, diags), diags)
+    streamed = lower_streams(model, diags)   # WINNF-XCVR2
+    if streamed is None:
+        return None
+    return lower_time_properties(_lower_interfaces(streamed, diags), diags)
 
 
 def _lower_interfaces(model: dict, diags: Diagnostics) -> dict | None:

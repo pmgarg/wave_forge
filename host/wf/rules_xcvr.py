@@ -22,7 +22,8 @@ instance's domain the instance is not judged (I-XCVR-01). A front-end value that
 Rules
   E-XCVR-01  a transceiver property exceeds the board's front end: more transmit or receive
              channels, a carrier range or gain range reaching outside the front end's, a higher
-             sample rate, or full duplex on a half-duplex front end
+             sample rate, or full duplex on a half-duplex front end; or a port of the transceiver
+             on a stream interface (wf.streams) whose rate_hz is above the front end's sample rate
   I-XCVR-01  the pack has several RF front ends and none is on the instance's domain: the
              instance's properties are not checked
 """
@@ -137,6 +138,26 @@ def check(model: dict, dep: dict, dpath: str, pack: dict, placed: dict, ppaths: 
                             f"{what} declares full_duplex true, but the {where} is half duplex",
                             _fix(component, inst_id, prop_id, "full_duplex false (transmit and receive bursts "
                                                               "never at the same time)"))
+        _check_stream_rates(model, component, inst_id, fe, board, path, diags)
+
+
+def _check_stream_rates(model: dict, component: dict, inst_id: str, fe: dict, board: str, path: str,
+                        diags: Diagnostics) -> None:
+    """A port of the transceiver on a stream interface (wf.streams) carries samples at its
+    rate_hz: no faster than the front end's max_sample_rate_hz."""
+    have = fe.get("max_sample_rate_hz")
+    if have is None:
+        return
+    interfaces = {i.get("id"): i for i in model.get("interfaces", [])}
+    for port in component.get("ports", []):
+        rate = interfaces.get(port.get("interface"), {}).get("rate_hz")
+        if isinstance(rate, (int, float)) and not isinstance(rate, bool) and rate > have:
+            diags.error("E-XCVR-01", path,
+                        f"port '{port.get('id')}' of transceiver instance '{inst_id}' streams interface "
+                        f"'{port.get('interface')}' at rate_hz {rate:g} Hz, above the RF front end '{fe.get('id')}' "
+                        f"of board '{board}' (max_sample_rate_hz {have} Hz)",
+                        f"lower rate_hz of stream interface '{port.get('interface')}' to at most {have}, or deploy on "
+                        "a board whose rf_frontends entry offers it")
 
 
 __all__ = ["CHECKS", "check", "frontend_for", "is_transceiver"]

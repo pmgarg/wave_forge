@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from wf import compiler, rules_xcvr
 from wf.agent import checks
 from wf.paths import repo_root

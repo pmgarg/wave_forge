@@ -82,6 +82,20 @@ const ReadOnly k_allocation[] = {
     {nullptr, nullptr}   // terminator
 };
 
+// FIX-SCA S-08: generated from the model: a connection of one server process whose uses port can
+// be connected at run time to another provides port of the same interface (all empty when the
+// model has none), and a provides port of another interface in that process (may be empty).
+struct RuntimePair {
+    const char *connection;
+    const char *uses_instance;
+    const char *uses_port;
+    const char *target_instance;
+    const char *target_port;
+    const char *other_instance;
+    const char *other_port;
+};
+const RuntimePair k_runtime_pair = @RUNTIME_PAIR@;
+
 struct Options {
     std::string ior_file = "sca_corba.ior";
     bool naming = false;
@@ -684,6 +698,164 @@ void connectionSteps(WFRemote::WaveformApplication_ptr app, bool reconnect)
 #endif
 }
 
+// FIX-SCA S-08: errorCode of CF::PortAccessor::InvalidPort, whichever form the IDL has.
+CORBA::UShort invalidPortCode(const CF::PortAccessor::InvalidPort &x)
+{
+#if WF_CORBA_INVALID_PORT_HAS_CONNECTION
+    return x.invalidConnections.errorCode;
+#else
+    return x.errorCode;
+#endif
+}
+
+// A step that must raise CF::PortAccessor::InvalidPort with this errorCode.
+bool refusedWithCode(const std::string &name, CORBA::UShort code, const std::function<void()> &body)
+{
+    const std::string expected = "CF::PortAccessor::InvalidPort with errorCode " + std::to_string(code);
+    try {
+        body();
+        line(name, false, "the request was accepted; expected " + expected);
+        return false;
+    } catch (const CF::PortAccessor::InvalidPort &x) {
+        const bool ok = invalidPortCode(x) == code;
+        line(name, ok, (ok ? "refused as expected: " : "expected " + expected + ", got ") + describe(x)
+                           + " (errorCode " + std::to_string(invalidPortCode(x)) + ")");
+        return ok;
+    } catch (const CORBA::Exception &e) {
+        line(name, false, "expected " + expected + ", got " + describe(e));
+        return false;
+    }
+}
+
+CF::PortAccessor::Connections connection(const std::string &id, const std::string &port, CORBA::Object_ptr reference)
+{
+    CF::PortAccessor::Connections list;
+    list.length(1);
+    list[0].portConnectionId.connectionId = id.c_str();
+    list[0].portConnectionId.portName = port.c_str();
+    list[0].portReference = CORBA::Object::_duplicate(reference);
+    return list;
+}
+
+CF::PortAccessor::Disconnections disconnection(const std::string &id, const std::string &port)
+{
+    CF::PortAccessor::Disconnections list;
+    list.length(1);
+    list[0].connectionId = id.c_str();
+    list[0].portName = port.c_str();
+    return list;
+}
+
+// The reference getProvidesPorts gives for one provides port (and the connection id, if any).
+CORBA::Object_ptr providesReference(Component &c, const std::string &port, const std::string &id = std::string())
+{
+    CF::PortAccessor::Connections list = connection(id, port, CORBA::Object::_nil());
+    c.port_accessor->getProvidesPorts(list);
+    if (list.length() != 1) {
+        throw Failure("getProvidesPorts returned " + std::to_string(list.length()) + " entries");
+    }
+    return CORBA::Object::_duplicate(list[0].portReference.in());
+}
+
+// FIX-SCA S-08: a connection made at run time through CF::PortAccessor (SCA7): the uses port of a
+// model connection is disconnected and connected to another provides port of the same interface
+// with the reference that port's getProvidesPorts returned, then the model connection is made
+// again. The refusals use the errorCode values of SCA 4.1 section 3.1.3.2.1.2.3.6. Before start.
+void runtimeConnectionSteps(std::vector<Component> &components)
+{
+    if (k_runtime_pair.connection[0] == '\0') {
+        return;   // the model has no such pair
+    }
+    Component *uses = find(components, k_runtime_pair.uses_instance);
+    Component *target = find(components, k_runtime_pair.target_instance);
+    if (uses == nullptr || target == nullptr) {
+        line("run-time connection", false, "a component of the pair was not resolved");
+        return;
+    }
+    const std::string model(k_runtime_pair.connection);
+    const std::string port(k_runtime_pair.uses_port);
+    const std::string to = std::string(k_runtime_pair.target_instance) + "." + k_runtime_pair.target_port;
+    const std::string id = "wf_rt_" + std::string(k_runtime_pair.uses_instance) + "_" + port;
+    CORBA::Object_var reference;
+    if (!step("provides port object " + to, [&]() {
+            reference = providesReference(*target, k_runtime_pair.target_port);
+            WFRemote::ProvidesPort_var object = WFRemote::ProvidesPort::_narrow(reference.in());
+            if (CORBA::is_nil(object.in())) {
+                throw Failure("the portReference is not a WFRemote::ProvidesPort");
+            }
+            CORBA::String_var instance = object->componentIdentifier();
+            CORBA::String_var name = object->portName();
+            const std::string named = std::string(instance.in()) + "." + name.in();
+            if (named != to) {
+                throw Failure("the object names " + named);
+            }
+            CORBA::Object_var again = providesReference(*target, k_runtime_pair.target_port);
+            if (!again->_is_equivalent(reference.in())) {
+                throw Failure("a second getProvidesPorts gave another object");
+            }
+            return "WFRemote::ProvidesPort " + named;
+        })) {
+        return;
+    }
+    refusedWithCode("connect " + id + " while " + model + " holds the port", 4, [&]() {
+        uses->port_accessor->connectUsesPorts(connection(id, port, reference.in()));
+    });
+    if (!step("disconnect " + model + " at " + uses->id + "." + port, [&]() {
+            uses->port_accessor->disconnectPorts(disconnection(model, port));
+            return std::string("disconnected");
+        })) {
+        return;
+    }
+    refusedWithCode("connect " + id + " with a reference that is not a port", 1, [&]() {
+        uses->port_accessor->connectUsesPorts(connection(id, port, uses->object.in()));
+    });
+    if (k_runtime_pair.other_instance[0] != '\0') {
+        Component *other = find(components, k_runtime_pair.other_instance);
+        if (other != nullptr) {
+            refusedWithCode("connect " + id + " to a port of another interface", 1, [&]() {
+                CORBA::Object_var wrong = providesReference(*other, k_runtime_pair.other_port);
+                uses->port_accessor->connectUsesPorts(connection(id, port, wrong.in()));
+            });
+        }
+    }
+    refusedWithCode("connect " + id + " and an unknown port in one request (none is made)", 3, [&]() {
+        CF::PortAccessor::Connections both = connection(id, port, reference.in());
+        both.length(2);
+        both[1].portConnectionId.connectionId = "wf_rt_other";
+        both[1].portConnectionId.portName = "wf_no_such_port";
+        both[1].portReference = CORBA::Object::_duplicate(reference.in());
+        uses->port_accessor->connectUsesPorts(both);
+    });
+    refusedWithCode("  " + id + " was not made (SCA519)", 2, [&]() {
+        CORBA::Object_var none = providesReference(*target, k_runtime_pair.target_port, id);
+    });
+    if (!step("connect " + id + " to " + to, [&]() {
+            uses->port_accessor->connectUsesPorts(connection(id, port, reference.in()));
+            uses->port_accessor->connectUsesPorts(connection(id, port, reference.in()));   // again: no change
+            CORBA::Object_var known = providesReference(*target, k_runtime_pair.target_port, id);
+            return uses->id + "." + port + " -> " + to + " (known at both ends)";
+        })) {
+        return;
+    }
+    refusedWithCode("connect a second one to " + uses->id + "." + port, 4, [&]() {
+        uses->port_accessor->connectUsesPorts(connection(id + "_2", port, reference.in()));
+    });
+    refusedWithCode("connect " + model + " while " + id + " holds the port", 4, [&]() {
+        uses->port_accessor->connectUsesPorts(connection(model, port, CORBA::Object::_nil()));
+    });
+    step("disconnect " + id + " at the provides end " + to, [&]() {
+        target->port_accessor->disconnectPorts(disconnection(id, k_runtime_pair.target_port));
+        return std::string("disconnected");
+    });
+    refusedWithCode("disconnect " + id + " again", 2, [&]() {
+        uses->port_accessor->disconnectPorts(disconnection(id, port));
+    });
+    step("connect " + model + " again", [&]() {
+        uses->port_accessor->connectUsesPorts(connection(model, port, CORBA::Object::_nil()));
+        return std::string("the model connection is back");
+    });
+}
+
 #if WF_CORBA_HAS_FRAMEWORK
 // WP-G: steps on the server's CF::FileManager and CF::EventChannelRegistry.
 #include "sca_corba_client_framework.inc"
@@ -805,6 +977,7 @@ void scenarioFull(WFRemote::WaveformApplication_ptr app, std::vector<Component> 
     frameworkDeviceEvents(components, opt);   // WP-G hook: StateChangeEventType on IDM_Channel
 #endif
     connectionSteps(app, false);
+    runtimeConnectionSteps(components);   // FIX-SCA S-08
     if (!step("application.start", [&]() {
             app->start();
             std::string text = "started:";

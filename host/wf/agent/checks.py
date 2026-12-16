@@ -222,9 +222,14 @@ COMPILER_RULES: dict[str, tuple[str, str]] = {
                   "Remove time.shared from this deployment; on a board every domain reads the PL time counter."),
     "E-XCVR-01": ("A transceiver instance declares more than the board's RF front end offers: more channels, a "
                   "carrier or gain range reaching outside it, a higher sample rate, or full duplex on a "
-                  "half-duplex front end (WINNF-XCVR2).",
-                  "Lower the instance's property in the assembly, or deploy on a board whose rf_frontends entry "
-                  "covers it."),
+                  "half-duplex front end; or it streams a stream interface faster than the front end's sample "
+                  "rate (WINNF-XCVR2).",
+                  "Lower the instance's property in the assembly (or the stream's rate_hz), or deploy on a board "
+                  "whose rf_frontends entry covers it."),
+    "E-STREAM-01": ("A stream interface cannot be lowered to a push interface and a sample block message: it also "
+                    "names a message, request, reply or operations; the generated <interface>Block message id is "
+                    "taken or too long; or stream keys appear on another style (WINNF-XCVR2).",
+                    "Give a stream only sample_type, block_samples and rate_hz, and keep <interface>Block free."),
     "E-MSG-01": ("A message field declares a range that cannot be honoured: on a bool or bytes field, min above "
                  "max, or a bound outside the field's type (WINNF-XCVR2).",
                  "Declare ranges on numeric fields (or arrays of them) only, with min <= max inside the type."),

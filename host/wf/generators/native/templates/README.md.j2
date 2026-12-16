@@ -94,7 +94,9 @@ count it as a violation after start-up. A `std::pmr` container without a resourc
 default resource is switched off). C++ files are compiled with `-fno-exceptions -fno-rtti`; an
 exhausted arena logs `wf: pmr: <instance> refused a request ...` and aborts. Reserve capacity in
 `on_initialize`: the `monotonic` resource never reuses freed memory, and blocks above the largest
-pool size of the `pool` resource are not reused either. In `on_configure(prop_index, next)`,
+pool size of the `pool` resource are not reused either. When an implementation has more than one
+execution context its arena locks every request (`wf_osal_lock`); one container used from two
+contexts at once still needs your own synchronisation. In `on_configure(prop_index, next)`,
 `next.get_<property>()` is the candidate value.
 {% endif %}
 

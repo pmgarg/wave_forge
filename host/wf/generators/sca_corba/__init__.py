@@ -568,6 +568,20 @@ def _server_main(plan: Plan, server: dict) -> str:
     return "\n".join(lines)
 
 
+def _runtime_pair(plan: Plan) -> str:
+    """FIX-SCA S-08: the client's k_runtime_pair: a uses port of a served process that can be
+    connected at run time to another provides port of the same interface (all empty if none)."""
+    from wf.generators.sca.code import runtime_connection_pair
+
+    for server in plan.servers:
+        pair = runtime_connection_pair(plan.ir, server["process"])
+        if pair is not None:
+            other = pair["other"] or ("", "")
+            fields = [pair["connection"], *pair["uses"], *pair["target"], *other]
+            return "{" + ", ".join(_c_string(f) for f in fields) + "}"
+    return "{" + ", ".join(['""'] * 7) + "}"
+
+
 def _client(plan: Plan) -> str:
     rows = []
     allocation = []
@@ -579,6 +593,7 @@ def _client(plan: Plan) -> str:
                 allocation.append(f"    {{{_c_string(comp_id)}, {_c_string(prop['id'])}}},")
     text = _template("client.cpp.tmpl")
     return (text.replace("@TOOL@", plan.tool).replace("@MODEL@", plan.model)
+            .replace("@RUNTIME_PAIR@", _runtime_pair(plan))
             .replace("@DEPLOYMENT@", plan.deployment)
             .replace("@SERVER_NAMES@", ", ".join(s["exe"] for s in plan.servers))
             .replace("@READONLY_ROWS@\n", "".join(r + "\n" for r in rows))
@@ -737,7 +752,7 @@ def _domain_main(plan: Plan) -> str:
 
 
 def _domain_client(plan: Plan) -> str:
-    """The domain scenario of the client, with the writable scalar properties of the process."""
+    """The domain scenario of the client, with the scalar properties of the process."""
     server = next(srv for srv in plan.servers if srv["process"] == plan.domain["process"])
     rows = []
     application = ""
@@ -745,8 +760,9 @@ def _domain_client(plan: Plan) -> str:
         if inst["kind"] == "application" and not application:
             application = inst["id"]
         for prop in plan.components[inst["component"]]["properties"]:
-            if prop["type"] in SCALAR_BYTES and prop["access"] != "readonly":
-                rows.append(f"    {{{_c_string(inst['id'] + '.' + prop['id'])}, {_c_string(prop['type'])}}},")
+            if prop["type"] in SCALAR_BYTES:
+                name, writable = inst["id"] + "." + prop["id"], prop["access"] != "readonly"
+                rows.append(f"    {{{_c_string(name)}, {_c_string(prop['type'])}, {str(writable).lower()}}},")
     return (_static(plan, "client_domain.inc.tmpl")
             .replace("@DOMAIN_PROPERTIES@\n", "".join(r + "\n" for r in rows))
             .replace("@DOMAIN_APP_INSTANCE@", application))

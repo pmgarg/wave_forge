@@ -17,7 +17,9 @@ Status: implemented and tested on the host, on the FreeRTOS simulator and as an 
    - `wf::pmr::arena_resource`: a `std::pmr::monotonic_buffer_resource` over a static buffer, optionally
      with a `std::pmr::unsynchronized_pool_resource` on top (pool options sized to the arena by
      `pool_options_for()`; the library defaults ask for ~24 KiB in the first chunk). Counts bytes in use,
-     peak and allocations.
+     peak and allocations. `shared = true` puts every request under a `wf_osal_lock` (priority-inheritance
+     mutex on Linux, short critical section on an RTOS); the glue sets it when the implementation has more
+     than one execution context.
    - Upstream `wf::pmr::exhausted_resource`: never touches the heap. With exceptions: throws
      `std::bad_alloc` (as `null_memory_resource`). With `-fno-exceptions` (the default for components):
      calls the exhaustion handler (default: one `wf_log` line naming the instance and the fix) and aborts.
@@ -37,8 +39,10 @@ Status: implemented and tested on the host, on the FreeRTOS simulator and as an 
      properties, absolute-time timer `start_at/cancel`), default life-cycle members, `wf_gen::<C>_view`
      (the candidate view for `on_configure(prop_index, next)`), the static per-instance slot table
      (object storage + arena + buffer of `pmr_bytes`) and the macro `<C>_COMPONENT(Class)` that defines
-     the C hooks and forwards them to the class. Instances are found by their state address, so the
-     temporary configure view of the C glue maps to the right object.
+     the C hooks and forwards them to the class. Instances are found by their state address (atomic
+     slot keys), so the temporary configure view of the C glue maps to the right object. The macro
+     checks with `static_assert` that the class derives from the base and defines every port and timer
+     handler, with a message that names the missing member.
    - New user template `user_impl_class.cpp.j2`: a class skeleton deriving from the base.
    - `CMakeLists.txt.j2`: with C++ components, user C++ is compiled `-std=c++17 -Wall -Wextra
      -fno-exceptions -fno-rtti` (as the SCA adapters); strict builds link `wf_heap_guard_cxx`; a file ending

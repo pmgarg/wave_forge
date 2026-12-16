@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import threading
 from pathlib import Path, PurePosixPath
 
 from wf import compiler
@@ -114,14 +113,12 @@ def validate_model_obj(model: dict, deployment: str | None = None,
     return irs, diags
 
 
-_AUDIT_LOCK = threading.Lock()
-
-
 def append_audit(root: Path, record: dict) -> None:
     """Append one record to ``<root>/.wf/audit.jsonl``. Raises ``OSError`` or ``PathRejected``.
 
-    Used for records that are not tool calls (a provider run and its token usage); tool calls are
-    recorded by the kernel in the same file. Symbolic links are refused, as everywhere else.
+    Used for records that are not tool calls (a provider run and its token usage, the digest of each
+    provider request, approvals); tool calls are recorded by the kernel in the same file. Every record
+    is scrubbed and hash-chained by ``wf.agent.audit``. Symbolic links are refused, as everywhere else.
     """
     state = Path(root) / STATE_DIR_NAME
     if state.is_symlink():

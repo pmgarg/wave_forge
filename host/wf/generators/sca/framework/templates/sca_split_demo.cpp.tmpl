@@ -177,6 +177,14 @@ void queryEverything(fw::RemoteResource &remote) {
          "RemoteResource(%s).query() every property -> %s (first %s: %u byte(s) of room asked), %u properties, "
          "@PROP@ = @PROP_FMT@", remote.identifier(), CF::to_string(status), CF::to_string(first),
          static_cast<unsigned>(used), static_cast<unsigned>(all.length), @PROP_PRINT@(@PROP_VALUE@));
+
+    // Room for one entry only: the first property comes back, the call says the room is too small.
+    const std::size_t every = all.length;
+    CF::Properties one = {g_all, 0, 1};
+    const CF::Status small = remote.query(one);
+    step(every < 2 || (small == CF::Status::INSUFFICIENT_CAPACITY && one.length == 1),
+         "RemoteResource(%s).query() every property with room for 1 -> %s, %u entry", remote.identifier(),
+         CF::to_string(small), static_cast<unsigned>(one.length));
 }
 
 // Between create() and start(): the proxy of the remote component, created and initialized by the
@@ -243,6 +251,11 @@ void runAcrossDomains(fw::ControlLink &link, fw::RemoteResource &remote, fw::App
     step(status == CF::Status::START_ERROR && stranger.lastRemoteStatus() == WF_INVALID,
          "RemoteResource(%s).start on %s refused -> %s (remote %s)", stranger.identifier(), link.remoteProcess(),
          CF::to_string(status), wf_status_str(stranger.lastRemoteStatus()));
+    CF::Properties all = {g_all, 0, fw::RemoteResource::MAX_QUERY_ALL};
+    status = stranger.query(all);
+    step(status == CF::Status::INVALID_OBJECT_REFERENCE && all.length == 0,
+         "RemoteResource(%s).query() every property on %s refused -> %s", stranger.identifier(), link.remoteProcess(),
+         CF::to_string(status));
 
     step(link.link().malformed == 0 && link.link().timeouts == 0,
          "control link %s: sent %llu, received %llu, malformed %llu, timeouts %llu", link.remoteProcess(),

@@ -14,23 +14,26 @@
 //   ODM_Channel         a PushConsumer connected through CosEventChannelAdmin receives the
 //                       ComponentChangeEventType of create and releaseObject
 //   ApplicationFactory  create (initConfiguration from --set), refused requests
-//   ApplicationManager  name, identifier, query (--expect), configure, start, stop, releaseObject
+//   ApplicationManager  name, query (the --set values read back), configure, start, the traffic
+//                       (until the --expect values are read, else --run-ms), stop, releaseObject
 //
 // Every refused request is a step that passes when the expected exception arrives. The last
 // steps shut the device managers down, which ends the server.
 
-// Defined after the includes in sca_corba_client.cpp (the read-back check of --expect).
+// Defined after the includes in sca_corba_client.cpp (the read-back check of --set / --expect).
 bool holds(const CORBA::Any &read, const CORBA::Any &written);
 
-// Scalar properties of the components of the process: {"<instance>.<property>", model type}.
-// --set values become initConfiguration of create() with these types.
+// Scalar properties of the components of the process: {"<instance>.<property>", model type,
+// writable}. --set values (writable ones) become initConfiguration of create() with these types;
+// --expect values (any of them) are waited for after start.
 struct DomainProperty {
     const char *id;
     const char *type;
+    bool writable;
 };
 const DomainProperty k_domain_properties[] = {
 @DOMAIN_PROPERTIES@
-    {nullptr, nullptr}   // terminator
+    {nullptr, nullptr, false}   // terminator
 };
 
 // An application component of the process (the refused device assignment names it).
@@ -64,14 +67,14 @@ CORBA::Any domLike(const std::string &type)
     return any;
 }
 
-// "<instance>.<property>=<value>" as a typed CF::DataType.
-CF::DataType domValue(const std::string &spec)
+// "<instance>.<property>=<value>" as a typed CF::DataType (a writable property unless `any`).
+CF::DataType domValue(const std::string &spec, bool any = false)
 {
     std::string instance, property, value;
     split(spec, instance, property, value);
     const std::string id = instance + "." + property;
     for (const DomainProperty *p = k_domain_properties; p->id != nullptr; ++p) {
-        if (id == p->id) {
+        if (id == p->id && (any || p->writable)) {
             CF::DataType item;
             item.id = id.c_str();
             if (!parse(value, domLike(p->type), item.value)) {
@@ -80,7 +83,7 @@ CF::DataType domValue(const std::string &spec)
             return item;
         }
     }
-    throw Failure("'" + id + "' is not a writable scalar property of the process");
+    throw Failure("'" + id + "' is not a" + std::string(any ? "" : " writable") + " scalar property of the process");
 }
 
 // The reference file of the domain server, or the naming context <model>.domain.
@@ -433,8 +436,8 @@ void scenarioDomain(CORBA::ORB_ptr orb, const Options &opt)
         }
         return std::string(name.in()) + " (" + profile.in() + ")";
     });
-    for (const std::string &spec : opt.expects) {
-        step("query " + spec, [&]() {
+    for (const std::string &spec : opt.sets) {   // initConfiguration, read back
+        step("initConfiguration " + spec, [&]() {
             const CF::DataType wanted = domValue(spec);
             const CORBA::Any read = queryOne(dc.application.in(), wanted.id.in());
             if (!holds(read, wanted.value)) {
@@ -487,8 +490,40 @@ void scenarioDomain(CORBA::ORB_ptr orb, const Options &opt)
         }
         return std::string("started (the freeze point)");
     });
-    if (started) {
+    if (started && !opt.expects.empty()) {
+        // --expect: the traffic, until every value is read back (at most --timeout-ms)
+        step("wait for traffic", [&]() {
+            std::vector<CF::DataType> wanted;
+            for (const std::string &spec : opt.expects) {
+                wanted.push_back(domValue(spec, true));
+            }
+            const auto begin = std::chrono::steady_clock::now();
+            for (;;) {
+                std::string last;
+                bool all = true;
+                for (const CF::DataType &w : wanted) {
+                    const CORBA::Any read = queryOne(dc.application.in(), w.id.in());
+                    if (!holds(read, w.value)) {
+                        all = false;
+                        last = std::string(w.id.in()) + "=" + show(read);
+                        break;
+                    }
+                }
+                const long ms = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - begin).count());
+                if (all) {
+                    return std::to_string(wanted.size()) + " value(s) reached after " + std::to_string(ms) + " ms";
+                }
+                if (ms >= opt.timeout_ms) {
+                    throw Failure("not reached within " + std::to_string(opt.timeout_ms) + " ms: " + last);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        });
+    } else if (started) {
         std::this_thread::sleep_for(std::chrono::milliseconds(opt.run_ms));
+    }
+    if (started) {
         step("ApplicationManager.query while running", [&]() {
             CF::Properties all;
             dc.application->query(all);

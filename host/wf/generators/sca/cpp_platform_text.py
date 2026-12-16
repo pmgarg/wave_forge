@@ -213,6 +213,9 @@ public:
     // CF::AggregateDevice (SCA292-SCA297)
     CF::ObjectSequence devices() const noexcept override { return aggregate()->devices(); }
     CF::Status addDevice(CF::LifeCycle *associatedDevice, const char *identifier) noexcept override {
+        if (released()) {   // SCA-REST hook: a released board is no valid parent (stale COMPOSITE_DEVICE_IOR)
+            return CF::Status::INVALID_OBJECT_REFERENCE;
+        }
         return aggregate()->addDevice(associatedDevice, identifier);
     }
     CF::Status removeDevice(const char *identifier) noexcept override { return aggregate()->removeDevice(identifier); }

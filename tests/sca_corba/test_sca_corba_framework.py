@@ -2,7 +2,8 @@
 
 The server serves CF::FileManager (the domain profile at /domain, read-only) and
 CF::EventChannelRegistry (push consumers on IDM_Channel and ODM_Channel) next to the application
-object. These tests check the generated files and the declarations of the framework IDL the
+object, and the channels IDM_Channel / ODM_Channel as CosEventChannelAdmin::EventChannel objects
+(push model). These tests check the generated files and the declarations of the framework IDL the
 servants implement against the official SCA 4.1 Appendix C IDL (git-ignored; skipped when absent).
 The end-to-end run (server + client, the client steps on both objects) is part of
 test_sca_corba_orb.py::test_full_scenario_2000_pdus_verified_through_corba.
@@ -84,6 +85,40 @@ def test_cos_event_comm_has_the_omg_repository_ids(tmp_path):
     assert '"IDL:omg.org/CosEventComm/PushSupplier:1.0"' in stubs
 
 
+def test_cos_event_channel_admin_has_the_omg_repository_ids(tmp_path, files):
+    """idl/CosEventChannelAdmin.idl (push model) compiles against CosEventComm.idl, with OMG ids."""
+    from wf.generators import sca
+
+    comm = next(a.content for a in sca.plan(load_ir("host_linux")) if a.path.endswith("/CosEventComm.idl"))
+    admin = files["idl/CosEventChannelAdmin.idl"]
+    assert '"${CMAKE_CURRENT_SOURCE_DIR}/idl/CosEventChannelAdmin.idl"' in files["CMakeLists.txt"]
+    cmd = omniidl_command()
+    if cmd is None:
+        pytest.skip("omniidl is not installed or does not run (package omniidl)")
+    (tmp_path / "CosEventComm.idl").write_text(comm)
+    (tmp_path / "CosEventChannelAdmin.idl").write_text(admin)
+    run = subprocess.run(cmd + ["-bcxx", f"-C{tmp_path}", f"-I{tmp_path}", str(tmp_path / "CosEventChannelAdmin.idl")],
+                         capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stdout + run.stderr
+    stubs = (tmp_path / "CosEventChannelAdminSK.cc").read_text()
+    for name in ("EventChannel", "ConsumerAdmin", "SupplierAdmin", "ProxyPushSupplier", "ProxyPushConsumer",
+                 "AlreadyConnected", "TypeError"):
+        assert f'"IDL:omg.org/CosEventChannelAdmin/{name}:1.0"' in stubs, name
+
+
+def test_channel_servants_are_generated(files):
+    framework = files["src/framework.cpp"]
+    for servant in ("POA_CosEventChannelAdmin::EventChannel", "POA_CosEventChannelAdmin::ConsumerAdmin",
+                    "POA_CosEventChannelAdmin::SupplierAdmin", "POA_CosEventChannelAdmin::ProxyPushSupplier",
+                    "POA_CosEventChannelAdmin::ProxyPushConsumer"):
+        assert servant in framework, servant
+    # the channels are static: destroy is refused
+    destroy = framework.split("void destroy()", 1)[1].split("\n", 1)[0]
+    assert "NO_PERMISSION" in destroy
+    # one EventChannel object per static runtime channel, published under the channel's name
+    assert "for (const char *channel : {WF_EVENT_IDM_CHANNEL, WF_EVENT_ODM_CHANNEL})" in framework
+
+
 def test_the_runtime_callback_does_not_allocate(files):
     """The channel's consumer callback can run in a strict execution context: it only copies the
     event into the fixed ring (no new, no std::string, no CORBA call)."""
@@ -102,8 +137,11 @@ def test_no_framework_without_the_facade():
     plan.sca = {k: v for k, v in plan.sca.items() if not k.startswith("gen/sca/framework/")}
     plan.has_framework = (all(f"gen/sca/{p}" in plan.sca for p in plan.framework_idl + plan.framework_sources))
     assert not plan.has_framework
+    plan.domain = plan._find_domain()   # WP-G: no facade, no domain server
+    assert plan.domain is None
     cmake = sca_corba._cmakelists(plan)
     assert "wf_corba_framework" not in cmake and "CF_framework.idl" not in cmake
+    assert "wf_corba_facade" not in cmake and "_corba_domain" not in cmake
     if plan.placeholders:
         assert "idl/WFPlaceholders.idl" in cmake
 

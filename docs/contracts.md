@@ -77,10 +77,14 @@ Fields are encoded in order, little endian, with no padding.
 - Scalars: their natural width; `bool` is one byte 0 or 1 (anything else is malformed); `f32`/`f64` IEEE 754.
 - `bytes`: `u16` length then that many bytes; a length above `max_bytes` is malformed.
 - `array`: `count` elements of `elem`, no length prefix.
+- `time` (WINNF-TIME2): 16 bytes, `i64 ns | u32 uncertainty_ns | u16 timebase | u16 flags`, the
+  runtime's `wf_time`; a timebase id the runtime does not know is malformed.
 - Decoders reject truncated input and trailing bytes.
 
 Between processes and domains each message travels in a frame: a 24-byte header
 (`u32 type_hash32 | u32 seq | u32 payload_len | u32 flags | u64 send_time_us`) followed by the encoded message.
+With bit 31 of `flags` set, bits 0..9 carry the sub-microsecond rest (0..999 ns) of the send time
+(WINNF-TIME2); receivers that predate it ignore `flags` (runtime/README.md, "Frame").
 
 C mapping of a message `Pdu {seq u32, dst u16, payload bytes(256)}`:
 

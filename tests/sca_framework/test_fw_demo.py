@@ -361,6 +361,57 @@ def test_no_event_channel_connection_step(which, request):
                for _n, title, ok in steps(lines))
 
 
+@pytest.mark.parametrize("which", ["ref", "showcase"])
+def test_platform_devices_deployed_with_exec_params(which, request):
+    """SCA-REST (SCA442, SCA458, SCA299, SCA152, SCA238): the DeviceManager starts the platform devices
+    of its DCD with DEVICE_ID / COMPOSITE_DEVICE_IOR / COMPONENT_REGISTRY_IOR before the model's
+    devices; they are in registeredDevices; deployondevice holds; shutdown releases the board."""
+    built = request.getfixturevalue(which)
+    code, lines, result = run_demo(built["exe"], "--quiet")
+    assert code == 0 and result["status"] == "ok", "\n".join(lines[-40:])
+    found = steps(lines)
+    titles = [title for _n, title, ok in found if ok]
+    assert all(ok for _n, _t, ok in found)
+    board = next(t for t in titles if re.match(r"DeviceManager\(\w+\) deploys AggregateDevice \w+_board_device with 2 "
+                                                r"exec param\(s\) -> identifier \w+_board_device, no parent, registered$", t))
+    child = next(t for t in titles if re.match(r"DeviceManager\(\w+\) deploys ExecutableDevice \w+_executable_device "
+                                                r"with 3 exec param\(s\) -> identifier \w+_executable_device, child of "
+                                                r"the board \(COMPOSITE_DEVICE_IOR\), registered$", t))
+    model_device = next(t for t in titles if re.match(r"DeviceManager\(\w+\)\.registerDevice\(\w+\) -> OK", t))
+    assert titles.index(board) < titles.index(child) < titles.index(model_device)
+    params = [line.strip() for line in lines if line.strip().startswith("exec params of ")]
+    assert any("COMPOSITE_DEVICE_IOR=wfref:AggregateDevice:" in p and "COMPONENT_REGISTRY_IOR=wfref:ComponentRegistry:" in p
+               and "DEVICE_ID=apu_executable_device" in p for p in params), params
+    assert any(re.match(r"platform: 1 executable device\(s\) without a DCD started with DEVICE_ID and "
+                        r"COMPOSITE_DEVICE_IOR, registered nowhere -> OK", t) for t in titles)
+    registered = next(t for t in titles if ".registeredDevices -> " in t)
+    names = registered.split(": ", 1)[1].split(", ")
+    assert names[:2] == [n for n in names if n.endswith(("_board_device", "_executable_device"))]
+    assert any(n.endswith("_board_device") for n in names) and "apu_executable_device" in names
+    assert any(re.match(r"\w+ deployondevice apu_executable_device: deployed and registered before \w+$", t)
+               for t in titles)
+    assert any(t.startswith("AggregateDevice(") and t.endswith("all LOCKED (by its DeviceManager's shutdown, SCA152)")
+               for t in titles)
+    assert result["heap_violations"] == 0
+    # SCA-REST: the platform component factory of the DCD (SCA449, SCA438, SCA416)
+    factory = next(t for t in titles if re.match(r"DeviceManager\(\w+\) deploys PlatformComponentFactory "
+                                                 r"apu_platform_component_factory with COMPONENT_IDENTIFIER and "
+                                                 r"COMPONENT_REGISTRY_IOR -> identifier apu_platform_component_factory, "
+                                                 r"registered as PLATFORM_COMPONENT_FACTORY_COMPONENT$", t))
+    created = next(t for t in titles if re.match(r"PlatformComponentFactory\(apu_platform_component_factory\)"
+                                                 r"\.createComponent during registerDevice: 1 of 1 component\(s\)", t))
+    assert any(t.startswith("PlatformComponentFactory(apu_platform_component_factory).createComponent refused "
+                            "(CREATE_COMPONENT_FAILURE): application component") for t in titles)
+    assert any(t.startswith("PlatformComponentFactory.execute refused: no COMPONENT_IDENTIFIER") for t in titles)
+    released = "PlatformComponentFactory(apu_platform_component_factory) released by DeviceManager shutdown: " \
+               "unregistered, createComponent refused"
+    assert titles.index(factory) < titles.index(created) < titles.index(released)
+    trace = [line.strip() for line in lines]
+    assert trace.index("- execute apu_platform_component_factory: ok (platform component factory (COMPONENT_IDENTIFIER, "
+                       "COMPONENT_REGISTRY_IOR))") < trace.index(next(x for x in trace if re.match(
+                           r"- createComponent \w+: ok \(apu_platform_component_factory\)", x)))
+
+
 # ---- WP-D: deployment plan checks of create() (SCA68, SCA71, SCA575) and the plan verifier ----
 def plan_step_lines(built) -> tuple[list[str], dict]:
     code, lines, result = run_demo(built["exe"], "--quiet")

@@ -5,6 +5,9 @@ The client is the Maven project tests/sca_corba/jacorb_client: the JacORB IDL co
 the IDL of the generated tree (gen/sca/idl and gen/sca_corba/idl), then the client reads the IOR
 file of the server and calls, through JacORB: identifier, query, configure, start/stop of one
 component, three requests that must be refused with their CF user exception, and releaseObject.
+With the framework facade (WP-G) it also lists the domain profile through CF::FileManager, and a
+Java CosEventComm::PushConsumer, connected to ODM_Channel through CosEventChannelAdmin, receives
+the ComponentChangeEventType ADDED of application.initialize.
 
 Skipped with the reason when java, mvn or the omniORB build tools are missing, or when Maven
 cannot download the JacORB artifacts. Maven's local repository is $WF_MAVEN_REPO when set,
@@ -106,6 +109,14 @@ def test_jacorb_client_drives_the_omniorb_server(tmp_path):
     assert log["modem.stop"][1] == "started=false" and log["modem.start again"][1] == "started=true"
     if (out / "gen/sca_corba/include/wf_corba/framework.hpp").is_file():   # WP-G
         assert log["FileManager.list /domain/*.sad.xml"][1].startswith("ScaShowcase.sad.xml (")
+        # a Java PushConsumer (DSI) on ODM_Channel through CosEventChannelAdmin (DII)
+        assert log["ODM_Channel connect_push_consumer"][1].startswith("for_consumers, obtain_push_supplier, "
+                                                                      "connect_push_consumer")
+        assert log["connect_push_consumer again"][1] == "refused as expected: CosEventChannelAdmin::AlreadyConnected"
+        assert log["ODM_Channel event"][1] == ("ComponentChangeEventType ADDED ScaShowcase.apu_main "
+                                               "(APPLICATION_MANAGER_COMPONENT) from ScaShowcase.apu_main")
+        assert log["ODM_Channel disconnect_push_supplier"][1] == "1 event(s) received"
+        assert "event channels: 1 event(s) pushed to remote consumers, 0 failed, 0 dropped" in server.output()
     assert code == 0, server.output()
     result = server.result()
     assert result["status"] == "ok" and result["heap_violations"] == 0, result

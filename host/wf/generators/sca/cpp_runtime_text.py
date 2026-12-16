@@ -1550,7 +1550,7 @@ CF::Status Resource::getProvidesPorts(CF::PortAccessor::Connections &portConnect
         if (!named.provides) {
             return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT, "not a provides port");
         }
-        if (id.connectionId != nullptr) {
+        if (id.connectionId != nullptr && id.connectionId[0] != '\0') {   // "" names no connection
             const RuntimeSlot *slot = hasTable() ? slotById(app_, id.connectionId) : nullptr;
             const bool runtime = slot != nullptr && same(slot->target->instance, component_->identifier) &&
                                  same(slot->target->port, id.portName);

@@ -191,19 +191,22 @@ CF::ComponentType toIdl(const Entry &e, CORBA::Object_ptr object)
     return c;
 }
 
+// FIX-SCA S-08: errorCode as SCA 4.1 section 3.1.3.2.1.2.3.6 (CF::PortAccessor::ERROR_* of
+// gen/sca/include/CF/CF.hpp): 2 invalid connectionId by default, 3 for a port that does not exist.
 #if WF_CORBA_INVALID_PORT_HAS_CONNECTION
-[[noreturn]] void throwInvalidPort(const char *connection, const char *port, const std::string &)
+[[noreturn]] void throwInvalidPort(const char *connection, const char *port, const std::string &,
+                                   CORBA::UShort code = 2)
 {
     CF::PortAccessor::ConnectionErrorType error;
     error.portConnectionId.connectionId = connection != nullptr ? connection : "";
     error.portConnectionId.portName = port != nullptr ? port : "";
-    error.errorCode = 3;   // unknown connection (CF::PortAccessor::ERROR_* of gen/sca/include/CF/CF.hpp)
+    error.errorCode = code;
     throw CF::PortAccessor::InvalidPort(error);
 }
 #else
-[[noreturn]] void throwInvalidPort(const char *, const char *, const std::string &message)
+[[noreturn]] void throwInvalidPort(const char *, const char *, const std::string &message, CORBA::UShort code = 2)
 {
-    throw CF::PortAccessor::InvalidPort(3, message.c_str());
+    throw CF::PortAccessor::InvalidPort(code, message.c_str());
 }
 #endif
 
@@ -612,7 +615,8 @@ public:
         }
         if (portConnections.length() > 0) {
             throwInvalidPort(portConnections[0].portConnectionId.connectionId.in(),
-                             portConnections[0].portConnectionId.portName.in(), "the assembly has no external ports");
+                             portConnections[0].portConnectionId.portName.in(), "the assembly has no external ports",
+                             3);   // FIX-SCA S-08: the port does not exist
         }
     }
 

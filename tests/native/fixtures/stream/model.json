@@ -1,0 +1,219 @@
+{
+  "schema_version": "0.2.0",
+  "id": "StreamDemo",
+  "description": "Test model of the interface style stream (WINNF-XCVR2, gap row T3): a radio sends sample blocks on a stream interface to a sink.",
+  "standard": {
+    "name": "sca",
+    "version": "4.1",
+    "profile": "lightweight"
+  },
+  "messages": [
+    {
+      "id": "Ctl",
+      "version": "1.0.0",
+      "fields": [
+        {
+          "id": "on",
+          "type": "bool"
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "id": "RxIq",
+      "version": "1.2.0",
+      "style": "stream",
+      "sample_type": "ci16",
+      "block_samples": 64,
+      "rate_hz": 1920000,
+      "description": "Receive samples"
+    },
+    {
+      "id": "CtlPush",
+      "version": "1.0.0",
+      "style": "push",
+      "message": "Ctl"
+    }
+  ],
+  "components": [
+    {
+      "id": "Radio",
+      "kind": "application",
+      "ports": [
+        {
+          "id": "iq",
+          "direction": "uses",
+          "interface": "RxIq"
+        },
+        {
+          "id": "ctl",
+          "direction": "provides",
+          "interface": "CtlPush"
+        }
+      ],
+      "properties": [
+        {
+          "id": "blocks",
+          "type": "u32",
+          "default": 8,
+          "access": "readwrite"
+        },
+        {
+          "id": "done",
+          "type": "bool",
+          "default": false,
+          "access": "readonly"
+        }
+      ],
+      "implementations": [
+        {
+          "id": "linux_c",
+          "target_kind": "linux",
+          "language": "c",
+          "memory_profile": "STATIC_ONLY",
+          "contexts": [
+            {
+              "id": "main",
+              "priority": 20,
+              "stack_bytes": 65536
+            }
+          ],
+          "timers": [
+            {
+              "id": "tick",
+              "period_us": 1000,
+              "overrun": "skip",
+              "context": "main"
+            }
+          ],
+          "handlers": [
+            {
+              "port": "ctl",
+              "context": "main"
+            }
+          ]
+        }
+      ],
+      "description": "Sends `blocks` sample blocks on the stream, one per tick, then one that claims more samples than a block holds; stops when the sink reports the burst end."
+    },
+    {
+      "id": "Sink",
+      "kind": "application",
+      "ports": [
+        {
+          "id": "iq",
+          "direction": "provides",
+          "interface": "RxIq"
+        },
+        {
+          "id": "ctl",
+          "direction": "uses",
+          "interface": "CtlPush"
+        }
+      ],
+      "properties": [
+        {
+          "id": "received",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly"
+        },
+        {
+          "id": "refused",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly"
+        },
+        {
+          "id": "bad",
+          "type": "u32",
+          "default": 0,
+          "access": "readonly"
+        }
+      ],
+      "implementations": [
+        {
+          "id": "linux_c",
+          "target_kind": "linux",
+          "language": "c",
+          "memory_profile": "STATIC_ONLY",
+          "contexts": [
+            {
+              "id": "main",
+              "priority": 20,
+              "stack_bytes": 65536
+            }
+          ],
+          "timers": [],
+          "handlers": [
+            {
+              "port": "iq",
+              "context": "main"
+            }
+          ]
+        }
+      ],
+      "description": "Checks every sample block; reports the burst end on ctl."
+    }
+  ],
+  "assembly": {
+    "instances": [
+      {
+        "id": "radio",
+        "component": "Radio"
+      },
+      {
+        "id": "sink",
+        "component": "Sink"
+      }
+    ],
+    "connections": [
+      {
+        "id": "c_iq",
+        "from": "radio.iq",
+        "to": "sink.iq",
+        "class": "data",
+        "queue_depth": 8,
+        "overflow": "return_full"
+      },
+      {
+        "id": "c_ctl",
+        "from": "sink.ctl",
+        "to": "radio.ctl",
+        "class": "control",
+        "queue_depth": 4,
+        "overflow": "return_full"
+      }
+    ]
+  },
+  "deployments": [
+    {
+      "id": "one",
+      "board": "host_sim",
+      "description": "One Linux process.",
+      "placements": [
+        {
+          "instance": "radio",
+          "domain": "apu",
+          "implementation": "linux_c"
+        },
+        {
+          "instance": "sink",
+          "domain": "apu",
+          "implementation": "linux_c"
+        }
+      ],
+      "bindings": [
+        {
+          "connection": "c_iq",
+          "transport": "local_queue"
+        },
+        {
+          "connection": "c_ctl",
+          "transport": "local_queue"
+        }
+      ]
+    }
+  ]
+}

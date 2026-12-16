@@ -59,6 +59,10 @@ def render(plan) -> str:
     ]
     rows = [[f"`{s['exe']}`", f"process `{s['process']}`: " + ", ".join(
         f"`{i['id']}` ({i['component']}, {i['kind']})" for i in s["instances"])] for s in plan.servers]
+    if plan.domain:   # WP-G
+        rows.append([f"`{plan.domain['exe']}`", f"process `{plan.domain['process']}` under the core framework "
+                     "facade: DomainManager, DeviceManager(s), ApplicationFactory and, after `create`, the "
+                     "ApplicationManager over CORBA (section \"Domain server\")"])
     rows.append(["`sca_corba_client`", "the generated client: resolves the references and drives a server"])
     lines += _table(["Program", "Content"], rows)
     lines += [""]
@@ -129,12 +133,18 @@ def render(plan) -> str:
             ["`CF::TestableInterface::runTest`", "adapter `runTest()`; the verdict is returned as the test value "
              "`wf.test.result`", "`UnknownTest`"],
             ["`CF::PortAccessor::connectUsesPorts`, `disconnectPorts`, `getProvidesPorts`",
-             "adapter operations with the port names and connection ids of the model: the connections of "
-             "the model are connected and disconnected in the runtime's connection table (a sender on a "
-             "disconnected connection is refused and counted); no new connection can be made. "
-             "`portReference` is nil in both directions (data ports are not CORBA objects)",
-             "`InvalidPort`; `errorCode` is the adapter's code (1 unknown port, 2 wrong direction, 3 unknown "
-             "connection, 5 refused by the runtime; the SCA text leaves the values to the implementation)"],
+             "adapter operations (FIX-SCA S-08). The connections of the model are connected and "
+             "disconnected by their ids in the runtime's connection table (a sender on a disconnected "
+             "connection is refused and counted). `getProvidesPorts` returns a `WFRemote::ProvidesPort` "
+             "object per provides port; `connectUsesPorts` with a new connectionId and such a reference "
+             "connects the uses port at run time to that port of the same interface in the same server "
+             "process (one connection per uses port; a static table of `WF_SCA_RUNTIME_CONNECTIONS` slots). "
+             "A request is made whole or not at all (SCA519); a zero-length `disconnectPorts` ends every "
+             "connection made at run time from or into the component",
+             "`InvalidPort`; `errorCode` as SCA 4.1 section 3.1.3.2.1.2.3.6: 1 invalid port reference "
+             "(also: not a `ProvidesPort` of this process, or another interface), 2 invalid connectionId, "
+             "3 no such port, 4 maximum connections reached (the uses port is connected, or the slots are "
+             "taken); WaveForge adds 5 refused by the runtime (messages still queued) and 6 bad argument"],
         ] + _device_rows(plan))
     lines += [
         "",
@@ -160,13 +170,12 @@ def render(plan) -> str:
         "",
         "## What is not there",
         "",
-        "- **No Core Framework over CORBA.** No `DomainManager`, `ApplicationFactory`, `DeviceManager`,",
-        "  component registry or deployment: the server is started by hand (or by a test) and hosts a",
-        "  statically assembled process. The objects are not registered with a core framework.",
-    ] + _framework_limits(plan) + [
-        "- **No data plane over CORBA.** Ports are named, not referenced: `getProvidesPorts` returns nil",
-        "  object references, and the port interfaces in `gen/sca/idl` (compiled here as well) have no",
-        "  servants. Messages use the static WaveForge transports and the WaveForge wire encoding.",
+    ] + _core_framework_limits(plan) + _framework_limits(plan) + [
+        "- **No data plane over CORBA.** The `WFRemote::ProvidesPort` objects only name a port for",
+        "  `connectUsesPorts`; the port interfaces in `gen/sca/idl` (compiled here as well) have no",
+        "  servants. Messages use the static WaveForge transports and the WaveForge wire encoding, so a",
+        "  connection made at run time stays within one server process; a reference from another",
+        "  process is refused with `errorCode` 1.",
         "- **Not for RTOS, FPGA or cross-compiled domains.** Built with the host tool chain, for Linux.",
         "- **No security.** Plain IIOP without authentication. The server listens on 127.0.0.1 unless an",
         "  end point is given with `-ORBendPoint`.",
@@ -175,7 +184,9 @@ def render(plan) -> str:
         "  run with a second, independent ORB was made: a JacORB 3.9 (Java) client, its stubs compiled",
         "  from this IDL by the JacORB IDL compiler, drives the omniORB server of examples/sca_showcase",
         "  (identifier, query, configure, start/stop of one component, refused requests with their CF",
-        "  exceptions, releaseObject; WaveForge test `tests/sca_corba/test_jacorb_interop.py`). No run",
+        "  exceptions, releaseObject; with the framework objects also `FileManager.list` and a Java",
+        "  `CosEventComm::PushConsumer` that receives an ODM_Channel event through `CosEventChannelAdmin`;",
+        "  WaveForge test `tests/sca_corba/test_jacorb_interop.py`). No run",
         "  with a core framework product has been made.",
         "- **IDL status.** The `CF_*.idl` files of `gen/sca/idl` are the SCA backend's transcription of the",
         "  SCA 4.1 interfaces (draft, unverified against the official files); see their headers and",
@@ -187,7 +198,8 @@ def render(plan) -> str:
         "  repeated by `tests/sca_corba/test_sca_corba_reference_idl.py` when the copy is present",
         "  (`third_party/fetch_sca41_reference.sh`). Not covered by it: the component interfaces",
         f"  (`{model}::Components::*`, `{model}::Devices::*`) and `WFRemote`, which are WaveForge's own;",
-        "  the values of `InvalidPort::errorCode`; the type chosen inside each `any`.",
+        "  the type chosen inside each `any`. The `InvalidPort::errorCode` values follow SCA 4.1",
+        "  section 3.1.3.2.1.2.3.6 (1 to 4); 5 and 6 are WaveForge's own.",
         "",
         "## Threads and memory",
         "",
@@ -249,7 +261,8 @@ def render(plan) -> str:
         "`WF_RESULT` line like the native process, with `\"transfer\": \"corba\"`; exit code 0 when no life",
         "cycle step failed and no strict context touched the heap.",
         "",
-        "Client options: `--ior-file PATH` or `--naming`; `--scenario full|per-component|negative`;",
+        "Client options: `--ior-file PATH` or `--naming`; `--scenario full|per-component|negative"
+        + ("|domain" if plan.domain else "") + "`;",
         "`--set <instance>.<property>=<value>` (configure through the component object and read back; a",
         "sequence is written `[v,v,v]`, a struct `{field=value,field=value}` with any subset of its fields);",
         "`--expect <instance>.<property>=<value>` (wait for traffic until the query returns the value;",
@@ -259,6 +272,7 @@ def render(plan) -> str:
         "",
     ]
     lines += _example(plan)
+    lines += _domain_section(plan)
     lines += [
         "### With a naming service (optional)",
         "",
@@ -298,11 +312,91 @@ def render(plan) -> str:
          "WP-G: `CF::FileManager` / `FileSystem` / `File` over the domain profile, `CF::EventChannelRegistry` "
          "over the runtime's event channels and `WFLog::LogConsumer` over its log"],
         ["`idl/WFLog.idl`", "WP-G: the query interface of the runtime's log (WaveForge-specific)"],
+        ["`idl/CosEventChannelAdmin.idl`", "WP-G: the push model of the OMG event channel administration "
+                                           "(`IDM_Channel`, `ODM_Channel` objects)"],
         ["`client/sca_corba_client_framework.inc`", "the client steps on those objects"],
-    ] if plan.has_framework else []))
+    ] if plan.has_framework else []) + ([
+        ["`idl/WFDomain.idl`", "WP-G: the interfaces of the domain server's objects, each built from the CF "
+                               "interfaces it serves (WaveForge-specific module `WFDomain`)"],
+        ["`include/wf_corba/domain.hpp`, `src/domain.cpp`", "WP-G: the domain server around the core framework "
+                                                             "facade of `gen/sca/framework`"],
+        [f"`processes/{plan.domain['process']}/domain_main.cpp`", "`main` of the domain server"],
+        ["`client/sca_corba_client_domain.inc`", "the client steps of `--scenario domain`"],
+    ] if plan.domain else []))
     lines += [""]
     lines += _tooling(TOOLING, INSTALL_COMMAND)
     return "\n".join(lines)
+
+
+def _core_framework_limits(plan) -> list[str]:
+    """WP-G: what of the core framework is served over CORBA."""
+    if not plan.domain:
+        return [
+            "- **No Core Framework over CORBA.** No `DomainManager`, `ApplicationFactory`, `DeviceManager`,",
+            "  component registry or deployment: the server is started by hand (or by a test) and hosts a",
+            "  statically assembled process. The objects are not registered with a core framework.",
+        ]
+    return [
+        "- **Core framework: one static domain.** The domain server serves the facade's DomainManager,",
+        "  DeviceManager(s), ApplicationFactory and ApplicationManager (section \"Domain server\"). The",
+        "  domain is the one compiled into the process: no other software assembly can be installed, no",
+        "  DeviceManager registers from outside, `create` makes the one application instance once per run",
+        "  (a released application is not created again, a stopped one is not started again), and",
+        "  `registerComponent` / `unregisterComponent` of `CF::ComponentRegistry` are not served. The",
+        "  application server (`" + plan.servers[0]["exe"] + "`) is not registered with it: use one or the other.",
+    ]
+
+
+def _domain_section(plan) -> list[str]:
+    """WP-G: the domain server, how it is run and what the client does with it."""
+    if not plan.domain:
+        return []
+    exe, model = plan.domain["exe"], plan.model
+    return [
+        "### Domain server",
+        "",
+        f"`{exe}` runs process `{plan.domain['process']}` under the core framework facade of",
+        "`gen/sca/framework` and serves it through the core framework interfaces, instead of the",
+        "WaveForge-specific `application` object. Its boot is the one of the process's SCA main",
+        "(`Node.boot`, the DeviceManagers with their devices and POSIX file systems, `registerComponent`,",
+        "`installApplication`); then it publishes:",
+        "",
+    ] + _table(["Name in the reference file", "Object (`idl/WFDomain.idl`)"], [
+        ["`domainManager`", "`CF::DomainManager` + `CF::DomainInstallation` + `CF::EventChannelRegistry`: "
+                            "`identifier`, `domainManagerProfile`, `managers`, `applicationFactories`, "
+                            "`applications`, `fileMgr`, `installApplication` / `uninstallApplication`"],
+        ["`deviceManager:<label>`", "a DeviceManager: `identifier`, `label`, `deviceConfigurationProfile`, "
+                                    "`deployedComponents`, `fileSys` (its POSIX directory), `shutdown`"],
+        ["`fileManager`, `eventChannelRegistry`, `logConsumer`, `IDM_Channel`, `ODM_Channel`",
+         "as in the application server; the file manager is the DomainManager's (`fileMgr`)"],
+    ]) + [
+        "",
+        "The ApplicationFactory comes from `DomainManager.applicationFactories`; `create(name,",
+        "initConfiguration, deviceAssignments, deploymentDependencies, executionAffinityAssignments)`",
+        "returns the ApplicationManager (`CF::ApplicationManager`: `start`, `stop`, `configure`, `query`,",
+        "`runTest`, `connectUsesPorts` / `disconnectPorts`, `releaseObject`). `initConfiguration` takes",
+        "`<instance>.<property>` (or a property of the assembly controller) with the property's exact IDL",
+        "type; the refusals map to `InvalidInitConfiguration`, `CreateApplicationRequestError` and",
+        "`CreateApplicationError`. Every request runs under one lock, because the facade is single",
+        "threaded; the heap freezes at the first `start`. The server ends when the last DeviceManager",
+        "is shut down (refused with `BAD_INV_ORDER` while an application exists) or on SIGINT/SIGTERM,",
+        "which stops and releases what is left. Options: `--ior-file PATH` (default `sca_corba_domain.ior`),",
+        "`--naming` (context `" + model + ".domain`), `--fs-root DIR` (the DeviceManagers' directories,",
+        "default `sca_fs`), `--quiet`, `-ORB...`.",
+        "",
+        "```sh",
+        f"cmake --build OUT/build-corba --target {exe} sca_corba_client",
+        f"OUT/build-corba/{exe} --ior-file /tmp/{model}_domain.ior &",
+        f"OUT/build-corba/sca_corba_client --ior-file /tmp/{model}_domain.ior --scenario domain",
+        "```",
+        "",
+        "`--scenario domain` walks the domain, writes and reads a file in each DeviceManager's file system,",
+        "connects to ODM_Channel through `CosEventChannelAdmin`, creates the application (`--set` values",
+        "become `initConfiguration`, `--expect` values are read back), starts, stops and releases it,",
+        "uninstalls and installs it again, checks a refusal for each of these, and ends with",
+        "`DeviceManager.shutdown`, which ends the server.",
+        "",
+    ]
 
 
 def _framework_limits(plan) -> list[str]:
@@ -315,21 +409,30 @@ def _framework_limits(plan) -> list[str]:
             "- **No event channels**, no log service.",
         ]
     return [
-        "- **File services: the domain profile only.** The object `fileManager` of the reference file (and",
-        "  of the naming context) is a `CF::FileManager` with one mount, `/domain`: the descriptors of this",
-        "  deployment, read-only, compiled into the server (`gen/sca/framework/src/framework_files.cpp`).",
-        "  `list`, `exists`, `open` (a `CF::File`: `read`, `sizeOf`, `setFilePointer`, `close`), `query`",
-        "  and `getMounts` work; writing gives `CF::FileException` (read-only). A remote file system",
-        "  cannot be mounted (`InvalidFileSystem`). No host directory is exported. No loading of code:",
-        "  `CF::LoadableInterface` and `CF::ExecutableInterface` are compiled from the IDL but no object",
-        "  serves them (every component is linked into the server at build time).",
-        "- **Event channels: registration and push only.** The object `eventChannelRegistry` is a",
+        "- **File services: the domain profile, and the device managers' directories.** The object",
+        "  `fileManager` of the reference file (and of the naming context) is a `CF::FileManager`. In the",
+        "  application server it has one mount, `/domain`: the descriptors of this deployment, read-only,",
+        "  compiled into the server (`gen/sca/framework/src/framework_files.cpp`). `list`, `exists`,",
+        "  `open` (a `CF::File`: `read`, `sizeOf`, `setFilePointer`, `close`), `query` and `getMounts`",
+        "  work; writing there gives `CF::FileException` (read-only). In the domain server each",
+        "  DeviceManager also mounts its POSIX directory at `/<label>` (read-write: `create`, `write`,",
+        "  `remove`, `mkdir`, ...; names with `.` or `..` are refused with `CF::InvalidFileName`).",
+        "  `mount` accepts a file system this server serves (`getMounts`, `DeviceManager.fileSys`); any",
+        "  other object is refused with `InvalidFileSystem`. No loading of code: `CF::LoadableInterface`",
+        "  and `CF::ExecutableInterface` are compiled from the IDL but no object serves them (every",
+        "  component is linked into the server at build time).",
+        "- **Event channels: registration and the push model.** The object `eventChannelRegistry` is a",
         "  `CF::EventChannelRegistry` over the runtime's static channels `IDM_Channel` and `ODM_Channel`.",
         "  A registered `CosEventComm::PushConsumer` receives each StateChangeEventType (state changes of",
         "  the components, for example a device's adminState) and ComponentChangeEventType (the",
-        "  application after `initialize` and after `releaseObject`) as an `any`. There is no",
-        "  `CosEventChannelAdmin` (no event channel object, no pull model, no supplier side over CORBA).",
-        "  The repository ids of `CosEventComm.idl` carry no `omg.org` prefix.",
+        "  application after `initialize` and after `releaseObject`) as an `any`. The objects",
+        "  `IDM_Channel` and `ODM_Channel` are `CosEventChannelAdmin::EventChannel`s (push model only):",
+        "  `for_consumers().obtain_push_supplier().connect_push_consumer(c)` connects a consumer,",
+        "  `for_suppliers().obtain_push_consumer()` gives a supplier a `ProxyPushConsumer` whose `push`",
+        "  takes a StateChangeEventType, a ComponentChangeEventType or an `unsigned long` (a user event)",
+        "  into the runtime channel; any other `any` is refused with `BAD_PARAM`. At most 16 remote",
+        "  consumers and 64 proxies; the channels are static, so `destroy` raises `NO_PERMISSION`. No",
+        "  pull model, no typed channels. The repository ids carry the `omg.org` prefix.",
         "- **Log query: a WaveForge interface.** The object `logConsumer` is a `WFLog::LogConsumer`",
         "  (`idl/WFLog.idl`): the record counts and `retrieve_records` / `_by_level` / `_by_producer_id`",
         "  over the runtime's log ring. Names follow the OMG Lightweight Log Service, but it is a subset",

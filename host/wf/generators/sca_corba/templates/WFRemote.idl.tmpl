@@ -22,6 +22,16 @@ module WFRemote {
     };
     typedef sequence<ComponentEntry> ComponentEntries;
 
+    // FIX-SCA S-08: the portReference CF::PortAccessor::getProvidesPorts of a component returns,
+    // one object per provides port. connectUsesPorts on a component of the same server process
+    // takes it with a new connectionId and connects the uses port to that provides port at run
+    // time (same interface; the data still travel over the static WaveForge transport). Any other
+    // reference raises InvalidPort with errorCode 1.
+    interface ProvidesPort {
+        readonly attribute string componentIdentifier;   // instance id of the component
+        readonly attribute string portName;              // provides port name of the model
+    };
+
     // The whole assembly of one server process.
     //
     //   CF::LifeCycle              initialize: every component, then the property values of the

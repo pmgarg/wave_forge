@@ -54,7 +54,8 @@ def capacities(fw: FwView) -> dict[str, int]:
         "WF_SCA_FW_MAX_MANAGERS": max(1, len(fw.device_managers)),
         # SCA-REST: plus the platform devices (board, executable devices) the DeviceManagers register
         "WF_SCA_FW_MAX_COMPONENTS": max(1, len(fw.components))
-        + __import__("wf.generators.sca.framework.platform_deploy", fromlist=["x"]).device_capacity(fw),
+        + __import__("wf.generators.sca.framework.platform_deploy", fromlist=["x"]).device_capacity(fw)
+        + __import__("wf.generators.sca.framework.platform_factory", fromlist=["x"]).capacity(fw),   # SCA-REST
         "WF_SCA_FW_MAX_ALLOCATIONS": max(1, len(fw.capacities)),
         "WF_SCA_FW_MAX_FACTORIES": max(1, len(fw.component_factories)),   # WP-A
     }
@@ -166,11 +167,14 @@ def factory_tables(fw: FwView) -> list[str]:
                          f"sizeof k_factory_components_{n} / sizeof k_factory_components_{n}[0], "
                          f"{'true' if f['local'] else 'false'}}},")
         lines.append("};")
-    lines.append(f"const char *const k_channels[] = {{{c_string(fw.channel)}}};")
+    # SCA-REST hook: every PDD channel in ADD precedence order, and whether it holds every device and
+    # service the application uses (SCA92-SCA96).
+    lines.append(f"const char *const k_channels[] = {{{', '.join(c_string(c['name']) for c in fw.channels)}}};")
+    lines.append(f"const bool k_channel_hosts[] = {{{', '.join('true' if c['hosts'] else 'false' for c in fw.channels)}}};")
     factories = ("k_factories, sizeof k_factories / sizeof k_factories[0]" if fw.component_factories
                  else "nullptr, 0")
     lines += ["const wf_sca::framework::ComponentFactoryTables k_factory_tables = {",
-              f"    {factories}, k_channels, sizeof k_channels / sizeof k_channels[0],",
+              f"    {factories}, k_channels, sizeof k_channels / sizeof k_channels[0], k_channel_hosts,",
               "};", "", "}  // namespace", "",
               "const wf_sca::framework::ComponentFactoryTables &wf_sca::framework::componentFactoryTables() noexcept {",
               "    return k_factory_tables;", "}", ""]
@@ -224,6 +228,7 @@ def cmakelists(fw: FwView) -> str:
         *__import__("wf.generators.sca.framework.split", fromlist=["x"]).library_sources(fw),   # WP-F hook
         *__import__("wf.generators.sca.framework.event_conns", fromlist=["x"]).library_sources(fw),   # SCA-REST hook
         *__import__("wf.generators.sca.framework.platform_deploy", fromlist=["x"]).library_sources(fw),   # SCA-REST
+        *__import__("wf.generators.sca.framework.platform_factory", fromlist=["x"]).library_sources(fw),   # SCA-REST
         ")",
         "target_include_directories(wf_sca_framework PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)",
         "target_link_libraries(wf_sca_framework PUBLIC wf_sca_adapters wf_runtime)",

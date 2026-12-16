@@ -89,7 +89,24 @@ helper; `test_agent_tools.py`, `test_agent_contexts.py`, `test_agent_jsonfmt.py`
 `test_agent_security.py`, `test_agent_usage.py`).
 
 ## Tests
-See the final section (updated at the end of the package).
+
+| Command | Result |
+|---|---|
+| `python3 -m pytest tests/agent -q` | 344 passed (58 new SEC tests: approval 13, audit 18, runner 27) |
+| `python3 -m pytest tests/studio/test_studio_agent_sec.py tests/studio/test_studio_shared_state.py -q -k "not browser"` | 5 passed |
+| `python3 -m pytest tests/studio/test_studio_v2.py tests/studio/test_studio_service.py -q -k "agent or checks_explain or ai_switch or assistant or proposal"` | 7 passed |
+| `python3 -m pytest tests/studio -q` (whole package) | 79 passed, 8 failed, none in agent code: 6 template build/run tests fail in the generated SCA framework (`PlatformComponentFactory.cpp`: `WF_SCA_IDENTIFIER_MAX`, `g_service_name` not declared, another package mid-edit); 2 browser walk-throughs fail on canvas lane display |
+| `wf agent manifest` | manifest matches (re-pinned; includes the new modules) |
+| `ruff check --select F,E9 host/wf/agent ...` | clean |
+
+The real `wf build` and `wf run` of the reference waveform run inside the runner (private network
+namespace, rlimits) in `tests/agent/test_agent_security.py::test_job_tools_generate_build_and_run_the_reference_waveform`
+(passes). On this machine the runner tests run with real isolation; none skipped. On a kernel without
+network namespaces they skip and the fail-closed path is covered by `test_isolation_failure_fails_closed`.
+
+Changed contract that tests elsewhere must follow: applying a proposal through the kernel now needs
+`approvals.grant(...)` first (helper `approve(kernel, pid)` in `tests/agent/agent_support.py`), and the
+audit log has additional `assistant.prompt` and `approval` records.
 
 ## User-guide text (for docs/user-guide.md)
 

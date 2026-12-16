@@ -95,11 +95,32 @@ bool anyToMemory(const CORBA::Any &any, const wf_property_desc &desc, const Prop
 bool memoryToAny(const wf_property_desc &desc, const PropertyLayout *layout, const unsigned char *value,
                  CORBA::Any &any);
 
+class ComponentCore;
+
+// FIX-SCA S-08: the object getProvidesPorts returns as the portReference of one provides port.
+// connectUsesPorts on a component of this process maps it back to the component and the port.
+class ProvidesPortServant : public virtual POA_WFRemote::ProvidesPort {
+public:
+    ProvidesPortServant(ComponentCore &core, const char *port) : core_(core), port_(port) {}
+
+    char *componentIdentifier() override;
+    char *portName() override;
+    ComponentCore &core() const { return core_; }
+    const char *port() const { return port_.c_str(); }
+
+private:
+    ComponentCore &core_;
+    const std::string port_;
+};
+
 // The operations of one component, independent of the skeleton class they are served by.
 // Every operation takes the host lock and raises the CF exception of the IDL operation.
 class ComponentCore {
 public:
     ComponentCore(wf_sca::Resource &resource, Host &host, const char *component_type);
+    ~ComponentCore();   // FIX-SCA S-08: gives up the provides port objects
+    ComponentCore(const ComponentCore &) = delete;
+    ComponentCore &operator=(const ComponentCore &) = delete;
 
     const char *instanceId() const;   // the runtime instance id (= the componentinstantiation id)
     // FIX-SCA S-13: CF::ComponentIdentifier::identifier becomes "<instance id>:<applicationName>"
@@ -137,6 +158,8 @@ public:
 private:
     std::string describe(const char *operation) const;
     bool queryRaw(const wf_property_desc &desc, unsigned char *value);
+    // FIX-SCA S-08: the object of one provides port, activated on first use (a new reference).
+    CORBA::Object_ptr providesPortObject(const char *port);
 
     wf_sca::Resource &resource_;
     Host &host_;

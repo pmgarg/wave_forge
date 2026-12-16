@@ -16,6 +16,11 @@
 //
 // It prints one WF_RESULT line like wf_@PROCESS@ (`wf run --sca` uses it in place of wf_@PROCESS@),
 // with an "sca" member: the facade's verdict and the adapters' life-cycle call counts.
+// WP-F: when the deployment has an RTOS-simulator process with components, that process runs with
+// --control; after Node.boot this one attaches to it over the control link, and create, start,
+// stop and releaseObject drive its components through RemoteResource proxies, in start order with
+// the local ones. The run ends when a component of either process asks to stop; a remote process
+// that dies fails the step "wait". "remote_processes" in the "sca" member reports each link.
 // SCA 4.1-aligned code; not assessed against the SCA requirements. No heap after the freeze point.
 #include <cstdio>
 #include <cstdlib>

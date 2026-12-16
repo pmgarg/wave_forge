@@ -116,6 +116,37 @@ def test_full_scenario_2000_pdus_verified_through_corba(corba_build, tmp_path):
     assert log[name][1].startswith("refused as expected: CF::PropertySet::InvalidConfiguration")
     # ports through CF::PortAccessor, identifiers through CF::ComponentIdentifier
     assert log["ports of mac"][1] == "provides: from_app from_phy"
+    # FIX-SCA S-08: a connection made at run time (SCA7) with the WFRemote::ProvidesPort reference of
+    # app.rx: app.tx leaves c_app_mac for it, the refusals carry the errorCode values of SCA 4.1
+    # section 3.1.3.2.1.2.3.6, and c_app_mac is connected again before the start (all PDUs arrive).
+    runtime = [name for name in log if "wf_rt_app_tx" in name or name.startswith("provides port object")
+               or name.endswith("was not made (SCA519)") or name.startswith(("disconnect c_app_mac", "connect c_app_mac"))]
+    assert runtime == [
+        "provides port object app.rx",
+        "connect wf_rt_app_tx while c_app_mac holds the port",
+        "disconnect c_app_mac at app.tx",
+        "connect wf_rt_app_tx with a reference that is not a port",
+        "connect wf_rt_app_tx to a port of another interface",
+        "connect wf_rt_app_tx and an unknown port in one request (none is made)",
+        "wf_rt_app_tx was not made (SCA519)",
+        "connect wf_rt_app_tx to app.rx",
+        "connect c_app_mac while wf_rt_app_tx holds the port",
+        "disconnect wf_rt_app_tx at the provides end app.rx",
+        "disconnect wf_rt_app_tx again",
+        "connect c_app_mac again",
+    ], runtime
+    assert log["provides port object app.rx"][1] == "WFRemote::ProvidesPort app.rx"
+    assert log["connect wf_rt_app_tx to app.rx"][1] == "app.tx -> app.rx (known at both ends)"
+    assert log["connect a second one to app.tx"][1].endswith("(errorCode 4)")
+    for name, error_code in (("connect wf_rt_app_tx while c_app_mac holds the port", 4),
+                             ("connect wf_rt_app_tx with a reference that is not a port", 1),
+                             ("connect wf_rt_app_tx to a port of another interface", 1),
+                             ("connect wf_rt_app_tx and an unknown port in one request (none is made)", 3),
+                             ("wf_rt_app_tx was not made (SCA519)", 2),
+                             ("connect c_app_mac while wf_rt_app_tx holds the port", 4),
+                             ("disconnect wf_rt_app_tx again", 2)):
+        assert log[name][1].startswith("refused as expected: CF::PortAccessor::InvalidPort"), (name, log[name])
+        assert log[name][1].endswith(f"(errorCode {error_code})"), (name, log[name])
     # the base device interfaces of the device component, and the connection table through
     # CF::ApplicationManager, when the sca backend generates them
     features = (corba_build["out"] / "gen/sca_corba/include/wf_corba/idl_features.hpp").read_text()
@@ -144,6 +175,16 @@ def test_full_scenario_2000_pdus_verified_through_corba(corba_build, tmp_path):
                                                "from RefWaveform.apu_main")
         assert log["IDM_Channel event"][1] == "StateChangeEventType ADMINISTRATIVE_STATE_EVENT phy -> LOCKED from phy"
         assert log["unregister again from IDM_Channel"][1].endswith("CF::EventChannelRegistry::NotConnected")
+        # CosEventChannelAdmin on IDM_Channel: a supplier's push reaches a consumer through the channel
+        assert log["IDM_Channel connect_push_consumer"][1] == "for_consumers, obtain_push_supplier, connect_push_consumer"
+        assert log["connect_push_consumer again"][1].endswith("CosEventChannelAdmin::AlreadyConnected")
+        assert log["connect_push_consumer nil"][1].startswith("refused as expected: CORBA::BAD_PARAM")
+        assert log["push before connect_push_supplier"][1].endswith("CosEventComm::Disconnected")
+        assert log["IDM_Channel push"][1].startswith("StateChangeEventType through ProxyPushConsumer")
+        assert log["push a string"][1].startswith("refused as expected: CORBA::BAD_PARAM")
+        assert log["push after disconnect"][1].startswith("refused as expected: CORBA::OBJECT_NOT_EXIST")
+        assert log["EventChannel.destroy"][1].startswith("refused as expected: CORBA::NO_PERMISSION")
+        assert log["disconnect_push_supplier"][1] == "1 event(s) received"
         assert re.search(r"event channels: [1-9]\d* event\(s\) pushed to remote consumers, 0 failed",
                          server.output())
 
@@ -238,7 +279,10 @@ def test_negative_requests_raise_the_cf_exceptions_at_the_client(corba_build, tm
     features = (corba_build["out"] / "gen/sca_corba/include/wf_corba/idl_features.hpp").read_text()
     if "#define WF_CORBA_INVALID_PORT_HAS_CONNECTION 1" in features:
         assert refused("connectUsesPorts with an unknown port") == \
-            "CF::PortAccessor::InvalidPort: port 'wf_no_such_port', connection 'wf_no_such_connection', errorCode 1"
+            "CF::PortAccessor::InvalidPort: port 'wf_no_such_port', connection 'wf_no_such_connection', errorCode 3"
+        # FIX-SCA S-08: errorCode values of SCA 4.1 section 3.1.3.2.1.2.3.6 (3: the port does not exist)
+        assert refused("getProvidesPorts with an unknown port") == \
+            "CF::PortAccessor::InvalidPort: port 'wf_no_such_port', connection '', errorCode 3"
     if "#define WF_CORBA_HAS_DEVICE_IDL 1" in features:
         capacity = refused("allocateCapacity of an unknown capacity on phy")
         assert capacity.startswith("CF::CapacityManagement::InvalidCapacity: ")
@@ -246,6 +290,8 @@ def test_negative_requests_raise_the_cf_exceptions_at_the_client(corba_build, tm
     if "#define WF_CORBA_HAS_APPLICATION_MANAGER 1" in features:
         assert refused("application.disconnectPorts with an unknown connection").startswith(
             "CF::PortAccessor::InvalidPort")
+        if "#define WF_CORBA_INVALID_PORT_HAS_CONNECTION 1" in features:   # FIX-SCA S-08: invalid connectionId
+            assert refused("application.disconnectPorts with an unknown connection").endswith("errorCode 2")
     assert refused("application.configure wf.heap_violations").startswith("CF::PropertySet::InvalidConfiguration")
     assert refused("application.query unknown id").startswith("CF::UnknownProperties ")
     assert refused("call after releaseObject").startswith("CORBA::")
@@ -285,6 +331,15 @@ def test_showcase_string_struct_sequence_and_device_capacity_through_corba(tmp_p
     assert client.returncode == 0, client.stdout + client.stderr + server.output()
     log = steps(client.stdout)
     assert all(verdict == "ok" for verdict, _ in log.values()), client.stdout
+    # FIX-SCA S-08: modem.to_radio leaves c_tx for modem.from_radio and comes back before the start;
+    # no provides port of another interface here, so that refusal is not tried
+    assert log["provides port object modem.from_radio"][1] == "WFRemote::ProvidesPort modem.from_radio"
+    assert log["connect wf_rt_modem_to_radio to modem.from_radio"][1] == \
+        "modem.to_radio -> modem.from_radio (known at both ends)"
+    assert log["connect wf_rt_modem_to_radio while c_tx holds the port"][1].endswith("(errorCode 4)")
+    assert log["disconnect wf_rt_modem_to_radio again"][1].endswith("(errorCode 2)")
+    assert log["connect c_tx again"][0] == "ok"
+    assert not any("another interface" in name for name in log)
     assert log["configure modem.waveform_name=DEMO-PSK"][1] == "query returns DEMO-PSK"
     assert log["configure modem.hop_set=[433100,433500,434100,434500,435100]"][1] == \
         "query returns [433100,433500,434100,434500,435100]"
@@ -338,7 +393,8 @@ def test_server_releases_the_assembly_on_sigterm(corba_build, tmp_path):
         lines = server.ior_file.read_text().split("\n")
         names = [line.split(" ")[0] for line in lines if line]
         features = (corba_build["out"] / "gen/sca_corba/include/wf_corba/idl_features.hpp").read_text()
-        framework = ["fileManager", "eventChannelRegistry", "logConsumer"] if "#define WF_CORBA_HAS_FRAMEWORK 1" in features else []
+        framework = (["fileManager", "eventChannelRegistry", "logConsumer", "IDM_Channel", "ODM_Channel"]
+                     if "#define WF_CORBA_HAS_FRAMEWORK 1" in features else [])
         assert names == ["application", "component:phy", "component:app", "component:mac"] + framework   # WP-G
         assert all(line.split(" ")[1].startswith("IOR:") for line in lines if line)
         server.proc.send_signal(signal.SIGTERM)

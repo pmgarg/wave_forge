@@ -8,7 +8,7 @@
   "messages": [
     {
       "id": "XcvrSampleBlock",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "description": "Block of complex baseband samples of one channel: iq holds count I/Q pairs (16-bit full scale). first_sample is the index of the first sample in its burst; time_ns is the transceiver time of that sample (receive side; ignored on transmit). flags: 1 burst start, 2 burst end, 4 time_ns valid",
       "fields": [
         {
@@ -56,7 +56,7 @@
     },
     {
       "id": "XcvrBurstReq",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "description": "Create a burst on the channels of channel_mask (bit c: channel c). direction: 0 transmit, 1 receive. when: 0 now (after the minimum lead time), 1 relative (end of the previous burst of that direction plus delay_ns), 2 absolute (at transceiver time start_ns), 3 strobed (at the next strobe on one of its channels plus delay_ns; dropped with error 10 when no strobe comes within strobe_timeout_ns). length_samples 0 keeps the burst open until stop. tuning_preset 65535 keeps the current tuning",
       "fields": [
         {
@@ -120,7 +120,7 @@
     },
     {
       "id": "XcvrBurstAck",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "description": "Answer to create or stop. status: 0 accepted, negative refused (-1 bad parameter, -2 late, -3 overlap, -4 silenced, -5 unknown burst, -6 not supported, -7 no room, -8 busy: a channel is resetting). planned_start_ns: transceiver time of the first sample (create; 0 for a strobed burst, whose start is known at the strobe) or of the end (stop)",
       "fields": [
         {
@@ -139,7 +139,7 @@
     },
     {
       "id": "XcvrTuneReq",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "description": "Store a tuning preset and apply it. apply: 0 now, 1 at transceiver time apply_at_ns, 2 store only (a burst that names the preset applies it at its start)",
       "fields": [
         {
@@ -226,7 +226,7 @@
     },
     {
       "id": "XcvrGainLock",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "description": "Freeze (lock true) or release the automatic gain control of the receive channels in channel_mask",
       "fields": [
         {
@@ -266,7 +266,7 @@
     },
     {
       "id": "XcvrTimeQuery",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "description": "Which transceiver time to read: 0 now, 1 start of the last burst that started, 2 time of the last strobe",
       "fields": [
         {
@@ -303,7 +303,7 @@
     },
     {
       "id": "XcvrEvent",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "description": "Something happened at transceiver time time_ns. kind: 1 transmit started, 2 transmit stopped, 3 receive started, 4 receive stopped, 5 silence on, 6 silence off, 7 reset done, 8 tuning applied, 9 channel state changed (direction 0 transmit or 1 receive, the channel in channel_mask, the new state: 0 idle, 1 tuning, 2 processing, 3 resetting), 10 strobe (time_ns: its capture time)",
       "fields": [
         {
@@ -334,7 +334,7 @@
     },
     {
       "id": "XcvrError",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "description": "A fault at transceiver time time_ns. code: 1 late start, 2 transmit underflow, 3 receive overflow, 4 burst overlap, 5 late tuning, 6 unknown burst, 7 not supported, 8 bad parameter, 9 transmit while silenced, 10 no strobe before the timeout, 11 busy (a channel is resetting). detail: how late in ns (saturated), the id of the overlapped burst, the timeout in ns, or a count",
       "fields": [
         {
@@ -379,7 +379,7 @@
     },
     {
       "id": "XcvrGainReport",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "description": "Receive gain of a channel in use from transceiver time from_ns (after a tuning, a lock change or an automatic gain control step), and whether its automatic gain control is locked",
       "fields": [
         {
@@ -411,7 +411,7 @@
     },
     {
       "id": "XcvrBurstControl",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "style": "operations",
       "description": "Create and terminate bursts (now, relative, absolute, strobed)",
       "operations": [
@@ -446,7 +446,7 @@
     },
     {
       "id": "XcvrManagement",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "style": "operations",
       "description": "Reset, radio silence and application strobe",
       "operations": [
@@ -474,21 +474,21 @@
     },
     {
       "id": "XcvrEvents",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "style": "push",
       "message": "XcvrEvent",
       "description": "Time-stamped notifications: processing started or stopped, silence, reset, tuning, channel state changes, strobes"
     },
     {
       "id": "XcvrErrors",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "style": "push",
       "message": "XcvrError",
       "description": "Time-stamped faults: late start, underflow, overflow, overlap, late tuning, strobe timeout"
     },
     {
       "id": "XcvrGain",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "style": "push",
       "message": "XcvrGainReport",
       "description": "Receive gain changes per channel stamped in transceiver time"

@@ -13,7 +13,10 @@ all: test
 test: $(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo $(OBJ_DIR)/wf_axis_register_slice/Vwf_axis_register_slice \
       $(OBJ_DIR)/wf_time_counter/Vwf_time_counter $(OBJ_DIR)/wf_axis_time_gate/Vwf_axis_time_gate \
       $(OBJ_DIR)/wf_sync_fifo_reg/Vwf_sync_fifo $(OBJ_DIR)/wf_sync_fifo_auto/Vwf_sync_fifo \
-      $(OBJ_DIR)/wf_cmd_mailbox/Vwf_cmd_mailbox
+      $(OBJ_DIR)/wf_cmd_mailbox/Vwf_cmd_mailbox \
+      $(OBJ_DIR)/wf_axis_stamp/Vwf_axis_stamp \
+      $(OBJ_DIR)/wf_axil_time_counter_coupled/Vwf_axil_time_counter \
+      $(OBJ_DIR)/wf_axil_time_counter_incr/Vwf_axil_time_counter
 	$(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo
 	$(OBJ_DIR)/wf_sync_fifo_reg/Vwf_sync_fifo
 	$(OBJ_DIR)/wf_sync_fifo_auto/Vwf_sync_fifo
@@ -21,6 +24,9 @@ test: $(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo $(OBJ_DIR)/wf_axis_register_slice/Vw
 	$(OBJ_DIR)/wf_time_counter/Vwf_time_counter
 	$(OBJ_DIR)/wf_axis_time_gate/Vwf_axis_time_gate
 	$(OBJ_DIR)/wf_cmd_mailbox/Vwf_cmd_mailbox
+	$(OBJ_DIR)/wf_axis_stamp/Vwf_axis_stamp
+	$(OBJ_DIR)/wf_axil_time_counter_coupled/Vwf_axil_time_counter
+	$(OBJ_DIR)/wf_axil_time_counter_incr/Vwf_axil_time_counter
 
 $(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo: $(HDL)/wf_sync_fifo.sv $(TB)/tb_wf_sync_fifo.cpp
 	@mkdir -p $(OBJ_DIR)/wf_sync_fifo
@@ -61,8 +67,33 @@ $(OBJ_DIR)/wf_axis_time_gate/Vwf_axis_time_gate: $(HDL)/wf_axis_time_gate.sv $(T
 $(OBJ_DIR)/wf_cmd_mailbox/Vwf_cmd_mailbox: $(HDL)/wf_cmd_mailbox.sv $(TB)/tb_wf_cmd_mailbox.cpp
 	@mkdir -p $(OBJ_DIR)/wf_cmd_mailbox
 	$(VERILATOR) --lint-only -Wall -GIDX_W=10 -GBASE=16 -GWORDS=4 --top-module wf_cmd_mailbox $(HDL)/wf_cmd_mailbox.sv
+	$(VERILATOR) --lint-only -Wall -GIDX_W=10 -GBASE=8 -GWORDS=1 --top-module wf_cmd_mailbox $(HDL)/wf_cmd_mailbox.sv
+	$(VERILATOR) --lint-only -Wall -GIDX_W=10 -GBASE=8 -GWORDS=64 --top-module wf_cmd_mailbox $(HDL)/wf_cmd_mailbox.sv
 	$(VERILATOR) $(VFLAGS) -GIDX_W=10 -GBASE=16 -GWORDS=4 --Mdir $(OBJ_DIR)/wf_cmd_mailbox \
 	    --top-module wf_cmd_mailbox $(HDL)/wf_cmd_mailbox.sv $(TB)/tb_wf_cmd_mailbox.cpp
+
+# FPGA-XCVR: TUSER time stamp of an AXI4-Stream master (lint is fatal)
+$(OBJ_DIR)/wf_axis_stamp/Vwf_axis_stamp: $(HDL)/wf_axis_stamp.sv $(TB)/tb_wf_axis_stamp.cpp
+	@mkdir -p $(OBJ_DIR)/wf_axis_stamp
+	$(VERILATOR) --lint-only -Wall --top-module wf_axis_stamp $(HDL)/wf_axis_stamp.sv
+	$(VERILATOR) $(VFLAGS) --Mdir $(OBJ_DIR)/wf_axis_stamp \
+	    --top-module wf_axis_stamp $(HDL)/wf_axis_stamp.sv $(TB)/tb_wf_axis_stamp.cpp
+
+# FPGA-XCVR: the PL time counter behind AXI4-Lite, host-coupled (adv_ns) and counting TIME_INCR
+AXIL_TIME := $(HDL)/wf_axil_time_counter.sv $(HDL)/wf_time_counter.sv
+$(OBJ_DIR)/wf_axil_time_counter_coupled/Vwf_axil_time_counter: $(AXIL_TIME) $(TB)/tb_wf_axil_time_counter.cpp
+	@mkdir -p $(OBJ_DIR)/wf_axil_time_counter_coupled
+	$(VERILATOR) --lint-only -Wall -GHOST_COUPLED=1 --top-module wf_axil_time_counter $(AXIL_TIME)
+	$(VERILATOR) $(VFLAGS) -GHOST_COUPLED=1 -GRESET_INCR=32\'h0A000000 --Mdir $(OBJ_DIR)/wf_axil_time_counter_coupled \
+	    -CFLAGS "-DTB_COUPLED=1 -DTB_RESET_INCR=0x0A000000u -DTB_NAME=tb_wf_axil_time_counter_coupled" \
+	    --top-module wf_axil_time_counter $(AXIL_TIME) $(TB)/tb_wf_axil_time_counter.cpp
+
+$(OBJ_DIR)/wf_axil_time_counter_incr/Vwf_axil_time_counter: $(AXIL_TIME) $(TB)/tb_wf_axil_time_counter.cpp
+	@mkdir -p $(OBJ_DIR)/wf_axil_time_counter_incr
+	$(VERILATOR) --lint-only -Wall -GHOST_COUPLED=0 --top-module wf_axil_time_counter $(AXIL_TIME)
+	$(VERILATOR) $(VFLAGS) -GHOST_COUPLED=0 -GRESET_INCR=32\'h0A000000 --Mdir $(OBJ_DIR)/wf_axil_time_counter_incr \
+	    -CFLAGS "-DTB_COUPLED=0 -DTB_RESET_INCR=0x0A000000u -DTB_NAME=tb_wf_axil_time_counter_incr" \
+	    --top-module wf_axil_time_counter $(AXIL_TIME) $(TB)/tb_wf_axil_time_counter.cpp
 
 clean:
 	rm -rf $(OBJ_DIR)

@@ -860,6 +860,7 @@ def _resolve_lowered(model: dict, deployment_id: str, pack: dict, diags: Diagnos
         elif soft:
             owner = next((p for p in soft if p["kind"] == "linux"), soft[0])
             time_ir = {"shared": True, "owner_process": owner["id"]}
+    channels_ir = sca_channels_ir(dep, dpath, ir_instances, ir_connections, diags)   # SCA-REST: several PDD channels (SCA96)
     if diags.has_errors:
         return None
     ir_domains = []
@@ -914,8 +915,60 @@ def _resolve_lowered(model: dict, deployment_id: str, pack: dict, diags: Diagnos
         ir["source_interfaces"] = source_interfaces
     if time_ir is not None:                 # WINNF-TIME2: absent unless the deployment asks for it
         ir["time"] = time_ir
+    if channels_ir is not None:             # SCA-REST: absent unless the deployment declares channels
+        ir["sca_channels"] = channels_ir
     ir["ir_digest"] = digest(ir)
     return ir
+
+
+def sca_channels_ir(dep: dict, dpath: str, ir_instances: list[dict], ir_connections: list[dict],
+                    diags) -> list[dict] | None:
+    """SCA-REST: the declared SCA channels of a deployment (PDD channels in ADD precedence order).
+
+    Each channel lists device and service instances of the deployment (all of them when `devices` is
+    omitted). E-CHAN-01: a name used twice. E-CHAN-02: an entry that is not a device or service
+    instance of this deployment. E-CHAN-03: no channel holds every device and service that an
+    application component is connected to, so create() could never allocate the application."""
+    declared = dep.get("sca_channels")
+    if not declared:
+        return None
+    kinds = {i["id"]: i["kind"] for i in ir_instances}
+    platform = [i["id"] for i in ir_instances if i["kind"] in ("device", "service")]
+    out, seen = [], set()
+    for n, ch in enumerate(declared):
+        cpath = f"{dpath}/sca_channels/{n}"
+        if ch["name"] in seen:
+            diags.error("E-CHAN-01", f"{cpath}/name", f"channel '{ch['name']}' is declared twice",
+                        "give every channel of the deployment its own name")
+        seen.add(ch["name"])
+        devices = ch.get("devices")
+        for k, ident in enumerate(devices or []):
+            if kinds.get(ident) not in ("device", "service"):
+                what = "an application component" if ident in kinds else "not an instance of this deployment"
+                diags.error("E-CHAN-02", f"{cpath}/devices/{k}",
+                            f"channel '{ch['name']}' lists '{ident}', which is {what}",
+                            "a channel holds device and service instances only")
+        entry = {"name": ch["name"], "devices": list(devices) if devices is not None else list(platform)}
+        if ch.get("description"):
+            entry["description"] = safe_text(ch["description"])
+        out.append(entry)
+    used = sca_channels_used({"instances": ir_instances, "connections": ir_connections})
+    if not diags.has_errors and not any(set(used) <= set(c["devices"]) for c in out):
+        diags.error("E-CHAN-03", f"{dpath}/sca_channels",
+                    f"no channel holds every device and service the application uses ({', '.join(used)})",
+                    "list all of them in at least one channel, or omit 'devices' for it")
+    return out
+
+
+def sca_channels_used(ir: dict) -> list[str]:
+    """SCA-REST: the device and service instances an application component is connected to."""
+    kinds = {i["id"]: i["kind"] for i in ir["instances"]}
+    used = set()
+    for conn in ir["connections"]:
+        ends = (conn["from"]["instance"], conn["to"]["instance"])
+        if any(kinds.get(e) == "application" for e in ends):
+            used.update(e for e in ends if kinds.get(e) in ("device", "service"))
+    return sorted(used)
 
 
 def ir_to_json(ir: dict) -> str:

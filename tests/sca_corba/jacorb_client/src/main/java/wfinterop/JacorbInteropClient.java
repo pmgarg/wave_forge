@@ -13,6 +13,10 @@
 //   With a "fileManager" line in the IOR file (WP-G) it also lists /domain/*.sad.xml through
 //   CF::FileManager; the stubs of CF_framework.idl are then used through reflection, so the
 //   client compiles without them too.
+//   With an "ODM_Channel" line (WP-G) a CosEventComm::PushConsumer of this client (OdmConsumer:
+//   a DSI servant, connected through DII requests on CosEventChannelAdmin) receives the
+//   ComponentChangeEventType ADDED that application.initialize publishes; connecting it twice
+//   is refused with CosEventChannelAdmin::AlreadyConnected.
 //
 // Usage: JacorbInteropClient <ior-file> [--frames N] [--component ID] [--timeout-ms MS]
 //
@@ -255,6 +259,7 @@ public final class JacorbInteropClient {
         // The file of the server: one "<name> IOR:..." line per object; "application" is the assembly.
         String found = null;
         String fileManagerIor = null;
+        String odmChannelIor = null;
         for (String l : Files.readAllLines(Paths.get(iorFile), StandardCharsets.US_ASCII)) {
             String[] parts = l.trim().split("\\s+");
             if (parts.length == 2 && parts[0].equals("application")) {
@@ -262,6 +267,9 @@ public final class JacorbInteropClient {
             }
             if (parts.length == 2 && parts[0].equals("fileManager")) {
                 fileManagerIor = parts[1];
+            }
+            if (parts.length == 2 && parts[0].equals("ODM_Channel")) {
+                odmChannelIor = parts[1];
             }
         }
         if (found == null) {
@@ -303,6 +311,23 @@ public final class JacorbInteropClient {
             final String fm = fileManagerIor;
             step("FileManager.list /domain/*.sad.xml", () -> listDomain(fm));
         }
+        final OdmConsumer odm = odmChannelIor == null ? null : new OdmConsumer(orb);
+        if (odm != null) {
+            final String channel = odmChannelIor;
+            if (step("ODM_Channel connect_push_consumer", () -> odm.connect(orb.string_to_object(channel)))) {
+                step("connect_push_consumer again", () -> {
+                    try {
+                        odm.connectProxy();
+                    } catch (Exception e) {
+                        if (OdmConsumer.ALREADY_CONNECTED.equals(OdmConsumer.userExceptionId(e))) {
+                            return "refused as expected: CosEventChannelAdmin::AlreadyConnected";
+                        }
+                        throw e;
+                    }
+                    throw new Failure("expected CosEventChannelAdmin::AlreadyConnected, the request was accepted");
+                });
+            }
+        }
         final ComponentEntry c = chosen[0];
         final PropertySet props = PropertySetHelper.narrow(c.componentObject);
         final ControllableInterface control = ControllableInterfaceHelper.narrow(c.componentObject);
@@ -313,6 +338,16 @@ public final class JacorbInteropClient {
                 return "";
             })) {
             return false;
+        }
+        if (odm != null) {
+            final long wait = timeoutMs;
+            step("ODM_Channel event", () -> {
+                String got = odm.waitFor("ComponentChangeEventType ADDED ", wait);
+                if (got == null) {
+                    throw new Failure("no ComponentChangeEventType ADDED within " + wait + " ms: " + odm.received());
+                }
+                return got;
+            });
         }
         step("query application (all)", () -> {
             PropertiesHolder all = new PropertiesHolder(new DataType[0]);
@@ -414,6 +449,9 @@ public final class JacorbInteropClient {
             }
             return "";
         });
+        if (odm != null) {
+            step("ODM_Channel disconnect_push_supplier", () -> odm.disconnect() + " event(s) received");
+        }
         step("application.releaseObject", () -> {
             a.releaseObject();
             return "the server ends";

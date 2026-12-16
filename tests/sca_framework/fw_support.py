@@ -35,6 +35,7 @@ NOT_SUPPORTED_LABEL = "not supported on a static deployment"
 # (the library) or a deployment with exactly one Linux process (the demo program).
 ALWAYS = ("framework/README.md", "framework/DomainManager.spd.xml", "framework/DeviceManager.spd.xml",
           "framework/ExecutableDevice.spd.xml", "framework/ComponentFactory.spd.xml",
+          "framework/PlatformComponentFactory.spd.xml",   # SCA-REST: the platform component factory
           "framework/idl/CF_framework.idl", "framework/include/CF/CFFramework.hpp",
           # WP-B: the standard event types and the push model, written for WaveForge
           "framework/idl/CF_StandardEvent.idl", "framework/idl/CosEventComm.idl")
@@ -59,13 +60,18 @@ LIBRARY = ("framework/CMakeLists.txt", "framework/include/wf_sca/Framework.hpp",
            # SCA-REST: event-channel connections of the SAD and DCDs (SCA88, SCA89)
            "framework/include/wf_sca/EventConnections.hpp", "framework/src/EventConnections.cpp",
            # SCA-REST: the platform devices of the DCDs deployed with execute parameters (SCA442)
-           "framework/include/wf_sca/PlatformDeployment.hpp", "framework/src/PlatformDeployment.cpp")
+           "framework/include/wf_sca/PlatformDeployment.hpp", "framework/src/PlatformDeployment.cpp",
+           # SCA-REST: the platform component factory of the DCD (SCA449, SCA438, SCA416)
+           "framework/include/wf_sca/PlatformComponentFactory.hpp", "framework/src/PlatformComponentFactory.cpp",
+           # WINNF-TIME2: TS-3004-aligned time service queries (header only)
+           "framework/include/wf_sca/TimeService.hpp")
 DEMO = ("framework/demo/sca_demo.cpp", "framework/demo/sca_demo_factories.inc",
         "framework/demo/sca_demo_files.inc",   # WP-E
         "framework/demo/sca_demo_events.inc",  # WP-B
         "framework/demo/sca_demo_plan.inc",    # WP-D
         "framework/demo/sca_demo_lifecycle.inc",   # B1
-        "framework/demo/sca_demo_screst.inc")   # SCA-REST: event-channel connections
+        "framework/demo/sca_demo_screst.inc",   # SCA-REST: event-channel connections
+        "framework/demo/sca_demo_time.inc")     # WINNF-TIME2: the time service steps
 # WP-F: a Linux process on the build machine plus an RTOS-simulator process with components:
 # the control-link proxies and sca_split_demo.
 SPLIT = ("framework/include/wf_sca/RemoteResource.hpp", "framework/src/RemoteResource.cpp",

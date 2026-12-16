@@ -6,9 +6,9 @@
     "audit.py": "24f9a0524cd64bb5a094b8eceb3188df5bf87a5231b93cda1613f7ba8042516c",
     "catalogue.py": "a0044942cd014fa33d475acb8008e0a0cc4bd18ccab496fe1a5dfc22421a2cfb",
     "jsonfmt.py": "7b9c6e029ca5156963d263844d3261fe8688491983c27cd80515527fa8526050",
-    "project.py": "c42440b9fab4eec698bc0e47f8575f35ae267996af46c362e98a881df51ad5d9",
+    "project.py": "6d5b5f7b55af4dd92a1f1ce1922a1b936a937ffd081999e805301c31099f1ca6",
     "proposals.py": "d3c4d0c744f3edc352544fee6d3235f389e23218bf2d92616d7a4e20dba14810",
-    "runner.py": "661aa064009fd3c13bff04c9966554e967596076b909cd30668e72c6864ee041",
+    "runner.py": "91f0c516596792e8868f584160fb250d4c3db0db4d5fc7c05df57058cc6a3d21",
     "tools.py": "164eb371a2f518d34802cd6d39e589c957acec9a4e2cf05628123035ee52b9ee"
   },
   "note": "Pinned sha256 of each tool's definition (name, effect, description, input and output schema) and of the source files that hold the handlers. Regenerate with `wf agent manifest --write` after a reviewed change.",

@@ -12,11 +12,13 @@ import copy
 import json
 import re
 import shutil
+import struct
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from native_support import REPO, generate, need_freertos, tree_digest, wf
+from native_support import GEN_FLAGS, REPO, RUNTIME, generate, need_freertos, need_tools, tree_digest, wf
 from wf import compiler
 from wf.diagnostics import Diagnostics
 from wf.time_types import (TIME_FIELDS, TIME_WIRE_BYTES, TIMEBASES, UNCERTAINTY_UNKNOWN, lower_time_properties,
@@ -253,6 +255,54 @@ def test_generated_docs_show_the_four_members(tmp_path):
     text = "\n".join(p.read_text() for p in (out / "gen" / "docs").glob("*.md"))
     for row in ("`at.ns` | `i64`", "`at.uncertainty_ns` | `u32`", "`at.tb` | `u16`", "`at.flags` | `u16`"):
         assert row in text, row
+
+
+def _wire(seq: int, ns: int, unc: int, tb: int, flags: int, mark: int) -> bytes:
+    """Stamp on the wire, from docs/contracts.md section 4 (independent of the generator)."""
+    return struct.pack("<IqIHHB", seq, ns, unc, tb, flags, mark)
+
+
+def test_the_codec_matches_the_wire_rules(tmp_path):
+    """The generated Stamp codec against bytes computed here; unknown timebase ids are malformed."""
+    need_tools("cc")
+    out = _gen(tmp_path, "one", "native")
+    common = out / "gen" / "common"
+    cases = [(1, 0, 0, 0, 0, 0), (0xFFFFFFFF, -1, 0xFFFFFFFE, 2, 1, 255), (7, 2**63 - 1, 1000, 47, 0xFFFF, 1),
+             (8, -2**63, 5, 16, 0, 2), (9, 123456789, 0, 3, 0, 3), (10, 5, 6, 32, 0, 4)]
+    bad_tb = [4, 15, 48, 0xFFFF]
+    lines = ['#include <stdio.h>', '#include <string.h>', '#include "Stamp.h"', "int main(void) {", "    int bad = 0;",
+             "    uint8_t buf[64]; size_t len = 0; Stamp m; Stamp back;"]
+    for i, (seq, ns, unc, tb, flags, mark) in enumerate(cases):
+        want = _wire(seq, ns, unc, tb, flags, mark)
+        hexes = ", ".join(f"0x{b:02x}" for b in want)
+        lines += [
+            "    memset(&m, 0, sizeof m);",
+            f"    m.seq = {seq}u; m.at.ns = INT64_C({ns}); m.at.uncertainty_ns = {unc}u;"
+            if ns != -2**63 else f"    m.seq = {seq}u; m.at.ns = INT64_MIN; m.at.uncertainty_ns = {unc}u;",
+            f"    m.at.tb = {tb}u; m.at.flags = {flags}u; m.mark = {mark}u;",
+            f"    {{ static const uint8_t want[] = {{{hexes}}};",
+            "      if (Stamp_encode(&m, buf, sizeof buf, &len) != WF_OK || len != sizeof want || memcmp(buf, want, len) != 0)"
+            f" {{ printf(\"encode {i}\\n\"); bad++; }}",
+            "      memset(&back, 0x5a, sizeof back);",
+            "      if (Stamp_decode(want, sizeof want, &back) != WF_OK || back.at.ns != m.at.ns ||"
+            " back.at.uncertainty_ns != m.at.uncertainty_ns || back.at.tb != m.at.tb || back.at.flags != m.at.flags ||"
+            f" back.seq != m.seq || back.mark != m.mark) {{ printf(\"decode {i}\\n\"); bad++; }}",
+            f"      if (Stamp_decode(want, sizeof want - 1u, &back) != WF_INVALID) {{ printf(\"short {i}\\n\"); bad++; }}",
+            "    }",
+        ]
+    for tb in bad_tb:
+        hexes = ", ".join(f"0x{b:02x}" for b in _wire(1, 2, 3, tb, 0, 4))
+        lines += [f"    {{ static const uint8_t frame[] = {{{hexes}}};",
+                  f"      if (Stamp_decode(frame, sizeof frame, &back) != WF_INVALID) {{ printf(\"tb {tb}\\n\"); bad++; }} }}"]
+    lines += ["    printf(\"bad %d\\n\", bad);", "    return bad != 0;", "}"]
+    driver = tmp_path / "driver.c"
+    driver.write_text("\n".join(lines) + "\n")
+    exe = tmp_path / "driver"
+    proc = subprocess.run(["cc", *GEN_FLAGS, f"-I{common}", f"-I{RUNTIME / 'include'}", str(driver),
+                           str(common / "Stamp_codec.c"), "-o", str(exe)], capture_output=True, text=True, timeout=300)
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    proc = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0 and "bad 0" in proc.stdout, proc.stdout
 
 
 # ------------------------------------------------------------------ end to end

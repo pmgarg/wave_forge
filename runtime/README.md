@@ -263,6 +263,36 @@ static memory of the process.
   PPS capture into software, and GNSS, PTP or NTP sources. On the host, references come from
   user code, tests or a simulated source.
 
+#### Time service, package 2 (WINNF-TIME2): `wf/wf_time_ext.h`
+
+- **One time table per deployment** (`wf_time_shared_open(deployment, owner, wait_ms)`,
+  generated when the deployment has `"time": {"shared": true}`): the mapped timebases (TAI/UTC,
+  specific, transceiver) and the TAI-UTC offset live in the POSIX shared-memory object
+  `/wf.time.<deployment>.<WF_RUN_ID>`, read and written through the same seqlocks. The first
+  Linux process owns it (creates it, copies its references in, removes it at the end); the
+  others, the FreeRTOS-simulator processes included, attach as peers. A reference provided in
+  one process is read by `wf_time_now` in every other. Terminal time stays each process's
+  clock; on the host all processes read `CLOCK_MONOTONIC`, so the table means the same
+  everywhere. Not shared: the terminal rate uncertainty and the subscribers. **Trust model:**
+  mode 0600 (same user only), no authentication: any attached process may write any entry, and
+  a wrong reference makes every process read a wrong time. A writer that dies inside a write
+  is detected after about 1 s (readers then see the entry as unknown, the next writer takes it
+  over). Only for processes on one host: `E-TIME-02` refuses the option when a process runs on
+  a target.
+- **Offset and rate between two timebases** (`wf_time_sync_estimate`, `wf_time_sync_apply`):
+  least squares over paired reads (terminal before, other counter, terminal after); reads with
+  a window above twice the smallest (+100 ns) are dropped; uncertainty = half the smallest
+  window + the largest residual; the rate needs three samples. `wf_time_sim_domain_set` /
+  `wf_time_sim_sample` simulate another domain's counter (offset, drift in ppb, read latency,
+  jitter) to test it on the host. The software half of a PS-PL or APU-RPU synchronisation;
+  reading the PL counter (`hdl/wf_time_counter.sv`) over MMIO and its latency need the board.
+- **Nanosecond stamps**: remote connections send their commit time in ns in the frame (see
+  "Frame"); the ingress and the handler get it unchanged across processes, and
+  `wf_time_msg_stamp(&t)` gives the stamp of the message being handled in TERMINAL time with
+  its uncertainty (WF_UNAVAILABLE outside a handler, in a timer handler and in a DIRECT
+  handler called from a thread that is no context). A frame without the flag gives µs, with
+  an uncertainty of 1000 ns (or the clock resolution, if coarser).
+
 ### Connections
 
 All three kinds share one loan pool of `queue_depth` blocks. A block is in exactly one place:
@@ -405,8 +435,9 @@ returned): the thread is still there and nothing is accounted.
   previous one (modulo 2^32): a replayed or reordered frame, or a sender that restarted. These
   frames are counted and still delivered; `wf run` shows both counters per connection.
 - Deadline and handler argument use the sender's commit time carried in the frame
-  (`send_time_us`). Sender and receiver must therefore share a clock, which holds for
-  processes on one Linux host and does not hold across real processors.
+  (`send_time_us`, and its sub-µs rest when the frame has `WF_FRAME_F_STAMP_NS`; see "Frame").
+  Sender and receiver must therefore share a clock, which holds for processes on one Linux
+  host and does not hold across real processors.
 - Somebody has to call poll. `wf_ingress_poll_handler` is a `wf_handler_fn` for that: use it
   as the function of a timer in the destination context with `instance` = the ingress.
   Concurrent polls of one ingress are safe; the second caller returns `WF_OK` at once.
@@ -672,8 +703,14 @@ Whoever looks for a run's objects by name (as `wf run` does when it cleans up) m
 ### Frame
 
 `u32 type_hash32 | u32 seq | u32 payload_len | u32 flags | u64 send_time_us`, little endian,
-followed by the encoded payload. `flags` is 0. `seq` counts frames accepted by the transport
-on one connection, starting at 0.
+followed by the encoded payload. `seq` counts frames accepted by the transport on one
+connection, starting at 0. `flags` was 0 until WINNF-TIME2 and every receiver ignored it;
+now bit 31 (`WF_FRAME_F_STAMP_NS`) says that bits 0..9 (`WF_FRAME_STAMP_SUBUS_MASK`) hold the
+sub-microsecond rest of the commit time, 0..999 ns: the commit time is `send_time_us * 1000 +
+rest`. The runtime's remote connections always set it. An older receiver ignores the flag and
+reads `send_time_us` as before; a frame of an older sender (no flag) is read in µs; a rest
+above 999 is ignored (µs only). Other bits stay 0. `wf_frame_stamp_write` /
+`wf_frame_stamp_read` (`wf/wf_time_ext.h`) write and read it.
 
 ### Trust model
 

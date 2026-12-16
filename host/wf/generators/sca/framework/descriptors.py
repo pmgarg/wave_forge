@@ -180,31 +180,43 @@ def dmd(fw: FwView) -> str:
 # --------------------------------------------------------------------------- PDD
 def pdd(fw: FwView) -> str:
     root = X("deploymentplatform")
+    # SCA-REST hook: one channel element per channel of the deployment (SCA96), in ADD precedence order.
+    several = len(fw.channels) > 1
     root.add("description", text=(
-        f"Deployment platform of board {fw.board} for deployment {fw.deployment} of model {fw.model}. A WaveForge "
-        "deployment is fixed at generation time, so there is one channel: the devices and services of every "
-        "device configuration of this deployment."))
-    channel = root.add("channel", [("name", fw.channel)])
-    devices = [c for c in fw.platform if c["kind"] == "device"]
-    services = [c for c in fw.platform if c["kind"] != "device"]
+        f"Deployment platform of board {fw.board} for deployment {fw.deployment} of model {fw.model}. " + (
+            f"The deployment declares {len(fw.channels)} channels; the application deployment descriptor gives "
+            "their precedence and create() takes the first that holds every device and service the application "
+            "uses." if several else
+            "A WaveForge deployment is fixed at generation time, so there is one channel: the devices and services "
+            "of every device configuration of this deployment.")))
     # WP-C hook: the platform devices the DCDs place (board aggregate, executable devices) are on the channel.
     platform_devices = [(name, i) for name, found in fw.dcd_instantiations.items() for i in found
                         if i["spd"] in ("framework/ExecutableDevice.spd.xml", "platform/BoardDevice.spd.xml")]
-    if devices or platform_devices:
-        dlist = channel.add("devicelist")
-        for name, inst in platform_devices:
-            dlist.comment(f"Platform device {inst['usagename']}, in {name}.")
-            dlist.add("deviceref", [("refid", inst["id"])])
-        for comp in devices:
-            dlist.comment(f"Device {comp['identifier']} ({comp['component']}), in {_dcd_of(fw, comp)}.")
-            dlist.add("deviceref", [("refid", comp["instantiation_id"])])
-    if services:
-        slist = channel.add("servicelist")
-        for comp in services:
-            slist.comment(f"Service {comp['identifier']} ({comp['component']}), in {_dcd_of(fw, comp)}.")
-            slist.add("serviceref", [("servicename", comp["registration_name"])])
-    if not devices and not services and not platform_devices:
-        channel.comment("This deployment has no device or service component.")
+    for ch in fw.channels:
+        channel = root.add("channel", [("name", ch["name"])])
+        if ch["description"]:
+            channel.comment(ch["description"])
+        if several:
+            channel.comment("It holds every device and service the application uses." if ch["hosts"] else
+                            f"It does not hold {', '.join(ch['lacks'])}, which the application uses: create() "
+                            "cannot allocate the application to it.")
+        devices = [c for c in ch["members"] if c["kind"] == "device"]
+        services = [c for c in ch["members"] if c["kind"] != "device"]
+        if devices or platform_devices:
+            dlist = channel.add("devicelist")
+            for name, inst in platform_devices:
+                dlist.comment(f"Platform device {inst['usagename']}, in {name}.")
+                dlist.add("deviceref", [("refid", inst["id"])])
+            for comp in devices:
+                dlist.comment(f"Device {comp['identifier']} ({comp['component']}), in {_dcd_of(fw, comp)}.")
+                dlist.add("deviceref", [("refid", comp["instantiation_id"])])
+        if services:
+            slist = channel.add("servicelist")
+            for comp in services:
+                slist.comment(f"Service {comp['identifier']} ({comp['component']}), in {_dcd_of(fw, comp)}.")
+                slist.add("serviceref", [("servicename", comp["registration_name"])])
+        if not devices and not services and not platform_devices:
+            channel.comment("This deployment has no device or service component.")
     return document(fw, f"Platform Deployment Descriptor of {fw.board}, deployment {fw.deployment}", root,
                     "platformdeployment.4.1.dtd")
 
@@ -220,9 +232,15 @@ def add(fw: FwView) -> str:
         f"Deployment precedence of application {fw.model}: the list has one entry because the deployment "
         f"({fw.deployment}) is fixed at generation time."))
     option = root.add("deploymentoption", [("deployedname", fw.model)])
-    option.add("description", text=(
-        f"The application of {fw.application_profile} is deployed on channel {fw.channel} of {fw.pdd_name}."))
-    option.add("channelref", [("refname", fw.channel)])
+    names = ", ".join(c["name"] for c in fw.channels)
+    option.add("description", text=(   # SCA-REST hook: every channel, in precedence order (SCA92, SCA95)
+        f"The application of {fw.application_profile} is deployed on channel {fw.channel} of {fw.pdd_name}."
+        if len(fw.channels) == 1 else
+        f"The application of {fw.application_profile} is deployed on the first of the channels {names} of "
+        f"{fw.pdd_name} that holds every device and service it uses; a DEPLOYMENT_CHANNEL deployment "
+        "dependency of create() takes precedence over this list (SCA96)."))
+    for ch in fw.channels:
+        option.add("channelref", [("refname", ch["name"])])
     return document(fw, f"Application Deployment Descriptor of {fw.model}", root, "applicationdeployment.4.1.dtd")
 
 
@@ -246,10 +264,19 @@ def manager_spd(fw: FwView, role: str) -> str:
                             "component factory): createComponent hands out the application component of the given "
                             "identifier once, which is already linked into the process; nothing is loaded; "
                             "releaseObject releases every component it handed out",
+        # SCA-REST hook (gap row 28): realised by pcf::PlatformComponentFactory
+        "PlatformComponentFactory": "CF::ComponentFactory, CF::LifeCycle and CF::ComponentIdentifier (a platform "
+                                    "component factory, SCA 4.1 3.1.3.5.2.5): started by the device manager with "
+                                    "COMPONENT_IDENTIFIER and COMPONENT_REGISTRY_IOR, createComponent hands out a "
+                                    "device or service of its DCD once (DEVICE_ID or SERVICE_NAME qualifier), which "
+                                    "is already linked into the process; nothing is loaded",
     }[role]
     header = "framework/include/wf_sca/Framework.hpp"
     if role == "ComponentFactory":   # WP-A: realised by ApplicationComponentFactory
         cls, header = "wf_sca::framework::ApplicationComponentFactory", "framework/include/wf_sca/ComponentFactory.hpp"
+    if role == "PlatformComponentFactory":   # SCA-REST hook
+        cls = "wf_sca::framework::pcf::PlatformComponentFactory"
+        header = "framework/include/wf_sca/PlatformComponentFactory.hpp"
     root.add("description", text=(
         f"Class {cls} ({header}): {interfaces}, as a static in-process facade "
         "over the WaveForge runtime's application manager. It is linked into the process; it is not loaded or "

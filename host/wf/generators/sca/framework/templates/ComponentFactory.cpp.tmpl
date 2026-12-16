@@ -40,7 +40,8 @@ bool knownChannel(const char *name) noexcept {
     const ComponentFactoryTables &t = componentFactoryTables();
     for (std::size_t i = 0; i < t.channelCount; i++) {
         if (same(name, t.channels[i])) {
-            return true;
+            // SCA-REST hook: a channel of the PDD that the application can be allocated to (SCA95)
+            return t.channelHosts == nullptr || t.channelHosts[i];
         }
     }
     return false;
@@ -289,6 +290,16 @@ bool deploymentChannelAccepted(const CF::Properties &deploymentDependencies, con
         return false;
     }
     return true;   // no DEPLOYMENT_CHANNEL: the ADD's preference (the one channel of the PDD)
+}
+
+const char *addChannel() noexcept {   // SCA-REST hook: the ADD's precedence order (SCA92, SCA95)
+    const ComponentFactoryTables &t = componentFactoryTables();
+    for (std::size_t i = 0; i < t.channelCount; i++) {
+        if (t.channelHosts == nullptr || t.channelHosts[i]) {
+            return t.channels[i];
+        }
+    }
+    return nullptr;
 }
 
 CF::Properties componentsInfo(const CF::ComponentSequence &components) noexcept {
