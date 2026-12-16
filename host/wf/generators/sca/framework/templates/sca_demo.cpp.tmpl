@@ -375,11 +375,24 @@ void tear_down(bool installed) {
     }
     for (std::size_t m = g_manager_count; m-- > 0;) {
         fw::DeviceManager &manager = *g_managers[m];
+        // The first device explicitly, the others through shutdown().
+        if (manager.deployedComponents().length > 0) {
+            const CF::ComponentSequence deployed = manager.deployedComponents();
+            const char *instance = deployed.items[deployed.length - 1].identifier;
+            const CF::FrameworkStatus status = manager.unregisterDevice(instance);
+            fw::DeviceAttributes attributes{};
+            const bool known = manager.deviceAttributes(instance, attributes) == CF::FrameworkStatus::OK;
+            if (!step(status == CF::FrameworkStatus::OK && (!known || !attributes.registered),
+                      "DeviceManager(%s).unregisterDevice(%s) -> %s: released", manager.label(), instance,
+                      CF::to_string(status))) {
+                why(manager.lastError());
+            }
+        }
         const std::size_t devices = manager.deployedComponents().length;
         const CF::FrameworkStatus status = manager.shutdown();
         if (!step(status == CF::FrameworkStatus::OK && manager.deployedComponents().length == 0,
-                  "DeviceManager(%s).shutdown: %u component(s) released and unregistered -> %s", manager.label(),
-                  static_cast<unsigned>(devices), CF::to_string(status))) {
+                  "DeviceManager(%s).shutdown: %u more component(s) released and unregistered -> %s",
+                  manager.label(), static_cast<unsigned>(devices), CF::to_string(status))) {
             why(manager.lastError());
         }
     }
