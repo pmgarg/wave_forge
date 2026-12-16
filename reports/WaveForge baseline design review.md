@@ -72,7 +72,7 @@ Stage 0 of the roadmap ends with "frozen schemas". Each change below alters a sc
 **Change.**
 - Make the stage 0 spike produce a written mapping: message port to SCA interface, native lifecycle to SCA lifecycle, properties, and where the bare-metal and FPGA parts sit behind a device proxy.
 - Add properties and port interface kinds to the schema at gate A.
-- Treat SCA 4.1 and IRSA as separate catalogues over one model.
+- Treat SCA 4.1 and IRSA as separate catalogues over one model, SCA 4.1 first (see the recorded decision below).
 - Record the Core Framework supplier as an explicit risk, with a small Lightweight-profile runtime of your own as the fallback.
 
 ### 4. Give each kind of link a default transport and a richer delivery vocabulary
@@ -185,13 +185,22 @@ No new architecture is needed. The recommended design is the baseline with these
 2. **Runtime:** the baseline's C11 ABI and four memory profiles, with a loan-based port API from version 1.
 3. **Links:** the baseline's plugin contract, plus link classes with default transports, deadline-aware delivery policies and a FAPI-style MAC-to-PHY template.
 4. **Platform:** board packs derived from the vendor hardware description through System Device Tree and Lopper; an existing register-map generator; Zephyr first.
-5. **SCA:** the baseline's claim discipline and external Core Framework first, plus a stage 0 mapping document, MHAL-style device proxies, IRSA as a second catalogue, and an own Lightweight runtime as the fallback.
+5. **SCA:** the baseline's claim discipline and external Core Framework first, plus a stage 0 mapping document for SCA 4.1, MHAL-style device proxies, IRSA as a second catalogue after the SCA gate, and an own Lightweight runtime as the fallback.
 6. **Verification:** the baseline's evidence gate, plus an emulation tier.
 7. **Agent:** the baseline's modes, broker and budgets, plus catalogue and typed edit tools and a prose-to-draft-model flow.
 8. **Roadmap:** a thin three-domain slice before the editor and the governance hardening.
 
-## Decisions for you
+## Decision recorded: SCA 4.1 first, IRSA second
 
-- **Is SCA the product or one backend?** The baseline positions WaveForge as a general heterogeneous-system tool for civilian SDR and telecom teams with SCA as a later backend. Your brief described an SCA waveform framework. Both readings work, but they order the roadmap differently, and SCA and IRSA customers are defence buyers.
-- **SCA 4.1, IRSA or both first?** This fixes the order of the catalogues and which test authority matters.
+The owner decided on 16 December 2026 that SCA 4.1 is the first standard and IRSA the second. What this fixes:
+
+- **Catalogue order.** The stage 0 mapping document, the schema additions in change 3 (properties, interface kinds) and the first standards backend all target SCA 4.1. The baseline's 91-row starter matrix, built from the JTEL application requirements list, stays the working trace.
+- **IRSA as data, not code.** IRSA becomes a second catalogue after the SCA backend passes its gate. To keep that cheap, nothing SCA-specific is hard-coded in the core model or generator: profiles, units of functionality, requirement tags and descriptor rules are loaded from a versioned catalogue. IRSA 1.0 is reported to be built on SCA 4.1, so most of the mapping should carry over, but that is not confirmed.
+- **One cheap IRSA task stays in stage 0.** Read IRSA-001 once and list where it departs from SCA 4.1. The aim is only to avoid a model decision that blocks IRSA later; no IRSA implementation is planned before the SCA gate.
+- **Test authority.** The authority that matters first is JTEL. Whether a non-US company can obtain JTEL testing was not found in the research, so confirm it early. Until an assessment exists the product stays an "SCA-targeting generator", as the baseline already says.
+- **Core Framework supplier.** With SCA first, the dependency on an external SCA 4.1 Core Framework (change 3) becomes the earliest commercial risk. Open that conversation, or decide on an own Lightweight-profile runtime, during stage 0.
+
+## Decisions still open
+
+- **Is SCA the product or one backend, and when does it arrive?** The baseline positions WaveForge as a general heterogeneous-system tool for civilian SDR and telecom teams, with SCA at gate D after the FPGA work. Your brief described an SCA waveform framework. Choosing SCA before IRSA does not settle whether the SCA backend moves earlier in the roadmap.
 - **Which board?** The baseline leaves it open (D01). Everything in changes 4, 6 and 7 assumes a Zynq UltraScale+ MPSoC class device.
