@@ -31,7 +31,9 @@ wf_status {{ c.id }}_on_release({{ c.id }} *self);
 /* Called after read-write property `prop_index` was set; return an error to reject the value. */
 wf_status {{ c.id }}_on_configure({{ c.id }} *self, uint32_t prop_index);
 {% for p in c.provides %}
-/* Provides port `{{ p.id }}` ({{ p.message }}), context `{{ p.context }}`. msg is valid during the call only. */
+/* Provides port `{{ p.id }}` ({{ p.message }}), context `{{ p.context }}`. msg is valid during the call only.{% if p.origin %}
+
+ * It {{ p.origin }}.{% endif %} */
 void {{ c.id }}_on_{{ p.id }}({{ c.id }} *self, const {{ p.message }} *msg);
 {% endfor %}
 {% for t in c.timers %}
@@ -43,7 +45,11 @@ void {{ c.id }}_on_timer_{{ t.id }}({{ c.id }} *self, uint64_t now_us);
 {% for p in c.uses %}
 /* Uses port `{{ p.id }}` ({{ p.message }}). Zero-copy: loan a block, fill it, commit (or cancel).
  * send copies *msg instead. WF_FULL means the bounded queue is full and nothing was
- * consumed; WF_UNAVAILABLE means the port is not connected in this deployment. */
+ * consumed; WF_UNAVAILABLE means the port is not connected in this deployment;
+ * WF_ERR_NOT_CONNECTED means the connection is disconnected for now (wf_app_disconnect):
+ * nothing was sent and the call was counted, try again later.{% if p.origin %}
+
+ * It {{ p.origin }}.{% endif %} */
 wf_status {{ c.id }}_{{ p.id }}_loan({{ c.id }} *self, {{ p.message }} **msg);
 wf_status {{ c.id }}_{{ p.id }}_commit({{ c.id }} *self, {{ p.message }} *msg);
 wf_status {{ c.id }}_{{ p.id }}_cancel({{ c.id }} *self, {{ p.message }} *msg);

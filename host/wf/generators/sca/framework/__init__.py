@@ -1,0 +1,89 @@
+"""SCA 4.1-aligned core framework facade and the platform/deployment descriptors (owner D).
+
+A sub-package of the SCA backend. `extend(view, artifacts)` is called once by the backend's
+entry module and returns the backend's artifacts plus:
+
+  gen/sca/framework/include/CF/CFFramework.hpp     framework control interfaces (C++ mapping)
+  gen/sca/framework/include/wf_sca/Framework.hpp   the static in-process facade over wf_app
+  gen/sca/framework/src/Framework.cpp, src/framework_tables.cpp
+  gen/sca/framework/demo/sca_demo.cpp              the SCA sequence on the generated waveform
+  gen/sca/framework/idl/CF_framework.idl           IDL of the framework control interfaces
+  gen/sca/framework/CMakeLists.txt, README.md
+  gen/sca/framework/DomainManager.spd.xml, DeviceManager.spd.xml
+  gen/sca/<Board>.dpd.xml, <Model>.dmd.xml, <Board>_<deployment>.pdd.xml, <Model>.add.xml
+
+It also appends an `add_subdirectory(framework)` block to the text of gen/sca/CMakeLists.txt.
+Everything is a pure function of the IR and of the backend's own artifacts (the SAD is read
+for its assembly controller, the IDL files for the names they already declare).
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+
+from wf.artifacts import Artifact
+from wf.generators.sca.common import View
+from wf.generators.sca.framework import code, descriptors, idl, readme
+from wf.generators.sca.framework.model import FwView
+
+BACKEND = "sca"
+PREFIX = "gen/sca/"
+DESCRIPTOR_SUFFIXES = (".dpd.xml", ".dmd.xml", ".pdd.xml", ".add.xml")
+
+# Where the structure of the descriptors and the names in the IDL were compared.
+REFERENCE = "https://github.com/Geontech/sca-jtnc (commit 9059fc29fb33, xml/dtd/*.4.1.dtd and idl/sca/CF/*.idl)"
+
+
+def owns(path: str) -> bool:
+    """True for the artifacts this sub-package produces (paths as in Artifact.path)."""
+    return path.startswith(PREFIX + "framework/") or (
+        path.startswith(PREFIX) and "/" not in path[len(PREFIX):] and path.endswith(DESCRIPTOR_SUFFIXES))
+
+
+def _art(path: str, content: str, origin: str) -> Artifact:
+    return Artifact(path=PREFIX + path, content=content, backend=BACKEND, origin=origin)
+
+
+def plan(view: View, backend_artifacts: list[Artifact]) -> list[Artifact]:
+    by_path = {a.path: a.content for a in backend_artifacts}
+    fw = FwView(view, by_path.get(PREFIX + view.sad_name()) if view.has_sad else None)
+    backend_idl = {p: t for p, t in by_path.items() if p.startswith(PREFIX + "idl/") and p.endswith(".idl")}
+    model = f"model:{view.model}"
+    out = [
+        _art(fw.dpd_name, descriptors.dpd(fw), f"board:{view.board}"),
+        _art(fw.dmd_name, descriptors.dmd(fw), model),
+        _art(fw.pdd_name, descriptors.pdd(fw), f"deployment:{view.deployment}"),
+        _art(fw.domain_manager_spd, descriptors.manager_spd(fw, "DomainManager"), "standard:sca"),
+        _art(fw.device_manager_spd, descriptors.manager_spd(fw, "DeviceManager"), "standard:sca"),
+    ]
+    if fw.has_application:
+        out.append(_art(fw.add_name, descriptors.add(fw), model))
+    idl_text, skipped = idl.framework_idl(fw.tool, REFERENCE, backend_idl)
+    out.append(_art("framework/idl/CF_framework.idl", idl_text, "standard:sca"))
+    out.append(_art("framework/include/CF/CFFramework.hpp", code.template("CFFramework.hpp.tmpl", fw), "standard:sca"))
+    has_code = fw.process is not None
+    if has_code:
+        out += [
+            _art("framework/include/wf_sca/Framework.hpp", code.template("Framework.hpp.tmpl", fw), "standard:sca"),
+            _art("framework/src/Framework.cpp", code.template("Framework.cpp.tmpl", fw), "standard:sca"),
+            _art("framework/src/framework_tables.cpp", code.tables_cpp(fw), f"deployment:{view.deployment}"),
+            _art("framework/CMakeLists.txt", code.cmakelists(fw), model),
+        ]
+        if fw.single_process:
+            out.append(_art("framework/demo/sca_demo.cpp", code.demo_cpp(fw), f"process:{fw.process_id}"))
+    out.append(_art("framework/README.md", readme.readme(fw, [a.path for a in out], skipped, REFERENCE), model))
+    return out
+
+
+def extend(view: View, artifacts: list[Artifact]) -> list[Artifact]:
+    """The backend's artifacts plus this sub-package's, sorted by path."""
+    mine = plan(view, artifacts)
+    result = []
+    hooked = any(a.path == PREFIX + "framework/CMakeLists.txt" for a in mine)
+    for art in artifacts:
+        if hooked and art.path == PREFIX + "CMakeLists.txt":
+            art = replace(art, content=code.hook_cmake(art.content))
+        result.append(art)
+    return sorted(result + mine, key=lambda a: a.path)
+
+
+__all__ = ["extend", "plan", "owns", "REFERENCE"]

@@ -1,0 +1,271 @@
+"""gen/sca/framework/README.md."""
+from __future__ import annotations
+
+from wf.generators.sca.common import md_table
+from wf.generators.sca.framework.descriptors import DRAFT
+from wf.generators.sca.framework.model import FwView
+
+DESCRIPTIONS = {
+    "CFFramework.hpp": "SCA 4.1 framework control interfaces as C++ abstract classes (namespace `CF`)",
+    "Framework.hpp": "The facade classes: `Node`, `DeviceManager`, `DomainManager`, `ApplicationFactory`, `Application`",
+    "Framework.cpp": "Their implementation over the runtime's `wf_app_*` functions",
+    "framework_tables.cpp": "This deployment as static tables (the compiled-in domain profile)",
+    "sca_demo.cpp": "Program that runs the complete SCA sequence on the generated waveform",
+    "CF_framework.idl": "IDL of the framework control interfaces",
+    "CMakeLists.txt": "Library `wf_sca_framework` and, for a one-process Linux deployment, executable `sca_demo`",
+    "README.md": "This file",
+    "DomainManager.spd.xml": "Software Package Descriptor of the facade's domain manager (referenced by the DMD)",
+    "DeviceManager.spd.xml": "Software Package Descriptor of the facade's device manager",
+}
+
+
+def _describe(path: str) -> str:
+    name = path.rsplit("/", 1)[-1]
+    if name.endswith(".dpd.xml"):
+        return f"Device Package Descriptor (DPD) of the board: {DRAFT}"
+    if name.endswith(".dmd.xml"):
+        return f"Domain Manager Configuration Descriptor (DMD): {DRAFT}"
+    if name.endswith(".pdd.xml"):
+        return f"Platform Deployment Descriptor (PDD): {DRAFT}"
+    if name.endswith(".add.xml"):
+        return f"Application Deployment Descriptor (ADD): {DRAFT}"
+    return DESCRIPTIONS.get(name, "")
+
+
+def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str) -> str:
+    ir = fw.ir
+    out: list[str] = []
+    w = out.append
+    w(f"# SCA 4.1-aligned core framework facade for {fw.model} (deployment {fw.deployment})")
+    w("")
+    w("A static, in-process facade shaped after the SCA 4.1 framework control interfaces, generated from the same "
+      "model as the rest of this output. It lets the generated waveform be driven the way an SCA core framework "
+      "drives an application (register devices, install, create, configure, start, stop, release) without "
+      "any dynamic memory after the freeze point.")
+    w("")
+    w("Status: SCA 4.1-aligned, not assessed. Nothing here has been checked against the official SCA 4.1 "
+      f"specification, DTD or IDL files as published by JTNC. The descriptors of this sub-package are {DRAFT}.")
+    w("")
+    w(f"- Model `{fw.model}`, digest `{ir['model_digest']}`; deployment `{fw.deployment}` on board `{fw.board}`")
+    w(f"- Generator: WaveForge {fw.tool}, IR `{ir['ir_digest']}`")
+    if fw.process_id:
+        w(f"- The C++ tables are generated for process `{fw.process_id}`"
+          + (" (the only process of this deployment)." if fw.single_process else
+             f"; the deployment has {len(ir['processes'])} processes."))
+    else:
+        w("- This deployment has no Linux process: only the descriptors, the IDL and the interface header are generated.")
+    w("")
+    w("## Files")
+    w("")
+    rows = [[f"`{p[len('gen/sca/'):]}`", _describe(p)] for p in sorted(paths + ["gen/sca/framework/README.md"])]
+    out.extend(md_table(["File (under `gen/sca/`)", "Content"], rows))
+    w("")
+    w("## What each class maps to in SCA 4.1")
+    w("")
+    out.extend(md_table(["Class (`wf_sca::framework`)", "SCA 4.1 interfaces (`CF::`)", "What it does here"], [
+        ["`Node`", "none (the operating environment of one process)",
+         "Wires the static assembly of the process, opens the links to other processes, marks the freeze point"],
+        ["`DeviceManager`", "`ComponentIdentifier`, `ComponentRegistry`, `FullComponentRegistry`, "
+                            "`DeploymentAttributes`, `ReleasableManager`",
+         "Registry of the devices and services of one CPU domain (one DCD). `registerDevice` initialises, configures "
+         "and registers one of them; `unregisterComponent` releases it; `shutdown` unregisters all and leaves the "
+         "domain; `deviceAttributes` reads operational, usage and admin state"],
+        ["`DomainManager`", "`DomainManager`, `DomainInstallation`, `ComponentRegistry`, `FullComponentRegistry`, "
+                            "`EventChannelRegistry` (declared)",
+         "`managers`, `applications`, `applicationFactories`; `installApplication` / `uninstallApplication` as table "
+         "operations; registry of platform components; `findComponent` stands in for the naming service"],
+        ["`ApplicationFactory`", "`ApplicationFactory`",
+         "`create()`: check the request, allocate device capacity, initialise the application components, configure "
+         "them from the assembly's property table, connect in connection-table order, create the execution contexts; "
+         "any failure undoes the steps before it"],
+        ["`Application`", "`ApplicationManager` (`LifeCycle`, `ControllableInterface`, `PropertySet`, "
+                          "`TestableInterface`, `PortAccessor`, attribute `name`), `DeploymentAttributes`",
+         "`start`, `stop`, `releaseObject`, `configure`, `query`, `runTest`, `connectUsesPorts`, `disconnectPorts` "
+         "(and the one-connection forms `connect`, `disconnect`)"],
+    ]))
+    w("")
+    w("Operation names are those of SCA 4.1 (`registerComponent`, `unregisterComponent`, `installApplication`, "
+      "`uninstallApplication`, `create`, `shutdown`, ...). `registerDevice` and `unregisterDevice` are the SCA 2.2.2 "
+      "names, kept as the device manager's start-up step for one component; the registration itself is "
+      "`registerComponent`.")
+    w("")
+    out.extend(md_table(["SCA 4.1 operation or attribute", "Facade", "Runtime call"], [
+        ["`ComponentRegistry::registerComponent`", "`DeviceManager::registerComponent`, `DomainManager::registerComponent`",
+         "none (table insert)"],
+        ["`FullComponentRegistry::unregisterComponent`", "`DeviceManager::unregisterComponent`",
+         "`wf_app_component_stop` when running, `wf_app_component_release`"],
+        ["device start-up of a DCD placement", "`DeviceManager::registerDevice`",
+         "`wf_app_component_initialize`, `wf_app_configure` per DCD value"],
+        ["`ReleasableManager::shutdown`", "`DeviceManager::shutdown`", "as `unregisterComponent`, for every component"],
+        ["`DeviceAttributes::operationalState`, `CapacityManagement::usageState`, `AdministratableInterface::adminState`",
+         "`DeviceManager::deviceAttributes`",
+         "`wf_app_operational_state`, `wf_app_usage_state`, `wf_app_admin_state`"],
+        ["`DomainInstallation::installApplication`", "`DomainManager::installApplication`", "none (table operation)"],
+        ["`DomainInstallation::uninstallApplication`", "`DomainManager::uninstallApplication`", "none (table operation)"],
+        ["`DomainManager::managers`, `applications`, `applicationFactories`", "same names", "none"],
+        ["`ApplicationFactory::create`", "`ApplicationFactory::create`",
+         "`wf_app_allocate_capacity`, `wf_app_component_initialize`, `wf_app_configure`, `wf_app_connect`, "
+         "the assembly's `wf_assembly_start_contexts`"],
+        ["`ControllableInterface::start`", "`Application::start`", "`wf_app_start`, the assembly's `wf_assembly_activate`"],
+        ["`ControllableInterface::stop`", "`Application::stop`", "the assembly's `wf_assembly_deactivate`, `wf_app_stop`"],
+        ["`LifeCycle::releaseObject`", "`Application::releaseObject`",
+         "`wf_app_disconnect`, `wf_app_component_release` in reverse order, `wf_app_deallocate_capacity`"],
+        ["`PropertySet::configure` / `query`", "`Application::configure` / `query`", "`wf_app_configure` / `wf_app_query`"],
+        ["`TestableInterface::runTest`", "`Application::runTest`", "`wf_app_component_run_test` on the assembly controller"],
+        ["`PortAccessor::connectUsesPorts` / `disconnectPorts`", "`Application::connectUsesPorts` / `disconnectPorts`",
+         "`wf_app_connect` / `wf_app_disconnect`"],
+        ["`DeploymentAttributes::deployedComponents`", "`DeviceManager::deployedComponents`, `Application::deployedComponents`",
+         "none"],
+    ]))
+    w("")
+    w("### The C++ mapping")
+    w("")
+    w("The same lightweight mapping as `include/CF/CF.hpp` of the adapter layer: no heap, no exceptions, no RTTI. "
+      "An IDL operation that returns a value returns `CF::FrameworkStatus` and delivers the value through a trailing "
+      "reference parameter; an IDL exception is a `CF::FrameworkStatus` value with the name of the exception; "
+      "`CF::ComponentType::componentObject` is an opaque pointer: a `wf_component` for a device, service or "
+      "application component, a `wf_sca::framework::DeviceManager`, `ApplicationFactory` or `Application` for "
+      "those types. `DomainManager::applicationFactory()` and `application()` return the typed pointers. "
+      "IDL `CF::Components` is named `CF::ComponentSequence` here.")
+    w("")
+    w("## What is static instead of dynamic, and why")
+    w("")
+    w("The product rule is zero dynamic memory after start-up and a deployment fixed at generation time. "
+      "An SCA core framework is dynamic by design: it parses the domain profile, loads and executes files, looks "
+      "objects up by name. Each of those was replaced by something decided at generation time:")
+    w("")
+    out.extend(md_table(["A dynamic core framework", "This facade", "Why"], [
+        ["Parses DMD, DCD, SAD, SPD, PRF at run time", "`src/framework_tables.cpp`: the same data as constant tables, "
+         "generated from the same model as the XML", "No parser, no file system, no allocation"],
+        ["`installApplication` reads a SAD file", "Marks the compiled-in assembly as installed; any other file name is "
+         "`INVALID_FILE_NAME`", "The set of applications is fixed"],
+        ["`create()` loads and executes component files on devices", "Components are linked into the process; `create()` "
+         "initialises, configures and connects them", "No loader, no process creation after start-up"],
+        ["Registries grow as components register", "Fixed-capacity tables sized from the model "
+         "(`WF_SCA_FW_MAX_MANAGERS`, `WF_SCA_FW_MAX_COMPONENTS`, `WF_SCA_FW_MAX_ALLOCATIONS`)", "Static storage only"],
+        ["Object references, naming service", "Pointers to objects with static storage; `DomainManager::findComponent` "
+         "by instance id or registration name", "One process, no ORB"],
+        ["Connections made from object references", "The runtime's static connection table; connect and disconnect "
+         "switch an entry on and off", "Ports and queues are static storage"],
+        ["Several instances of an application", "One instance; a released application is not created again in the same "
+         "process run", "Components are static objects with one life cycle"],
+        ["Threads created on demand", "`create()` creates the execution contexts once, before the freeze point; "
+         "a stopped application is not started again", "Thread creation allocates"],
+    ]))
+    w("")
+    w("The freeze point is `Node::freeze()`, called after `create()`: it freezes the heap guard and marks the calling "
+      "thread strict, so any allocation made by the facade or by a strict execution context afterwards is counted "
+      "as a violation (when the program is linked with the heap guard, `wf build --strict`).")
+    w("")
+    w("## What is not supported")
+    w("")
+    w("These exist in SCA 4.1 and are declared here; each returns `CF::FrameworkStatus::NOT_SUPPORTED`, which means "
+      "\"not supported on a static deployment\", or is absent as stated:")
+    w("")
+    out.extend(md_table(["SCA 4.1", "Here"], [
+        ["`CF::FileSystem`, `CF::FileManager`, `CF::File` (`DomainManager::fileMgr`)",
+         "`fileMgr()` returns a file manager whose every operation returns `NOT_SUPPORTED`; `CF::File` is IDL only"],
+        ["`CF::EventChannelRegistry` (`registerWithEventChannel`, `unregisterFromEventChannel`)", "`NOT_SUPPORTED`: no event service"],
+        ["`CF::ComponentFactory::createComponent`", "Declared in `CF/CFFramework.hpp`; no class realises it: components are linked in"],
+        ["`CF::LoadableInterface`, `CF::ExecutableInterface` during `create()`", "Not called: nothing is loaded or executed"],
+        ["Naming service, CORBA transport", "None. The CORBA transfer mechanism is a separate backend"],
+        ["`installApplication` of another profile", "`INVALID_FILE_NAME`"],
+        ["`executionAffinityAssignments` of `create()`", "`CREATE_APPLICATION_REQUEST_ERROR` when not empty: affinity is fixed by the model"],
+        ["External ports of the application (`getProvidesPorts`)", "The model declares none: `INVALID_PORT` for a named port"],
+        ["String, struct and sequence properties through the application manager", "Scalar properties only; use the component adapters for the others"],
+        ["Several processes", "The facade manages the components of one process; instances elsewhere are in the tables with `local = false`"],
+        ["Thread safety", "None: call the facade from one control thread"],
+    ]))
+    w("")
+    w("Device capacity: `create()` allocates one unit of every allocation-kind property of a device for each "
+      "application component connected to that device (the model has no `usesdevice` element yet). A "
+      "`deploymentDependencies` entry named `<property>` or `<device>.<property>` replaces the amount. "
+      "`releaseObject()` returns the capacity.")
+    if fw.capacities:
+        w("")
+        out.extend(md_table(["Device", "Allocation property", "Amount", "Reason"],
+                            [[f"`{c['device']}`", f"`{c['property']}`", c["amount"], c["reason"]] for c in fw.capacities]))
+    else:
+        w("In this deployment no device used by the application has an allocation-kind property, so nothing is allocated.")
+    if fw.skipped_properties:
+        w("")
+        w("Not applied through `configure` by the facade (the static initialisers of the generated assembly hold "
+          "their model values): "
+          + ", ".join(f"`{c}.{p}` ({t})" for c, p, t in fw.skipped_properties) + ".")
+    w("")
+    w("## This deployment")
+    w("")
+    w(f"Domain `{fw.domain_name}` (`{fw.dmd_name}`), application `{fw.model}` "
+      f"(`{fw.application_profile or 'no software assembly'}`), assembly controller "
+      f"`{fw.assembly_controller or '-'}`.")
+    w("")
+    out.extend(md_table(["Instance", "Component", "SCA component type", "Managed by", "In the tables' process"], [
+        [f"`{c['identifier']}`", f"`{c['component']}`", f"`{c['type']}`",
+         f"DeviceManager `{c['device_manager_label']}`" if c["device_manager"] else "ApplicationFactory / Application",
+         "yes" if c["local"] else ("no (FPGA)" if c["fpga"] else f"no (process `{c['process']}`)")]
+        for c in fw.components]))
+    w("")
+    w("## Running sca_demo")
+    w("")
+    if fw.single_process:
+        w(f"`sca_demo` links the same generated assembly and component libraries as `wf_{fw.process_id}` and runs "
+          "the SCA sequence: DeviceManager registers the devices, DomainManager installs the application, "
+          "`ApplicationFactory::create`, configure, start, traffic (counters read through `query`), disconnect and "
+          "reconnect of one connection, stop, `releaseObject`, uninstall, device manager shutdown. It prints one line "
+          "per step and exits with 1 when a step failed.")
+        w("")
+        w("```sh")
+        w("# from the WaveForge repository, OUT being this output directory")
+        w("PYTHONPATH=host python3 -m wf build OUT --strict     # builds build/sca/framework/sca_demo with the heap guard")
+        w("OUT/build/sca/framework/sca_demo                      # the complete sequence")
+        w("OUT/build/sca/framework/sca_demo --quiet              # steps only")
+        fail = fw.application[-1]["identifier"] if fw.application else "INSTANCE"
+        w(f"OUT/build/sca/framework/sca_demo --fail-initialize {fail}   # failure path: create() rolls back, exit code 1")
+        w("```")
+        w("")
+        w("Options: `--run-ms N` (how long traffic flows, default 200), `--traffic-ms N` (give up waiting for "
+          "traffic, default 3000), `--connection ID` (the connection to disconnect and reconnect), "
+          "`--fail-initialize INSTANCE`, `--quiet`. The last line is `SCA_DEMO_RESULT {...}` with the status, the "
+          "number of steps, the heap-guard state and the number of heap violations after the freeze point.")
+        w("")
+        w("`sca_demo` is built by `wf build` together with the SCA adapter library; when that library is not built "
+          "(no C++ compiler) neither is the demo. To run it as a ctest test, configure the build tree with "
+          "`-DWF_SCA_DEMO_CTEST=ON` and run `ctest -R sca_demo`.")
+    else:
+        w(f"No `sca_demo` is generated for this deployment: it has {len(ir['processes'])} process(es) "
+          f"({', '.join('`' + p['id'] + '`' for p in ir['processes'])}), and the demo runs the whole waveform in one "
+          "Linux process on the build machine. Generate a one-process Linux deployment of the same model to run it."
+          + (" The library `wf_sca_framework` is still built." if fw.process_id else ""))
+    w("")
+    w("## The descriptors of this sub-package")
+    w("")
+    w(f"All four are {DRAFT}.")
+    w("")
+    out.extend(md_table(["File", "Root element", "Content", "Refers to"], [
+        [f"`{fw.dpd_name}`", "`devicepkg`", "The board: one `hwdeviceregistration` with a child per execution domain",
+         "nothing"],
+        [f"`{fw.dmd_name}`", "`domainmanagerconfiguration`", "The domain and what its manager supports",
+         f"`{fw.domain_manager_spd}`, `{fw.pdd_name}`"],
+        [f"`{fw.pdd_name}`", "`deploymentplatform`", f"One channel `{fw.channel}`: the devices and services of this deployment",
+         "`componentinstantiation` ids and usage names of the DCD files"],
+        [f"`{fw.add_name}`" if fw.has_application else "(no ADD: no application)", "`deploymentprecedence`",
+         "One deployment option for the application", f"channel `{fw.channel}` of the PDD, the name of the SAD"],
+    ]))
+    w("")
+    w("How they were checked:")
+    w("")
+    w(f"- Element and attribute structure: against the DTD text of SCA 4.1 Appendix D-1 in a third-party copy, "
+      f"{reference}. The files there carry the JTNC release header (version 4.1, 20 August 2015); they were not "
+      "fetched from JTNC and have not been compared with the official files.")
+    w("- Meaning: the reading of `channel`, `deploymentoption`, the `domainmanagerconfiguration` attributes and the "
+      "hardware registration is WaveForge's and has not been reviewed against the specification text.")
+    w("- No `DOCTYPE` is declared, as in the other descriptors of this directory.")
+    w("- The software assembly and device configuration descriptors of the adapter layer do not yet point at these "
+      "files (`deploymentprefs`, `devicepkgfile`).")
+    w("")
+    w("`idl/CF_framework.idl` holds the framework control interfaces in IDL, written for WaveForge and compared "
+      f"with the Appendix C IDL of the same third-party copy; it is also {DRAFT}."
+      + (f" Left out because `../idl/CF_base.idl` already declares them: {', '.join('`' + s + '`' for s in skipped_idl)}."
+         if skipped_idl else ""))
+    w("")
+    return "\n".join(out)

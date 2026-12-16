@@ -59,19 +59,21 @@
         "type": "bool",
         "default": false,
         "access": "readwrite",
-        "description": "pass PDUs through unchanged"
+        "description": "Placeholder setting for a real algorithm; the reference logic forwards every PDU unchanged"
       },
       {
         "id": "gain",
         "type": "u16",
         "default": 1,
-        "access": "readwrite"
+        "access": "readwrite",
+        "description": "Placeholder setting for a real algorithm; the reference logic does not use it"
       },
       {
         "id": "processed",
         "type": "u32",
         "default": 0,
-        "access": "readonly"
+        "access": "readonly",
+        "description": "PDUs forwarded"
       }
     ],
     "implementations": [

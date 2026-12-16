@@ -49,21 +49,86 @@ def cmd_plan(args) -> int:
     return 0
 
 
+def _parse_backends(text: str | None) -> tuple[list[str] | None, str | None, int]:
+    """--backends as a list, or (None, message, exit code) when it cannot be used."""
+    if text is None:
+        return None, None, 0
+    names = [name.strip() for name in text.split(",")]
+    known = ", ".join(generators.KNOWN_BACKENDS)
+    if any(not name for name in names):
+        return None, f"--backends {text!r}: empty backend name; give a comma-separated list of: {known}", 2
+    unknown = [name for name in names if name not in generators.KNOWN_BACKENDS]
+    if unknown:
+        return None, f"--backends: unknown backend(s) {', '.join(unknown)}; known backends: {known}", 2
+    repeated = sorted({name for name in names if names.count(name) > 1})
+    if repeated:
+        return None, f"--backends: backend(s) named more than once: {', '.join(repeated)}", 2
+    missing = [name for name in names if name not in generators.available_backends()]
+    if missing:
+        return None, f"backend(s) not available in this installation: {', '.join(missing)}", 3
+    return names, None, 0
+
+
+def _print_generate_summary(summary: dict, out: Path) -> None:
+    changed = len(summary["updated"])
+    print(f"generated {len(summary['written'])} file(s) ({changed} changed, {len(summary['unchanged'])} unchanged) "
+          f"with backends {summary['backends_with_files']}; "
+          f"kept {len(summary['kept_user_files'])} user file(s); removed {len(summary['removed'])}")
+    user_dir = Path(summary["user_dir"])
+
+    def user_path(rel: str) -> Path:
+        return user_dir.joinpath(*Path(rel).parts[1:])
+    for rel in summary["created_user_files"]:
+        print(f"  new user template: {user_path(rel)} (yours from now on; wf will not write it again)")
+    for rel in summary["orphan_user_files"]:
+        print(f"  orphan user file: {user_path(rel)} (its component or implementation is no longer part of this "
+              "model and deployment; wf never deletes user files)")
+    for rel in summary["orphan_user_dirs"]:
+        print(f"  orphan user directory: {user_path(rel)} (no component of that name in the model)")
+    from wf.artifacts import format_user_code_report
+    for line in format_user_code_report(summary["user_code"], out):
+        print(f"  user code: {line}")
+    if summary["kept_other_backends"]:
+        note = f"  note: {len(summary['kept_other_backends'])} file(s) of backends that did not run were left as they are"
+        if summary["stale_backends"]:
+            note += (f"; the files of {', '.join(summary['stale_backends'])} come from another state of the model: "
+                     "run `wf generate` without --backends to refresh them")
+        print(note + " (--prune removes them)")
+    if summary["unknown_files"]:
+        shown = ", ".join(summary["unknown_files"][:5]) + (", ..." if len(summary["unknown_files"]) > 5 else "")
+        print(f"  note: {len(summary['unknown_files'])} file(s) under gen/ were not written by wf generate and were "
+              f"left alone: {shown}")
+
+
 def cmd_generate(args) -> int:
+    """Exit codes: 0 ok, 2 model, argument or output directory unusable, 3 a backend is not
+    installed, 4 generated files were edited by hand, 5 internal error."""
+    import os
+    from wf.artifacts import OutputError
+    backends, problem, code = _parse_backends(args.backends)
+    if problem:
+        print(f"wf generate: {problem}", file=sys.stderr)
+        return code
+    if getattr(args, "prune", False) and backends is None:
+        print("wf generate: --prune only makes sense with --backends", file=sys.stderr)
+        return 2
     ir, diags = compiler.compile_file(Path(args.model), args.deployment, _pack_dirs(args))
     _print_diags(diags, False)
     if ir is None:
         return 2
-    backends = args.backends.split(",") if args.backends else None
-    if backends:
-        unknown = [b for b in backends if b not in generators.available_backends()]
-        if unknown:
-            print(f"backend(s) not available: {', '.join(unknown)}", file=sys.stderr)
-            return 3
+    # Both directories are made absolute here, so nothing later depends on the current directory.
+    out = Path(os.path.abspath(args.out))
+    user_dir = Path(os.path.abspath(args.user_dir)) if args.user_dir else Path(args.model).resolve().parent / "user"
     try:
-        user_dir = Path(args.user_dir) if args.user_dir else Path(args.model).resolve().parent / "user"
-        summary = compiler.generate(ir, Path(args.out), backends, force=args.force, user_dir=user_dir)
+        summary = compiler.generate(ir, out, backends, force=args.force, user_dir=user_dir,
+                                    prune=getattr(args, "prune", False))
+    except OutputError as exc:
+        print(f"wf generate: {exc}", file=sys.stderr)
+        return 2
     except GenerationConflict as exc:
+        if not getattr(exc, "paths", None):
+            print(f"wf generate: internal error: {exc}", file=sys.stderr)
+            return 5
         print(f"generation conflict: {exc}", file=sys.stderr)
         return 4
     except ValueError as exc:
@@ -71,9 +136,19 @@ def cmd_generate(args) -> int:
         # an FPGA register map that does not fit). Report it as an error, not as a traceback.
         print(f"ERROR   E-GEN-01  backend refused the model: {exc}", file=sys.stderr)
         return 2
-    print(json.dumps(summary, indent=2) if args.json else
-          f"generated {len(summary['written'])} file(s) with backends {summary['backends']}; "
-          f"kept {len(summary['kept_user_files'])} user file(s); removed {len(summary['removed'])}")
+    except OSError as exc:
+        print(f"wf generate: cannot write the output: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:   # noqa: BLE001 - a defect in a backend must not look like a user error
+        if os.environ.get("WF_DEBUG"):
+            raise
+        print(f"wf generate: internal error in a generator backend: {type(exc).__name__}: {exc} "
+              "(set WF_DEBUG=1 for the traceback)", file=sys.stderr)
+        return 5
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        _print_generate_summary(summary, out)
     return 0
 
 
@@ -124,7 +199,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", required=True)
     p.add_argument("--backends", help="comma-separated subset of: " + ",".join(generators.KNOWN_BACKENDS))
     p.add_argument("--user-dir", help="directory of user-owned code (default: <model dir>/user)")
-    p.add_argument("--force", action="store_true", help="overwrite hand-edited generated files")
+    p.add_argument("--force", action="store_true",
+                   help="overwrite hand-edited generated files, a gen/ directory without a manifest, "
+                        "or a damaged manifest")
+    p.add_argument("--prune", action="store_true",
+                   help="with --backends: remove the generated files of the backends that are not listed "
+                        "(default: leave them alone)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_generate)
 

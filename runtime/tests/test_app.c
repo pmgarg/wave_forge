@@ -339,6 +339,32 @@ static void test_log(void)
     CHECK_EQ(wf_heap_violations(), 0);
 }
 
+/* The verdict of a run while nobody reports a failure (test_verdict covers the failing side:
+ * a reported failure turns the exit status of the process into 1). */
+static void test_result_ok(void)
+{
+    static wf_app app; /* no components needed */
+    char reason[WF_RESULT_REASON_MAX];
+    memset(reason, 'x', sizeof(reason));
+    CHECK_EQ(wf_app_result(&app, reason, sizeof(reason)), WF_RESULT_NONE);
+    CHECK_EQ(reason[0], '\0');
+    CHECK_EQ(wf_app_result(NULL, reason, sizeof(reason)), WF_RESULT_NONE);
+    CHECK_EQ(wf_app_result(&app, NULL, 0u), WF_RESULT_NONE);
+    wf_app_report_result(NULL, true, "ignored");
+    wf_app_report_result(&app, true, "received 100 of 100");
+    CHECK_EQ(wf_app_result(&app, reason, sizeof(reason)), WF_RESULT_OK);
+    CHECK(strcmp(reason, "received 100 of 100") == 0);
+    wf_app_report_result(&app, true, "another component is happy too");
+    wf_app_report_result(&app, true, NULL);
+    CHECK_EQ(wf_app_result(&app, reason, sizeof(reason)), WF_RESULT_OK);
+    CHECK(strcmp(reason, "received 100 of 100") == 0); /* the first reason stays */
+    char small[9];
+    CHECK_EQ(wf_app_result(&app, small, sizeof(small)), WF_RESULT_OK);
+    CHECK(strcmp(small, "received") == 0);             /* cut to the buffer, terminated */
+    CHECK_EQ(wf_exit_code(0), 0);
+    CHECK_EQ(wf_exit_code(7), 7);
+}
+
 int wf_main(int argc, char **argv)
 {
     (void)argc;
@@ -352,6 +378,7 @@ int wf_main(int argc, char **argv)
     RUN(test_properties);
     RUN(test_wait);
     RUN(test_log);
+    RUN(test_result_ok);
     wf_runtime_shutdown();
     return wf_test_finish("test_app");
 }

@@ -137,7 +137,7 @@ target_link_libraries(wf_corba_adapters PUBLIC wf_runtime)
 target_compile_features(wf_corba_adapters PUBLIC cxx_std_17)
 
 # ---- servants ---------------------------------------------------------------------------
-add_library(wf_corba_servants STATIC src/servants.cpp)
+add_library(wf_corba_servants STATIC src/servants.cpp src/property_layouts.cpp)
 target_include_directories(wf_corba_servants PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(wf_corba_servants PUBLIC wf_corba_stubs wf_corba_adapters)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -148,6 +148,7 @@ endif()
 @SERVERS@
 # ---- the client -------------------------------------------------------------------------
 add_executable(sca_corba_client client/sca_corba_client.cpp)
+target_include_directories(sca_corba_client PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(sca_corba_client PRIVATE wf_corba_stubs)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(sca_corba_client PRIVATE -Wall -Wextra)

@@ -108,3 +108,51 @@ class _LocalServer:
 
 def local_server() -> _LocalServer:
     return _LocalServer()
+
+
+SHOWCASE = repo_root() / "examples" / "sca_showcase" / "model.json"
+
+
+def new_shapes(ref: dict) -> dict:
+    """The reference model extended with the SCA-completion shapes, on the host_linux deployment only.
+
+    Adds string, struct and sequence properties, an allocation-kind property, a request_reply
+    interface (mac -> phy) and an operations interface (app -> mac) with handlers written for the
+    lowered port ids, as the loader expects.
+    """
+    m = copy.deepcopy(ref)
+    m["messages"] += [
+        {"id": "TuneReq", "version": "1.0.0", "fields": [{"id": "corr", "type": "u16"}, {"id": "freq_hz", "type": "u64"}]},
+        {"id": "TuneAck", "version": "1.0.0", "fields": [{"id": "corr", "type": "u16"}, {"id": "ok", "type": "bool"}]},
+        {"id": "SlotReq", "version": "1.0.0", "fields": [{"id": "corr", "type": "u16"}, {"id": "slot", "type": "u8"}]},
+        {"id": "SlotAck", "version": "1.0.0", "fields": [{"id": "corr", "type": "u16"}]},
+        {"id": "FlushCmd", "version": "1.0.0", "fields": [{"id": "what", "type": "u8"}]}]
+    m["interfaces"] += [
+        {"id": "RadioControl", "version": "1.0.0", "style": "request_reply", "request": "TuneReq", "reply": "TuneAck"},
+        {"id": "MacMgmt", "version": "1.0.0", "style": "operations",
+         "operations": [{"id": "set_slot", "request": "SlotReq", "reply": "SlotAck"},
+                        {"id": "flush", "request": "FlushCmd"}]}]
+    comps = {c["id"]: c for c in m["components"]}
+    app, mac, phy = comps["AppSource"], comps["MacScheduler"], comps["PhyLoopback"]
+    app["ports"] += [{"id": "mgmt", "direction": "uses", "interface": "MacMgmt"}]
+    mac["ports"] += [{"id": "mgmt", "direction": "provides", "interface": "MacMgmt"},
+                     {"id": "radio", "direction": "uses", "interface": "RadioControl"}]
+    phy["ports"] += [{"id": "ctl", "direction": "provides", "interface": "RadioControl"}]
+    app["properties"] += [
+        {"id": "waveform_name", "type": "string", "max_length": 31, "default": "demo", "access": "readwrite"},
+        {"id": "channel", "type": "struct", "access": "readwrite",
+         "fields": [{"id": "freq_hz", "type": "u64", "default": 2400000000},
+                    {"id": "label", "type": "string", "max_length": 15, "default": "ch0"}]},
+        {"id": "hop_set", "type": "sequence", "elem": "u32", "max_count": 16, "default": [1, 2, 3], "access": "readwrite"}]
+    for comp, ports in ((app, ["mgmt_set_slot_reply"]), (mac, ["mgmt_set_slot", "mgmt_flush", "radio_call_reply"]),
+                        (phy, ["ctl_call"])):
+        for impl in comp["implementations"]:
+            if impl["target_kind"] != "fpga":
+                impl["handlers"] += [{"port": p, "context": impl["contexts"][0]["id"]} for p in ports]
+    m["assembly"]["connections"] += [
+        {"id": "c_mgmt", "from": "app.mgmt", "to": "mac.mgmt", "class": "control", "queue_depth": 4, "overflow": "drop_new"},
+        {"id": "c_radio", "from": "mac.radio", "to": "phy.ctl", "class": "control", "queue_depth": 4, "overflow": "drop_new"}]
+    m["deployments"] = [d for d in m["deployments"] if d["id"] == "host_linux"]
+    m["deployments"][0]["bindings"] += [{"connection": "c_mgmt", "transport": "local_queue"},
+                                        {"connection": "c_radio", "transport": "local_queue"}]
+    return m

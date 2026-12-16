@@ -2,36 +2,101 @@
   "library_version": "0.1.0",
   "title": "Traffic generator",
   "summary": "Sends PDUs at a fixed rate from a periodic timer. One output; connect it to anything that accepts PduPush.",
-  "tags": ["source", "application"],
+  "tags": [
+    "source",
+    "application"
+  ],
   "messages": [
     {
       "id": "Pdu",
       "version": "1.0.0",
       "description": "Application protocol data unit",
       "fields": [
-        {"id": "seq", "type": "u32"},
-        {"id": "dst", "type": "u16"},
-        {"id": "payload", "type": "bytes", "max_bytes": 256}
+        {
+          "id": "seq",
+          "type": "u32"
+        },
+        {
+          "id": "dst",
+          "type": "u16"
+        },
+        {
+          "id": "payload",
+          "type": "bytes",
+          "max_bytes": 256
+        }
       ]
     }
   ],
   "interfaces": [
-    {"id": "PduPush", "version": "1.0.0", "style": "push", "message": "Pdu"}
+    {
+      "id": "PduPush",
+      "version": "1.0.0",
+      "style": "push",
+      "message": "Pdu"
+    }
   ],
   "component": {
     "id": "TrafficGenerator",
     "kind": "application",
     "description": "Generates PDUs on a periodic timer until total_pdus have been sent (0 = no limit). The payload pattern is user logic.",
     "ports": [
-      {"id": "out", "direction": "uses", "interface": "PduPush"}
+      {
+        "id": "out",
+        "direction": "uses",
+        "interface": "PduPush"
+      }
     ],
     "properties": [
-      {"id": "total_pdus", "type": "u32", "default": 1000, "access": "readwrite", "description": "PDUs to send; 0 sends until stopped"},
-      {"id": "payload_len", "type": "u16", "default": 64, "access": "readwrite", "description": "Payload bytes per PDU (at most 256)"},
-      {"id": "dst", "type": "u16", "default": 0, "access": "readwrite", "description": "Destination address written into each PDU"},
-      {"id": "enabled", "type": "bool", "default": true, "access": "readwrite", "description": "Pause generation without stopping the component"},
-      {"id": "pdus_sent", "type": "u32", "default": 0, "access": "readonly", "description": "PDUs handed to the output so far"},
-      {"id": "send_full", "type": "u32", "default": 0, "access": "readonly", "description": "Sends refused because the link was full"}
+      {
+        "id": "total_pdus",
+        "type": "u32",
+        "default": 1000,
+        "access": "readwrite",
+        "description": "PDUs to send; 0 sends until stopped"
+      },
+      {
+        "id": "payload_len",
+        "type": "u16",
+        "default": 64,
+        "access": "readwrite",
+        "description": "Payload bytes per PDU (at most 256)"
+      },
+      {
+        "id": "dst",
+        "type": "u16",
+        "default": 0,
+        "access": "readwrite",
+        "description": "Destination address written into each PDU"
+      },
+      {
+        "id": "dst_step",
+        "type": "u16",
+        "default": 0,
+        "access": "readwrite",
+        "description": "Added to dst for every PDU sent (wraps at 16 bits); 0 keeps one destination"
+      },
+      {
+        "id": "enabled",
+        "type": "bool",
+        "default": true,
+        "access": "readwrite",
+        "description": "Pause generation without stopping the component"
+      },
+      {
+        "id": "pdus_sent",
+        "type": "u32",
+        "default": 0,
+        "access": "readonly",
+        "description": "PDUs handed to the output so far"
+      },
+      {
+        "id": "send_full",
+        "type": "u32",
+        "default": 0,
+        "access": "readonly",
+        "description": "Sends refused because the link was full"
+      }
     ],
     "implementations": [
       {
@@ -40,10 +105,19 @@
         "language": "c",
         "memory_profile": "INIT_ONLY",
         "contexts": [
-          {"id": "gen", "priority": 20, "stack_bytes": 65536}
+          {
+            "id": "gen",
+            "priority": 20,
+            "stack_bytes": 65536
+          }
         ],
         "timers": [
-          {"id": "tick", "period_us": 1000, "overrun": "skip", "context": "gen"}
+          {
+            "id": "tick",
+            "period_us": 1000,
+            "overrun": "skip",
+            "context": "gen"
+          }
         ],
         "handlers": []
       },
@@ -53,10 +127,19 @@
         "language": "c",
         "memory_profile": "NO_HEAP",
         "contexts": [
-          {"id": "gen", "priority": 3, "stack_bytes": 4096}
+          {
+            "id": "gen",
+            "priority": 3,
+            "stack_bytes": 4096
+          }
         ],
         "timers": [
-          {"id": "tick", "period_us": 1000, "overrun": "skip", "context": "gen"}
+          {
+            "id": "tick",
+            "period_us": 1000,
+            "overrun": "skip",
+            "context": "gen"
+          }
         ],
         "handlers": []
       }

@@ -318,6 +318,90 @@ wf_status wf_app_set_operational_state(wf_app *app, const char *identifier, wf_o
   fixed-size buffers of `desc.bytes`.
 - The header is usable from C++ as before.
 
+### Additions after the new-user review (F-01, F-24, F-26, F-27, F-28)
+
+All implemented and tested; additive, no existing signature changed.
+
+**F-26, missed count of a timer call (for K).** The generated hook signature stays.
+
+```c
+uint64_t wf_timer_call_missed(void);   /* call it inside a timer hook */
+```
+
+Returns how many missed periods the running timer call accounts for: 0 when on time; under
+`skip` the single late call returns the number of dropped periods; under `coalesce` the
+catch-up call returns the number of missed periods it stands for and the current-period call
+that follows returns 0. Every missed period is reported to exactly one call. 0 outside a timer
+hook. The generated component header should document it next to `on_timer_<t>`; the period is
+not passed by the runtime, so a constant for it in the generated header would help users.
+
+**F-28, requested versus effective scheduling (for K / T: one report line per context).**
+
+```c
+typedef enum { WF_SCHED_OTHER = 0, WF_SCHED_FIFO, WF_SCHED_RR, WF_SCHED_RTOS } wf_sched_policy;
+typedef enum { WF_SCHED_APPLIED = 0, WF_SCHED_NOT_ENABLED, WF_SCHED_DENIED, WF_SCHED_UNSUPPORTED,
+               WF_SCHED_PARTIAL, WF_SCHED_NOT_STARTED } wf_sched_result;
+typedef struct {
+    bool started;
+    wf_sched_policy requested_policy, effective_policy;
+    uint32_t requested_priority, effective_priority;
+    wf_sched_result priority_result;
+    uint32_t requested_cpus, effective_cpus;
+    wf_sched_result affinity_result;
+} wf_context_sched;
+wf_status wf_context_get_sched(const wf_context *ctx, wf_context_sched *out);
+size_t wf_context_sched_str(const wf_context *ctx, char *buf, size_t cap);   /* one line, no newline */
+const char *wf_sched_policy_str(wf_sched_policy policy);
+const char *wf_sched_result_str(wf_sched_result result);
+```
+
+Example lines (real output): `rx: requested FIFO 40, got OTHER 0 (WF_RT_SCHED not set); no
+affinity requested, runs on 4 cpu(s)` and `rx: requested OTHER 0, got OTHER 0; affinity 1 cpu(s)
+requested, not applied (not possible on this target), runs on 4 cpu(s)`. On Linux a priority
+above 0 is a request for `SCHED_FIFO`, attempted only with `WF_RT_SCHED=1` in the environment.
+The values stay readable after `wf_context_stop`. The runtime prints nothing by itself (it has
+no end-of-run report): the generated `wf_main` should print `wf_context_sched_str` for every
+context, or put the struct fields into `WF_RESULT`. A CPU index the board does not have is
+reported here at run time; the `E-`/`W-` diagnostic at validation time is the model tooling's.
+
+**F-24, verdict of a run (for K and T).**
+
+```c
+#define WF_RESULT_REASON_MAX 96u
+typedef enum { WF_RESULT_NONE = 0, WF_RESULT_OK = 1, WF_RESULT_FAILED = 2 } wf_run_result;
+void wf_app_report_result(wf_app *app, bool ok, const char *reason);     /* any hook or handler, any thread */
+wf_run_result wf_app_result(wf_app *app, char *reason, size_t cap);      /* copies the reason */
+int wf_exit_code(int wf_main_result);
+```
+
+A failure is final and keeps its first reason; without a failure the result is OK once anybody
+reported ok (first reason kept); NONE when nobody reported. Exit status: both platform entry
+points return `wf_exit_code(wf_main(...))`, which is 1 when `wf_main` returned 0 but any
+application of the process has a reported failure, and `wf_main`'s own value otherwise. So a
+component can fail the run from `on_stop` and still return `WF_OK`, and the generated
+lifecycle test (start/stop without traffic, requires `WF_OK`) is not in the way. What is left
+for K / T: expose the call to user code (the component has `self->app`), print the verdict and
+reason in the result line from `wf_app_result`, and say in the user template that this call,
+not an error from `on_stop`, is the way to judge a run. `wf_app` gained two appended fields
+for it (`result`, `result_reason`); do not write them.
+
+**F-27, one definition of the connection counters; depth of a remote link.** Documented in
+`wf.h` at `wf_conn_stats` and in `runtime/README.md`. One behaviour change: `sent` of a REMOTE
+connection now counts messages accepted by commit, like DIRECT and LOCAL_QUEUE (it used to
+count frames taken by the transport, which is `delivered`). `sent == delivered + evicted +
+wf_conn_pending()` holds for every kind. The reviewer's `drop_oldest` case therefore reports
+`sent 20` on both the local and the shm_ring deployment. Depth: a remote link has three stages
+of `queue_depth` each (sending connection, ring, receiving ingress); with `return_full` up to
+three times `queue_depth` messages are under way before the sender sees `WF_FULL` (twice in a
+burst the receiver does not poll in between). The generated memory ledger should state that
+figure for remote links.
+
+**F-01, DIRECT.** The comment at `wf_conn_kind` in `wf.h` now states the rule: the handler runs
+in the caller's thread, nested inside commit, not serialised with the receiving component's
+context; use DIRECT only into a component without a context of its own and with a single
+caller; mutual DIRECT connections recurse and exhaust the pools. No behaviour change in the
+runtime; the resolver rule enforces it.
+
 ## K: IR notes
 
 Status: the schema, the rules and the IR below are implemented in `schemas/model.schema.json` and
@@ -367,8 +451,31 @@ Deviations from and additions to section 2:
    field id, bad `range`); `E-PROP-04` value outside `range`; `E-PROP-05` kinds rule;
    `E-PROP-06` non-scalar property on a component that has an FPGA implementation (reported at
    the implementation).
-7. In memory a sequence's unused elements and a string's bytes after the NUL are zero in
-   generated code (so whole-value `memcmp` works), but configure accepts any tail.
+7. In memory a sequence's unused elements and the bytes of a string (also of a string field of a
+   struct) after its NUL are zero in what the native code stores and returns from `query`:
+   `configure` accepts any tail and clears it. Whole-value `memcmp` therefore works for strings
+   and sequences. It is **not** guaranteed for structs: padding bytes between fields are copied
+   as the caller gave them. Compare structs field by field.
+8. What the native `configure` operation checks before it stores a value (the runtime checks the
+   kind, the size and, for strings and sequences, the terminator and the count): bool bytes are
+   0 or 1 (scalar, struct field, sequence element); a string field of a struct has a NUL inside
+   its array; `count <= max_count`; scalar and sequence elements lie inside `range`. Then
+   `on_configure` runs with the new value visible; `WF_INVALID` from it restores the old value.
+   A refused value changes nothing. Struct, string and sequence values are swapped in as a whole:
+   a reader in another context sees the old or the new value, never a mix.
+9. Start-up values: every property (also read-only and non-`configure` ones) starts with its
+   resolved IR `value` in the static initialiser of the instance. Only properties that are
+   read-write **and** of the kind `configure` are then also applied through `wf_app_configure`
+   (so `on_configure` runs for them). `--set` is refused for a property without the kind
+   `configure` (`wf run` exits 2 before anything starts).
+10. `--set` value forms for the new types (the WF_RESULT line prints the same forms): string as
+    plain text or a JSON string; sequence as a JSON array; struct as a JSON object in which
+    absent fields keep their current value.
+11. Connection table: every generated `assembly.c` now sets `wf_assembly_app.connections` /
+    `.connection_count` (one entry per model connection with an end in the process, lowered ids
+    such as `c_radio__call`; `.conn` is NULL where only the receiving end is local). The
+    `wf_assembly_*` function names are unchanged. WF_RESULT connection entries gain `refused`
+    and `connected`.
 
 ## X: lowering notes
 

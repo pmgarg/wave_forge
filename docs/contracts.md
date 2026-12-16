@@ -162,6 +162,52 @@ application manager (`wf_app`) in `start_order`.
 Read-write properties are set through `configure` (from the model's instance values at start-up
 and later through `wf_app_configure`); read-only properties are status values the component sets.
 
+### 6.1 Property kinds and the string, struct and sequence types
+
+Model (schema `$defs/property`): `type` is a scalar, `string` (`max_length` 1..255), `struct`
+(`fields[]`, each a scalar or a string) or `sequence` (`elem` scalar, `max_count` 1..256).
+Optional `kinds` (any of `configure`, `query`, `allocation`, `execparam`, `factoryparam`, `test`,
+`event`; default `configure` + `query` for read-write, `query` for read-only), `units` and `range`
+(`{min?, max?}`, numeric scalars and sequence elements). String values are printable ASCII without
+`"`, `$`, `<`, `\`, `/*`, `*/`. Rules: `E-PROP-01` value does not fit the type, `E-PROP-03`
+declaration keys do not fit the type, `E-PROP-04` value outside `range`, `E-PROP-05` `allocation`
+on a non-integer or `configure` on a read-only property, `E-PROP-06` non-scalar property on a
+component with an FPGA implementation.
+
+IR, additions only (a scalar property keeps the keys it had): every property has `kinds` (sorted)
+and `storage_bytes`, plus `units` / `range` when given. string: `c_type` `"char"`, `max_length`.
+sequence: `c_type` `<Component>_<prop>_t`, `elem`, `elem_c_type`, `max_count`, `items_offset`.
+struct: `c_type` `<Component>_<prop>_t`, `fields[]` of `{id, type, c_type, default, offset,
+storage_bytes}` (+ `max_length` for strings). `default` and the instance `value` have the shape
+of the type: a string, a list, or an object with every field.
+
+Generated C (the value of a property is one fixed block of `storage_bytes`; no heap):
+
+```c
+#define MODEM_WAVEFORM_NAME_MAX_LENGTH 31u                      /* string: char[32], NUL terminated */
+typedef struct { uint16_t preamble_len; uint32_t sync_word; bool crc; } Modem_framing_t;   /* struct */
+#define MODEM_HOP_SET_MAX_COUNT 8u
+typedef struct { uint32_t count; uint32_t items[8]; } Modem_hop_set_t;                      /* sequence */
+
+void Modem_get_waveform_name(const Modem *self, char *out);     /* copies the whole value out */
+void Modem_get_framing(const Modem *self, Modem_framing_t *out);
+void Modem_get_hop_set(const Modem *self, Modem_hop_set_t *out);
+void Modem_set_status_text(Modem *self, const char *text);      /* setters for read-only properties */
+```
+
+`configure` copies the whole value, checks it (size, kind, terminator, `count`, `range`, bool
+bytes), makes it visible, calls `on_configure`, and restores the previous value when the hook
+returns an error. A reader in another context gets the old or the new value, never a mix.
+`wf_property_desc` carries `.kinds` and, for sequences, `.max_count`. `--set` and the
+`WF_RESULT` line use JSON forms: `"text"` (or plain text), `[1, 2]`, `{"field": value}` (fields
+left out keep their value). An `allocation` property is an ordinary integer property whose value
+is the total that `wf_app_allocate_capacity` hands out.
+
+Each process also emits the `wf_connection` table (`wf_assembly_app.connections`), so
+`wf_app_connect` / `wf_app_disconnect` work by model connection id; `wf run OUT
+--cycle-connection <id>` disconnects and reconnects one connection of the running deployment and
+checks that sends are refused, counted and resume. Details: `docs/contract-requests/sca-completion.md`.
+
 ## 7. Process contract
 
 Each software process in the IR becomes one executable `wf_<process>` (for example `wf_apu_main`).

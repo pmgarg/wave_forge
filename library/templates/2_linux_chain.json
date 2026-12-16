@@ -99,6 +99,13 @@
             "description": "Destination address written into each PDU"
           },
           {
+            "id": "dst_step",
+            "type": "u16",
+            "default": 0,
+            "access": "readwrite",
+            "description": "Added to dst for every PDU sent (wraps at 16 bits); 0 keeps one destination"
+          },
+          {
             "id": "enabled",
             "type": "bool",
             "default": true,
@@ -195,13 +202,15 @@
             "id": "passed",
             "type": "u32",
             "default": 0,
-            "access": "readonly"
+            "access": "readonly",
+            "description": "PDUs forwarded"
           },
           {
             "id": "filtered",
             "type": "u32",
             "default": 0,
-            "access": "readonly"
+            "access": "readonly",
+            "description": "PDUs dropped (below min_dst, or output full)"
           }
         ],
         "implementations": [

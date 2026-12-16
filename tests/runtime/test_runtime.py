@@ -20,7 +20,9 @@ REPO = Path(__file__).resolve().parents[2]
 RUNTIME = REPO / "runtime"
 FREERTOS = REPO / "third_party" / "freertos"
 
-PORTABLE_TESTS = {"test_pool", "test_context", "test_conn", "test_ingress", "test_app", "test_sca"}
+PORTABLE_TESTS = {"test_pool", "test_context", "test_conn", "test_ingress", "test_app", "test_sca", "test_verdict"}
+# test_verdict reports a failed run: its process must exit with 1 although wf_main returns 0.
+EXPECTED_EXIT = {"test_verdict": 1}
 POSIX_TESTS = PORTABLE_TESTS | {"test_shm_ring", "test_unix_socket", "test_sca_remote", "test_heap_guard"}
 FREERTOS_TESTS = {f"{name}_freertos" for name in PORTABLE_TESTS} | {"test_freertos_sim"}
 
@@ -293,7 +295,7 @@ def test_cross_compiles_for_aarch64_linux(build_root: Path) -> None:
         env_run = dict(os.environ, QEMU_LD_PREFIX=str(sysroot))
         for name in sorted(POSIX_TESTS):
             proc = run(["qemu-aarch64", build / "tests" / name], env=env_run, timeout=600)
-            assert proc.returncode == 0, f"{name} failed under qemu-aarch64\n{tail(proc)}"
+            assert proc.returncode == EXPECTED_EXIT.get(name, 0), f"{name} failed under qemu-aarch64\n{tail(proc)}"
 
 
 def test_core_compiles_for_cortex_r5(build_root: Path) -> None:
@@ -324,9 +326,13 @@ add_executable(demo demo.c)
 target_link_libraries(demo PRIVATE wf_runtime wf_platform_posix)
 add_executable(demo_strict demo.c)
 target_link_libraries(demo_strict PRIVATE wf_runtime wf_platform_posix wf_heap_guard)
+add_executable(verdict verdict.c)
+target_link_libraries(verdict PRIVATE wf_runtime wf_platform_posix)
 if(TARGET wf_platform_freertos_sim)
     add_executable(demo_rtos demo.c)
     target_link_libraries(demo_rtos PRIVATE wf_runtime wf_platform_freertos_sim)
+    add_executable(verdict_rtos verdict.c)
+    target_link_libraries(verdict_rtos PRIVATE wf_runtime wf_platform_freertos_sim)
 endif()
 if(TARGET test_pool)
     message(FATAL_ERROR "runtime tests must not be built through add_subdirectory")
@@ -367,6 +373,11 @@ int wf_main(int argc, char **argv)
     if (wf_timer_start(&g_timer) != WF_OK) return 7;
     wf_sleep_us(50000);
     if (wf_context_stop(&g_ctx, 1000000) != WF_OK) return 6;
+    {
+        char line[200];
+        if (wf_context_sched_str(&g_ctx, line, sizeof line) == 0) return 8;
+        wf_log("SCHED %s", line);
+    }
     wf_log("ticks=%u guard=%d violations=%llu", g_ticks, (int)wf_heap_guard_active(),
            (unsigned long long)wf_heap_violations());
     wf_write_line("WF_DEMO done", 12);
@@ -375,16 +386,33 @@ int wf_main(int argc, char **argv)
 """
 
 
+CONSUMER_VERDICT_C = """\
+#include "wf/wf.h"
+static wf_app app;
+int wf_main(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    if (wf_runtime_init() != WF_OK) return 2;
+    wf_app_report_result(&app, false, "sink received 0 of 10");   /* e.g. from on_stop, which still returns WF_OK */
+    wf_write_line("VERDICT reported", 16);
+    wf_runtime_shutdown();
+    return 0;
+}
+"""
+
+
 def test_add_subdirectory_consumer(build_root: Path) -> None:
     need_tools("gcc", "cmake", "ninja")
     header = (RUNTIME / "include" / "wf" / "wf.h").read_text()
-    for needed in ("wf_timer_config", "wf_heap_freeze", "wf_heap_violations", "wf_heap_guard_active"):
+    for needed in ("wf_timer_config", "wf_heap_freeze", "wf_heap_violations", "wf_heap_guard_active",
+                   "wf_context_sched_str", "wf_app_report_result"):
         if needed not in header:
             pytest.skip(f"wf.h has no {needed}: the demo source of this test does not apply")
     src = build_root / "consumer_src"
     src.mkdir(parents=True, exist_ok=True)
     (src / "CMakeLists.txt").write_text(CONSUMER_CMAKE.format(runtime=RUNTIME.as_posix()))
     (src / "demo.c").write_text(CONSUMER_C)
+    (src / "verdict.c").write_text(CONSUMER_VERDICT_C)
     build = build_root / "consumer_build"
     if build.exists():
         shutil.rmtree(build)
@@ -399,3 +427,19 @@ def test_add_subdirectory_consumer(build_root: Path) -> None:
         assert "WF_DEMO done\n" in proc.stdout, proc.stdout
         expected_guard = "guard=1" if name == "demo_strict" else "guard=0"
         assert expected_guard in proc.stdout, proc.stdout
+        # requested versus effective scheduling is reported, never silent
+        wanted = r"SCHED demo: requested RTOS 10, got RTOS \d+;" if name == "demo_rtos" else (
+            r"SCHED demo: requested FIFO 10, got OTHER 0 \(WF_RT_SCHED not set\);")
+        env_plain = {k: v for k, v in os.environ.items() if k != "WF_RT_SCHED"}
+        proc = run([build / name], timeout=60, env=env_plain)
+        assert re.search(wanted, proc.stdout), proc.stdout
+    # with the opt-in the request is either met or the report names the reason
+    proc = run([build / "demo"], timeout=60, env=dict(os.environ, WF_RT_SCHED="1"))
+    assert proc.returncode == 0, tail(proc)
+    assert re.search(r"SCHED demo: requested FIFO 10, got (FIFO 10;|\w+ \d+ \((not permitted|not possible on this target)\);)",
+                     proc.stdout), proc.stdout
+    # a failure reported by a component reaches the exit status although wf_main returns 0
+    for name in ["verdict"] + (["verdict_rtos"] if freertos_fetched() else []):
+        proc = run([build / name], timeout=60)
+        assert "VERDICT reported\n" in proc.stdout, tail(proc)
+        assert proc.returncode == 1, f"{name}: exit code {proc.returncode}, expected 1"

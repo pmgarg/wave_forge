@@ -48,6 +48,22 @@ foreach(t IN LISTS WF_PORTABLE_TESTS)
     endif()
 endforeach()
 
+# A reported failure must turn the exit status into 1 although wf_main returns 0
+# (2 would mean a failed check). Portable: both platform entry points do it.
+function(wf_register_exit_test name target expect)
+    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${target}> -DEXPECT=${expect}
+                                  -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+    set_tests_properties(${name} PROPERTIES TIMEOUT ${WF_TEST_TIMEOUT} ENVIRONMENT "WF_RUN_ID=ctest.${name}")
+endfunction()
+if(WF_PLATFORM STREQUAL "posix")
+    wf_test_target(test_verdict test_verdict.c wf_platform_posix)
+    wf_register_exit_test(test_verdict test_verdict 1)
+endif()
+if(WF_SIM_TESTS)
+    wf_test_target(test_verdict_freertos test_verdict.c wf_platform_freertos_sim)
+    wf_register_exit_test(test_verdict_freertos test_verdict_freertos 1)
+endif()
+
 if(WF_PLATFORM STREQUAL "posix")
     foreach(t test_shm_ring test_unix_socket test_sca_remote)
         if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${t}.c)

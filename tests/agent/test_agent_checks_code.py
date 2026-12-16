@@ -188,6 +188,37 @@ def test_code06_negative_checked_or_explicitly_discarded(ref) -> None:
     """))
 
 
+def test_code06_result_used_through_a_conditional_expression(ref) -> None:
+    # Review finding F-29: the value of the whole ?: expression is used, so neither arm is ignored.
+    assert "A-CODE-06" not in rule_ids(scan(ref, """
+        wf_status_t MacScheduler_forward(MacScheduler *self, const Burst *b, int to_app) {
+            wf_status_t rc = to_app ? MacScheduler_to_app_commit(self, b)
+                                    : MacScheduler_to_phy_commit(self, b);
+            wf_status_t st;
+            st = (self->n > 2) ? MacScheduler_to_app_send(self, 0) : MacScheduler_to_phy_send(self, b);
+            if ((to_app ? MacScheduler_to_app_send(self, 0) : MacScheduler_to_phy_send(self, b)) != WF_OK) rc = st;
+            return to_app ? MacScheduler_to_app_commit(self, b) : MacScheduler_to_phy_commit(self, b);
+        }
+    """))
+
+
+def test_code06_conditional_expression_whose_value_is_dropped_is_still_reported(ref) -> None:
+    findings = scan(ref, """
+        void MacScheduler_on_timer_slot(MacScheduler *self) {
+            Burst b;
+            self->n ? MacScheduler_to_app_send(self, 0) : MacScheduler_to_phy_send(self, &b);
+            switch (self->n) {
+            case 1: MacScheduler_to_phy_commit(self, &b); break;
+            default: break;
+            }
+        again: MacScheduler_to_app_commit(self, 0);
+        }
+    """)
+    # A dropped conditional statement is reported once, at its last arm; labels are not conditionals.
+    assert sorted((f.evidence["call"], f.evidence["line"]) for f in by_rule(findings, "A-CODE-06")) == [
+        ("MacScheduler_to_app_commit", 9), ("MacScheduler_to_phy_commit", 6), ("MacScheduler_to_phy_send", 4)]
+
+
 # -- A-CODE-07 ------------------------------------------------------------------
 def test_code07_direct_and_mutual_recursion(ref) -> None:
     findings = scan(ref, """

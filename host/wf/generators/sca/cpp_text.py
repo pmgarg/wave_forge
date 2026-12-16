@@ -841,3 +841,7 @@ protected:
 
 #endif  // WF_SCA_CF_APPLICATION_HPP
 """
+
+# The adapter texts live in cpp_runtime_text.py; the names stay importable from here.
+from wf.generators.sca.cpp_runtime_text import (APPMGR_CPP, APPMGR_HPP, DEVICE_CPP, DEVICE_HPP,  # noqa: E402,F401
+                                                RESOURCE_CPP, RESOURCE_HPP)

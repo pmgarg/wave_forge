@@ -120,6 +120,14 @@ class Plan:
                 return art.content
         return ""
 
+    def nonscalar_rows(self) -> list[list[str]]:
+        """README rows for the property types that are not scalars."""
+        return [
+            ["`string`", "not carried in this version: refused with `InvalidConfiguration` / `CF::UnknownProperties`"],
+            ["`struct`", "not carried in this version"],
+            ["`sequence`", "not carried in this version"],
+        ]
+
     # -- which processes get a server ------------------------------------------------------
     def _find_servers(self) -> None:
         from wf.generators.native import view as native_view

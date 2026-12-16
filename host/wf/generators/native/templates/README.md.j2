@@ -25,18 +25,26 @@ Board pack `{{ m.board.id }}` is illustrative: nothing generated for it has run 
 
 | Path | Content |
 |---|---|
+| `gen/README.md` | This file |
 | `gen/CMakeLists.txt` | Build of this deployment: one executable per software process, one test executable per component |
-| `gen/common/` | One header and one codec per message (`<Message>.h`, `<Message>_codec.c`), the model identity (`wf_model.h`) and process support (`wf_support.*`) |
-| `gen/components/<Component>/` | `<Component>.h`: the hooks you implement and the API you call. `<Component>_gen.c` and `<Component>_internal.h`: the generated half (ports, properties, lifecycle operations) |
-| `gen/processes/<process>/` | `assembly.c`: every static object of the process and its wiring. `wf_main.c`: the lifecycle and the result line |
-| `gen/tests/<Component>/` | Test harness and generated checks of one component (`test_<Component>` in ctest) |
+| `gen/common/` | One header and one codec per message (`<Message>.h`, `<Message>_codec.c`), the model identity (`wf_model.h`) and process support (`wf_support.h`, `wf_support.c`: the result line, `--set` values){{ ", the link implementations this board must supply (`wf_target_transports.h`)" if m.target_transports }} |
+| `gen/components/<Component>/` | `<Component>.h`: the hooks you implement and the API you call. `<Component>_gen.c`: the generated half (ports, properties, lifecycle operations). `<Component>_internal.h`: the layout of one instance, shared by the generated half, the assembly and the test harness; your code does not include it |
+| `gen/processes/<process>/` | `assembly.c`: every static object of the process and its wiring (contexts, timers, connections, links, instances, the connection table). `assembly.h`: what `wf_main.c` calls. `wf_main.c`: the lifecycle and the result line |
+| `gen/tests/` | `wf_test.h`, `wf_test.c`: the small test framework (`WF_TEST_CHECK`, the `WF_TEST_RESULT` line) |
+| `gen/tests/<Component>/` | `<Component>_harness.h`, `<Component>_harness.c`: the test harness. `test_<Component>_gen.c`: the generated checks. Together with your `test_<Component>.c` they make `test_<Component>` in ctest |
 {% if m.target_transports %}
-| `gen/target_stubs/` | Placeholder link implementations for this board; the board support package replaces them |
+| `gen/target_stubs/` | `wf_target_transports.c`: placeholder link implementations for this board; the board support package replaces them |
 {% endif %}
 | `gen/wf-ir.json` | The resolved model this tree was generated from; read by `wf build`, `wf run` and `wf test` |
 
-Other backends add `gen/sca/` (descriptors), `gen/fpga/` (RTL wrappers, register maps, simulation)
-and `gen/docs/` when they are enabled.
+Other backends add `gen/sca/` (descriptors and adapters), `gen/fpga/` (RTL wrappers, register maps,
+simulation) and `gen/docs/` when they are enabled. Next to `gen/`, in the output directory:
+
+| Path | Content |
+|---|---|
+| `wf-manifest.json` | What `wf generate` wrote (path, digest, owner of every file); the next run uses it to remove files that are no longer generated |
+| `build/` | Created by `wf build`: the CMake build tree{{ " of the host tool chain, `build-<domain>/` for a cross-built domain" if m.processes | selectattr("platform", "none") | list else "" }}, the executables `wf_<process>` and `test_<Component>`, and `wf-build.json` (what was built and how) |
+| `run/<run id>/` | Created by `wf run` and `wf test`: `<process>.stdout` and `<process>.stderr` of every process and `report.json`, the merged result |
 
 ## Files you own
 
@@ -105,6 +113,23 @@ RTOS target processes are compiled with the domain tool chain as a check only; n
 and nothing runs. Linux target processes are cross-compiled into executables.
 
 {% endif %}
+{% if m.has_nonscalar %}
+String, struct and sequence properties take JSON forms in `--set`, and the result prints the same
+forms (quote them for your shell):
+
+```
+wf run OUT --set '<instance>.<string property>=some text'
+wf run OUT --set '<instance>.<sequence property>=[1, 2, 3]'
+wf run OUT --set '<instance>.<struct property>={"<field>": 5}'     # the other fields keep their value
+```
+
+{% endif %}
+`wf run OUT --cycle-connection <connection>` is a system test of the connection table: while the
+deployment runs it disconnects that connection (`wf_app_disconnect`), checks that the sender's
+calls are refused and counted and that nothing gets through, connects it again and checks that
+traffic resumes. Use it on a connection that carries traffic all the time; the component must
+treat `WF_ERR_NOT_CONNECTED` as "try again later".
+
 Each process prints one line `WF_RESULT {...}` with its status, the state and properties of its
 instances, the counters of its connections and contexts, and the number of heap violations. The
 exit code is 0 only when the status is `ok` and no strict context called the allocator after
@@ -121,6 +146,27 @@ WF_RUN_ID=demo build/{{ p.exe }}{{ " &" if not loop.last }}
 {% endfor %}
 ```
 
+{% if m.lowered %}
+## Request/reply and operations interfaces
+
+The model declares interfaces with a request and a reply. The compiler turns each operation into
+ordinary one-way ports and connections before code is generated, so in this tree they look like
+any other port. A reply is matched with its request by a field that both messages carry (an id).
+
+| Interface in the model | Operation | Request (client sends, server handles) | Reply (server sends, client handles) |
+|---|---|---|---|
+{% for i in m.lowered %}
+{% for op in i.operations %}
+| `{{ i.id }}` ({{ "request/reply" if i.style == "request_reply" else "operations" }}) | `{{ op.id }}` | `{{ op.request }}` on port `<port>_{{ op.id }}` | {% if op.reply %}`{{ op.reply }}` on port `<port>_{{ op.id }}_reply`{% else %}none{% endif %} |
+{% endfor %}
+{% endfor %}
+
+`<port>` is the port id written in the model. A connection `c` of the model becomes `c__<operation>`
+and, with a reply, `c__<operation>_reply`; these are the ids that `wf run`, the result line and
+`wf_app_connect` / `wf_app_disconnect` use. The component headers say for every such port where
+it comes from.
+
+{% endif %}
 ## Writing a component
 
 1. Put your fields in `<Component>_state.h`.

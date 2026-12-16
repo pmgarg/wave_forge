@@ -38,8 +38,8 @@ cmake --build <build>
 (cd <build> && ctest --output-on-failure)
 ```
 
-Without the FreeRTOS checkout the POSIX platform builds alone (8 tests). With it, the five
-portable tests are also built as FreeRTOS tasks and a two-process test is added (14 tests).
+Without the FreeRTOS checkout the POSIX platform builds alone (11 tests). With it, the seven
+portable tests are also built as FreeRTOS tasks and a two-process test is added (19 tests).
 
 Options:
 
@@ -105,7 +105,13 @@ of rules for the code generator.
 ## API semantics
 
 `wf.h` states the signatures. This section states the behaviour chosen where the header leaves
-room. Sequence in a process: `wf_runtime_init()` → initialise pools, contexts, timers,
+room.
+
+Compatibility rule of the header: structs grow only by appended fields, and a field an
+initialiser leaves out is zero, which always selects the earlier behaviour. `wf.h` switches
+`-Wmissing-field-initializers` off for files that include it, so tables written with positional
+initialisers before a field was appended still compile under `-Wextra -Werror`. New code should
+use designated initialisers. Sequence in a process: `wf_runtime_init()` → initialise pools, contexts, timers,
 transports, connections, ingresses → `wf_app_initialize` → configure → start contexts →
 `wf_app_start` → `wf_app_wait` → `wf_app_stop` → stop contexts → `wf_app_release` →
 `wf_runtime_shutdown()`.
@@ -145,7 +151,16 @@ transports, connections, ingresses → `wf_app_initialize` → configure → sta
 - `priority` 0..99. On Linux it is applied as `SCHED_FIFO` priority only when the environment
   variable `WF_RT_SCHED=1` is set (and the process is allowed to); otherwise threads use the
   default policy. On FreeRTOS it maps onto task priorities 1..30. `affinity` is applied on
-  Linux when possible and ignored otherwise.
+  Linux when possible and not otherwise.
+- A priority or affinity that cannot be applied never stops a context, and it is not silent:
+  `wf_context_get_sched` returns what was requested and what is in effect (policy, priority,
+  number of CPUs) with a result per request: `APPLIED`, `NOT_ENABLED` (`WF_RT_SCHED` not set),
+  `DENIED` (no permission), `UNSUPPORTED` (no such CPU; single-core RTOS configuration),
+  `PARTIAL` (only some of the CPUs exist), `NOT_STARTED`. `wf_context_sched_str` formats one
+  line for a run report, for example
+  `rx: requested FIFO 99, got OTHER 0 (WF_RT_SCHED not set); affinity 1 cpu(s) requested, not applied (not possible on this target), runs on 4 cpu(s)`.
+  The values stay readable after the context has stopped. The runtime prints no report of its
+  own; the generated `wf_main` prints the line (one per context).
 
 ### Timers
 
@@ -161,7 +176,11 @@ transports, connections, ingresses → `wf_app_initialize` → configure → sta
     `k` missed periods and once for the current period. It is never called more than twice,
     however large `k` is.
   - In both modes `wf_timer_missed` and the context's `timer_overruns` grow by `k`.
-- The function is called as `fn(instance, NULL, now_us)`.
+- The function is called as `fn(instance, NULL, now_us)`. Inside it, `wf_timer_call_missed()`
+  returns how many missed periods the running call accounts for: 0 for a call that is on time;
+  `k` for the single late call under SKIP; `k` for the catch-up call under COALESCE and 0 for
+  the current-period call that follows it. Every missed period is reported to exactly one
+  call, so the values add up to `wf_timer_missed`. Outside a timer function it returns 0.
 
 ### Connections
 
@@ -187,9 +206,13 @@ of this connection.
 
 Per kind:
 
-- `WF_CONN_DIRECT`: commit calls the destination handler in the calling thread and frees the
-  block when it returns. No queue, so the overflow policy only matters when more than
-  `queue_depth` loans are outstanding at once. `dst_ctx` is not used.
+- `WF_CONN_DIRECT`: commit calls the destination handler in the calling thread, nested inside
+  commit, and frees the block when it returns. No queue, so the overflow policy only matters
+  when more than `queue_depth` loans are outstanding at once. `dst_ctx` is not used, which
+  means the handler is **not** serialised with the other handlers and timers of the receiving
+  component. Use DIRECT only into a component that has no context of its own and a single
+  caller. Two components that answer each other over DIRECT connections recurse; each level
+  holds a loan until it returns, so the pools run out.
 - `WF_CONN_LOCAL_QUEUE`: commit queues the block for `dst_ctx`. The handler runs there, in
   commit order, and the block is freed when it returns. If the destination context's own
   event queue is full, commit returns `WF_FULL` (`RETURN_FULL`) or `WF_DROPPED` (other
@@ -218,9 +241,38 @@ Deadline: with `deadline_us` ≠ 0, a LOCAL_QUEUE message whose handler starts m
 A REMOTE connection does not count deadline misses on the sending side; the receiving ingress
 does.
 
-Stats: `sent` = messages accepted (DIRECT, LOCAL_QUEUE) or handed to the transport (REMOTE);
-`delivered` = handler calls completed (DIRECT, LOCAL_QUEUE) or frames the transport took
-(REMOTE); `high_water` = most blocks in use at once.
+Stats, one definition for every kind:
+
+| Counter | Meaning |
+|---|---|
+| `sent` | messages the connection accepted (`wf_conn_commit` / `wf_conn_send` returned `WF_OK`) |
+| `delivered` | accepted messages that left the connection: handler returned (DIRECT, LOCAL_QUEUE), or the transport took the frame (REMOTE; the receiving process counts its side in `wf_ingress_stats`) |
+| `dropped` | discarded by the overflow policy: a new message that was not accepted (`drop_new`, not in `sent`) or an accepted one that was evicted before it left (`drop_oldest`, `keep_latest`; in `sent`, never in `delivered`) |
+| `full` | calls that returned `WF_FULL`; nothing was lost |
+| `errors` | messages lost to an encode or transport error, and invalid commits |
+| `refused` | calls that returned `WF_ERR_NOT_CONNECTED` |
+| `high_water` | most blocks in use at once |
+
+`sent == delivered + evicted + wf_conn_pending()` at any time (plus errors after acceptance on
+REMOTE). The same traffic gives the same `sent` on a local and on a remote link; until this
+definition REMOTE counted `sent` only when the transport took the frame.
+
+Depth of a remote link: three stages, each bounded by its own `queue_depth`: the sending
+connection (frames the transport could not take yet), the transport (shm_ring: `queue_depth`
+frames; unix_socket: the kernel socket buffer instead) and the receiving ingress (messages
+waiting for the destination context). With `return_full` a sender sees `WF_FULL` only after up
+to three times `queue_depth` messages are under way (a burst that the receiver does not poll
+in between sees two times: ring plus sending connection). With a dropping policy the stage
+that fills first discards: the sending connection when the ring is full, the ingress when the
+destination is slow. A local connection has exactly one stage of `queue_depth`.
+
+Disconnect: `wf_conn_set_enabled(conn, false)` makes `wf_conn_loan`, `wf_conn_commit` and
+`wf_conn_send` return `WF_ERR_NOT_CONNECTED` and count `refused`. No block stays out of the
+pool: a block loaned before the switch and committed after it is put back by commit.
+Messages accepted before the switch are still delivered (local queue) or sent (frames waiting
+for a shm_ring or unix_socket). The switch is an atomic flag and may be flipped from any
+thread while another thread sends; `wf_conn_set_enabled(conn, true)` reconnects. A new
+connection is enabled.
 
 Threading: any thread may use a connection, but the loan/commit order of one connection is
 only meaningful with one sender. The REMOTE frame scratch buffer is guarded by the
@@ -262,20 +314,68 @@ NEW --initialize--> INITIALIZED --start--> RUNNING --stop--> STOPPED --release--
 ```
 
 - `wf_app_initialize`: components in table order. On a failure the failing component becomes
-  `FAILED`, those already initialised are released in reverse order, and the failing status
-  is returned. Requires every component in `NEW` (`WF_STATE` otherwise).
-- `wf_app_start`: table order, from `INITIALIZED` or `STOPPED`. On a failure the failing
-  component becomes `FAILED` and those already started are stopped in reverse order.
+  `FAILED`, those this call initialised are released in reverse order, and the failing status
+  is returned. It initialises the components that are still `NEW`; `WF_STATE` when none is,
+  or when any is `RELEASED` or `FAILED`.
+- `wf_app_start`: table order, the components that are `INITIALIZED` or `STOPPED`. `WF_STATE`
+  when none is, or when any is `NEW`, `RELEASED` or `FAILED`. On a failure the failing
+  component becomes `FAILED` and those this call started are stopped in reverse order.
+- Per component: `wf_app_component_initialize` / `_start` / `_stop` / `_release` / `_run_test`
+  apply the same state rules to one component and may be mixed with the whole-application
+  calls, which then act on the components that still need the step. `WF_INVALID` for an
+  unknown identifier; `WF_STATE` for a wrong state (no operation is called) or while another
+  life-cycle call on the same component is in progress. `run_test` is allowed in
+  `INITIALIZED`, `RUNNING` and `STOPPED`, never changes the state, and returns
+  `WF_UNAVAILABLE` when the component has no such operation. Life-cycle calls belong to one
+  control thread; they are refused, not queued, when they collide on a component.
 - `wf_app_stop`: reverse order, running components only. `WF_STATE` when none is running.
   All are attempted; the first failure is returned.
 - `wf_app_release`: reverse order. `WF_STATE` while any component is running, and when there
   is nothing to release. `FAILED` components are released too.
 - An operation that is NULL in `wf_component_ops` counts as success.
 - `wf_app_configure`: allowed in `INITIALIZED`, `RUNNING` and `STOPPED`. `WF_INVALID` for an
-  unknown component or property, a read-only property or a wrong size. `WF_UNAVAILABLE` when
-  the component has no `configure` operation.
+  unknown component or property, a read-only property, a property without the configure kind
+  or a wrong size. `WF_UNAVAILABLE` when the component has no `configure` operation.
 - `wf_app_query`: allowed in every state except `NEW`, so results can still be read after
-  release. `WF_TOO_SMALL` when `cap` is below the property size.
+  release. `WF_INVALID` for a property without the query kind. `WF_TOO_SMALL` when `cap` is
+  below the property size.
+- Property kinds: `wf_property_desc.kinds` is a mask of `WF_PK_CONFIGURE`, `QUERY`,
+  `ALLOCATION`, `EXECPARAM`, `FACTORYPARAM`, `TEST`, `EVENT`. 0 means what `readonly` implied
+  before the field existed (read-only: query; otherwise configure and query). `readonly`
+  wins over the mask.
+- Property types `WF_T_STRING`, `WF_T_STRUCT`, `WF_T_SEQUENCE`: the value is a fixed-size
+  buffer of `desc.bytes` (`char[max_length + 1]`; the C struct;
+  `struct { uint32_t count; elem items[max_count]; }`). The runtime hands it to the
+  component's operation unchanged. It checks that a configured string has a NUL inside its
+  buffer, that a sequence count does not exceed `desc.max_count` (when that is not 0), and it
+  terminates a queried string.
+- Connection table (`wf_app.connections`, optional): one `wf_connection` per model connection
+  with an end in the process. The manager connects an entry when the components at its local
+  ends are all initialised (so `wf_app_initialize` connects everything) and disconnects the
+  entries of a component before it is released. `wf_app_connect` / `wf_app_disconnect` do it
+  by connection id at any time in between and are idempotent; connect returns `WF_STATE`
+  when a local end is not initialised. An entry whose `conn` is NULL (only the receiving end
+  is here) just records the state: the traffic is cut at the sending end.
+- Capacity (`wf_app_allocate_capacity` / `wf_app_deallocate_capacity`): for integer properties
+  with `WF_PK_ALLOCATION`. The property value, read through the component's `query`
+  operation, is the total; the manager keeps the allocated amount in the `wf_component`
+  (at most `WF_CAPACITY_SLOTS` = 16 allocation properties per component, lock-free, any
+  thread). `WF_ERR_CAPACITY` when less than the amount is left (allocate) or more than is
+  allocated is given back (deallocate); nothing changes then. Allocation needs an initialised
+  component, admin state `UNLOCKED` and operational state `ENABLED` (`WF_STATE` otherwise).
+  Release clears the allocations.
+- Usage state: `IDLE` nothing allocated; `BUSY` something allocated and no allocation property
+  has capacity left; `ACTIVE` otherwise. Admin state: `UNLOCKED` at start; setting `LOCKED`
+  while capacity is allocated gives `SHUTTING_DOWN`, which becomes `LOCKED` with the last
+  deallocation; it gates allocation only. Operational state: `DISABLED` for a `FAILED`
+  component or after `wf_app_set_operational_state(..., WF_OPER_DISABLED)`.
+- Verdict of a run: `wf_app_report_result(app, ok, reason)` lets a component say whether the
+  run did what it should, from any hook or handler, without returning an error from a
+  life-cycle operation. A failure is final and keeps its first reason; without a failure the
+  result is OK once anybody reported ok. `wf_app_result` reads it. Both platform entry points
+  return `wf_exit_code(wf_main(...))`: the process exits with 1 when `wf_main` returned 0 but
+  a failure was reported. Printing the verdict in a report line is left to the generated
+  `wf_main`.
 - `wf_app_request_stop` may be called from any handler or thread. `wf_app_wait` returns
   `WF_OK` when a stop was requested, when SIGINT or SIGTERM arrived (both platforms; the
   stop flag is set as well) or when `duration_ms` elapsed. `wf_app_wait_reason` tells which.
@@ -409,14 +509,17 @@ on one connection, starting at 0.
 | CTest name | Covers |
 |---|---|
 | `test_pool` | geometry, exhaustion, foreign and double release, concurrent acquire/release |
-| `test_context` | posting, ordering, full queue, stop/drain/timeout, restart, timers (period, SKIP, COALESCE, start/stop), stats |
+| `test_context` | posting, ordering, full queue, stop/drain/timeout, restart, timers (period, SKIP, COALESCE, start/stop, the missed count seen by the handler), stats, requested versus effective scheduling |
 | `test_conn` | DIRECT, LOCAL_QUEUE and REMOTE; all four overflow policies; ownership; deadline counting; pending/flush/retry; multi-thread stress |
 | `test_ingress` | decode and delivery, malformed frames, hash mismatch, sequence gaps, overflow policies, deadline, poll handler |
 | `test_app` | lifecycle order, failure roll-back, configure/query rules, stop request, wait reasons |
 | `test_shm_ring` | geometry checks, wrap-around, full/empty, mismatch (`WF_VERSION`), owner and peer restart, two processes exchanging 100000 frames |
 | `test_unix_socket` | abstract and filesystem sockets, reconnect, limits |
-| `test_heap_guard` | no allocator call during a 20000-message run after freeze; injected `malloc`/`free` are detected |
-| `test_*_freertos` | the five portable tests above, as FreeRTOS tasks |
+| `test_heap_guard` | no allocator call during a 20000-message run after freeze, nor during connect / disconnect, life-cycle and capacity calls; injected `malloc`/`free` are detected |
+| `test_*_freertos` | the seven portable tests (`test_pool`, `test_context`, `test_conn`, `test_ingress`, `test_app`, `test_sca`, `test_verdict`) as FreeRTOS tasks |
+| `test_sca` | disconnect and reconnect of DIRECT, LOCAL_QUEUE and REMOTE connections, also while a sender runs in another context; the connection table; per-component life cycle mixed with the whole-application calls; property kinds; string, struct and sequence properties; capacity, usage, admin and operational state, including two contexts competing for one unit |
+| `test_sca_remote` | the same disconnect / reconnect under a running sender with real shm_ring and unix_socket sending ends and an ingress on the other side (Linux only) |
+| `test_verdict` | a failure reported from a handler is final, keeps its reason, and the process exits with 1 although `wf_main` returns 0 |
 | `test_freertos_sim` | a FreeRTOS-simulator process and a Linux process exchange 20000 request/response frames over two shm rings; clean exit on a stop request and on SIGTERM |
 
 ## Limits
@@ -432,6 +535,14 @@ on one connection, starting at 0.
 - `shm_ring` is single producer, single consumer, polled. `unix_socket` is Linux only.
 - Ingress deadlines assume sender and receiver share a monotonic clock.
 - One process-wide `wf_app_wait` at a time; `wf_log` lines are limited to 8192 bytes.
+- `wf_app_disconnect` acts on the sending end. In a process that holds only the receiving end
+  of a connection it records the state and the frames keep arriving until the sending process
+  disconnects.
+- Capacity is tracked for at most 16 allocation properties per component, one property per
+  call. A set of allocations is not atomic: the caller undoes the earlier ones if a later one
+  fails.
+- The SCA-shaped operations here are an in-house, SCA 4.1-aligned life cycle. Nothing in this
+  directory has been checked against the official specification text, IDL or DTDs.
 - The heap guard sees calls from the executable's own objects, not allocations inside shared
   libraries.
 - Sanitizer runs cover the POSIX platform, not the FreeRTOS simulator.

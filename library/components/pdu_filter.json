@@ -64,13 +64,15 @@
         "id": "passed",
         "type": "u32",
         "default": 0,
-        "access": "readonly"
+        "access": "readonly",
+        "description": "PDUs forwarded"
       },
       {
         "id": "filtered",
         "type": "u32",
         "default": 0,
-        "access": "readonly"
+        "access": "readonly",
+        "description": "PDUs dropped (below min_dst, or output full)"
       }
     ],
     "implementations": [

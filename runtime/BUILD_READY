@@ -1,4 +1,4 @@
-WaveForge runtime: POSIX/Linux platform is built and tested (8/8 CTest executables pass).
+WaveForge runtime: POSIX/Linux platform is built and tested (11/11 CTest tests pass; 19/19 with the FreeRTOS simulator).
 Full semantics: runtime/README.md. Public API: runtime/include/wf/wf.h.
 
 CMake usage from a generated project (gen/CMakeLists.txt):
@@ -36,6 +36,21 @@ Things generated code needs to know (details in README.md):
   text has none), wf_lifecycle_state_str, wf_conn_flush, wf_conn_pending,
   wf_ingress_poll_handler, wf_transport_wait_ready, wf_unix_socket_config,
   wf_app_wait_reason / wf_wait_reason.
+- SCA completion (see docs/contract-requests/sca-completion.md, section "R: final API", and
+  runtime/SCA_API_READY): wf_conn_set_enabled / wf_conn_enabled, wf_connection table with
+  wf_app_connect / wf_app_disconnect / wf_app_find_connection, wf_app_component_*,
+  wf_app_allocate_capacity / wf_app_deallocate_capacity, usage / admin / operational state,
+  wf_property_desc.kinds and .max_count, WF_T_STRING / WF_T_STRUCT / WF_T_SEQUENCE,
+  WF_ERR_NOT_CONNECTED (12), WF_ERR_CAPACITY (13).
+- Also new: wf_timer_call_missed() (missed periods of the running timer call),
+  wf_context_get_sched / wf_context_sched_str (requested versus effective scheduling, one
+  report line per context), wf_app_report_result / wf_app_result / wf_exit_code (verdict of
+  the run; a reported failure makes the process exit 1 even when wf_main returns 0).
+- wf_conn_stats.sent now means "accepted by commit" for every kind of connection (REMOTE
+  used to count frames taken by the transport; that number is `delivered`).
+- wf.h turns -Wmissing-field-initializers off for files that include it, so property tables
+  with positional initialisers written before `kinds` existed still compile with
+  -Wextra -Werror. Use designated initialisers in new code.
 - Pool storage must be aligned to at least 8 bytes (use WF_ALIGNAS(16)).
 - Transports: call transport->init(state, &cfg) during wiring. start() may be called by
   you (wf_transport_wait_ready helps) but does not have to be: wf_conn and wf_ingress start

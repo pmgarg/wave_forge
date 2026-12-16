@@ -22,6 +22,7 @@
 
 #include "CF_base.hh"
 #include "WFRemote.hh"
+#include "wf_corba/idl_features.hpp"
 #include "wf_corba/lightweight.hpp"
 
 namespace wf_corba {
@@ -48,12 +49,47 @@ protected:
     ~Host() = default;
 };
 
-// Property values: CORBA::Any <-> the tagged union of the lightweight mapping.
+// Scalar property values: CORBA::Any <-> the tagged union of the lightweight mapping.
 // `type` is the runtime type of the property (wf_property_desc::type).
 bool anyToValue(const CORBA::Any &any, wf_prop_type type, WFCF::PropertyValue &out);
 bool valueToAny(wf_prop_type type, const WFCF::PropertyValue &value, CORBA::Any &any);
 const char *idlTypeName(wf_prop_type type);
 CF::ErrorNumberType errorNumber(wf_status status);
+
+// Where the parts of a struct or sequence property are in the runtime's in-memory value
+// (the generated C type <Component>_<property>_t). Generated from the model into
+// src/property_layouts.cpp; string and scalar properties need no entry.
+struct FieldLayout {
+    const char *id;
+    wf_prop_type type;        // a scalar type or WF_T_STRING
+    std::uint32_t offset;
+    std::uint32_t bytes;      // storage of the field; a string field holds bytes - 1 characters
+};
+struct PropertyLayout {
+    const char *component_type;   // nullptr ends the table
+    const char *property;
+    // sequence: `uint32_t count` at offset 0, then max_count elements at items_offset
+    wf_prop_type elem;
+    std::uint32_t elem_bytes;
+    std::uint32_t max_count;
+    std::uint32_t items_offset;
+    // struct
+    const FieldLayout *fields;
+    std::uint32_t field_count;
+};
+extern const PropertyLayout k_property_layouts[];
+const PropertyLayout *findLayout(const char *component_type, const char *property);
+
+// A property value in the runtime's in-memory layout <-> CORBA::Any:
+//   string    <-> string
+//   struct    <-> CF::Properties, one entry per field (configure may name a subset of the fields)
+//   sequence  <-> CORBA::OctetSeq, UShortSeq, ULongSeq, ULongLongSeq, ShortSeq, LongSeq,
+//                 LongLongSeq, BooleanSeq, FloatSeq, DoubleSeq by element type
+// `value` is desc.bytes long. On failure `why` says what is wrong with the any.
+bool anyToMemory(const CORBA::Any &any, const wf_property_desc &desc, const PropertyLayout *layout,
+                 unsigned char *value, std::string &why);
+bool memoryToAny(const wf_property_desc &desc, const PropertyLayout *layout, const unsigned char *value,
+                 CORBA::Any &any);
 
 // The operations of one component, independent of the skeleton class they are served by.
 // Every operation takes the host lock and raises the CF exception of the IDL operation.
@@ -92,6 +128,7 @@ public:
 private:
     const wf_property_desc *findProperty(const char *id, std::uint32_t &index) const;
     std::string describe(const char *operation) const;
+    bool queryRaw(const wf_property_desc &desc, unsigned char *value);
 
     wf_sca::Resource &resource_;
     Host &host_;

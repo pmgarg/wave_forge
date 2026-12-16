@@ -100,7 +100,7 @@ export interface Studio {
   /** Take the model that another tool wrote to the file (an applied proposal) as one undoable step. */
   adoptDiskModel: (title: string) => Promise<boolean>;
   test: (strict: boolean) => Promise<boolean>;
-  runAll: (strict: boolean, durationMs: number | null) => Promise<void>;
+  runAll: (strict: boolean, durationMs: number | null, runnable?: boolean) => Promise<void>;
   renameLayoutNode: (oldId: string, newId: string) => void;
   setBottomTab: (tab: BottomTab) => void;
   setInspectorTab: (tab: InspectorTab) => void;
@@ -438,6 +438,8 @@ export function StudioProvider({ session: initialSession, children }: { session:
       } else {
         title += `exit code ${result.exit_code}` + (result.timed_out ? " (timed out)" : "");
       }
+      const run = kind === "test" && isRecord(result.report) && isRecord(result.report.system) ? result.report.system.run : result.report;
+      if (kind !== "build" && isRecord(run) && run.timed_out === true) title = `${label} ${deploymentIdRef.current}: stopped by the ${String(run.timeout_s ?? "")} s time limit`;
       push({ kind: "job", status, title, job: kind, result });
       if (result.available) record(kind, status === "ok");
       if (kind === "test" && result.available && result.exit_code !== null && result.exit_code !== undefined) record("build", testBuildOk(result.report));
@@ -457,10 +459,14 @@ export function StudioProvider({ session: initialSession, children }: { session:
   const run = useCallback((durationMs: number | null) => job("run", () => api.run(deploymentIdRef.current, durationMs)), [job]);
   const test = useCallback((strict: boolean) => job("test", () => api.test(deploymentIdRef.current, strict)), [job]);
   /** Generate, build, test and run in order; stops at the first step that fails. */
-  const runAll = useCallback(async (strict: boolean, durationMs: number | null) => {
+  const runAll = useCallback(async (strict: boolean, durationMs: number | null, runnable = true) => {
     setBottomTab("output");
     if (!(await generate(false, true))) return;
     if (!(await job("build", () => api.build(deploymentIdRef.current, strict), true))) return;
+    if (!runnable) {
+      push({ kind: "note", status: "info", title: `${deploymentIdRef.current} targets a board: generated and cross-built only; nothing runs on a board from here.` });
+      return;
+    }
     if (session.capabilities.test && !(await job("test", () => api.test(deploymentIdRef.current, strict), true))) return;
     await job("run", () => api.run(deploymentIdRef.current, durationMs), true);
   }, [generate, job, session.capabilities.test]);

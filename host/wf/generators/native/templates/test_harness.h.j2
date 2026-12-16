@@ -57,13 +57,18 @@ void {{ c.id }}_harness_fire_{{ t.id }}(uint64_t now_us);
 /* ---- uses ports: what the component sent ------------------------------------------
  * count: messages sent since the last reset or clear. at(i): the i-th of them, or NULL
  * (only the first *_CAPTURE_MAX are kept). set_full(true) makes the port report WF_FULL
- * to the component, as a full queue would, until set_full(false). */
+ * to the component, as a full queue would, until set_full(false).
+ * set_connected(false) disconnects the port the way wf_app_disconnect does (the harness
+ * has one connection per uses port, named like the port): loan, commit and send then
+ * return WF_ERR_NOT_CONNECTED and refused() counts them. A reset connects every port. */
 {% for p in c.uses %}
 #define {{ c.upper }}_HARNESS_{{ p.id | upper }}_CAPTURE_MAX {{ p.capture_max }}u
 uint32_t {{ c.id }}_harness_{{ p.id }}_count(void);
 const {{ p.message }} *{{ c.id }}_harness_{{ p.id }}_at(uint32_t index);
 void {{ c.id }}_harness_{{ p.id }}_clear(void);
 void {{ c.id }}_harness_{{ p.id }}_set_full(bool full);
+wf_status {{ c.id }}_harness_{{ p.id }}_set_connected(bool connected);
+uint64_t {{ c.id }}_harness_{{ p.id }}_refused(void);
 {% endfor %}
 {% endif %}
 {% if c.has_rw %}

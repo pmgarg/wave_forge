@@ -181,7 +181,7 @@ struct FixedTable {
         return true;
     }
     void removeAt(std::size_t index) noexcept {
-        for (std::size_t i = index; i + 1 < length; i++) {
+        for (std::size_t i = index; i + 1 < length && i + 1 < N; i++) {
             items[i] = items[i + 1];
         }
         length--;

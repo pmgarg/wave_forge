@@ -83,7 +83,32 @@ void {{ c.id }}_harness_{{ p.id }}_set_full(bool full)
         }
     }
 }
+
+wf_status {{ c.id }}_harness_{{ p.id }}_set_connected(bool connected)
+{
+    return connected ? wf_app_connect(&uut_app, "{{ p.id }}") : wf_app_disconnect(&uut_app, "{{ p.id }}");
+}
+
+uint64_t {{ c.id }}_harness_{{ p.id }}_refused(void)
+{
+    wf_conn_stats stats;
+
+    memset(&stats, 0, sizeof stats);
+    wf_conn_get_stats(&conn_{{ p.id }}, &stats);
+    return stats.refused;
+}
 {% endfor %}
+{% if c.uses %}
+
+/* One connection per uses port, so that the connection table of the application manager
+ * can be exercised: the manager connects them at initialize and disconnects them at release. */
+static wf_connection uut_connections[] = {
+{% for p in c.uses %}
+    {.id = "{{ p.id }}", .from_instance = INSTANCE_ID, .from_port = "{{ p.id }}",
+     .to_instance = "harness", .to_port = "capture", .conn = &conn_{{ p.id }}},
+{% endfor %}
+};
+{% endif %}
 
 /* ---- the instance under test --------------------------------------------------- */
 
@@ -152,6 +177,15 @@ void {{ c.id }}_harness_reset(void)
     uut_app.components = uut_components;
     uut_app.count = 1u;
     uut_app.stop_requested = 0;
+{% if c.uses %}
+    /* Every port connected, as before the first initialize of a generated process. */
+    for (size_t i = 0; i < sizeof uut_connections / sizeof uut_connections[0]; i++) {
+        uut_connections[i].connected = false;
+        (void)wf_conn_set_enabled(uut_connections[i].conn, true);
+    }
+    uut_app.connections = uut_connections;
+    uut_app.connection_count = (uint32_t)(sizeof uut_connections / sizeof uut_connections[0]);
+{% endif %}
 }
 
 void {{ c.id }}_harness_run(const char *name, void (*test)(void))

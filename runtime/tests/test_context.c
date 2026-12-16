@@ -238,6 +238,7 @@ typedef struct {
     wf_timer timer;
     _Atomic uint32_t calls;
     uint64_t at[MAX_CALLS];   /* now_us given to each call */
+    uint64_t call_missed[MAX_CALLS]; /* wf_timer_call_missed() inside each call */
     uint64_t stall_us;        /* the first call takes this long */
     _Atomic uint32_t bad;
 } timer_probe;
@@ -255,6 +256,7 @@ static void timer_handler(void *instance, void *msg, uint64_t now_us)
     }
     if (n < MAX_CALLS) {
         p->at[n] = now_us;
+        p->call_missed[n] = wf_timer_call_missed();
     }
     if (n == 0u && p->stall_us != 0u) {
         wf_sleep_us(p->stall_us);
@@ -269,6 +271,16 @@ static void start_timer_ctx(void)
     CHECK_ST(wf_context_init(&g_tctx, &cfg), WF_OK);
     memset(&g_a, 0, sizeof(g_a));
     memset(&g_b, 0, sizeof(g_b));
+}
+
+static uint64_t sum_call_missed(const timer_probe *p)
+{
+    uint64_t sum = 0u;
+    uint32_t n = atomic_load(&p->calls);
+    for (uint32_t i = 0; i < n && i < MAX_CALLS; i++) {
+        sum += p->call_missed[i];
+    }
+    return sum;
 }
 
 static void test_timer_periodic(void)
@@ -321,6 +333,10 @@ static void test_timer_periodic(void)
     CHECK_EQ(st.timer_fired, a + b);
     CHECK_EQ(st.timer_overruns, a_missed + b_missed);
     CHECK_ST(wf_context_stop(&g_tctx, 1000000u), WF_OK);
+    /* every missed period was reported to exactly one call, by both policies */
+    CHECK_EQ(sum_call_missed(&g_a), a_missed);
+    CHECK_EQ(sum_call_missed(&g_b), b_missed);
+    CHECK_EQ(wf_timer_call_missed(), 0); /* not in a timer handler */
 }
 
 /* One slow call of a 20 ms timer swallows several periods. SKIP serves the current
@@ -357,6 +373,10 @@ static void test_timer_skip(void)
     wf_context_stats st;
     wf_context_get_stats(&g_tctx, &st);
     CHECK_EQ(st.timer_overruns, missed);
+    /* the handler can see it: the late call accounts for the periods that were dropped */
+    CHECK(g_a.call_missed[1] >= 3u);
+    CHECK(atomic_load(&g_a.calls) < MAX_CALLS);
+    CHECK_EQ(sum_call_missed(&g_a), missed);
 }
 
 static void test_timer_coalesce(void)
@@ -372,6 +392,103 @@ static void test_timer_coalesce(void)
     wf_context_get_stats(&g_tctx, &st);
     CHECK_EQ(st.timer_overruns, missed);
     CHECK(st.max_handler_us >= 90000u);
+    /* the catch-up call carries the missed count, the call for the current period none */
+    CHECK(g_b.call_missed[1] >= 3u);
+    CHECK_EQ(g_b.call_missed[2], 0);
+    CHECK(atomic_load(&g_b.calls) < MAX_CALLS);
+    CHECK_EQ(sum_call_missed(&g_b), missed);
+}
+
+/* ---- requested and effective scheduling ----------------------------------------- */
+static _Atomic uint32_t g_sched_ran;
+
+static void sched_probe(void *instance, void *msg, uint64_t arg)
+{
+    (void)instance;
+    (void)msg;
+    (void)arg;
+    atomic_fetch_add(&g_sched_ran, 1u);
+}
+
+static void test_sched_report(void)
+{
+    static const int no_such_cpu[1] = { 1000 };
+    wf_context_sched s;
+    char line[200];
+    CHECK_ST(wf_context_get_sched(NULL, &s), WF_INVALID);
+    CHECK_ST(wf_context_get_sched(&g_tctx, NULL), WF_INVALID);
+    CHECK_EQ(wf_context_sched_str(NULL, line, sizeof(line)), 0);
+
+    /* priority 40, no affinity */
+    wf_context_config cfg = { .name = "prio40", .priority = 40, .stack = g_stacks[0],
+                              .stack_bytes = TEST_STACK_BYTES, .queue_storage = g_tqueue, .queue_capacity = 8 };
+    CHECK_ST(wf_context_init(&g_tctx, &cfg), WF_OK);
+    CHECK_ST(wf_context_get_sched(&g_tctx, &s), WF_OK);
+    CHECK(!s.started);
+    CHECK_EQ(s.requested_priority, 40);
+    CHECK_EQ(s.requested_cpus, 0);
+    CHECK_EQ(s.priority_result, WF_SCHED_NOT_STARTED);
+    CHECK(wf_context_sched_str(&g_tctx, line, sizeof(line)) > 0u);
+    CHECK(strstr(line, "not started") != NULL);
+    CHECK_ST(wf_context_start(&g_tctx), WF_OK);
+    CHECK_ST(wf_context_get_sched(&g_tctx, &s), WF_OK);
+    CHECK(s.started);
+    CHECK_EQ(s.requested_priority, 40);
+    CHECK(s.requested_policy == WF_SCHED_FIFO || s.requested_policy == WF_SCHED_RTOS);
+    if (s.priority_result == WF_SCHED_APPLIED) {
+        CHECK_EQ(s.effective_policy, s.requested_policy);
+        CHECK(s.effective_priority > 0u);
+        if (s.effective_policy == WF_SCHED_FIFO) {
+            CHECK_EQ(s.effective_priority, 40);
+        }
+    } else {
+        /* the request was not met and the report says so instead of hiding it */
+        CHECK(s.priority_result == WF_SCHED_NOT_ENABLED || s.priority_result == WF_SCHED_DENIED ||
+              s.priority_result == WF_SCHED_UNSUPPORTED);
+        CHECK(s.effective_policy != WF_SCHED_FIFO || s.effective_priority != 40u);
+    }
+    CHECK_EQ(s.affinity_result, WF_SCHED_APPLIED); /* nothing was asked for */
+    CHECK(s.effective_cpus >= 1u);
+    size_t n = wf_context_sched_str(&g_tctx, line, sizeof(line));
+    CHECK(n > 0u && n == strlen(line));
+    CHECK(strncmp(line, "prio40: requested ", 18u) == 0);
+    CHECK(strstr(line, " 40, got ") != NULL);
+    CHECK(strstr(line, "no affinity requested") != NULL);
+    wf_log("sched: %s", line);
+    char tiny[12];
+    CHECK_EQ(wf_context_sched_str(&g_tctx, tiny, sizeof(tiny)), sizeof(tiny) - 1u); /* truncated, terminated */
+    CHECK_EQ(strlen(tiny), sizeof(tiny) - 1u);
+    CHECK_ST(wf_context_stop(&g_tctx, 1000000u), WF_OK);
+    CHECK_ST(wf_context_get_sched(&g_tctx, &s), WF_OK); /* still readable for the end-of-run report */
+    CHECK(s.started);
+
+    /* priority 0 and a CPU that does not exist: the context runs, the report tells */
+    wf_context_config odd = cfg;
+    odd.name = "cpu1000";
+    odd.priority = 0;
+    odd.affinity = no_such_cpu;
+    odd.affinity_count = 1u;
+    atomic_store(&g_sched_ran, 0u);
+    CHECK_ST(wf_context_init(&g_tctx, &odd), WF_OK);
+    CHECK_ST(wf_context_start(&g_tctx), WF_OK);
+    wf_event ev = { .fn = sched_probe };
+    CHECK_ST(wf_context_post(&g_tctx, &ev), WF_OK);
+    WAIT_FOR(atomic_load(&g_sched_ran) == 1u, 5000);
+    CHECK_EQ(atomic_load(&g_sched_ran), 1);
+    CHECK_ST(wf_context_get_sched(&g_tctx, &s), WF_OK);
+    CHECK_EQ(s.requested_cpus, 1);
+    CHECK(s.affinity_result != WF_SCHED_APPLIED && s.affinity_result != WF_SCHED_NOT_STARTED);
+    CHECK(s.effective_cpus >= 1u);
+    CHECK_EQ(s.requested_priority, 0);
+    CHECK_EQ(s.priority_result, WF_SCHED_APPLIED);
+    CHECK(s.requested_policy == WF_SCHED_OTHER || s.requested_policy == WF_SCHED_RTOS);
+    CHECK(wf_context_sched_str(&g_tctx, line, sizeof(line)) > 0u);
+    CHECK(strstr(line, "affinity 1 cpu(s) requested, not applied") != NULL);
+    wf_log("sched: %s", line);
+    CHECK_ST(wf_context_stop(&g_tctx, 1000000u), WF_OK);
+    CHECK(strcmp(wf_sched_policy_str(WF_SCHED_FIFO), "FIFO") == 0);
+    CHECK(strcmp(wf_sched_policy_str(WF_SCHED_OTHER), "OTHER") == 0);
+    CHECK(strcmp(wf_sched_result_str(WF_SCHED_APPLIED), "applied") == 0);
 }
 
 int wf_main(int argc, char **argv)
@@ -385,6 +502,7 @@ int wf_main(int argc, char **argv)
     RUN(test_timer_periodic);
     RUN(test_timer_skip);
     RUN(test_timer_coalesce);
+    RUN(test_sched_report);
     wf_runtime_shutdown();
     return wf_test_finish("test_context");
 }

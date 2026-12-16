@@ -296,6 +296,22 @@ def software_processes(ir: dict) -> list[dict]:
     return [p for p in ir["processes"] if p["kind"] in SOFTWARE_KINDS]
 
 
+def port_origin(ir: dict, port: dict) -> str:
+    """Where a port comes from when the model wrote a request/reply or operations interface
+    (the compiler lowers those to push ports before the backends see them); "" for a push port."""
+    low = port.get("lowered_from")
+    if not low:
+        return ""
+    source = next((s for s in ir.get("source_interfaces", []) if s["id"] == low["interface"]), {})
+    sends = port["direction"] == "uses"
+    what = "request" if low["role"] == "request" else "reply"
+    if source.get("style") == "request_reply":
+        origin = f"request/reply interface `{low['interface']}`"
+    else:
+        origin = f"operation `{low['operation']}` of interface `{low['interface']}`"
+    return f"{'sends' if sends else 'receives'} the {what} of {origin} (port `{low.get('port', port['id'])}` in the model)"
+
+
 def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
     """One entry per (component, implementation) deployed in software, keyed in sorted order."""
     by_key: dict[tuple[str, str], list[dict]] = {}
@@ -321,9 +337,10 @@ def component_variants(ir: dict) -> dict[tuple[str, str], dict]:
         definition = next(c for c in ir["components"] if c["id"] == comp_id)
         defaults = {d["id"]: d["default"] for d in definition["properties"]}
         ports = first["ports"]
-        provides = [{"id": p["id"], "message": p["message"], "context": first["handlers"][p["id"]]}
+        provides = [{"id": p["id"], "message": p["message"], "context": first["handlers"][p["id"]],
+                     "origin": port_origin(ir, p)}
                     for p in ports if p["direction"] == "provides"]
-        uses = [{"id": p["id"], "message": p["message"], "optional": p["optional"],
+        uses = [{"id": p["id"], "message": p["message"], "optional": p["optional"], "origin": port_origin(ir, p),
                  # the test harness keeps the first messages sent on each uses port (about 1 MiB at most)
                  "capture_max": max(4, min(TEST_CAPTURE_MAX, (1 << 20) // message_bytes[p["message"]]))}
                 for p in ports if p["direction"] == "uses"]
@@ -512,7 +529,10 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
         dst_here = conn["to"]["process"] == pid
         if not (src_here or dst_here):
             continue
-        table.append({"id": cid, "from_instance": conn["from"]["instance"], "from_port": conn["from"]["port"],
+        low = conn.get("lowered_from")
+        table.append({"origin": (f"{low['role']} of operation `{low['operation']}` of interface `{low['interface']}`, "
+                                 f"connection `{low.get('connection', cid)}` in the model") if low else "",
+                      "id": cid, "from_instance": conn["from"]["instance"], "from_port": conn["from"]["port"],
                       "to_instance": conn["to"]["instance"], "to_port": conn["to"]["port"],
                       "conn": f"conn_{cid}" if src_here else None,
                       "lowered_from": conn.get("lowered_from")})
@@ -650,7 +670,16 @@ def build(ir: dict) -> dict:
         if entries:
             shapes.append({"id": comp["id"], "properties": entries})
     property_bytes_max = max([16] + [q.get("storage_bytes", 8) for comp in ir["components"] for q in comp["properties"]])
+    lowered = []
+    for src in ir.get("source_interfaces", []):
+        ops = []
+        for op in src.get("operations", []):
+            ops.append({"id": op["id"], "request": op["request"], "reply": op.get("reply"),
+                        "request_interface": op.get("request_interface"), "reply_interface": op.get("reply_interface")})
+        lowered.append({"id": src["id"], "style": src["style"], "operations": ops})
     return {
+        "lowered": lowered,
+        "has_nonscalar": bool(shapes),
         "shapes": shapes, "property_bytes_max": (property_bytes_max + 15) // 16 * 16,
         "model_id": ir["model_id"], "deployment": ir["deployment"],
         "deployment_description": ir.get("deployment_description", ""),

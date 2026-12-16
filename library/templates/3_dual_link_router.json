@@ -131,6 +131,13 @@
             "description": "Destination address written into each PDU"
           },
           {
+            "id": "dst_step",
+            "type": "u16",
+            "default": 0,
+            "access": "readwrite",
+            "description": "Added to dst for every PDU sent (wraps at 16 bits); 0 keeps one destination"
+          },
+          {
             "id": "enabled",
             "type": "bool",
             "default": true,
@@ -629,7 +636,8 @@
           "id": "source",
           "component": "TrafficGenerator",
           "properties": {
-            "total_pdus": 2000
+            "total_pdus": 2000,
+            "dst_step": 32768
           }
         },
         {

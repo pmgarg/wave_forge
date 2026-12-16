@@ -36,6 +36,40 @@ void appendString(CF::Properties &list, const char *id, const std::string &value
     append(list, id, any);
 }
 
+// errorCode values (WaveForge-specific, draft): 1 the port name or the connection id is not one
+// of the component; 2 the port is not a provides port of the component; 3 the assembly has no
+// external ports.
+[[noreturn]] void throwInvalidPort(CORBA::UShort code, const char *connection, const char *port, const std::string &message)
+{
+#if WF_CORBA_INVALID_PORT_HAS_CONNECTION
+    (void)message;
+    CF::PortAccessor::ConnectionErrorType error;
+    error.portConnectionId.connectionId = connection != nullptr ? connection : "";
+    error.portConnectionId.portName = port != nullptr ? port : "";
+    error.errorCode = code;
+    throw CF::PortAccessor::InvalidPort(error);
+#else
+    (void)connection;
+    (void)port;
+    throw CF::PortAccessor::InvalidPort(code, message.c_str());
+#endif
+}
+
+bool isScalar(wf_prop_type type)
+{
+    return static_cast<int>(type) <= static_cast<int>(WF_T_F64);
+}
+
+bool queryable(const wf_property_desc &desc)
+{
+#ifdef WF_PK_QUERY
+    return desc.kinds == 0u || (desc.kinds & WF_PK_QUERY) != 0u;
+#else
+    (void)desc;
+    return true;
+#endif
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------- values
@@ -54,6 +88,9 @@ const char *idlTypeName(wf_prop_type type)
     case WF_T_BOOL: return "boolean";
     case WF_T_F32: return "float";
     case WF_T_F64: return "double";
+    case WF_T_STRING: return "string";
+    case WF_T_STRUCT: return "CF::Properties (one entry per field)";
+    case WF_T_SEQUENCE: return "sequence";
     default: return "a type this transfer mechanism does not carry";
     }
 }
@@ -148,6 +185,238 @@ bool valueToAny(wf_prop_type type, const WFCF::PropertyValue &value, CORBA::Any 
     case WF_T_F32: any <<= static_cast<CORBA::Float>(value.float_value); return true;
     case WF_T_F64: any <<= static_cast<CORBA::Double>(value.double_value); return true;
     default: return false;
+    }
+}
+
+// ---------------------------------------------------------------------------- values in memory
+
+namespace {
+
+std::size_t scalarBytes(wf_prop_type type)
+{
+    switch (static_cast<int>(type)) {
+    case WF_T_U8: case WF_T_I8: return 1;
+    case WF_T_BOOL: return sizeof(bool);
+    case WF_T_U16: case WF_T_I16: return 2;
+    case WF_T_U32: case WF_T_I32: case WF_T_F32: return 4;
+    case WF_T_U64: case WF_T_I64: case WF_T_F64: return 8;
+    default: return 0;
+    }
+}
+
+bool stringToMemory(const CORBA::Any &any, unsigned char *value, std::size_t bytes, std::string &why)
+{
+    const char *text = nullptr;
+    if (!(any >>= text) || text == nullptr) {
+        why = "the value is not of type string";
+        return false;
+    }
+    const std::size_t length = std::strlen(text);
+    if (bytes == 0 || length > bytes - 1) {
+        why = "the string is longer than " + std::to_string(bytes ? bytes - 1 : 0) + " characters";
+        return false;
+    }
+    std::memset(value, 0, bytes);
+    std::memcpy(value, text, length);
+    return true;
+}
+
+void stringToAny(const unsigned char *value, std::size_t bytes, CORBA::Any &any)
+{
+    const std::string text(reinterpret_cast<const char *>(value), strnlen(reinterpret_cast<const char *>(value), bytes));
+    any <<= text.c_str();
+}
+
+bool scalarToMemory(const CORBA::Any &any, wf_prop_type type, unsigned char *value)
+{
+    WFCF::PropertyValue v;
+    if (!anyToValue(any, type, v)) {
+        return false;
+    }
+    std::memcpy(value, &v, scalarBytes(type));   // every member of the union starts at its first byte
+    return true;
+}
+
+bool scalarFromMemory(wf_prop_type type, const unsigned char *value, CORBA::Any &any)
+{
+    WFCF::PropertyValue v;
+    std::memset(&v, 0, sizeof v);
+    std::memcpy(&v, value, scalarBytes(type));
+    return valueToAny(type, v, any);
+}
+
+// One element type of a sequence property: IDL sequence <-> items in memory.
+template <class Seq, class Wire, class Stored>
+bool sequenceToMemory(const CORBA::Any &any, const PropertyLayout &layout, unsigned char *value, std::string &why,
+                      long long low = 0, long long high = 0)
+{
+    const Seq *seq = nullptr;
+    if (!(any >>= seq) || seq == nullptr) {
+        why = std::string("the value is not a sequence of ") + idlTypeName(layout.elem);
+        return false;
+    }
+    if (seq->length() > layout.max_count) {
+        why = "the sequence has " + std::to_string(seq->length()) + " elements, at most "
+              + std::to_string(layout.max_count) + " fit";
+        return false;
+    }
+    const std::uint32_t count = seq->length();
+    std::memcpy(value, &count, sizeof count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const Wire wire = (*seq)[i];
+        if (low != high && (static_cast<long long>(wire) < low || static_cast<long long>(wire) > high)) {
+            why = "element " + std::to_string(i) + " is outside " + std::to_string(low) + ".." + std::to_string(high);
+            return false;
+        }
+        const Stored stored = static_cast<Stored>(wire);
+        std::memcpy(value + layout.items_offset + i * sizeof stored, &stored, sizeof stored);
+    }
+    return true;
+}
+
+template <class Seq, class Wire, class Stored>
+void sequenceToAny(const PropertyLayout &layout, const unsigned char *value, CORBA::Any &any)
+{
+    std::uint32_t count = 0;
+    std::memcpy(&count, value, sizeof count);
+    if (count > layout.max_count) {
+        count = layout.max_count;
+    }
+    Seq seq;
+    seq.length(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        Stored stored;
+        std::memcpy(&stored, value + layout.items_offset + i * sizeof stored, sizeof stored);
+        seq[i] = static_cast<Wire>(stored);
+    }
+    any <<= seq;
+}
+
+}  // namespace
+
+const PropertyLayout *findLayout(const char *component_type, const char *property)
+{
+    for (const PropertyLayout *row = k_property_layouts; row->component_type != nullptr; ++row) {
+        if (std::strcmp(row->component_type, component_type) == 0 && std::strcmp(row->property, property) == 0) {
+            return row;
+        }
+    }
+    return nullptr;
+}
+
+bool anyToMemory(const CORBA::Any &any, const wf_property_desc &desc, const PropertyLayout *layout,
+                 unsigned char *value, std::string &why)
+{
+    switch (static_cast<int>(desc.type)) {
+    case WF_T_STRING:
+        return stringToMemory(any, value, desc.bytes, why);
+    case WF_T_STRUCT: {
+        const CF::Properties *fields = nullptr;
+        if (layout == nullptr || layout->fields == nullptr) {
+            why = "no field layout was generated for this property";
+            return false;
+        }
+        if (!(any >>= fields) || fields == nullptr) {
+            why = "the value is not CF::Properties with one entry per field";
+            return false;
+        }
+        for (CORBA::ULong n = 0; n < fields->length(); ++n) {
+            const FieldLayout *field = nullptr;
+            for (std::uint32_t k = 0; k < layout->field_count; ++k) {
+                if (std::strcmp(layout->fields[k].id, (*fields)[n].id) == 0) {
+                    field = &layout->fields[k];
+                }
+            }
+            if (field == nullptr) {
+                why = "unknown field '" + text((*fields)[n].id) + "'";
+                return false;
+            }
+            if (field->type == WF_T_STRING) {
+                std::string inner;
+                if (!stringToMemory((*fields)[n].value, value + field->offset, field->bytes, inner)) {
+                    why = "field '" + text(field->id) + "': " + inner;
+                    return false;
+                }
+            } else if (!scalarToMemory((*fields)[n].value, field->type, value + field->offset)) {
+                why = "field '" + text(field->id) + "' is not of type " + idlTypeName(field->type);
+                return false;
+            }
+        }
+        return true;
+    }
+    case WF_T_SEQUENCE:
+        if (layout == nullptr || layout->max_count == 0) {
+            why = "no element layout was generated for this property";
+            return false;
+        }
+        std::memset(value, 0, desc.bytes);
+        switch (static_cast<int>(layout->elem)) {
+        case WF_T_U8: return sequenceToMemory<CORBA::OctetSeq, CORBA::Octet, std::uint8_t>(any, *layout, value, why);
+        case WF_T_U16: return sequenceToMemory<CORBA::UShortSeq, CORBA::UShort, std::uint16_t>(any, *layout, value, why);
+        case WF_T_U32: return sequenceToMemory<CORBA::ULongSeq, CORBA::ULong, std::uint32_t>(any, *layout, value, why);
+        case WF_T_U64: return sequenceToMemory<CORBA::ULongLongSeq, CORBA::ULongLong, std::uint64_t>(any, *layout, value, why);
+        case WF_T_I8: return sequenceToMemory<CORBA::ShortSeq, CORBA::Short, std::int8_t>(any, *layout, value, why, -128, 127);
+        case WF_T_I16: return sequenceToMemory<CORBA::ShortSeq, CORBA::Short, std::int16_t>(any, *layout, value, why);
+        case WF_T_I32: return sequenceToMemory<CORBA::LongSeq, CORBA::Long, std::int32_t>(any, *layout, value, why);
+        case WF_T_I64: return sequenceToMemory<CORBA::LongLongSeq, CORBA::LongLong, std::int64_t>(any, *layout, value, why);
+        case WF_T_BOOL: return sequenceToMemory<CORBA::BooleanSeq, CORBA::Boolean, bool>(any, *layout, value, why);
+        case WF_T_F32: return sequenceToMemory<CORBA::FloatSeq, CORBA::Float, float>(any, *layout, value, why);
+        case WF_T_F64: return sequenceToMemory<CORBA::DoubleSeq, CORBA::Double, double>(any, *layout, value, why);
+        default:
+            why = "the element type is not carried";
+            return false;
+        }
+    default:
+        why = "the type is not carried by this transfer mechanism";
+        return false;
+    }
+}
+
+bool memoryToAny(const wf_property_desc &desc, const PropertyLayout *layout, const unsigned char *value,
+                 CORBA::Any &any)
+{
+    switch (static_cast<int>(desc.type)) {
+    case WF_T_STRING:
+        stringToAny(value, desc.bytes, any);
+        return true;
+    case WF_T_STRUCT: {
+        if (layout == nullptr || layout->fields == nullptr) {
+            return false;
+        }
+        CF::Properties fields;
+        fields.length(layout->field_count);
+        for (std::uint32_t k = 0; k < layout->field_count; ++k) {
+            const FieldLayout &field = layout->fields[k];
+            fields[k].id = field.id;
+            if (field.type == WF_T_STRING) {
+                stringToAny(value + field.offset, field.bytes, fields[k].value);
+            } else if (!scalarFromMemory(field.type, value + field.offset, fields[k].value)) {
+                return false;
+            }
+        }
+        any <<= fields;
+        return true;
+    }
+    case WF_T_SEQUENCE:
+        if (layout == nullptr || layout->max_count == 0) {
+            return false;
+        }
+        switch (static_cast<int>(layout->elem)) {
+        case WF_T_U8: sequenceToAny<CORBA::OctetSeq, CORBA::Octet, std::uint8_t>(*layout, value, any); return true;
+        case WF_T_U16: sequenceToAny<CORBA::UShortSeq, CORBA::UShort, std::uint16_t>(*layout, value, any); return true;
+        case WF_T_U32: sequenceToAny<CORBA::ULongSeq, CORBA::ULong, std::uint32_t>(*layout, value, any); return true;
+        case WF_T_U64: sequenceToAny<CORBA::ULongLongSeq, CORBA::ULongLong, std::uint64_t>(*layout, value, any); return true;
+        case WF_T_I8: sequenceToAny<CORBA::ShortSeq, CORBA::Short, std::int8_t>(*layout, value, any); return true;
+        case WF_T_I16: sequenceToAny<CORBA::ShortSeq, CORBA::Short, std::int16_t>(*layout, value, any); return true;
+        case WF_T_I32: sequenceToAny<CORBA::LongSeq, CORBA::Long, std::int32_t>(*layout, value, any); return true;
+        case WF_T_I64: sequenceToAny<CORBA::LongLongSeq, CORBA::LongLong, std::int64_t>(*layout, value, any); return true;
+        case WF_T_BOOL: sequenceToAny<CORBA::BooleanSeq, CORBA::Boolean, bool>(*layout, value, any); return true;
+        case WF_T_F32: sequenceToAny<CORBA::FloatSeq, CORBA::Float, float>(*layout, value, any); return true;
+        case WF_T_F64: sequenceToAny<CORBA::DoubleSeq, CORBA::Double, double>(*layout, value, any); return true;
+        default: return false;
+        }
+    default:
+        return false;
     }
 }
 

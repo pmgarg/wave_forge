@@ -1785,6 +1785,156 @@
      ]
     }
    ]
+  },
+  {
+   "id": "REV-02-R1",
+   "group": "REV",
+   "title": "Blocker: shared-memory ring first-attach race no longer loses an accepted message",
+   "source": "review 02",
+   "owner": "runtime fixes",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "runtime/tests/test_review02_*.c",
+       "pattern": "(?i)first.?attach"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-02-R2",
+   "group": "REV",
+   "title": "Blocker: message queue keeps its service token when the context queue is full; exact accounting",
+   "source": "review 02",
+   "owner": "runtime fixes",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "runtime/tests/test_review02_*.c",
+       "pattern": "(?i)accounting|service.?token"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-02-R3",
+   "group": "REV",
+   "title": "A second sender or a second owner on one ring is refused; release unlinks only its own object",
+   "source": "review 02",
+   "owner": "runtime fixes",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "runtime/tests/test_review02_*.c",
+       "pattern": "(?i)second.?(sender|owner)|duplicate"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-02-R5",
+   "group": "REV",
+   "title": "Stopping a context with messages in flight accounts for them; restart leaves the connection usable",
+   "source": "review 02",
+   "owner": "runtime fixes",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "runtime/tests/test_review02_*.c",
+       "pattern": "(?i)restart|in.?flight|stop"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-02-G1",
+   "group": "REV",
+   "title": "Generated configure validates before publishing; rejected values are never visible to other threads",
+   "source": "review 02",
+   "owner": "native",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "tests/native/*.py",
+       "pattern": "(?i)reject.*(visible|publish)|validate.*before|candidate"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-02-G2",
+   "group": "REV",
+   "title": "Generated tests catch faults in generated code: golden-bytes codec, decode bounds, property descriptors",
+   "source": "review 02",
+   "owner": "native",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "host/wf/generators/native/templates/*",
+       "pattern": "(?i)golden"
+      },
+      {
+       "file": "tests/native/*.py",
+       "pattern": "(?i)mutant|golden"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-02-MIN",
+   "group": "REV",
+   "title": "Minor findings and notes of review 02 (R6 to R25, G3 to G7) each fixed or answered in the review response",
+   "source": "review 02",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/review/responses.md",
+       "pattern": "R25"
+      },
+      {
+       "file": "docs/review/responses.md",
+       "pattern": "G7"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "REV-02-RUN",
+   "group": "REV",
+   "title": "Runtime suite passes in the normal, address, thread and undefined-behaviour sanitiser builds after the fixes",
+   "source": "review 02",
+   "owner": "runtime fixes",
+   "checks": [
+    {
+     "type": "cmd",
+     "run": "python3 -m pytest tests/runtime -q -p no:cacheprovider 2>&1 | tail -1",
+     "expect": "\\d+ passed(?!.*failed)",
+     "slow": true,
+     "timeout": 1800
+    }
+   ]
   }
  ]
 }

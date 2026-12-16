@@ -99,10 +99,11 @@ static bool wait_counter(const wf_conn *conn, bool refused, uint64_t floor, uint
         if ((refused ? s.refused : s.sent) > floor) {
             return true;
         }
+        /* One millisecond, ended early by a stop request; a termination signal counts as one. */
+        (void)wf_app_wait(&wf_assembly_app, 1u);
         if (wf_app_stop_requested(&wf_assembly_app)) {
             return false;
         }
-        wf_sleep_us(1000u);
     }
     return false;
 }

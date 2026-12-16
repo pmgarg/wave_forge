@@ -46,9 +46,10 @@ def compile_file(model_path: Path, deployment: str, pack_dirs: list[Path] | None
 
 
 def generate(ir: dict, out_dir: Path, backends: list[str] | None = None, force: bool = False,
-             user_dir: Path | None = None) -> dict:
+             user_dir: Path | None = None, prune: bool = False) -> dict:
     names = backends or generators.available_backends()
     artifacts = generators.plan(ir, names)
-    summary = write_artifacts(out_dir, artifacts, ir, force=force, user_dir=user_dir)
+    # The writer is told which backends ran: a subset leaves the files of the others alone.
+    summary = write_artifacts(out_dir, artifacts, ir, force=force, user_dir=user_dir, backends=names, prune=prune)
     summary["backends"] = names
     return summary

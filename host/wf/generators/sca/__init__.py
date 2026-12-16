@@ -29,6 +29,8 @@ def plan(ir: dict) -> list[Artifact]:
     view = View(ir)
     artifacts = descriptors.plan(view) + code.plan(view)
     artifacts += reports.plan(view, artifacts)
+    from wf.generators.sca import framework   # owner D: gen/sca/framework/** and DPD/DMD/PDD/ADD
+    artifacts = framework.extend(view, artifacts)   # owner D (the one hook; see framework/__init__.py)
     return sorted(artifacts, key=lambda a: a.path)
 
 

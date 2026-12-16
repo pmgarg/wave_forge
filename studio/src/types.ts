@@ -93,9 +93,11 @@ export interface SaveResponse {
   saved: boolean; layout_saved: boolean; conflict: boolean; diagnostics: Diagnostic[]; message?: string;
   model_sha256: string | null;
 }
+/** Reference user logic the service copied into the project because the component had no user code yet. */
+export interface SeededLogic { component: string; source: string; files: string[]; dir?: string; error?: string }
 export interface GenerateResponse {
   ok: boolean; deployment?: string; out?: string; user_dir?: string; diagnostics: Diagnostic[]; message?: string;
-  conflict?: string; board_qualification?: Qualification;
+  conflict?: string; board_qualification?: Qualification; seeded?: SeededLogic[];
   summary?: { written: string[]; kept_user_files: string[]; removed: string[]; orphan_user_files: string[]; backends: string[] };
 }
 export interface JobResponse {

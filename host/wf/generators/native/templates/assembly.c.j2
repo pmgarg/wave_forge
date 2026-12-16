@@ -308,6 +308,9 @@ static wf_component *app_components[] = {
  * is cut at the sending end, so `conn` is NULL where the sender lives in another process. */
 static wf_connection app_connections[] = {
 {% for k in p.connections %}
+{% if k.origin %}
+    /* {{ k.id }}: {{ k.origin }} */
+{% endif %}
     {.id = "{{ k.id }}", .from_instance = "{{ k.from_instance }}", .from_port = "{{ k.from_port }}",
      .to_instance = "{{ k.to_instance }}", .to_port = "{{ k.to_port }}", .conn = {{ "&" ~ k.conn if k.conn else "NULL" }}},
 {% endfor %}

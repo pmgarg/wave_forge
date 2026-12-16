@@ -105,7 +105,7 @@ function ImplementationCard({ impl, comp, onChange, onRemove, canRemove }: {
             })} /></label>
         <label className="stack"><span className="cap">language</span>
           <Select value={impl.language}
-            options={software ? [{ value: "c", label: "C" }, { value: "cpp", label: "C++ (pmr)" }] : [{ value: "sv", label: "SystemVerilog" }]}
+            options={software ? [{ value: "c", label: "C" }, { value: "cpp", label: "C++" }] : [{ value: "sv", label: "SystemVerilog" }]}
             onChange={(next) => onChange((i) => { i.language = next as Implementation["language"]; })} /></label>
         <label className="stack"><span className="cap">memory profile</span>
           <Select value={impl.memory_profile}
@@ -242,7 +242,12 @@ export function ComponentDialog({ componentId }: { componentId: string | null })
     return () => window.removeEventListener("keydown", onKey);
   }, [studio.setComponentDialog]);
 
+  const [idNote, setIdNote] = useState<string | null>(null);
   const apply = () => {
+    if (model.components.some((c) => c.id === comp.id && c.id !== componentId)) {
+      setIdNote(`A component with the id '${comp.id}' already exists in this model. Choose another id.`);
+      return;
+    }
     studio.edit((target) => upsertComponent(target, componentId, finished(comp), renamesOf(draft)));
     close();
   };
@@ -277,7 +282,9 @@ export function ComponentDialog({ componentId }: { componentId: string | null })
         <div className="modal-body">
           <div className="dialog-identity">
             <label className="stack"><span className="cap">id</span>
-              <TextField value={comp.id} mono testId="component-id" check={idCheck(otherIds, "component")} onCommit={(next) => change((d) => { d.comp.id = next; })} /></label>
+              <TextField value={comp.id} mono testId="component-id" check={idCheck(otherIds, "component")}
+                onReject={(text, reason) => setIdNote(`The id '${text}' was not applied: ${reason}. The component keeps the id '${comp.id}'.`)}
+                onCommit={(next) => { setIdNote(null); change((d) => { d.comp.id = next; }); }} /></label>
             <label className="stack"><span className="cap">kind</span>
               <Select value={comp.kind} testId="component-kind"
                 options={[{ value: "application", title: "waveform logic" }, { value: "device", title: "hardware abstraction, started first" }, { value: "service", title: "shared service, started after devices" }]}
@@ -379,6 +386,7 @@ export function ComponentDialog({ componentId }: { componentId: string | null })
         </div>
         <footer className="modal-foot">
           <div className="dialog-diags" data-testid="dialog-diagnostics">
+            {idNote ? <div className="problem" role="alert" data-testid="component-id-note">{idNote}</div> : null}
             {diagnostics === null ? <span className="muted">checking…</span>
               : diagnostics.length === 0 ? <span className="ok-text">The compiler accepts this definition.</span>
               : diagnostics.slice(0, 4).map((d, i) => (

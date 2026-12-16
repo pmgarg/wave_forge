@@ -473,6 +473,7 @@ class StudioService:
                 _atomic_write(self.model_path, data)
             result["saved"] = True
             result["model_sha256"] = _sha256(data)
+            result["seeded"] = self._seed_user_logic(model)
             return result
 
     def save_layout(self, body: dict) -> dict:
@@ -665,6 +666,8 @@ class StudioService:
                     "user_dir": self.user_root.relative_to(self.model_dir).as_posix(), "diagnostics": diag_list}
             if ir is None:
                 return {**base, "ok": False, "message": "the saved model has errors; nothing was generated"}
+            saved_model = self._read_model_file()[0]
+            base["seeded"] = self._seed_user_logic(saved_model) if isinstance(saved_model, dict) else []
             try:
                 summary = compiler.generate(ir, out_dir, backends or None, force=bool(body.get("force")),
                                             user_dir=self.user_root)
@@ -1093,6 +1096,76 @@ class StudioService:
 
     # ------------------------------------------------------------------ templates
 
+    # ---- reference user logic -----------------------------------------------------------
+    @staticmethod
+    def _component_shape(comp: dict):
+        """What user code depends on: ports, properties and the hooks of every implementation."""
+        try:
+            return (comp["id"],
+                    sorted((p["id"], p["direction"], p["interface"]) for p in comp.get("ports", [])),
+                    sorted((p["id"], p["type"], p.get("access", "readwrite")) for p in comp.get("properties", [])),
+                    sorted((i["id"], i.get("language", ""),
+                            tuple(sorted(c["id"] for c in i.get("contexts", []))),
+                            tuple(sorted(t["id"] for t in i.get("timers", []))),
+                            tuple(sorted(h["port"] for h in i.get("handlers", []))))
+                           for i in comp.get("implementations", [])))
+        except (KeyError, TypeError):
+            return None
+
+    def _reference_logic(self) -> dict:
+        """Component id -> [(shape, directory, source label)] for every reference user-logic directory shipped
+        with the library (library/user/<Component>) and with the templates (library/templates/user/<id>/<Component>)."""
+        found: dict[str, list] = {}
+        for entry in self._library()[0]:
+            comp = entry["component"]
+            folder = self.library_dir.parent / "user" / str(comp.get("id"))
+            if folder.is_dir() and not folder.is_symlink():
+                found.setdefault(comp["id"], []).append((self._component_shape(comp), folder, f"library component {comp['id']}"))
+        for entry in self._templates()[0]:
+            for comp in entry["model"]["components"]:
+                folder = self.templates_dir / "user" / entry["id"] / str(comp.get("id"))
+                if folder.is_dir() and not folder.is_symlink():
+                    found.setdefault(comp["id"], []).append((self._component_shape(comp), folder, f"template {entry['id']}"))
+        return found
+
+    def _seed_user_logic(self, model: dict) -> list[dict]:
+        """Copy shipped reference logic for components that have no user code yet. A component qualifies when
+        its definition has the same ports, properties and hooks as the shipped one. A user directory that
+        already holds any file is left alone, and no existing file is ever overwritten."""
+        seeded: list[dict] = []
+        try:
+            reference = self._reference_logic()
+            if not reference or self.user_root.is_symlink() or self.model_dir.is_symlink():
+                return seeded
+            for comp in model.get("components", []):
+                if not isinstance(comp, dict) or not NAME_RE.match(str(comp.get("id", ""))):
+                    continue
+                shape = self._component_shape(comp)
+                match = next((item for item in reference.get(comp["id"], []) if item[0] is not None and item[0] == shape), None)
+                if match is None:
+                    continue
+                target = self.user_root / comp["id"]
+                if target.is_symlink() or (target.exists() and (not target.is_dir() or any(target.iterdir()))):
+                    continue
+                files = []
+                for src in sorted(match[1].iterdir()):
+                    if src.is_symlink() or not src.is_file() or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}", src.name):
+                        continue
+                    target.mkdir(parents=True, exist_ok=True)
+                    try:
+                        fd = os.open(target / src.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                    except FileExistsError:
+                        continue
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write(src.read_bytes())
+                    files.append(src.name)
+                if files:
+                    seeded.append({"component": comp["id"], "source": match[2], "files": files,
+                                   "dir": target.relative_to(self.model_dir).as_posix()})
+        except OSError as exc:
+            seeded.append({"component": "", "source": "", "files": [], "error": f"reference logic not copied: {exc.strerror or exc}"})
+        return seeded
+
     def _templates(self) -> tuple[list[dict], list[dict]]:
         """Starter models under library/templates: {id, title, description, thumbnail, keywords, model}."""
         entries, problems = [], []
@@ -1175,8 +1248,9 @@ class StudioService:
             except OSError as exc:
                 raise ApiError(409, "not_created", f"cannot create {target}: {exc.strerror or exc}") from None
             self._bind(target)
+            seeded = self._seed_user_logic(model)
         return {"created": True, "model_path": str(self.model_path), "diagnostics": diags.to_list(),
-                "counts": _counts(diags.to_list())}
+                "counts": _counts(diags.to_list()), "seeded": seeded}
 
     def new_model(self, body: dict) -> dict:
         """Create a model file from a template and make it the model of this session."""

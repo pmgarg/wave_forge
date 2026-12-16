@@ -1,51 +1,115 @@
-/* Your tests for component Controller.
- *
- * Created once by WaveForge for model ScaShowcase. This file is yours: `wf generate`
- * never overwrites it.
- */
-/* Built into the test_Controller executable next to the generated checks and run by
- * `wf test` (ctest). The harness API is in Controller_harness.h (generated): it drives
- * one instance in the calling thread, so there is nothing to synchronise.
- *
- *   Controller_harness_bring_up()                  initialize, configure defaults, start
- *   Controller_harness_inject_radio_call_reply(&msg)     deliver a TuneAck to port `radio_call_reply`
- *   Controller_harness_inject_modem_set_mode_reply(&msg)     deliver a ModeAck to port `modem_set_mode_reply`
- *   Controller_harness_fire_step(now_us)     one tick of timer `step`
- *   Controller_harness_radio_call_count() / _at(i) / _clear() / _set_full(bool)   what was sent on `radio_call`
- *   Controller_harness_modem_set_mode_count() / _at(i) / _clear() / _set_full(bool)   what was sent on `modem_set_mode`
- *   Controller_harness_modem_reset_stats_count() / _at(i) / _clear() / _set_full(bool)   what was sent on `modem_reset_stats`
- *   Controller_harness_configure_tune_khz(value)  set property `tune_khz` through configure
- *   Controller_get_<property>(Controller_harness_self())   read any property
- *
- * Use WF_TEST_CHECK(condition) and WF_TEST_STATUS(call, WF_OK). Print with wf_log(),
- * not printf: the tests run with the heap guard armed when built with --strict. */
+/* Tests of the Controller user logic (showcase).
+ * Built into test_Controller next to the generated checks and run by `wf test` (ctest). */
 #include <string.h>
 
 #include "Controller_harness.h"
 
-/* Example: the component comes up, takes one message per port and one tick per timer. */
-static void test_example(void)
+static void tune_ack(uint32_t id, bool ok)
 {
-    TuneAck msg_TuneAck;
-    ModeAck msg_ModeAck;
+    TuneAck ack;
+
+    memset(&ack, 0, sizeof ack);
+    ack.id = id;
+    ack.ok = ok;
+    Controller_harness_inject_radio_call_reply(&ack);
+}
+
+static void mode_ack(uint32_t id, uint8_t mode)
+{
+    ModeAck ack;
+
+    memset(&ack, 0, sizeof ack);
+    ack.id = id;
+    ack.mode = mode;
+    Controller_harness_inject_modem_set_mode_reply(&ack);
+}
+
+/* Request/reply, then the two operations of ModemMgmt, in that order. */
+static void test_tunes_then_resets_then_sets_the_mode(void)
+{
+    Controller *self = Controller_harness_self();
+    const TuneReq *tune;
+    const ModeReq *mode;
 
     WF_TEST_STATUS(Controller_harness_bring_up(), WF_OK);
-
-    memset(&msg_TuneAck, 0, sizeof msg_TuneAck);
-    Controller_harness_inject_radio_call_reply(&msg_TuneAck);
-
-    memset(&msg_ModeAck, 0, sizeof msg_ModeAck);
-    Controller_harness_inject_modem_set_mode_reply(&msg_ModeAck);
-
+    WF_TEST_STATUS(Controller_harness_configure_tune_khz(434000u), WF_OK);
     Controller_harness_fire_step(2000u);
+    WF_TEST_CHECK(Controller_harness_radio_call_count() == 1u);
+    tune = Controller_harness_radio_call_at(0);
+    WF_TEST_CHECK(tune != NULL && tune->freq_khz == 434000u);
+    Controller_harness_fire_step(4000u);
+    WF_TEST_CHECK(Controller_harness_radio_call_count() == 1u);          /* waiting for the reply */
+    WF_TEST_CHECK(Controller_harness_modem_set_mode_count() == 0u);
 
-    /* TODO: replace with what your logic should have done, for example:
-     *     WF_TEST_CHECK(Controller_harness_radio_call_count() == 1u);
-     *     WF_TEST_CHECK(Controller_harness_radio_call_at(0) != NULL); */
-    WF_TEST_CHECK(Controller_harness_component()->state == WF_STATE_RUNNING);
+    tune_ack(tune != NULL ? tune->id : 0u, true);
+    WF_TEST_CHECK(Controller_get_tunes_acked(self) == 1u);
+    Controller_harness_fire_step(6000u);
+    WF_TEST_CHECK(Controller_harness_modem_reset_stats_count() == 1u);   /* the operation without a reply */
+    WF_TEST_CHECK(Controller_harness_modem_set_mode_count() == 0u);
+    Controller_harness_fire_step(8000u);
+    WF_TEST_CHECK(Controller_harness_modem_set_mode_count() == 1u);
+    mode = Controller_harness_modem_set_mode_at(0);
+    WF_TEST_CHECK(mode != NULL && mode->mode == 1u && tune != NULL && mode->id != tune->id);
+
+    mode_ack(mode != NULL ? mode->id : 0u, 1u);
+    WF_TEST_CHECK(Controller_get_modes_acked(self) == 1u);
+    Controller_harness_fire_step(10000u);
+    WF_TEST_CHECK(Controller_harness_radio_call_count() == 1u && Controller_harness_modem_set_mode_count() == 1u);
+    WF_TEST_CHECK(!Controller_harness_stop_requested());
+    WF_TEST_STATUS(Controller_harness_shut_down(), WF_OK);
+}
+
+/* A reply is matched with its request by id; a request without a reply is sent again. */
+static void test_reply_matching_and_repeat(void)
+{
+    Controller *self = Controller_harness_self();
+    const TuneReq *first;
+    const TuneReq *second;
+
+    WF_TEST_STATUS(Controller_harness_bring_up(), WF_OK);
+    Controller_harness_fire_step(0u);
+    first = Controller_harness_radio_call_at(0);
+    tune_ack(first != NULL ? first->id + 100u : 0u, true);               /* not ours */
+    WF_TEST_CHECK(Controller_get_tunes_acked(self) == 0u);
+    for (uint32_t i = 0; i < 252u; i++) {
+        Controller_harness_fire_step((uint64_t)(i + 1u) * 2000u);        /* no reply for half a second */
+    }
+    WF_TEST_CHECK(Controller_harness_radio_call_count() == 2u);
+    second = Controller_harness_radio_call_at(1);
+    WF_TEST_CHECK(first != NULL && second != NULL && second->id != first->id);
+    tune_ack(first != NULL ? first->id : 0u, true);                      /* the late reply to the first one */
+    WF_TEST_CHECK(Controller_get_tunes_acked(self) == 0u);
+    tune_ack(second != NULL ? second->id : 0u, true);
+    WF_TEST_CHECK(Controller_get_tunes_acked(self) == 1u);
+}
+
+static void test_full_queue_is_retried(void)
+{
+    WF_TEST_STATUS(Controller_harness_bring_up(), WF_OK);
+    Controller_harness_radio_call_set_full(true);
+    Controller_harness_fire_step(0u);
+    WF_TEST_CHECK(Controller_harness_radio_call_count() == 0u);
+    Controller_harness_radio_call_set_full(false);
+    Controller_harness_fire_step(2000u);
+    WF_TEST_CHECK(Controller_harness_radio_call_count() == 1u);
+}
+
+static void test_refused_frequency_fails_the_run(void)
+{
+    const TuneReq *tune;
+
+    WF_TEST_STATUS(Controller_harness_bring_up(), WF_OK);
+    Controller_harness_fire_step(0u);
+    tune = Controller_harness_radio_call_at(0);
+    tune_ack(tune != NULL ? tune->id : 0u, false);
+    WF_TEST_CHECK(Controller_harness_stop_requested());
+    WF_TEST_STATUS(Controller_harness_stop(), WF_INVALID);               /* on_stop gives the verdict */
 }
 
 void Controller_user_tests(void)
 {
-    Controller_harness_run("example", test_example);
+    Controller_harness_run("tunes_then_resets_then_sets_the_mode", test_tunes_then_resets_then_sets_the_mode);
+    Controller_harness_run("reply_matching_and_repeat", test_reply_matching_and_repeat);
+    Controller_harness_run("full_queue_is_retried", test_full_queue_is_retried);
+    Controller_harness_run("refused_frequency_fails_the_run", test_refused_frequency_fails_the_run);
 }

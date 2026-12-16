@@ -319,6 +319,43 @@ static void test_handlers(void)
     WF_TEST_CHECK({{ c.id }}_harness_component()->state != WF_STATE_RUNNING);
 }
 
+{% if c.uses %}
+/* ---- connections --------------------------------------------------------------------- */
+
+/* Each uses port is disconnected and connected again through the connection table of the
+ * application manager: a disconnected port refuses loan and send, counts both, lets
+ * nothing through, and works again after the connect. */
+static void test_connections(void)
+{
+    {{ c.id }} *self = {{ c.id }}_harness_self();
+
+    if (!WF_TEST_STATUS({{ c.id }}_harness_initialize(), WF_OK)) {
+        return;
+    }
+{% for p in c.uses %}
+
+    {   /* {{ p.id }} */
+        static {{ p.message }} zero;
+        {{ p.message }} *loan = NULL;
+        const uint32_t sent = {{ c.id }}_harness_{{ p.id }}_count();
+        const uint64_t refused = {{ c.id }}_harness_{{ p.id }}_refused();
+
+        WF_TEST_STATUS({{ c.id }}_{{ p.id }}_send(self, &zero), WF_OK);
+        WF_TEST_CHECK({{ c.id }}_harness_{{ p.id }}_count() == sent + 1u);
+        WF_TEST_STATUS({{ c.id }}_harness_{{ p.id }}_set_connected(false), WF_OK);
+        WF_TEST_STATUS({{ c.id }}_{{ p.id }}_loan(self, &loan), WF_ERR_NOT_CONNECTED);
+        WF_TEST_STATUS({{ c.id }}_{{ p.id }}_send(self, &zero), WF_ERR_NOT_CONNECTED);
+        WF_TEST_CHECK({{ c.id }}_harness_{{ p.id }}_count() == sent + 1u);        /* nothing went out */
+        WF_TEST_CHECK({{ c.id }}_harness_{{ p.id }}_refused() == refused + 2u);   /* and both calls were counted */
+        WF_TEST_STATUS({{ c.id }}_harness_{{ p.id }}_set_connected(false), WF_OK); /* again: no error */
+        WF_TEST_STATUS({{ c.id }}_harness_{{ p.id }}_set_connected(true), WF_OK);
+        WF_TEST_STATUS({{ c.id }}_{{ p.id }}_send(self, &zero), WF_OK);
+        WF_TEST_CHECK({{ c.id }}_harness_{{ p.id }}_count() == sent + 2u);        /* traffic resumes */
+    }
+{% endfor %}
+}
+
+{% endif %}
 /* ---- heap -------------------------------------------------------------------------- */
 
 static void test_heap(void)
@@ -353,6 +390,9 @@ int wf_main(int argc, char **argv)
     {{ c.id }}_harness_run("lifecycle", test_lifecycle);
     {{ c.id }}_harness_run("properties", test_properties);
     {{ c.id }}_harness_run("handlers", test_handlers);
+{% if c.uses %}
+    {{ c.id }}_harness_run("connections", test_connections);
+{% endif %}
 #ifdef WF_HAVE_USER_TESTS
     wf_test_user_section(true);
     {{ c.id }}_user_tests();

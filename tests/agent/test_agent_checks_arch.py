@@ -1,10 +1,13 @@
-"""Architecture rules A-ARCH-01..13: one positive and one negative fixture per rule.
+"""Architecture rules A-ARCH-01..13 and A-ARCH-17: one positive and one negative fixture per rule.
+
+A-ARCH-14..16 (the SCA-completion shapes) are in test_agent_shapes.py.
 
 Fixtures are small mutations of the reference model. The rules run on a tolerant view, so a
 mutation does not have to leave the model compilable.
 """
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
@@ -233,6 +236,93 @@ def test_arch13_other_deployment_needs_missing_implementation(ref) -> None:
 
 def test_arch13_negative_reference_model(ref) -> None:
     assert "A-ARCH-13" not in rule_ids(arch(ref, "host_linux"))
+
+
+# -- A-ARCH-17 ------------------------------------------------------------------
+def direct(model: dict, *conn_ids: str, dep: str = "host_linux") -> dict:
+    for conn_id in conn_ids:
+        binding_of(model, dep, conn_id)["transport"] = "direct"
+    return model
+
+
+def direct_reasons(model: dict, conn_id: str) -> list[str]:
+    hit = [f for f in by_rule(arch(model, "host_linux"), "A-ARCH-17") if f.subject == f"connection:{conn_id}"]
+    return hit[0].evidence["reasons"] if hit else []
+
+
+def test_arch17_direct_into_a_single_sender_component_without_timers_is_safe(ref) -> None:
+    # phy has no timer, one input, and its sender (mac) has one context.
+    assert "A-ARCH-17" not in rule_ids(arch(direct(ref, "c_mac_phy"), "host_linux"))
+    assert "A-ARCH-17" not in rule_ids(arch(ref, "host_split"))
+
+
+def test_arch17_direct_into_a_component_with_timers_and_other_inputs(ref) -> None:
+    hits = by_rule(arch(direct(ref, "c_app_mac"), "host_linux"), "A-ARCH-17")
+    assert [f.subject for f in hits] == ["connection:c_app_mac"]
+    f = hits[0]
+    assert f.severity == "error" and "has timer(s) slot" in f.message
+    ev = f.evidence
+    assert ev["receiver_timers"] == ["slot"] and ev["senders"] == ["app", "phy"] and ev["sender_contexts"] == 2
+    assert ev["receiver_inputs"] == ["c_app_mac", "c_phy_mac"] and ev["cycle"] == []
+    assert len(ev["reasons"]) == 4
+    assert any("c_phy_mac (local_queue)" in r for r in ev["reasons"])
+    assert any("several senders (app, phy)" in r for r in ev["reasons"])
+    assert any("'app' has 2 contexts" in r for r in ev["reasons"])
+    # The finding carries the typed proposal that removes it, and the suggestion names it.
+    assert ev["proposal"] == {"tool": "bind_transport", "arguments": {
+        "deployment": "host_linux", "connection_id": "c_app_mac", "transport": "local_queue"}}
+    assert "local_queue" in f.suggestion and "bind_transport" in f.suggestion
+
+
+def test_arch17_each_condition_alone(ref) -> None:
+    # Timer in the receiver: app has one input, from mac, which has one context.
+    timer = direct_reasons(direct(copy.deepcopy(ref), "c_mac_app"), "c_mac_app")
+    assert len(timer) == 1 and "receiver 'app' has timer(s) tick" in timer[0]
+
+    # From here on mac has no timer and app has one context, so only the bindings decide.
+    base = copy.deepcopy(ref)
+    impl_of(base, "MacScheduler", "linux_c")["timers"] = []
+    app = impl_of(base, "AppSource", "linux_c")
+    app["contexts"] = app["contexts"][:1]
+    app["handlers"] = [{"port": "rx", "context": "gen"}]
+    several = direct_reasons(direct(copy.deepcopy(base), "c_app_mac", "c_phy_mac"), "c_app_mac")
+    assert len(several) == 1 and "several senders (app, phy)" in several[0]
+    mixed = direct_reasons(direct(copy.deepcopy(base), "c_app_mac"), "c_app_mac")
+    assert len(mixed) == 2 and "not direct: c_phy_mac (local_queue)" in mixed[0]
+
+    # Sender with two contexts: app -> a mac without timer whose only input is this connection.
+    lone = copy.deepcopy(ref)
+    impl_of(lone, "MacScheduler", "linux_c")["timers"] = []
+    lone["assembly"]["connections"] = [c for c in lone["assembly"]["connections"] if c["id"] != "c_phy_mac"]
+    dep = dep_of(lone, "host_linux")
+    dep["bindings"] = [b for b in dep["bindings"] if b["connection"] != "c_phy_mac"]
+    two = direct_reasons(direct(lone, "c_app_mac"), "c_app_mac")
+    assert len(two) == 1 and "sender 'app' has 2 contexts" in two[0]
+
+
+def test_arch17_cycle_of_direct_connections(ref) -> None:
+    impl_of(ref, "MacScheduler", "linux_c")["timers"] = []
+    hits = {f.subject: f for f in by_rule(arch(direct(ref, "c_mac_phy", "c_phy_mac"), "host_linux"), "A-ARCH-17")}
+    assert sorted(hits) == ["connection:c_mac_phy", "connection:c_phy_mac"]
+    assert hits["connection:c_mac_phy"].evidence["cycle"] == ["mac", "phy", "mac"]
+    assert hits["connection:c_phy_mac"].evidence["cycle"] == ["phy", "mac", "phy"]
+    # c_mac_phy has the cycle as its only reason: without the way back it is the safe case.
+    assert len(hits["connection:c_mac_phy"].evidence["reasons"]) == 1
+    assert "form a cycle (mac -> phy -> mac)" in hits["connection:c_mac_phy"].evidence["reasons"][0]
+
+
+def test_arch17_proposal_from_the_finding_removes_it(project: Path, make_kernel) -> None:
+    model = json.loads(project.read_text(encoding="utf-8"))
+    direct(model, "c_app_mac")
+    project.write_text(json.dumps(model, indent=2), encoding="utf-8")
+    kernel = make_kernel()
+    report = kernel.call("run_checks", {"deployment": "host_linux"})
+    finding = next(f for f in report["findings"] if f["rule_id"] == "A-ARCH-17")
+    proposal = finding["evidence"]["proposal"]
+    result = kernel.call(proposal["tool"], proposal["arguments"])
+    assert result["ok"] is True and result["new_errors"] == []
+    after = kernel.proposals.load(result["id"])["resulting_model"]
+    assert "A-ARCH-17" not in rule_ids(checks.check_architecture(after, ["host_linux"]))
 
 
 # -- whole report -----------------------------------------------------------------

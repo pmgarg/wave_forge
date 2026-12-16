@@ -34,9 +34,13 @@ function StepButton({ label, state, onClick, disabled, title, testId, last }: {
 export function Toolbar() {
   const studio = useStudio();
   const { model, session, deployment, deploymentId, pack, dirty, busy, diagnostics, readOnlyReason, steps, outputState, agent } = studio;
-  const [strict, setStrict] = useState(false);
-  // Long enough for the reference waveform to finish by itself; a model whose code never stops is ended here.
-  const [duration, setDuration] = useState<number | undefined>(5000);
+  // The heap guard (--strict) is on by default: a run without it measures nothing about allocation.
+  const [strict, setStrict] = useState(true);
+  // A waveform that asks to stop ends sooner; one without stop logic ends normally after this time.
+  const [duration, setDuration] = useState<number | undefined>(3000);
+  // Boards whose domains execute on a target cannot be run or tested from here: there is no board.
+  const targetOnly = Boolean(pack?.domains?.some((d) => d.execution === "target"));
+  const targetTip = "cross-build only: nothing runs on a board from here";
   const errors = diagnostics.filter((d) => d.severity === "error");
   const working = busy !== null;
   const depIndex = model.deployments.findIndex((d) => d.id === deploymentId);
@@ -105,14 +109,15 @@ export function Toolbar() {
           title={errors.length > 0 ? "Fix the errors first" : `Save, then generate code for ${deploymentId} into out/${deploymentId}`} />
         <StepButton label="Build" state={stepState("build")} testId="btn-build" onClick={() => void studio.build(strict)} disabled={working}
           title={session.capabilities.build ? `wf build out/${deploymentId}` : "wf build is not installed; the result will say so"} />
-        <StepButton label="Test" state={stepState("test")} testId="btn-test" onClick={() => void studio.test(strict)} disabled={working}
-          title={session.capabilities.test ? `wf test out/${deploymentId}: component tests and the system run` : "wf test is not installed; the result will say so"} />
-        <StepButton label="Run" state={stepState("run")} testId="btn-run" onClick={() => void studio.run(duration ?? null)} disabled={working} last
-          title={session.capabilities.run ? `wf run out/${deploymentId}; counters appear on the links` : "wf run is not installed; the result will say so"} />
-        <Button kind="primary" small onClick={() => void studio.runAll(strict, duration ?? null)} disabled={working || blocked} testId="btn-run-all"
-          title="Generate, build, test and run in order; stops at the first step that fails">Run all</Button>
-        <label className="check tool-check" title="Link the heap-guard wrappers (wf build --strict, wf test --strict)">
-          <input type="checkbox" checked={strict} onChange={(e) => setStrict(e.target.checked)} /><span>strict</span>
+        <StepButton label="Test" state={stepState("test")} testId="btn-test" onClick={() => void studio.test(strict)} disabled={working || targetOnly}
+          title={targetOnly ? targetTip : session.capabilities.test ? `wf test out/${deploymentId}: component tests and the system run` : "wf test is not installed; the result will say so"} />
+        <StepButton label="Run" state={stepState("run")} testId="btn-run" onClick={() => void studio.run(duration ?? null)} disabled={working || targetOnly} last
+          title={targetOnly ? targetTip : session.capabilities.run ? `wf run out/${deploymentId}; counters appear on the links` : "wf run is not installed; the result will say so"} />
+        <Button kind="primary" small onClick={() => void studio.runAll(strict, duration ?? null, !targetOnly)} disabled={working || blocked} testId="btn-run-all"
+          title={targetOnly ? `Generate and build; ${targetTip}` : "Generate, build, test and run in order; stops at the first step that fails"}>Run all</Button>
+        <label className={"check tool-check" + (strict ? "" : " off")} data-testid="strict-toggle"
+          title="Heap guard (wf build --strict, wf test --strict): allocator calls made by framework and user code in strict contexts are counted and fail the run. When it is off, allocation is not measured.">
+          <input type="checkbox" checked={strict} onChange={(e) => setStrict(e.target.checked)} data-testid="strict-input" /><span>heap guard{strict ? "" : " off"}</span>
         </label>
         <span className="tool-duration" title="Stop the run after this many milliseconds; empty runs until the waveform stops itself (at most 60 s)">
           <span className="muted">run for</span>
@@ -120,7 +125,7 @@ export function Toolbar() {
           <span className="muted">ms</span>
         </span>
         <span className="workflow-note muted">
-          {pack?.qualification === "illustrative" ? "illustrative board: generate only, nothing here has run on hardware" : outputState?.generated && stepState("generate") === "stale" ? "generated code is older than the model" : ""}
+          {targetOnly ? "target board: generate and cross-build only, nothing runs on a board from here" : outputState?.generated && stepState("generate") === "stale" ? "generated code is older than the model" : ""}
         </span>
       </div>
     </header>

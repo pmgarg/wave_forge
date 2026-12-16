@@ -15,9 +15,11 @@ interface TextFieldProps {
   testId?: string;
   ariaLabel?: string;
   className?: string;
+  /** Called when the typed text was refused by `check` and the field went back to its value. */
+  onReject?: (text: string, reason: string) => void;
 }
 
-export function TextField({ value, onCommit, check, placeholder, mono, disabled, testId, ariaLabel, className }: TextFieldProps) {
+export function TextField({ value, onCommit, check, placeholder, mono, disabled, testId, ariaLabel, className, onReject }: TextFieldProps) {
   const [text, setText] = useState(value);
   const [focused, setFocused] = useState(false);
   const skipBlur = useRef(false);
@@ -28,6 +30,7 @@ export function TextField({ value, onCommit, check, placeholder, mono, disabled,
   const commit = () => {
     if (text === value) return;
     if (error) {
+      onReject?.(text, error);
       setText(value);
       return;
     }
