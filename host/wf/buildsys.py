@@ -731,11 +731,11 @@ def leaked_shm(removed: list[str], ended_by_force, exit_codes: list) -> list[str
     The runtime removes the objects it owns in release(), also on SIGINT/SIGTERM (wf_runtime_init
     turns them into an orderly stop) and when wf dies (PR_SET_PDEATHSIG sends SIGTERM). Objects can
     therefore only stay behind when a process did not run that clean-up: it was killed (SIGKILL),
-    ended by a second SIGTERM, or died from a signal or an error (exit code other than 0). When every
-    process exited 0 by itself or after wf's first SIGTERM, everything wf had to remove is a leak,
-    and the run fails instead of hiding it in leftover_shm_removed.
+    ended by a second SIGTERM, or died from a signal (exit code < 0). When every process exited
+    through its own code (exit code >= 0, by itself or after wf's first SIGTERM), everything wf had
+    to remove is a leak, and the run fails instead of hiding it in leftover_shm_removed.
     """
-    if ended_by_force or any(code != 0 for code in exit_codes):
+    if ended_by_force or any(code is None or code < 0 for code in exit_codes):
         return []
     return sorted(removed)
 

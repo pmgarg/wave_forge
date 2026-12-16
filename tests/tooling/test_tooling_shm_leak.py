@@ -40,7 +40,7 @@ def test_leak_rule() -> None:
     assert leaked_shm([], set(), [0, 0]) == []
     assert leaked_shm(["a"], {"p"}, [0, 0]) == []          # killed or force-ended: no clean-up ran
     assert leaked_shm(["a"], set(), [0, -9]) == []          # died from a signal
-    assert leaked_shm(["a"], set(), [0, 1]) == []           # failed: reported as a failed process
+    assert leaked_shm(["a"], set(), [0, 1]) == ["a"]        # exited through its own code: it had to clean up
     assert leaked_shm(["a"], set(), [0, None]) == []        # never started
 
 
@@ -68,7 +68,9 @@ def test_interrupted_run_leaves_nothing_for_wf_to_remove(relay_split, sig, code)
     assert tool.returncode == code, stderr
     report = json.loads((relay_split / "run" / run_id / "report.json").read_text())
     assert report["interrupted"] == sig.name
-    assert all(p["exit_code"] == 0 and p["stopped_by"] == "sigterm" for p in report["processes"].values()), \
+    # Every process ended through its own code after wf's SIGTERM (the application reports the
+    # unfinished run with exit code 1), so the runtime's clean-up ran in each of them.
+    assert all(p["exit_code"] >= 0 and p["stopped_by"] == "sigterm" for p in report["processes"].values()), \
         {k: (p["exit_code"], p["stopped_by"]) for k, p in report["processes"].items()}
     # The processes removed their own objects: wf found nothing left and nothing is counted as a leak.
     assert report["leftover_shm_removed"] == [] and report["shm_leaked"] == []
@@ -82,7 +84,7 @@ def test_an_object_left_by_cleanly_ended_processes_fails_the_run(relay_split) ->
     os.close(fd)
     stdout, stderr = tool.communicate(timeout=120)
     report = json.loads((relay_split / "run" / run_id / "report.json").read_text())
-    assert all(p["exit_code"] == 0 for p in report["processes"].values()), stdout
+    assert all(p["exit_code"] >= 0 for p in report["processes"].values()), stdout
     assert report["shm_leaked"] == [planted] and report["leftover_shm_removed"] == [planted]
     assert report["ok"] is False and tool.returncode == 1
     assert "SHARED MEMORY LEAK" in stdout and planted in stdout
