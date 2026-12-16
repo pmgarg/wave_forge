@@ -44,7 +44,8 @@
 {% if d.time %}
 //
 // PL time (WINNF-TIME S13): u_time is hdl/wf_time_counter.sv behind the AXI4-Lite slave time_s_axi_*
-// (registers TIME_LO 0x00 ... VERSION 0x34, {{ d.window_bytes }}-byte window); time_ns goes to the cores
+// (registers TIME_LO 0x00 ... VERSION 0x34, {{ d.window_bytes }}-byte window; software: include/wf_pl_time_regs.h,
+// 64-bit values read LO then HI, the LO read latches HI); time_ns goes to the cores
 // that ask for it (implementation key fpga_time). Reset increment {{ '%.3f' % d.time_ns_per_cycle }} ns per
 // cycle (board fpga.clock_hz). time_pps is the PPS pin, time_alarm the one-cycle alarm pulse.
 {% if d.verilated %}

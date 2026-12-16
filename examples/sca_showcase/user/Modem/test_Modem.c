@@ -114,6 +114,7 @@ static void test_complete_run(void)
     WF_TEST_CHECK(Modem_get_frames_ok(self) == 20u);
     text_is("done");
     WF_TEST_STATUS(Modem_harness_shut_down(), WF_OK);
+    WF_TEST_CHECK(Modem_harness_result(NULL, 0u) == WF_RESULT_NONE);   /* nothing went wrong */
 }
 
 /* The window: at most 8 frames on their way, however many ticks pass. */
@@ -132,7 +133,7 @@ static void test_window_and_full_queue(void)
     WF_TEST_CHECK(Modem_harness_to_radio_at(0)->seq == 0u && Modem_harness_to_radio_at(7)->seq == 7u);
 }
 
-/* A damaged frame is counted and makes the verdict of on_stop a failure. */
+/* A damaged frame is counted and fails the run through the verdict; the stop itself succeeds. */
 static void test_damaged_frame_fails_the_run(void)
 {
     Frame back;
@@ -148,7 +149,34 @@ static void test_damaged_frame_fails_the_run(void)
     WF_TEST_CHECK(Modem_harness_stop_requested());
     WF_TEST_CHECK(Modem_get_frames_ok(Modem_harness_self()) == 0u);
     text_is("done with errors");
-    WF_TEST_STATUS(Modem_harness_stop(), WF_IO);
+    WF_TEST_STATUS(Modem_harness_stop(), WF_OK);
+    {
+        char reason[WF_RESULT_REASON_MAX];
+
+        WF_TEST_CHECK(Modem_harness_result(reason, sizeof reason) == WF_RESULT_FAILED);
+        WF_TEST_CHECK(strcmp(reason, "Modem: frames came back corrupted") == 0);
+    }
+}
+
+/* Stopped from outside before every frame came back: the stop succeeds (also in the middle
+ * of a run, to be started again), and only the release reports the incomplete run. */
+static void test_incomplete_run_fails_at_release_not_at_stop(void)
+{
+    char reason[WF_RESULT_REASON_MAX];
+
+    WF_TEST_STATUS(Modem_harness_bring_up(), WF_OK);
+    WF_TEST_STATUS(Modem_harness_configure_total_frames(20u), WF_OK);
+    set_mode(1u, 1u);
+    Modem_harness_fire_tick(500u);
+    WF_TEST_CHECK(Modem_harness_to_radio_count() > 0u);
+    WF_TEST_STATUS(Modem_harness_component_stop(), WF_OK);
+    WF_TEST_STATUS(Modem_harness_component_start(), WF_OK);
+    WF_TEST_CHECK(Modem_harness_stops_refused() == 0u);
+    WF_TEST_STATUS(Modem_harness_stop(), WF_OK);
+    WF_TEST_CHECK(Modem_harness_result(NULL, 0u) == WF_RESULT_NONE);
+    WF_TEST_STATUS(Modem_harness_release(), WF_OK);
+    WF_TEST_CHECK(Modem_harness_result(reason, sizeof reason) == WF_RESULT_FAILED);
+    WF_TEST_CHECK(strcmp(reason, "Modem: stopped before every frame came back (incomplete run)") == 0);
 }
 
 /* Operation reset_stats has no reply. */
@@ -171,5 +199,6 @@ void Modem_user_tests(void)
     Modem_harness_run("complete_run", test_complete_run);
     Modem_harness_run("window_and_full_queue", test_window_and_full_queue);
     Modem_harness_run("damaged_frame_fails_the_run", test_damaged_frame_fails_the_run);
+    Modem_harness_run("incomplete_run_fails_at_release_not_at_stop", test_incomplete_run_fails_at_release_not_at_stop);
     Modem_harness_run("reset_stats", test_reset_stats);
 }

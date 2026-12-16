@@ -1237,9 +1237,11 @@ void ApplicationServant::stop()
     Guard guard(host_.mutex());
     const wf_status st = host_.stopAll();
     if (st != WF_OK) {
+        const std::string detail = host_.stopFailureDetail();   // STOP-BUG: which instance, and how
         throw CF::ControllableInterface::StopError(
             errorNumber(st), (std::string("stop of the assembly failed at step '") + host_.failedStep()
-                              + "': runtime status " + wf_status_str(st)).c_str());
+                              + "': runtime status " + wf_status_str(st) + (detail.empty() ? "" : ": " + detail))
+                                 .c_str());
     }
 }
 

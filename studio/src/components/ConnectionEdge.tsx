@@ -24,6 +24,8 @@ export type ConnectionFlowEdge = Edge<ConnectionEdgeData, "connection">;
 
 export const KIND_COLOURS: Record<LinkKind, string> = { local: "#475569", ipc: "#1d4ed8", axi: "#15803d", unbound: "#b42318" };
 export const KIND_WIDTH: Record<LinkKind, number> = { local: 1.6, ipc: 2.4, axi: 3.2, unbound: 1.6 };
+/** How a link of each interface style is named on the canvas (XCVR2 hook: stream). */
+const STYLE_TITLE: Record<InterfaceStyle, string> = { push: "Push", request_reply: "Request/reply", operations: "Operations", stream: "Stream" };
 export const KIND_TEXT: Record<LinkKind, string> = {
   local: "in-process link", ipc: "link between processes or domains", axi: "AXI link to the FPGA", unbound: "no transport bound",
 };
@@ -85,10 +87,10 @@ function ConnectionEdgeView(props: EdgeProps<ConnectionFlowEdge>) {
           data-testid={`edge-label-${id}`}
           data-link-kind={linkKind}
           data-style={data?.style ?? "push"}
-          title={`${id}: ${KIND_TEXT[linkKind]}${data?.scope ? ` (${data.scope.replace(/_/g, " ")})` : ""}${data?.style && data.style !== "push" ? `. ${data.style === "request_reply" ? "Request/reply" : "Operations"}: ${data.detail}` : ""}`}
+          title={`${id}: ${KIND_TEXT[linkKind]}${data?.scope ? ` (${data.scope.replace(/_/g, " ")})` : ""}${data?.style && data.style !== "push" ? `. ${STYLE_TITLE[data.style]}: ${data.detail}` : ""}`}
         >
           {/* The style sits on its own line so a request/reply label stays narrow enough to fit between blocks. */}
-          {data?.style && data.style !== "push" ? <span className="edge-style" title={data.detail}>{data.twoWay ? "\u21c4" : "\u2192"} {data.style === "request_reply" ? "request/reply" : "operations"}</span> : null}
+          {data?.style && data.style !== "push" ? <span className="edge-style" title={data.detail}>{data.twoWay ? "\u21c4" : "\u2192"} {STYLE_TITLE[data.style].toLowerCase()}</span> : null}
           <span className="edge-line">
             <span className="edge-msg">{data?.message || "?"}</span>
             <span className="edge-class">{linkClass}</span>

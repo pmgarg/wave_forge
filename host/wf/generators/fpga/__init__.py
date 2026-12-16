@@ -17,6 +17,7 @@ Output tree (relative to the output directory):
     gen/fpga/rtl/lib/*.sv                      copies of the hand-written library (hdl/)
     gen/fpga/include/wf_reg_io.h               register I/O interface for software
     gen/fpga/include/<Component>_regs.h        offsets, masks, reset values, accessors
+    gen/fpga/include/wf_pl_time_regs.h         PL time counter registers and accessors (when a core uses the PL time)
     gen/fpga/<Component>_regs.json|.md         register map, machine and human readable
     gen/fpga/vivado/create_project.tcl         vendor project script (untested; only for a board pack with a device part)
     gen/fpga/sim/Makefile, wf_fpga_sim.hpp, tb_<Component>.cpp     Verilator testbenches
@@ -270,6 +271,8 @@ def plan(ir: dict) -> list[Artifact]:
         emit(f"{BASE}/vivado/create_project.tcl", "create_project.tcl.j2", process_origin, lib_names=lib_names)
     emit(f"{BASE}/sim/Makefile", "sim_Makefile.j2", process_origin, lib_names=lib_names)
     raw("include/wf_reg_io.h", "wf_reg_io.h.tmpl")
+    if design["time"]:
+        raw("include/wf_pl_time_regs.h", "wf_pl_time_regs.h.tmpl")   # FPGA-XCVR: PL time counter accessors
     raw("sim/wf_fpga_sim.hpp", "wf_fpga_sim.hpp.tmpl")
     if design["verilated"]:
         emit(f"{BASE}/sim/CMakeLists.txt", "sim_CMakeLists.txt.j2", process_origin, lib_names=lib_names)

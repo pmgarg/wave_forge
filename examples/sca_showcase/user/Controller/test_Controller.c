@@ -103,7 +103,13 @@ static void test_refused_frequency_fails_the_run(void)
     tune = Controller_harness_radio_call_at(0);
     tune_ack(tune != NULL ? tune->id : 0u, false);
     WF_TEST_CHECK(Controller_harness_stop_requested());
-    WF_TEST_STATUS(Controller_harness_stop(), WF_INVALID);               /* on_stop gives the verdict */
+    {
+        char reason[WF_RESULT_REASON_MAX];
+
+        WF_TEST_CHECK(Controller_harness_result(reason, sizeof reason) == WF_RESULT_FAILED);   /* the verdict */
+        WF_TEST_CHECK(strcmp(reason, "Controller: the radio refused a frequency") == 0);
+    }
+    WF_TEST_STATUS(Controller_harness_stop(), WF_OK);                    /* stopping itself works */
 }
 
 /* The test the model declares (runTest 2, tune_in_band): through the component's run_test, as

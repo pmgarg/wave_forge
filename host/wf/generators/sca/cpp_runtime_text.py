@@ -131,7 +131,8 @@ public:
     // "<instance id>:<anything>" (an SCA77 identifier of any application instance).
     bool identifiedBy(const char *id) const noexcept;
 
-    // CF::LifeCycle. releaseObject stops a started component first.
+    // CF::LifeCycle. releaseObject stops a started component first, and releases it also when
+    // that stop fails (STOP-BUG: a refused stop never blocks a release).
     // Life-cycle operations (initialize, releaseObject, start, stop, runTest) belong to one
     // control thread. The runtime does not queue them: a call that collides with another
     // life-cycle call on the same component, or comes in the wrong state, is refused
@@ -824,11 +825,12 @@ CF::Status Resource::releaseObject() noexcept {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
     }
-    if (wf_component_running(component_)) {
-        last_status_ = wf_app_component_stop(app_, component_->identifier);
-        if (last_status_ != WF_OK) {
-            return CF::Status::RELEASE_ERROR;
-        }
+    // STOP-BUG: a started component is stopped first. When that stop fails (on_stop refused it,
+    // or a call did not return in time), the component is released all the same, as the
+    // runtime allows (wf_app_component_release after a failed stop), so that a shutdown is
+    // never blocked by it; the generated code has logged why the stop failed.
+    if (wf_component_running(component_) && !wf_component_stop_failed(component_)) {
+        (void)wf_app_component_stop(app_, component_->identifier);
     }
     {
         // FIX-SCA S-08: under the port gate, so that no connection is made into the component
@@ -2024,7 +2026,8 @@ APPMGR_HPP = r"""// wf_sca/ApplicationManager.hpp - CF::ApplicationManager (CF/C
 //                                     wf_sca::Resource adapter (B1): start calls start() of every
 //                                     adapter in start order, stop calls stop() of every running
 //                                     component in reverse order, releaseObject stops and then
-//                                     releases in reverse order. The adapter calls
+//                                     releases in reverse order (a component whose stop failed
+//                                     is released all the same: STOP-BUG). The adapter calls
 //                                     wf_app_component_start / _stop / _release. A component
 //                                     without a given adapter goes through a GenericResource.
 //   PropertySet                       routed by component: the id "<instance>.<property>" names a
@@ -2240,8 +2243,14 @@ CF::Status ApplicationManager::releaseObject() noexcept {
         last_status_ = WF_INVALID;
         return CF::Status::RELEASE_ERROR;
     }
-    if (anyRunning(*app_) && stop() != CF::Status::OK) {
-        return CF::Status::RELEASE_ERROR;
+    // STOP-BUG: every running component is stopped first, in reverse start order (one whose
+    // stop already failed is not asked again). A stop that fails does not block the release:
+    // that component is released all the same, as wf_app_release does.
+    for (std::size_t i = componentCount(); i > 0; --i) {
+        const wf_component *c = app_->components[i - 1];
+        if (c != nullptr && wf_component_running(c) && !wf_component_stop_failed(c)) {
+            (void)lifecycle(i - 1, Op::STOP);
+        }
     }
     wf_status first = WF_OK;
     bool any = false;
@@ -2251,7 +2260,8 @@ CF::Status ApplicationManager::releaseObject() noexcept {
             continue;
         }
         const wf_lifecycle_state s = wf_component_state(c);
-        if (s != WF_STATE_INITIALIZED && s != WF_STATE_STOPPED && s != WF_STATE_FAILED) {
+        if (s != WF_STATE_INITIALIZED && s != WF_STATE_STOPPED && s != WF_STATE_FAILED &&
+            !wf_component_stop_failed(c)) {
             continue;
         }
         any = true;

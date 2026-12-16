@@ -96,6 +96,7 @@ def test_library_testbenches_pass(tmp_path):
     tc = summary(proc.stdout, "tb_wf_time_counter")
     assert tc["verdict"] == "PASS" and int(tc["errors"]) == 0
     assert int(tc["latch_pairs"]) >= 400 and int(tc["pps"]) >= 20 and int(tc["alarms"]) >= 20
+    assert int(tc["capture_tear_checks"]) >= 120     # FPGA-XCVR: PPS/STROBE pairs with a capture between LO and HI
     # WINNF-XCVR: the time gate (on time, start 0, late forwarded/dropped, underflow, back-pressure, reset)
     tg = summary(proc.stdout, "tb_wf_axis_time_gate")
     assert tg["verdict"] == "PASS" and int(tg["errors"]) == 0
@@ -110,6 +111,7 @@ def test_library_testbenches_pass(tmp_path):
         at = summary(proc.stdout, name)
         assert at["verdict"] == "PASS" and int(at["errors"]) == 0, name
         assert int(at["latch_checks"]) >= 400 and int(at["read_stalls"]) > 0, name
+        assert int(at["capture_tear_checks"]) == 40, name
     # FPGA-XCVR: the divider and the message queues of the FPGA Transceiver
     dv = summary(proc.stdout, "tb_wf_divu")
     assert dv["verdict"] == "PASS" and int(dv["errors"]) == 0

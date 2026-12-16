@@ -431,15 +431,21 @@ loaded or executed on a static image, so `load` and `execute` report `NOT_SUPPOR
 
 <!-- SCA-REST hook -->
 **Platform deployment by the DeviceManager.**
-- Each DeviceManager starts the board and executable devices of its DCD. It gives them the execute
-  parameters `DEVICE_ID`, `COMPOSITE_DEVICE_IOR` and `COMPONENT_REGISTRY_IOR`. With these, each device
-  sets its identifier, joins the board and registers. Read them with `DeviceManager::registeredDevices()`.
+- Each DeviceManager starts the board device of its DCD with the execute parameters `DEVICE_ID` and
+  `COMPONENT_REGISTRY_IOR`; the device sets its identifier and registers. Each CPU DCD places a
+  `<domain>_platform_component_factory`, started with `COMPONENT_IDENTIFIER` and
+  `COMPONENT_REGISTRY_IOR`. It creates the board's child, the executable device of the domain, from
+  the qualifiers `DEVICE_ID` and `Composite_DEVICE_IOR`; the child joins the board. Read the devices
+  with `DeviceManager::registeredDevices()`.
 - `DeviceManager::shutdown` releases the board first, and the board releases its children.
 - Each model device has `deployondevice`, which names the executable device of its domain.
-- Each device or service of the facade's process is created through the DCD's
-  `<domain>_platform_component_factory`. The factory is started with `COMPONENT_IDENTIFIER` and
-  `COMPONENT_REGISTRY_IOR`, and creates the component from a `DEVICE_ID` or `SERVICE_NAME` qualifier.
-  It refuses application components.
+- Each device or service of the facade's process is created through the same factory, from a
+  `DEVICE_ID` or `SERVICE_NAME` qualifier. The factory refuses application components.
+- A property with kind `factoryparam` (scalar or string) is written as `componentfactoryproperties`
+  of the component's `componentfactoryref`, with the instance value, and the DeviceManager passes it
+  as a qualifier. The factory refuses a qualifier the component does not declare, and a value of
+  another type, outside the property's range or `max_length`, or other than the value the process
+  was built with (the image is static).
 
 **Event channels and channels.**
 - An `event` connection can name `"event_channel": "<name>"`, for example `IDM_Channel`. The

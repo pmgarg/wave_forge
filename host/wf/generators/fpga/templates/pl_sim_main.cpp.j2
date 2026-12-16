@@ -76,6 +76,9 @@
 #include "verilated.h"
 #include "wf_fpga_sim.hpp"
 #include "wf_reg_io.h"
+{% if d.time %}
+#include "wf_pl_time_regs.h"
+{% endif %}
 {% for c in d.components %}
 #include "{{ c.id }}_regs.h"
 {% endfor %}
@@ -797,22 +800,22 @@ extern "C" int wf_main(int argc, char **argv) {
 {% if d.time %}
     // PL time: load the host terminal time while the counter is stopped, then couple and start it.
     if (failed_step.empty()) {
-        const uint32_t version = time_io.read32(time_io.ctx, 0x34u);
-        if (version != 0x57540001u) {
+        // Accessors of include/wf_pl_time_regs.h (64-bit pairs read LO then HI).
+        const uint32_t version = wf_pl_time_read_version(&time_io);
+        if (version != WF_PL_TIME_VERSION_VALUE) {
             char msg[96];
-            std::snprintf(msg, sizeof msg, "PL time counter VERSION is 0x%08X, expected 0x57540001", version);
+            std::snprintf(msg, sizeof msg, "PL time counter VERSION is 0x%08X, expected 0x%08X", version,
+                          WF_PL_TIME_VERSION_VALUE);
             fail("time", msg);
         }
         const uint64_t t0 = host_terminal_ns();
-        time_io.write32(time_io.ctx, 0x10u, static_cast<uint32_t>(t0));          // LOAD_LO
-        time_io.write32(time_io.ctx, 0x14u, static_cast<uint32_t>(t0 >> 32));    // LOAD_HI
-        time_io.write32(time_io.ctx, 0x0Cu, 0x2u);                                 // CTRL.LOAD (counter stopped)
+        const bool loaded = wf_pl_time_load(&time_io, t0);                         // counter stopped
         coupler.start(t0);
-        time_io.write32(time_io.ctx, 0x0Cu, 0x1u);                                 // CTRL.ENABLE
-        uint64_t pl = time_io.read32(time_io.ctx, 0x00u);                          // TIME_LO latches TIME_HI
-        pl |= static_cast<uint64_t>(time_io.read32(time_io.ctx, 0x04u)) << 32;
+        wf_pl_time_write_ctrl(&time_io, WF_PL_TIME_CTRL_ENABLE);
+        const uint64_t pl = wf_pl_time_read_now(&time_io);
         time_offset_ns = static_cast<int64_t>(host_terminal_ns()) - static_cast<int64_t>(pl);
         if (time_port.errors != 0) fail("time", "PL time counter register access failed");
+        else if (!loaded) fail("time", "the PL time counter was running before the load");
         else if (pl < t0) fail("time", "the PL time counter did not load the host terminal time");
         else note("PL time coupled to the host terminal time (offset %lld ns)", static_cast<long long>(time_offset_ns));
     }

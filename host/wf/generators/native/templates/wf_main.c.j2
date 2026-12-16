@@ -50,6 +50,7 @@ static struct {
 static char g_result[WF_RESULT_BYTES];      /* the WF_RESULT line is built here, not on the heap */
 static const char *g_failed_step;           /* first lifecycle step that failed, or NULL */
 static wf_status g_failed_status = WF_OK;
+static char g_failed_detail[384];           /* STOP-BUG: which instance a failed stop step is about, and why */
 
 /* Record the outcome of one lifecycle step; later failures do not hide the first one. */
 static bool step(const char *name, wf_status st)
@@ -71,8 +72,25 @@ static bool step(const char *name, wf_status st)
 static bool g_ctl_on;
 static wf_ctl_agent g_ctl;
 
+/* The liveness times can be set at run time (wf run --control-loss-ms / --control-abandon-ms
+ * set these for every process of the run); a value that is not 1..86400000 fails the step. */
+static bool ctl_env_ms(const char *name, uint64_t *ms)
+{
+    const char *text = getenv(name);
+    if (text == NULL || text[0] == '\0' || wf_ctl_parse_ms(text, ms)) {
+        return true;
+    }
+    wf_log("wf: %s: %s=\"%s\" is not a time in ms (1..86400000)", WF_PROCESS_ID, name, text);
+    return false;
+}
+
 static wf_status ctl_open(void)
 {
+    uint64_t loss_ms = WF_CTL_LOSS_MS_DEFAULT;
+    uint64_t abandon_ms = WF_CTL_ABANDON_MS;
+    if (!ctl_env_ms("WF_CTL_LOSS_MS", &loss_ms) || !ctl_env_ms("WF_CTL_ABANDON_MS", &abandon_ms)) {
+        return WF_INVALID;
+    }
     wf_status st = wf_ctl_agent_init(&g_ctl, &wf_assembly_app, WF_PROCESS_ID, "{{ p.domain }}");
 
     if (st == WF_OK) {
@@ -80,8 +98,13 @@ static wf_status ctl_open(void)
                               WF_PEER_WAIT_MS);
     }
     if (st == WF_OK) {
-        wf_log("wf: %s: control link %s up; the framework drives the components", WF_PROCESS_ID,
-               WF_MODEL_ID ".ctl." WF_PROCESS_ID);
+        st = wf_ctl_link_set_loss_ms(&g_ctl.link, loss_ms);
+        g_ctl.abandon_ms = abandon_ms;
+    }
+    if (st == WF_OK) {
+        wf_log("wf: %s: control link %s up (peer lost after %llu ms, abandoned after %llu ms); "
+               "the framework drives the components", WF_PROCESS_ID, WF_MODEL_ID ".ctl." WF_PROCESS_ID,
+               (unsigned long long)loss_ms, (unsigned long long)abandon_ms);
     }
     return st;
 }
@@ -89,7 +112,7 @@ static wf_status ctl_open(void)
 /* Answer requests until the framework asks for the shutdown, a termination signal arrives
  * or duration_ms (0 = no limit) elapses (WF_TIMEOUT). A component that asks to stop does not
  * end the run here: the framework decides (it can still query and stop the component). When
- * the framework's process is gone (its heartbeat on the link stopped for WF_CTL_ABANDON_MS, or
+ * the framework's process is gone (its heartbeat on the link stopped for g_ctl.abandon_ms, or
  * it closed the link without a shutdown) the run ends with WF_UNAVAILABLE: this process then
  * stops and releases its components itself. The data links' heartbeats are ticked here, as
  * wf_app_wait does it, so their peers see this process alive. */
@@ -105,7 +128,7 @@ static wf_status ctl_serve(uint64_t duration_ms)
             wf_link_watch_tick_all(now);
             ticked = now;
         }
-        if (wf_ctl_agent_abandoned(&g_ctl, WF_CTL_ABANDON_MS)) {
+        if (wf_ctl_agent_abandoned(&g_ctl, g_ctl.abandon_ms)) {
             wf_log("wf: %s: the framework's process is gone (no heartbeat on the control link); "
                    "ending the run", WF_PROCESS_ID);
             return WF_UNAVAILABLE;
@@ -470,6 +493,10 @@ static bool report(const char *run_id, bool runtime_up)
         wfgen_json_string(&json, g_failed_step);
         wfgen_json_key(&json, "error");
         wfgen_json_string(&json, wf_status_str(g_failed_status));
+        if (g_failed_detail[0] != '\0') {
+            wfgen_json_key(&json, "failed_detail");   /* STOP-BUG: e.g. "app: on_stop refused the stop (io)" */
+            wfgen_json_string(&json, g_failed_detail);
+        }
     }
     if (g_cycle.id != NULL) {
         wfgen_json_key(&json, "connection_test");
@@ -628,7 +655,12 @@ int wf_main(int argc, char **argv)
     }
 {% if p.execution in ('freertos_posix_sim', 'baremetal_host_sim') %}    if (started && (!g_ctl_on || ctl_any_running())) {   /* WP-F hook: the framework may have stopped them */
 {% else %}    if (started) {
-{% endif %}        (void)step("stop", wf_app_stop(&wf_assembly_app));
+{% endif %}        const wf_status stopped = wf_app_stop(&wf_assembly_app);
+
+        if (!step("stop", stopped) && g_failed_status == stopped && strcmp(g_failed_step, "stop") == 0) {
+            /* STOP-BUG: name the instance and the cause (refused by on_stop, or a drain timeout) */
+            (void)wf_assembly_stop_failures(g_failed_detail, sizeof g_failed_detail);
+        }
         wf_link_watch_tick_all(wf_osal_now_us());   /* FIX-RT R20 */
     }
 {% if p.execution in ('freertos_posix_sim', 'baremetal_host_sim') %}    if (initialized && g_ctl_on) {   /* WP-F hook: what the framework did not release */

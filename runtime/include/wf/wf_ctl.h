@@ -45,6 +45,8 @@ extern "C" {
 #define WF_CTL_PORT_PROVIDES 0x10000u
 #define WF_CTL_PORT_SENDS_HERE 0x20000u   /* a uses port with a sending connection in this process */
 #define WF_CTL_PORT_RUNTIME 0x40000u      /* a uses port that carries a connection made by CONNECT_PORTS */
+#define WF_CTL_PORT_LOCAL_PATH 0x80000u   /* its sending connection stays in this process (a local queue or
+                                           * a direct call): CONNECT_PORTS can point it at another port */
 /* Connections made at run time that one agent records (CONNECT_PORTS), static storage. */
 #define WF_CTL_RUNTIME_CONNECTIONS 8u
 /* The defaults of the two liveness times; a process can set others at run time

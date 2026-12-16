@@ -5,6 +5,8 @@
 
 #include <cstring>
 
+#include "wf_sca/RemoteControl.hpp"
+
 namespace wf_sca {
 namespace framework {
 
@@ -19,6 +21,41 @@ std::size_t scalarBytes(CF::PropertyType type) noexcept {
     case CF::PropertyType::ULONGLONG: case CF::PropertyType::LONGLONG: case CF::PropertyType::DOUBLE: return 8;
     default: return 0;
     }
+}
+
+bool same(const char *a, const char *b) noexcept {
+    return a != nullptr && b != nullptr && std::strcmp(a, b) == 0;
+}
+
+// Copies text into a buffer of WF_CTL_NAME_MAX + 1; false when it does not fit.
+bool copyName(char (&out)[WF_CTL_NAME_MAX + 1], const char *text) noexcept {
+    const std::size_t n = text != nullptr ? std::strlen(text) : 0;
+    if (text == nullptr || n > WF_CTL_NAME_MAX) {
+        return false;
+    }
+    std::memcpy(out, text, n + 1);
+    return true;
+}
+
+// The connection of the assembly with this id, or nullptr.
+const ConnectionEntry *modelConnection(const char *id) noexcept {
+    const Deployment &d = deployment();
+    for (std::size_t i = 0; id != nullptr && i < d.connectionCount; i++) {
+        if (same(d.connections[i].id, id)) {
+            return &d.connections[i];
+        }
+    }
+    return nullptr;
+}
+
+// The handle getProvidesPorts gives for the provides end of a connection of the model: the proxy
+// of a remote component, the wf_component of a local one (as its Resource adapter gives it).
+const void *peerHandle(const char *component) noexcept {
+    if (const RemoteResource *proxy = remoteProxy(component)) {
+        return proxy->handle();
+    }
+    wf_app *local = remoteLocalApp();
+    return local != nullptr ? static_cast<const void *>(wf_app_find(local, component)) : nullptr;
 }
 
 }  // namespace
@@ -57,6 +94,88 @@ wf_status ControlLink::call(wf_ctl_msg &request, wf_ctl_msg &reply) noexcept {
     }
     const wf_status st = wf_ctl_client_call(&client_, &request, &reply, timeout_us_);
     lost_ = st == WF_TIMEOUT || st == WF_UNAVAILABLE;
+    return st;
+}
+
+wf_status ControlLink::setLossMs(std::uint64_t ms) noexcept {
+    const wf_status st = wf_ctl_link_set_loss_ms(&client_.link, ms);
+    if (st == WF_OK) {
+        timeout_us_ = (ms > WF_CTL_LOSS_MS_DEFAULT ? ms : static_cast<std::uint64_t>(WF_CTL_LOSS_MS_DEFAULT)) * 1000u;
+    }
+    return st;
+}
+
+wf_status ControlLink::ask(wf_ctl_op op, const char *target, const char *prop, const void *value, std::size_t bytes,
+                           std::uint32_t aux, wf_ctl_msg &reply) noexcept {
+    wf_ctl_msg request = {};
+    link_failed_ = false;
+    if (wf_ctl_request(&request, op, target, prop, value, bytes) != WF_OK) {
+        reply = {};
+        return WF_INVALID;   // nothing sent: an id or a value the message cannot carry
+    }
+    request.aux = aux;
+    const wf_status st = call(request, reply);
+    if (st != WF_OK) {
+        link_failed_ = true;
+        return st;
+    }
+    return static_cast<wf_status>(reply.status);
+}
+
+ControlLink::RuntimeConnection *ControlLink::findRuntime(const char *id) noexcept {
+    for (RuntimeConnection &c : runtime_) {
+        if (c.id[0] != '\0' && same(c.id, id)) {
+            return &c;
+        }
+    }
+    return nullptr;
+}
+
+std::size_t ControlLink::freeRuntime() const noexcept {
+    std::size_t n = 0;
+    for (const RuntimeConnection &c : runtime_) {
+        n += c.id[0] == '\0' ? 1u : 0u;
+    }
+    return n;
+}
+
+wf_status ControlLink::connectPorts(const char *from, const char *from_port, const char *to, const char *to_port,
+                                    const char *id, std::uint32_t drain_ms) noexcept {
+    RuntimeConnection *slot = nullptr;
+    for (std::size_t i = 0; i < MAX_RUNTIME && slot == nullptr; i++) {
+        slot = runtime_[i].id[0] == '\0' ? &runtime_[i] : nullptr;
+    }
+    RuntimeConnection entry = {};
+    if (!copyName(entry.id, id) || !copyName(entry.from, from) || !copyName(entry.fromPort, from_port) ||
+        !copyName(entry.to, to) || !copyName(entry.toPort, to_port)) {
+        return WF_INVALID;
+    }
+    if (slot == nullptr) {
+        return WF_EXHAUSTED;
+    }
+    // value: "<provides component>\0<provides port>\0<connection id>\0"
+    char value[3 * (WF_CTL_NAME_MAX + 1)];
+    std::size_t used = 0;
+    const char *const parts[3] = {to, to_port, id};
+    for (const char *part : parts) {
+        const std::size_t n = std::strlen(part) + 1;
+        std::memcpy(value + used, part, n);
+        used += n;
+    }
+    wf_ctl_msg reply = {};
+    const wf_status st = ask(WF_CTL_CONNECT_PORTS, from, from_port, value, used, drain_ms, reply);
+    if (st == WF_OK) {
+        *slot = entry;
+    }
+    return st;
+}
+
+wf_status ControlLink::disconnectPort(RuntimeConnection &connection, std::uint32_t drain_ms) noexcept {
+    wf_ctl_msg reply = {};
+    const wf_status st = ask(WF_CTL_DISCONNECT_PORT, connection.from, connection.id, nullptr, 0, drain_ms, reply);
+    if (st == WF_OK || (st == WF_INVALID && !link_failed_)) {
+        connection = {};   // ended, or the agent does not know it (any more): forget it here too
+    }
     return st;
 }
 
@@ -292,6 +411,361 @@ CF::Status RemoteResource::runTest(std::uint32_t testid, CF::Properties &testVal
         return CF::Status::OK;
     }
     return (remote_ == WF_UNAVAILABLE || remote_ == WF_INVALID) ? CF::Status::UNKNOWN_TEST : CF::Status::TEST_FAILED;
+}
+
+// ---- PortAccessor -------------------------------------------------------------------------
+
+CF::Status RemoteResource::invalidPort(const CF::PortAccessor::ConnectionIdType &id, std::uint16_t code,
+                                       const char *reason) noexcept {
+    invalid_.portConnectionId = id;
+    invalid_.errorCode = code;
+    invalid_reason_ = reason;
+    return CF::Status::INVALID_PORT;
+}
+
+wf_status RemoteResource::askPort(const char *port, std::uint32_t index) noexcept {
+    requests_++;
+    remote_ = link_->ask(WF_CTL_PORT, identifier_, port, nullptr, 0, index, reply_);
+    link_status_ = link_->linkFailed() ? remote_ : WF_OK;
+    return remote_;
+}
+
+namespace {
+constexpr const char *k_gone = "the component's process is gone (no reply or no heartbeat on the control link)";
+}  // namespace
+
+// One entry of connectUsesPorts, before anything changes. model: the connection of the assembly it
+// names, or nullptr (a connection made at run time; target: the proxy of the provides port, nullptr
+// when the id is recorded already). planned: the uses ports that earlier entries connect anew.
+CF::Status RemoteResource::checkConnect(const CF::PortAccessor::Connections &portConnections, std::size_t n,
+                                        const ConnectionEntry *&model, const RemoteResource *&target,
+                                        const char **planned, std::size_t planned_count) noexcept {
+    const CF::PortAccessor::ConnectionType &entry = portConnections.items[n];
+    const CF::PortAccessor::ConnectionIdType &id = entry.portConnectionId;
+    const CF::PortAccessor::PortReference &ref = entry.portReference;
+    model = nullptr;
+    target = nullptr;
+    if (id.portName == nullptr || askPort(id.portName, 0) != WF_OK) {
+        return link_status_ != WF_OK ? invalidPort(id, CF::PortAccessor::ERROR_REFUSED, k_gone)
+                                     : invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT,
+                                                   "the component has no port of that name");
+    }
+    const std::uint32_t flags = reply_.aux;
+    if ((flags & WF_CTL_PORT_PROVIDES) != 0u) {
+        return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT, "not a uses port");
+    }
+    if (id.connectionId == nullptr || id.connectionId[0] == '\0') {
+        return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION, "empty connectionId");
+    }
+    for (std::size_t k = 0; k < n; k++) {
+        const CF::PortAccessor::ConnectionIdType &earlier = portConnections.items[k].portConnectionId;
+        if (same(earlier.connectionId, id.connectionId) && !same(earlier.portName, id.portName)) {
+            return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION, "the request uses the connectionId on two ports");
+        }
+    }
+    model = modelConnection(id.connectionId);
+    if (model != nullptr) {
+        if (!same(model->usesComponent, identifier_) || !same(model->usesPort, id.portName)) {
+            return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION,
+                               "the connection of the model has another uses port");
+        }
+        if ((flags & WF_CTL_PORT_RUNTIME) != 0u) {
+            return invalidPort(id, CF::PortAccessor::ERROR_MAX_CONNECTIONS,
+                               "the port carries a connection made at run time: disconnect it first");
+        }
+        if ((ref.portName != nullptr && !same(ref.portName, model->providesPort)) ||
+            (ref.handle != nullptr && ref.handle != peerHandle(model->providesComponent))) {
+            return invalidPort(id, CF::PortAccessor::ERROR_INVALID_REFERENCE,
+                               "the reference is not the peer the model declares for this connection");
+        }
+        return CF::Status::OK;
+    }
+    if (ControlLink::RuntimeConnection *known = link_->findRuntime(id.connectionId)) {
+        const RemoteResource *named = remoteProxyByHandle(ref.handle);
+        const bool same_target = (ref.handle == nullptr && ref.portName == nullptr) ||
+                                 (named != nullptr && same(named->identifier(), known->to) && same(ref.portName, known->toPort));
+        if (!same(known->from, identifier_) || !same(known->fromPort, id.portName) || !same_target) {
+            return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION, "the connectionId names another connection");
+        }
+        return CF::Status::OK;   // made already: the same request again does nothing (SCA7)
+    }
+    // A new connection, made at run time: the reference first, it says whether it can be made at all.
+    if (ref.handle == nullptr || ref.portName == nullptr) {
+        return invalidPort(id, CF::PortAccessor::ERROR_INVALID_REFERENCE,
+                           "a new connection needs the provides port reference (getProvidesPorts)");
+    }
+    target = remoteProxyByHandle(ref.handle);
+    if (target == nullptr || &target->controlLink() != link_) {
+        target = nullptr;
+        return invalidPort(id, CF::PortAccessor::ERROR_INVALID_REFERENCE,
+                           "the provides port is in another process: a connection made at run time joins two ports of "
+                           "one process (between processes the data path is the model's transports)");
+    }
+    if ((flags & WF_CTL_PORT_LOCAL_PATH) == 0u) {
+        return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION,
+                           "the port has no sending end in its process that can be pointed elsewhere: it takes only "
+                           "the connections of the model");
+    }
+    if (std::strlen(id.connectionId) > WF_CTL_NAME_MAX) {
+        return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION, "connectionId longer than WF_CTL_NAME_MAX");
+    }
+    if ((flags & WF_CTL_PORT_RUNTIME) != 0u) {
+        return invalidPort(id, CF::PortAccessor::ERROR_MAX_CONNECTIONS,
+                           "the port carries a connection made at run time: disconnect it first");
+    }
+    wf_app *local = remoteLocalApp();
+    const Deployment &d = deployment();
+    for (std::size_t i = 0; local != nullptr && i < d.connectionCount; i++) {
+        const ConnectionEntry &c = d.connections[i];
+        if (same(c.usesComponent, identifier_) && same(c.usesPort, id.portName) && connectedAcrossProcesses(*local, c)) {
+            return invalidPort(id, CF::PortAccessor::ERROR_MAX_CONNECTIONS,
+                               "the port carries its connection of the model: disconnect it first");
+        }
+    }
+    for (std::size_t k = 0; k < planned_count; k++) {
+        if (same(planned[k], id.portName)) {
+            return invalidPort(id, CF::PortAccessor::ERROR_MAX_CONNECTIONS, "the request connects the port twice");
+        }
+    }
+    if (planned_count >= link_->freeRuntime()) {
+        return invalidPort(id, CF::PortAccessor::ERROR_MAX_CONNECTIONS,
+                           "no free slot for a connection made at run time (WF_CTL_RUNTIME_CONNECTIONS)");
+    }
+    return CF::Status::OK;
+}
+
+CF::Status RemoteResource::connectUsesPorts(const CF::PortAccessor::Connections &portConnections) noexcept {
+    static const CF::PortAccessor::ConnectionIdType k_none = {nullptr, nullptr};
+    invalid_ = {k_none, CF::PortAccessor::ERROR_NONE};
+    invalid_reason_ = nullptr;
+    if (portConnections.length > 0 && portConnections.items == nullptr) {
+        return invalidPort(k_none, CF::PortAccessor::ERROR_BAD_ARGUMENT, "null sequence");
+    }
+    wf_app *local = remoteLocalApp();
+    if (local == nullptr && portConnections.length > 0) {
+        return invalidPort(portConnections.items[0].portConnectionId, CF::PortAccessor::ERROR_REFUSED,
+                           "not attached (attachRemoteProcesses)");
+    }
+    // 1. Check every entry before anything is changed.
+    const char *planned[ControlLink::MAX_RUNTIME] = {};
+    std::size_t planned_count = 0;
+    for (std::size_t n = 0; n < portConnections.length; n++) {
+        const ConnectionEntry *model = nullptr;
+        const RemoteResource *target = nullptr;
+        if (checkConnect(portConnections, n, model, target, planned, planned_count) != CF::Status::OK) {
+            return CF::Status::INVALID_PORT;
+        }
+        if (model == nullptr && target != nullptr) {
+            planned[planned_count++] = portConnections.items[n].portConnectionId.portName;
+        }
+    }
+    // 2. Connect; on a failure undo what this call made (SCA519), in reverse.
+    const ConnectionEntry *made_model[WF_SCA_FW_MAX_COMPONENTS] = {};
+    std::size_t made_model_count = 0;
+    const char *made_runtime[ControlLink::MAX_RUNTIME] = {};
+    std::size_t made_runtime_count = 0;
+    auto undo = [&]() noexcept {
+        for (std::size_t k = made_runtime_count; k > 0; k--) {
+            if (ControlLink::RuntimeConnection *c = link_->findRuntime(made_runtime[k - 1])) {
+                (void)link_->disconnectPort(*c, DRAIN_MS);
+            }
+        }
+        for (std::size_t k = made_model_count; k > 0; k--) {
+            (void)connectAcrossProcesses(*local, *made_model[k - 1], false);
+        }
+    };
+    for (std::size_t n = 0; n < portConnections.length; n++) {
+        const CF::PortAccessor::ConnectionType &entry = portConnections.items[n];
+        const CF::PortAccessor::ConnectionIdType &id = entry.portConnectionId;
+        const ConnectionEntry *model = modelConnection(id.connectionId);
+        wf_status st;
+        if (model != nullptr) {
+            const bool was = connectedAcrossProcesses(*local, *model);
+            st = connectAcrossProcesses(*local, *model, true);
+            if (st == WF_OK && !was && made_model_count < WF_SCA_FW_MAX_COMPONENTS) {
+                made_model[made_model_count++] = model;
+            }
+        } else if (link_->findRuntime(id.connectionId) != nullptr) {
+            continue;   // made already (checked above)
+        } else {
+            const RemoteResource *target = remoteProxyByHandle(entry.portReference.handle);
+            requests_++;
+            st = link_->connectPorts(identifier_, id.portName, target->identifier(), entry.portReference.portName,
+                                     id.connectionId, DRAIN_MS);
+            if (st == WF_OK) {
+                made_runtime[made_runtime_count++] = id.connectionId;
+            }
+        }
+        remote_ = st;
+        link_status_ = link_->linkFailed() ? st : WF_OK;
+        if (st != WF_OK) {
+            undo();
+            if (link_status_ != WF_OK || st == WF_UNAVAILABLE) {
+                return invalidPort(id, CF::PortAccessor::ERROR_REFUSED, k_gone);
+            }
+            switch (st) {
+            case WF_INVALID:
+                return invalidPort(id, CF::PortAccessor::ERROR_INVALID_REFERENCE,
+                                   "the provides port has another interface or message size, or the port cannot be "
+                                   "pointed at it");
+            case WF_EXHAUSTED:
+                return invalidPort(id, CF::PortAccessor::ERROR_MAX_CONNECTIONS, "the remote process has no free slot");
+            case WF_TIMEOUT:
+                return invalidPort(id, CF::PortAccessor::ERROR_REFUSED, "messages for the previous destination are still queued");
+            default:
+                return invalidPort(id, CF::PortAccessor::ERROR_REFUSED,
+                                   "the runtime refused: an end is not initialised, or the port carries a connection");
+            }
+        }
+    }
+    return CF::Status::OK;
+}
+
+CF::Status RemoteResource::disconnectPorts(const CF::PortAccessor::Disconnections &portDisconnections) noexcept {
+    static const CF::PortAccessor::ConnectionIdType k_none = {nullptr, nullptr};
+    invalid_ = {k_none, CF::PortAccessor::ERROR_NONE};
+    invalid_reason_ = nullptr;
+    if (portDisconnections.length > 0 && portDisconnections.items == nullptr) {
+        return invalidPort(k_none, CF::PortAccessor::ERROR_BAD_ARGUMENT, "null sequence");
+    }
+    wf_app *local = remoteLocalApp();
+    if (local == nullptr) {
+        return invalidPort(k_none, CF::PortAccessor::ERROR_REFUSED, "not attached (attachRemoteProcesses)");
+    }
+    // 1. Check every entry.
+    for (std::size_t n = 0; n < portDisconnections.length; n++) {
+        const CF::PortAccessor::ConnectionIdType &id = portDisconnections.items[n];
+        if (id.portName == nullptr || askPort(id.portName, 0) != WF_OK) {
+            return link_status_ != WF_OK ? invalidPort(id, CF::PortAccessor::ERROR_REFUSED, k_gone)
+                                         : invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT,
+                                                       "the component has no port of that name");
+        }
+        const ControlLink::RuntimeConnection *c = link_->findRuntime(id.connectionId);
+        const ConnectionEntry *m = modelConnection(id.connectionId);
+        const bool runtime_end = c != nullptr && ((same(c->from, identifier_) && same(c->fromPort, id.portName)) ||
+                                                  (same(c->to, identifier_) && same(c->toPort, id.portName)));
+        const bool model_end = m != nullptr && ((same(m->usesComponent, identifier_) && same(m->usesPort, id.portName)) ||
+                                                (same(m->providesComponent, identifier_) && same(m->providesPort, id.portName)));
+        if (!runtime_end && !model_end) {
+            return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION, "no connection of that id on the port");
+        }
+    }
+    // 2. Disconnect; every entry is tried, the first failure is reported.
+    CF::Status result = CF::Status::OK;
+    auto failed = [&](const CF::PortAccessor::ConnectionIdType &id, wf_status st) noexcept {
+        remote_ = st;
+        link_status_ = link_->linkFailed() ? st : WF_OK;
+        if (result == CF::Status::OK) {
+            result = invalidPort(id, CF::PortAccessor::ERROR_REFUSED,
+                                 link_status_ != WF_OK || st == WF_UNAVAILABLE
+                                     ? k_gone
+                                     : (st == WF_TIMEOUT ? "messages for the provides port are still queued: call again"
+                                                         : "the runtime refused"));
+        }
+    };
+    if (portDisconnections.length == 0) {   // every connection of the component
+        for (std::size_t i = 0; i < ControlLink::MAX_RUNTIME; i++) {
+            ControlLink::RuntimeConnection *c = link_->runtime(i);
+            if (c != nullptr && (same(c->from, identifier_) || same(c->to, identifier_))) {
+                requests_++;
+                const wf_status st = link_->disconnectPort(*c, DRAIN_MS);
+                if (st != WF_OK) {
+                    failed(k_none, st);
+                }
+            }
+        }
+        const Deployment &d = deployment();
+        for (std::size_t i = 0; i < d.connectionCount; i++) {
+            const ConnectionEntry &m = d.connections[i];
+            if (same(m.usesComponent, identifier_) || same(m.providesComponent, identifier_)) {
+                const wf_status st = connectAcrossProcesses(*local, m, false);
+                if (st != WF_OK) {
+                    failed(k_none, st);
+                }
+            }
+        }
+        return result;
+    }
+    for (std::size_t n = 0; n < portDisconnections.length; n++) {
+        const CF::PortAccessor::ConnectionIdType &id = portDisconnections.items[n];
+        wf_status st = WF_OK;
+        if (ControlLink::RuntimeConnection *c = link_->findRuntime(id.connectionId)) {
+            requests_++;
+            st = link_->disconnectPort(*c, DRAIN_MS);
+        } else if (const ConnectionEntry *m = modelConnection(id.connectionId)) {
+            st = connectAcrossProcesses(*local, *m, false);
+        }
+        if (st != WF_OK) {
+            failed(id, st);
+        }
+    }
+    return result;
+}
+
+CF::Status RemoteResource::getProvidesPorts(CF::PortAccessor::Connections &portConnections) noexcept {
+    static const CF::PortAccessor::ConnectionIdType k_none = {nullptr, nullptr};
+    invalid_ = {k_none, CF::PortAccessor::ERROR_NONE};
+    invalid_reason_ = nullptr;
+    if (portConnections.length > portConnections.capacity ||
+        (portConnections.capacity > 0 && portConnections.items == nullptr)) {
+        return invalidPort(k_none, CF::PortAccessor::ERROR_BAD_ARGUMENT, "length above capacity, or null sequence");
+    }
+    if (portConnections.length == 0) {   // every provides port
+        std::size_t count = 0;
+        for (std::uint32_t index = 0;; index++) {
+            const wf_status st = askPort(nullptr, index);
+            if (st == WF_UNAVAILABLE && link_status_ == WF_OK) {
+                break;   // past the last port
+            }
+            if (st != WF_OK) {
+                return link_status_ != WF_OK ? invalidPort(k_none, CF::PortAccessor::ERROR_REFUSED, k_gone)
+                                             : invalidPort(k_none, CF::PortAccessor::ERROR_UNKNOWN_PORT,
+                                                           "a port id longer than the control link carries");
+            }
+            if ((reply_.aux & WF_CTL_PORT_PROVIDES) == 0u) {
+                continue;
+            }
+            if (count == portConnections.capacity || count == MAX_PORTS) {
+                portConnections.length = count;
+                return CF::Status::INSUFFICIENT_CAPACITY;
+            }
+            std::memcpy(port_names_[count], reply_.prop, sizeof port_names_[count]);
+            portConnections.items[count].portConnectionId.connectionId = nullptr;
+            portConnections.items[count].portConnectionId.portName = port_names_[count];
+            count++;
+        }
+        portConnections.length = count;
+    }
+    if (portConnections.length > MAX_PORTS) {
+        return CF::Status::INSUFFICIENT_CAPACITY;   // this proxy keeps the interface ids of MAX_PORTS entries
+    }
+    for (std::size_t n = 0; n < portConnections.length; n++) {
+        CF::PortAccessor::ConnectionType &entry = portConnections.items[n];
+        const CF::PortAccessor::ConnectionIdType &id = entry.portConnectionId;
+        if (id.portName == nullptr || askPort(id.portName, 0) != WF_OK) {
+            return link_status_ != WF_OK ? invalidPort(id, CF::PortAccessor::ERROR_REFUSED, k_gone)
+                                         : invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT,
+                                                       "the component has no port of that name");
+        }
+        if ((reply_.aux & WF_CTL_PORT_PROVIDES) == 0u) {
+            return invalidPort(id, CF::PortAccessor::ERROR_UNKNOWN_PORT, "not a provides port");
+        }
+        std::memcpy(port_ifaces_[n], reply_.value, reply_.value_len);   // the agent ends it with a NUL
+        port_ifaces_[n][reply_.value_len > 0 ? reply_.value_len - 1 : 0] = '\0';
+        if (id.connectionId != nullptr && id.connectionId[0] != '\0') {   // "" names no connection
+            const ControlLink::RuntimeConnection *c = link_->findRuntime(id.connectionId);
+            const ConnectionEntry *m = modelConnection(id.connectionId);
+            const bool known = (c != nullptr && same(c->to, identifier_) && same(c->toPort, id.portName)) ||
+                               (m != nullptr && same(m->providesComponent, identifier_) && same(m->providesPort, id.portName));
+            if (!known) {
+                return invalidPort(id, CF::PortAccessor::ERROR_INVALID_CONNECTION, "no connection of that id on the port");
+            }
+        }
+        entry.portReference.interfaceRepId = port_ifaces_[n];
+        entry.portReference.handle = handle();
+        entry.portReference.portName = id.portName;
+    }
+    return CF::Status::OK;
 }
 
 }  // namespace framework

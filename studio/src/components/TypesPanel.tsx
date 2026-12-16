@@ -1,5 +1,6 @@
 import { useStudio } from "../studio";
 import { editInterface, interfacesUsingMessage, renameInterface, renameMessage, uniqueId } from "../modelOps";
+import { STREAM_SAMPLE_TYPES, checkBlockSamples, checkSampleRate, onlyStreams, setInterfaceStyle, streamBlockId, streamProblems } from "../modelOps";   // XCVR2 hook
 import { Button, NumberField, RemoveButton, Select, TextField, idCheck } from "../widgets";
 import { FIELD_TYPES, SCALARS } from "../types";
 import type { Field, FieldType, Interface, InterfaceStyle, Message, Scalar } from "../types";
@@ -39,7 +40,7 @@ function MessageCard({ message, index }: { message: Message; index: number }) {
           onCommit={(next) => edit((draft) => { draft.messages[index].version = next; })} />
         <RemoveButton
           title={users ? `used by ${users} interface${users === 1 ? "" : "s"}` : "remove message"}
-          disabled={users > 0 || model.messages.length <= 1}
+          disabled={users > 0 || (model.messages.length <= 1 && !onlyStreams(model))}   // XCVR2 hook: no message needed when all are streams
           onClick={() => edit((draft) => { draft.messages.splice(index, 1); })}
         />
       </div>
@@ -128,17 +129,25 @@ function InterfaceCard({ index }: { index: number }) {
             { value: "push", label: "push (one message, one way)", title: "one message, one way" },
             { value: "request_reply", label: "request/reply", title: "a request and its reply" },
             { value: "operations", label: "operations", title: "several named operations, each a request with an optional reply" },
+            { value: "stream", label: "stream (sample blocks, one way)", title: "baseband sample blocks one way; the message <interface>Block is generated" },   // XCVR2 hook
           ]}
-          onChange={(next) => change((target) => {
-            const seed = target.message ?? target.request ?? target.operations?.[0]?.request ?? first;
-            const reply = target.reply ?? target.operations?.[0]?.reply ?? seed;
-            delete target.message; delete target.request; delete target.reply; delete target.operations;
-            target.style = next as InterfaceStyle;
-            if (next === "push") target.message = seed;
-            else if (next === "request_reply") { target.request = seed; target.reply = reply; }
-            else target.operations = [{ id: "call", request: seed, reply }];
-          })} /></label>
-      {iface.style === "request_reply" ? (
+          onChange={(next) => change((target) => setInterfaceStyle(target, next as InterfaceStyle, first))} /></label>
+      {iface.style === "stream" ? (   // XCVR2 hook: sample type, block size and rate; the message is generated
+        <div className="iface-stream" data-testid={`interface-stream-${iface.id}`}>
+          <label className="iface-row"><span className="cap">samples</span>
+            <Select value={iface.sample_type ?? ""} ariaLabel="sample type" testId={`interface-sample-type-${iface.id}`}
+              options={STREAM_SAMPLE_TYPES.map((s) => ({ value: s }))}
+              onChange={(next) => change((target) => { target.sample_type = next as Interface["sample_type"]; })} /></label>
+          <label className="iface-row"><span className="cap">block</span>
+            <NumberField value={iface.block_samples} ariaLabel="samples per block" testId={`interface-block-samples-${iface.id}`} parse={checkBlockSamples}
+              onCommit={(next) => change((target) => { if (next !== undefined) target.block_samples = next; })} /></label>
+          <label className="iface-row"><span className="cap">rate Hz</span>
+            <NumberField value={iface.rate_hz} ariaLabel="sample rate" testId={`interface-rate-${iface.id}`} parse={checkSampleRate}
+              onCommit={(next) => change((target) => { if (next !== undefined) target.rate_hz = next; })} /></label>
+          <div className="muted" data-testid={`interface-stream-message-${iface.id}`}>message {streamBlockId(iface)} (generated)</div>
+          {streamProblems(model, iface).map((problem) => <div className="binding-problem" key={problem} data-testid={`interface-stream-problem-${iface.id}`}>{problem}</div>)}
+        </div>
+      ) : iface.style === "request_reply" ? (
         <>
           <label className="iface-row"><span className="cap">request</span>
             <Select value={iface.request ?? ""} ariaLabel="request message" testId={`interface-request-${iface.id}`} options={messageOptions}
@@ -214,6 +223,8 @@ export function TypesPanel() {
           A push interface carries one message one way: a uses port sends, a provides port receives. A request/reply interface
           carries a request and its reply; an operations interface has several named operations, each with a request and an
           optional reply. On those, the uses port calls and the provides port serves; handlers are written per operation.
+          A stream interface carries blocks of baseband samples one way; WaveForge generates its message
+          (&lt;interface&gt;Block, with the sample time and a count of 1 to the block size).
         </div>
       </div>
     </div>

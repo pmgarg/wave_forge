@@ -292,7 +292,7 @@ def demo_plan(fw, make) -> list:
     from wf.generators.sca.framework import channels, platform_deploy, platform_factory   # SCA-REST: same file
     text = DEMO_TEXT.replace("@TOOL@", fw.tool).rstrip("\n")
     text = (text[:text.rindex("}  // namespace")] + platform_deploy.DEMO_TEXT.lstrip("\n")
-            + channels.DEMO_TEXT + platform_factory.DEMO_TEXT + "\n}  // namespace\n")
+            + channels.DEMO_TEXT + platform_factory.demo_text(fw) + "\n}  // namespace\n")
     return [make(DEMO, text, f"process:{fw.process_id}")]
 
 

@@ -235,8 +235,10 @@ typedef struct {
     wf_status (*stats)(const void *state, wf_transport_stats *out);
     /* R20, optional (NULL: the transport has no heartbeat). Advances this end's heartbeat and
      * reads the peer's into *peer_beat. WF_OK: a peer is attached (its beat may be stale);
-     * WF_UNAVAILABLE: no peer is attached, or it closed the link in an orderly way. Called
-     * from the thread in wf_app_wait, concurrently with the data path. (appended) */
+     * WF_UNAVAILABLE: no peer is attached, or it closed the link in an orderly way; WF_IO:
+     * the connection ended without an orderly close (the peer hung up: lost at once);
+     * WF_FULL: what the peer sent is not read yet on this end (no verdict, the timeout
+     * restarts). Called from the thread in wf_app_wait, concurrently with the data path. (appended) */
     wf_status (*heartbeat)(void *state, uint64_t *peer_beat);
 } wf_transport_v1;
 
@@ -249,12 +251,13 @@ extern const wf_transport_v1 wf_transport_unix_socket;  /* SOCK_SEQPACKET, Linux
 /* One watch per link to another process. Every pass of wf_app_wait (about every 10 ms) ticks
  * the registered watches: the transport's heartbeat advances this end's beat and reads the
  * peer's. A peer whose beat has not moved for timeout_us while it is still attached is
- * PEER_LOST (counted once per loss in peer_lost); when its beat moves again it is ALIVE again
+ * PEER_LOST (counted once per loss in peer_lost), and so at once is one whose connection
+ * ended without an orderly close (unix_socket); when its beat moves again it is ALIVE again
  * (peer_back). A peer that closed the link in an orderly way is CLOSED, not lost. This is
  * detection of a dead or hung peer process, not security: a hostile local process can keep
  * a beat going (README, "Trust model"). No heap: the watch is caller storage. */
 typedef enum {
-    WF_PEER_UNSUPPORTED = 0,  /* the transport has no heartbeat (unix_socket: the kernel reports a hang-up) */
+    WF_PEER_UNSUPPORTED = 0,  /* the transport has no heartbeat (a plug-in transport; shm_ring and unix_socket have one) */
     WF_PEER_WAITING,          /* no peer seen yet */
     WF_PEER_ALIVE,
     WF_PEER_LOST,             /* attached, but no heartbeat for timeout_us */
@@ -714,6 +717,8 @@ wf_status wf_app_component_initialize(wf_app *app, const char *identifier);
 /* The state as the manager last recorded it; callable from any thread and from handlers. */
 wf_lifecycle_state wf_component_state(const wf_component *component);
 bool wf_component_running(const wf_component *component);   /* state is WF_STATE_RUNNING */
+/* STOP-BUG hook: the last stop of the component failed (it is RUNNING and may be released). */
+bool wf_component_stop_failed(const wf_component *component);
 wf_status wf_app_component_start(wf_app *app, const char *identifier);
 wf_status wf_app_component_stop(wf_app *app, const char *identifier);
 wf_status wf_app_component_release(wf_app *app, const char *identifier);

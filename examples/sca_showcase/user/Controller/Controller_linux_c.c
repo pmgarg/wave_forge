@@ -37,8 +37,10 @@ wf_status Controller_on_start(Controller *self)
 
 wf_status Controller_on_stop(Controller *self)
 {
-    /* A refused frequency is the one thing that makes the run a failure here. */
-    return atomic_load(&Controller_state_of(self)->refused) ? WF_INVALID : WF_OK;
+    /* Nothing can go wrong in stopping. A refused frequency, the one thing that makes the run
+     * a failure here, is reported as the verdict where it happens (on_radio_call_reply). */
+    (void)self;
+    return WF_OK;
 }
 
 wf_status Controller_on_release(Controller *self)
@@ -133,6 +135,7 @@ void Controller_on_radio_call_reply(Controller *self, const TuneAck *msg)
     if (!msg->ok) {
         atomic_store(&s->refused, true);
         wf_log("%s: the radio refused %lu kHz", Controller_instance_id(self), (unsigned long)msg->freq_khz);
+        Controller_report_result(self, false, "Controller: the radio refused a frequency");
         s->phase = CTL_DONE;
         Controller_request_stop(self);
         return;

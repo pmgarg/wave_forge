@@ -488,6 +488,11 @@ bool wf_component_running(const wf_component *component)
     return component != NULL && state_get(component) == WF_STATE_RUNNING;
 }
 
+bool wf_component_stop_failed(const wf_component *component)
+{
+    return component != NULL && state_get(component) == WF_STATE_RUNNING && comp_stop_failed(component);
+}
+
 static wf_status comp_call(wf_app *app, const char *identifier, life_op op, uint32_t test_id)
 {
     wf_component *c = wf_app_find(app, identifier);

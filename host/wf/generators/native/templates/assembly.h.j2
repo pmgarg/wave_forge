@@ -37,9 +37,18 @@ typedef struct {
     uint64_t calls;                  /* handler and timer calls that reached user code */
     uint64_t refused_messages;       /* messages refused while the instance was stopped */
     uint64_t skipped_timer_calls;    /* timer calls skipped while the instance was stopped */
+    /* STOP-BUG: failed stops by cause, and the last one since the last start or successful stop */
+    uint64_t stops_refused;          /* on_stop returned an error */
+    uint64_t stop_drain_timeouts;    /* a handler or timer hook did not return within the drain time */
+    wf_status last_stop_failure;     /* WF_OK: none */
+    bool last_stop_drain;            /* the last failure was a drain timeout (else on_stop refused) */
 } wf_assembly_calls;
 /* false when the instance does not live in this process. Any thread. */
 bool wf_assembly_instance_calls(const char *instance, wf_assembly_calls *out);
+/* STOP-BUG: why the stop of the instances that are still RUNNING after a stop failed, as
+ * "<instance>: on_stop refused the stop (<status>)" or "<instance>: stop given up: a call still
+ * running after <n> ms", joined by "; ". Empty when no such instance. Returns the length. */
+size_t wf_assembly_stop_failures(char *out, size_t cap);
 /* Write the "instances", "connections" and "contexts" members of the WF_RESULT object. */
 void wf_assembly_report(wfgen_json *json);
 

@@ -1357,6 +1357,8 @@ def run(o: Output, duration_ms: int = 0, timeout_s: float = 60.0, overrides: lis
                 elif result.get("status") != "ok":
                     problem = f"status {result.get('status')}" + (
                         f" at step {result['failed_step']} ({result.get('error')})" if "failed_step" in result else "")
+                    if result.get("failed_detail"):    # STOP-BUG: which instance, and refused or given up
+                        problem += f": {result['failed_detail']}"
                 elif int(result.get("heap_violations", 0) or 0) != 0:
                     problem = f"{result['heap_violations']} heap violation(s) in strict contexts"
                 else:

@@ -49,6 +49,12 @@ uint64_t {{ c.id }}_harness_refused_messages(void);
 uint64_t {{ c.id }}_harness_out_of_range_messages(void);
 {% endif %}
 uint64_t {{ c.id }}_harness_skipped_timer_calls(void);
+/* STOP-BUG: the verdict given by {{ c.id }}_report_result (WF_RESULT_NONE when none), its reason
+ * copied into `reason`; and stops that on_stop refused, or that were given up because a handler
+ * or timer hook did not return within the drain time. All reset before every test. */
+wf_run_result {{ c.id }}_harness_result(char *reason, size_t cap);
+uint64_t {{ c.id }}_harness_stops_refused(void);
+uint64_t {{ c.id }}_harness_stop_drain_timeouts(void);
 {% if c.provides %}
 
 /* ---- provides ports: deliver one message to the component ------------------------ */

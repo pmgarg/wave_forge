@@ -79,6 +79,9 @@ static void test_failed_stop_keeps_the_component_usable(void)
     CHECK_ST(wf_app_component_stop(&g_app, "sink"), WF_IO);       /* the operation's own status */
     CHECK_EQ(wf_component_state(&g_comp[1]), WF_STATE_RUNNING);   /* as before the call */
     CHECK(wf_component_running(&g_comp[1]));
+    CHECK(wf_component_stop_failed(&g_comp[1]));                  /* STOP-BUG: releasable */
+    CHECK(!wf_component_stop_failed(&g_comp[0]));
+    CHECK(!wf_component_stop_failed(NULL));
     CHECK_EQ(wf_app_operational_state(&g_app, "sink"), WF_OPER_ENABLED);
     CHECK(atomic_load(&g_sink.open));
     CHECK_ST(wf_app_component_start(&g_app, "sink"), WF_STATE);   /* it is running */
@@ -87,6 +90,7 @@ static void test_failed_stop_keeps_the_component_usable(void)
     CHECK_ST(wf_app_component_stop(&g_app, "sink"), WF_OK);       /* the same call again succeeds */
     CHECK_EQ(wf_component_state(&g_comp[1]), WF_STATE_STOPPED);
     CHECK(!wf_component_running(&g_comp[1]));
+    CHECK(!wf_component_stop_failed(&g_comp[1]));                 /* cleared by the stop that worked */
     CHECK_ST(wf_app_component_stop(&g_app, "sink"), WF_STATE);    /* already stopped */
     CHECK_ST(wf_app_component_start(&g_app, "sink"), WF_OK);
     CHECK_EQ(wf_component_state(&g_comp[1]), WF_STATE_RUNNING);
@@ -146,6 +150,7 @@ static void test_failed_stop_keeps_the_component_usable(void)
     CHECK_ST(wf_app_component_stop(&g_app, "sink"), WF_IO);
     CHECK_ST(wf_app_component_release(&g_app, "sink"), WF_OK);
     CHECK_EQ(wf_component_state(&g_comp[1]), WF_STATE_RELEASED);
+    CHECK(!wf_component_stop_failed(&g_comp[1]));                 /* released: not running */
     CHECK_ST(wf_app_stop(&g_app), WF_OK);
     CHECK_ST(wf_app_release(&g_app), WF_OK);
 }

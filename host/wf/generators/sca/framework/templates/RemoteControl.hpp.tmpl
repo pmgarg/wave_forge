@@ -15,6 +15,19 @@
 //                                local ones through their <C>_Resource adapters, remote ones through
 //                                their proxies; all or nothing on start
 //   Application::releaseObject   the remote components are stopped if running and released
+//   ApplicationFactory::create   also PropertySet::configure of each remote application component with
+//                                the assembly's values (the same rule as for the local ones: scalar
+//                                readwrite properties of kind configure), and the connections with an
+//                                end in a remote process connected at every end
+//   Application connect /        a connection of the assembly with an end in a remote process is
+//   disconnect / connected       switched at every end: the process with the sending end switches the
+//                                traffic, the others record the state (CONNECT / DISCONNECT)
+//
+// The liveness times of the links come from the environment of the process: WF_CTL_LOSS_MS (default
+// WF_CTL_LOSS_MS_DEFAULT, 2000) is how long the remote process's heartbeat may stop before it counts as
+// lost; a call waits at most that long for its reply, and at least the default. WF_CTL_ABANDON_MS
+// (default WF_CTL_ABANDON_MS, 10000) is for the remote side; both are checked here so that a value that
+// is not a number of ms in 1..86400000 fails attachRemoteProcesses with WF_INVALID, in both processes.
 //
 // Without an attached remote process (every other deployment, or before attach) every function
 // below does nothing and the facade's own path (B1) is unchanged. On the ZCU102 the link would be
@@ -35,7 +48,8 @@ namespace framework {
 // Opens the control link to every RTOS-simulator process of the deployment, takes its registration
 // and creates the proxies. Call after Node::boot and before the freeze point. WF_OK also when the
 // deployment has no such process.
-wf_status attachRemoteProcesses(std::uint64_t timeout_ms) noexcept;
+// `local`: the wf_app of the facade's process (the local ends of the connections; may be null).
+wf_status attachRemoteProcesses(std::uint64_t timeout_ms, wf_app *local = nullptr) noexcept;
 // Ends the remote runs (SHUTDOWN) and closes the links.
 void detachRemoteProcesses() noexcept;
 
@@ -63,6 +77,9 @@ struct RemoteLinkInfo {
     bool open;
     bool lost;
     std::uint64_t sent, received, malformed, stale, timeouts, refused;
+    std::uint64_t versionMismatch;   // frames of another protocol version (the processes were built apart)
+    std::uint64_t lossMs;            // the remote process counts as lost after this long without heartbeat
+    std::uint64_t callTimeoutMs;     // the longest wait for a reply
 };
 bool remoteLinkInfo(std::size_t i, RemoteLinkInfo &info) noexcept;   // false: no such process
 // The proxy's call counts; false (all zero) when there is no proxy for the component.
@@ -75,6 +92,39 @@ class RemoteResource;
 // the link also before attach, closed).
 ControlLink *remoteLink(std::size_t i) noexcept;
 RemoteResource *remoteProxy(const char *identifier) noexcept;
+// The proxy a CF::PortAccessor::PortReference handle names (getProvidesPorts of a proxy hands out the
+// proxy itself), or nullptr.
+RemoteResource *remoteProxyByHandle(const void *handle) noexcept;
+// The wf_app given to attachRemoteProcesses (nullptr before, or when none was given).
+wf_app *remoteLocalApp() noexcept;
+// The liveness times in effect (environment or defaults; see above). WF_INVALID: a value is not valid.
+wf_status remoteTimes(std::uint64_t &loss_ms, std::uint64_t &abandon_ms) noexcept;
+
+// ---- the assembly's property values of the remote components --------------------------------------
+// PropertySet::configure through the component's proxy with every value of the remote table (the
+// SAD-effective values of its scalar readwrite properties of kind configure; non-scalar values and
+// execparam / factoryparam values are the static image's, generated from the same assembly). count:
+// the values applied; failed: the property refused (nullptr when none). WF_INVALID: no proxy.
+wf_status remoteConfigureFromTable(const char *identifier, std::size_t &count, const char *&failed) noexcept;
+// The type of a property of the remote table; false when the table has no such property.
+bool remotePropertyType(const char *identifier, const char *property, wf_prop_type &type) noexcept;
+// One value through the proxy (bytes: the runtime's size of the type). The status of the remote side,
+// or of the link when the call failed.
+wf_status remoteConfigure(const char *identifier, const char *property, const void *value, std::size_t bytes) noexcept;
+
+// ---- connections of the assembly with an end in a remote process ----------------------------------
+// True when an end of the connection is a component that a proxy drives.
+bool remoteConnectionEnd(const ConnectionEntry &entry) noexcept;
+// Connects or disconnects the connection at every end: in `app` when its table has the connection
+// (wf_app_connect / wf_app_disconnect) and in each remote process with an end (CONNECT / DISCONNECT
+// over its link). The process with the sending end switches the traffic; the others record the
+// state. Connect records the receiving ends first and switches the sending end last; a failure there
+// puts the receiving ends back. Disconnect cuts the traffic first. WF_OK: done at every end; else the
+// status of the end that failed (WF_UNAVAILABLE / WF_TIMEOUT: its process is gone, WF_STATE: an end
+// is not initialised or its uses port carries a connection made at run time).
+wf_status connectAcrossProcesses(wf_app &app, const ConnectionEntry &entry, bool connect) noexcept;
+// True when every end that records the connection has it connected (false when a process is gone).
+bool connectedAcrossProcesses(wf_app &app, const ConnectionEntry &entry) noexcept;
 
 // Start every component of the deployment in start order: local ones (this process's wf_app)
 // through componentLifecycle, remote ones through their proxies; on a failure the ones this call

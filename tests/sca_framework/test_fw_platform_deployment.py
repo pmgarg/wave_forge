@@ -23,6 +23,11 @@ from wf.generators.sca.framework import platform_deploy
 HERE = Path(__file__).resolve().parent
 BOARD_SPD = "platform/BoardDevice.spd.xml"
 EXEC_SPD = "framework/ExecutableDevice.spd.xml"
+FACTORY_SPD = "framework/PlatformComponentFactory.spd.xml"
+
+
+def manager_domain(ir: dict, dcd_name: str) -> str:
+    return next(d["id"] for d in ir["domains"] if dcd_name.endswith(f"_{d['id']}.dcd.xml"))
 
 
 @pytest.fixture(params=CASES, ids=CASE_IDS)
@@ -72,7 +77,8 @@ def test_deployondevice_names_the_executable_device_of_the_same_dcd(case):
             spd = files_of[placement.find("componentfileref").get("refid")]
             on = placement.find("deployondevice")
             ids = [ci.get("id") for ci in placement.findall("componentinstantiation")]
-            if spd in (BOARD_SPD, EXEC_SPD) or any(i in fpga for i in ids):
+            if spd in (BOARD_SPD, EXEC_SPD, FACTORY_SPD) or any(i in fpga for i in ids):
+                # the platform component factory is part of the device manager's process (no device before it)
                 assert on is None, f"{name}: {ids} must not have deployondevice"
                 continue
             assert on is not None, f"{name}: platform component {ids} has no deployondevice"
@@ -153,15 +159,20 @@ def test_tables_follow_the_dcds(case):
     assert devices[0] == board[0], "the board is started first: its reference is the children's parent"
     cpu = [d for d in ir["domains"] if d["kind"] != "fpga"]
     assert sorted(d[0] for d in devices if d[1] == EXEC_SPD) == sorted(f"{d['id']}_executable_device" for d in cpu)
-    for ident, profile, manager, parent, descriptor, _aggregate in devices:
-        if manager is None:   # a CPU domain without a DCD
-            assert descriptor is None and parent == board[0][0]
+    for ident, profile, manager, parent, descriptor, _aggregate, factory in devices:
+        if manager is None:   # a CPU domain without a DCD: no factory creates it
+            assert descriptor is None and parent == board[0][0] and factory is None
             assert all(ident not in instantiations(r, EXEC_SPD) for r in roots.values())
             continue
         name, root = by_manager[manager]
         assert descriptor == name and ident in instantiations(root, profile)
-        if profile == EXEC_SPD:
-            assert parent == board[0][0]
+        ci = next(c for c in root.iter("componentinstantiation") if c.get("id") == ident)
+        ref = ci.find("componentfactoryref")
+        assert factory == (ref.get("refid") if ref is not None else None)
+        if profile == EXEC_SPD:   # the board's child: created by the DCD's platform component factory (SCA438)
+            assert parent == board[0][0] and factory == f"{manager_domain(ir, name)}_platform_component_factory"
+        else:   # the board aggregate is started with its execute parameters (SCA442)
+            assert factory is None
     for component, manager, on, parent in placements:
         name, root = by_manager[manager]
         placement = next(p for p in root.iter("componentplacement")

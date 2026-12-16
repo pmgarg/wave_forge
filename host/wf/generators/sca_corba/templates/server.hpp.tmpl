@@ -65,6 +65,7 @@ public:
     wf_status releaseAll() override;
     bool allRunning() override;
     const char *failedStep() override { return last_step_; }
+    std::string stopFailureDetail() override;   // STOP-BUG
     std::size_t statusPropertyCount() override;
     const char *statusPropertyName(std::size_t index) override;
     bool statusProperty(const char *name, CORBA::Any &value) override;
@@ -106,6 +107,7 @@ private:
     std::atomic<bool> released_{false};
     const char *failed_step_ = nullptr;     // first failure: the result of the process
     wf_status failed_status_ = WF_OK;
+    char failed_detail_[384] = "";          // STOP-BUG: which instance made that first failure a stop failure
     const char *last_step_ = "";
 
     std::string ior_file_;

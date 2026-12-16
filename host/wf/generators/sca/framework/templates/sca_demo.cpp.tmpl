@@ -219,6 +219,9 @@ void find_counters() {
             if (!desc.readonly || static_cast<int>(desc.type) > static_cast<int>(WF_T_F64)) {
                 continue;
             }
+            if (desc.kinds != 0u && (desc.kinds & WF_PK_QUERY) == 0u) {
+                continue;   // SCA-REST hook: not queryable (e.g. a factoryparam-only property)
+            }
             (void)std::snprintf(g_counter_ids[g_counter_count], sizeof g_counter_ids[0], "%s.%s",
                                 component->identifier, desc.id);
             g_counters[g_counter_count] = CF::DataType{};

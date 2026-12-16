@@ -518,6 +518,9 @@ namespace pd = wf_sca::framework::platform;
 
 const char *screst_param(const wf_sca::ExecParams *params, const char *id) {
     const char *value = params != nullptr ? params->find(id) : nullptr;
+    if (value == nullptr && params != nullptr && std::strcmp(id, wf_sca::EXEC_COMPOSITE_DEVICE_IOR) == 0) {
+        value = params->find(wf_sca::EXEC_COMPOSITE_DEVICE_IOR_ALT);   // the spelling of SCA438
+    }
     return value != nullptr ? value : "-";
 }
 
@@ -528,8 +531,14 @@ void screst_deploy_platform(fw::DeviceManager &manager) {
     CF::Status status = CF::Status::OK;
     const CF::FrameworkStatus deployed = pd::deployDevices(manager, failed, status);
     if (deployed != CF::FrameworkStatus::OK) {
-        step(false, "DeviceManager(%s) deploys platform device %s -> %s", manager.label(), failed != nullptr ? failed : "?",
-             CF::to_string(status));
+        const pd::DeviceEntry *entry = failed != nullptr ? pd::findEntry(failed) : nullptr;
+        wf_sca::framework::pcf::PlatformComponentFactory *factory = entry != nullptr && entry->factory != nullptr
+            ? wf_sca::framework::pcf::factory(entry->factory) : nullptr;
+        step(false, "DeviceManager(%s) deploys platform device %s -> %s, %s", manager.label(), failed != nullptr ? failed : "?",
+             CF::to_string(deployed), CF::to_string(status));
+        if (factory != nullptr) {
+            why(factory->lastError());
+        }
         return;
     }
     const pd::Tables &t = pd::tables();
@@ -546,15 +555,38 @@ void screst_deploy_platform(fw::DeviceManager &manager) {
             || (dev != nullptr && dev->compositeDevice() == static_cast<CF::AggregateDevice *>(&pd::instance().board()));
         const bool ok = dev != nullptr && params != nullptr && known && attributes.registered && child_ok
             && std::strcmp(dev->identifier(), screst_param(params, wf_sca::EXEC_DEVICE_ID)) == 0;
-        wf_log("       exec params of %s: %s=%s, %s=%s, %s=%s", e.identifier, wf_sca::EXEC_DEVICE_ID,
-               screst_param(params, wf_sca::EXEC_DEVICE_ID), wf_sca::EXEC_COMPOSITE_DEVICE_IOR,
+        wf_log("       %s of %s: %s=%s, %s=%s, %s=%s", e.factory != nullptr ? "createComponent qualifiers" : "exec params",
+               e.identifier, wf_sca::EXEC_DEVICE_ID,
+               screst_param(params, wf_sca::EXEC_DEVICE_ID),
+               e.factory != nullptr ? wf_sca::EXEC_COMPOSITE_DEVICE_IOR_ALT : wf_sca::EXEC_COMPOSITE_DEVICE_IOR,
                screst_param(params, wf_sca::EXEC_COMPOSITE_DEVICE_IOR), wf_sca::EXEC_COMPONENT_REGISTRY_IOR,
                screst_param(params, wf_sca::EXEC_COMPONENT_REGISTRY_IOR));
-        if (!step(ok, "DeviceManager(%s) deploys %s %s with %u exec param(s) -> identifier %s, %s, registered",
-                  manager.label(), e.aggregate ? "AggregateDevice" : "ExecutableDevice", e.identifier,
-                  params != nullptr ? static_cast<unsigned>(params->length()) : 0u, dev != nullptr ? dev->identifier() : "?",
-                  e.parent != nullptr ? "child of the board (COMPOSITE_DEVICE_IOR)" : "no parent")) {
-            why(manager.lastError());
+        bool created = e.factory == nullptr;   // SCA438: in the createdComponents of its factory
+        wf_sca::framework::pcf::PlatformComponentFactory *factory = e.factory != nullptr
+            ? wf_sca::framework::pcf::factory(e.factory) : nullptr;
+        if (factory != nullptr) {
+            const CF::ComponentSequence made = factory->createdComponents();
+            for (std::size_t k = 0; k < made.length; k++) {
+                created = created || (std::strcmp(made.items[k].identifier, e.identifier) == 0
+                                      && made.items[k].componentObject == static_cast<void *>(dev));
+            }
+        }
+        const bool exec_ok = e.factory != nullptr
+            || std::strcmp(screst_param(params, wf_sca::EXEC_COMPONENT_REGISTRY_IOR), "-") != 0;
+        const unsigned count = params != nullptr ? static_cast<unsigned>(params->length()) : 0u;
+        const bool shown = e.factory == nullptr
+            ? step(ok && exec_ok, "DeviceManager(%s) deploys %s %s with %u exec param(s) -> identifier %s, %s, registered",
+                   manager.label(), e.aggregate ? "AggregateDevice" : "ExecutableDevice", e.identifier, count,
+                   dev != nullptr ? dev->identifier() : "?",
+                   e.parent != nullptr ? "child of the board (COMPOSITE_DEVICE_IOR)" : "no parent")
+            : step(ok && created && screst_param(params, wf_sca::EXEC_COMPONENT_REGISTRY_IOR)[0] == '-',
+                   "DeviceManager(%s) deploys %s %s through PlatformComponentFactory %s: %u qualifier(s) -> "
+                   "identifier %s, %s, registered", manager.label(),
+                   e.aggregate ? "AggregateDevice" : "ExecutableDevice", e.identifier, e.factory, count,
+                   dev != nullptr ? dev->identifier() : "?",
+                   e.parent != nullptr ? "child of the board (Composite_DEVICE_IOR)" : "no parent");
+        if (!shown) {
+            why(factory != nullptr ? factory->lastError() : manager.lastError());
         }
     }
 }

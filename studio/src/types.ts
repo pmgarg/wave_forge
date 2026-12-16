@@ -12,9 +12,8 @@ export type Qualification = "illustrative" | "experimental" | "qualified";
 export interface Field { id: string; type: FieldType; max_bytes?: number; elem?: Scalar; count?: number }
 export interface Message { id: string; version: string; description?: string; fields: Field[] }
 export type InterfaceStyle = "push" | "request_reply" | "operations" | "stream";   // XCVR2 hook: stream
-/** XCVR2 hook: sample types of a stream interface (complex 16-bit, 32-bit integer, 32-bit float). */
-export const SAMPLE_TYPES = ["ci16", "ci32", "cf32"] as const;
-export type SampleType = (typeof SAMPLE_TYPES)[number];
+/** XCVR2 hook: sample types of a stream interface (complex 16-bit, 32-bit integer, 32-bit float); modelOps STREAM_SAMPLE_TYPES. */
+export type SampleType = "ci16" | "ci32" | "cf32";
 /** One operation of a request/reply or operations interface; `reply` is absent for a one-way command. */
 export interface Operation { id: string; request: string; reply?: string }
 /** push: one message one way. request_reply: one operation `call`. operations: several named operations.

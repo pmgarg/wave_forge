@@ -8,9 +8,13 @@
 //
 // - Single clock, synchronous active-low reset (as the rest of the library).
 // - time_ns: the count, to cores that stamp samples or schedule bursts.
-// - Register port: word index, write and read strobes, combinational read data. Reading
-//   TIME_LO returns the low word and latches the high word of the same count into TIME_HI,
-//   so a LO-then-HI read pair is atomic.
+// - Register port: word index, write and read strobes, combinational read data. Every 64-bit
+//   value software reads is read LO then HI, and the LO read latches the high word of the same
+//   value (review 05 F-10 convention): TIME_LO latches the count's high word into TIME_HI,
+//   PPS_CAP_LO the PPS capture's into PPS_CAP_HI, STROBE_CAP_LO the strobe capture's into
+//   STROBE_CAP_HI. A capture that lands between the two reads therefore does not tear the pair
+//   (FPGA-XCVR; version 1 returned the live high word of the captures). A HI read alone
+//   returns the word latched by the last LO read of that pair (0 after reset).
 // - pps_in: asynchronous pin, two-flop synchroniser, rising edge captured into PPS_CAP. The
 //   capture is the count two cycles after the clock edge that first samples the pin high;
 //   software subtracts 2 x increment if it needs the count at that edge.
@@ -26,14 +30,17 @@
 //                        bit2 PPS_EN, bit3 ALARM_ARM (clears when the alarm fires)
 //   4 LOAD_LO        RW  value LOAD copies into the count (fraction cleared)
 //   5 LOAD_HI        RW
-//   6 PPS_CAP_LO     R   count at the last PPS edge (while PPS_EN)
-//   7 PPS_CAP_HI     R
-//   8 STROBE_CAP_LO  R   count at the last strobe edge
-//   9 STROBE_CAP_HI  R
-//  10 ALARM_LO       RW  alarm compare value
+//   6 PPS_CAP_LO     R   count at the last PPS edge (while PPS_EN), low word; latches the high word
+//   7 PPS_CAP_HI     R   high word latched by the last PPS_CAP_LO read
+//   8 STROBE_CAP_LO  R   count at the last strobe edge, low word; latches the high word
+//   9 STROBE_CAP_HI  R   high word latched by the last STROBE_CAP_LO read
+//  10 ALARM_LO       RW  alarm compare value (write while CTRL.ALARM_ARM is 0; arming commits it)
 //  11 ALARM_HI       RW
 //  12 STATUS         R/W1C  bit0 PPS captured, bit1 STROBE captured, bit2 ALARM fired
-//  13 VERSION        R   0x5754_0001 ("WT", version 1)
+//  13 VERSION        R   0x5754_0002 ("WT", version 2: capture HI words latched by the LO read)
+//
+// LOAD_LO/HI and ALARM_LO/HI are written by software only and take effect through CTRL (LOAD,
+// ALARM_ARM), so they need no shadow: write both words, then CTRL.
 //
 // Hand-written library source (not generated). Simulated with Verilator; not synthesised or
 // timed by the WaveForge project. Whether software on the A53 and R5 can read this counter with
@@ -69,7 +76,7 @@ module wf_time_counter #(
     input  wire logic [31:0] adv_ns
 );
 
-    localparam logic [31:0] VERSION = 32'h5754_0001;
+    localparam logic [31:0] VERSION = 32'h5754_0002;
 
     localparam logic [3:0] A_TIME_LO   = 4'd0;
     localparam logic [3:0] A_TIME_HI   = 4'd1;
@@ -91,7 +98,7 @@ module wf_time_counter #(
     logic [31:0] incr_q;
     logic        enable_q, pps_en_q, alarm_arm_q;
     logic [63:0] load_q, alarm_q, pps_cap_q, stb_cap_q;
-    logic [31:0] hi_latch_q;
+    logic [31:0] hi_latch_q, pps_hi_q, stb_hi_q;   // HI words latched by the LO reads
     logic [2:0]  status_q;
     logic [1:0]  pps_sync_q;
     logic        pps_prev_q, stb_prev_q;
@@ -132,6 +139,8 @@ module wf_time_counter #(
             pps_cap_q     <= '0;
             stb_cap_q     <= '0;
             hi_latch_q    <= '0;
+            pps_hi_q      <= '0;
+            stb_hi_q      <= '0;
             status_q      <= '0;
             pps_sync_q    <= '0;
             pps_prev_q    <= 1'b0;
@@ -183,9 +192,16 @@ module wf_time_counter #(
                 endcase
             end
 
-            // LO read latches HI of the same count
-            if (reg_rd && reg_addr == A_TIME_LO) begin
-                hi_latch_q <= time_q[63:32];
+            // A LO read latches HI of the same value. A capture in the cycle of the LO read: the
+            // read returns the old LO and latches the old HI (both before the edge), so the pair
+            // is the previous capture, whole; the next LO read returns the new one.
+            if (reg_rd) begin
+                case (reg_addr)
+                    A_TIME_LO: hi_latch_q <= time_q[63:32];
+                    A_PPS_LO:  pps_hi_q   <= pps_cap_q[63:32];
+                    A_STB_LO:  stb_hi_q   <= stb_cap_q[63:32];
+                    default: ;
+                endcase
             end
         end
     end
@@ -199,9 +215,9 @@ module wf_time_counter #(
             A_LOAD_LO:  reg_rdata = load_q[31:0];
             A_LOAD_HI:  reg_rdata = load_q[63:32];
             A_PPS_LO:   reg_rdata = pps_cap_q[31:0];
-            A_PPS_HI:   reg_rdata = pps_cap_q[63:32];
+            A_PPS_HI:   reg_rdata = pps_hi_q;
             A_STB_LO:   reg_rdata = stb_cap_q[31:0];
-            A_STB_HI:   reg_rdata = stb_cap_q[63:32];
+            A_STB_HI:   reg_rdata = stb_hi_q;
             A_ALARM_LO: reg_rdata = alarm_q[31:0];
             A_ALARM_HI: reg_rdata = alarm_q[63:32];
             A_STATUS:   reg_rdata = {29'd0, status_q};

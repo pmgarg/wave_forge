@@ -1,7 +1,12 @@
 /* WP-F: control plane between CPU domains (wf/wf_ctl.h).
  *   - codec round trip for every operation and at the size bounds;
- *   - every malformed frame is refused: short, long, magic, version, op, flags, lengths beyond
+ *   - every malformed frame is refused: short, long, magic, op, flags, lengths beyond
  *     their bounds or not adding up, a NUL inside an id, every single-byte corruption;
+ *   - an intact frame of another protocol version is told apart (WF_VERSION): the agent
+ *     answers such a request with WF_VERSION, the client's call ends WF_VERSION at once;
+ *   - the connection ops (version 2): model connections switched or only recorded, a port's
+ *     details, connections made at run time inside the agent's process and every refusal;
+ *   - the liveness times set at run time (wf_ctl_parse_ms, wf_ctl_link_set_loss_ms);
  *   - the agent's dispatch onto the wf_app (life cycle, configure / query, run_test, state,
  *     unknown component, a reply sent as a request, shutdown);
  *   - client and agent over an in-memory loopback transport: request/reply, timeouts, stale
@@ -11,6 +16,7 @@
  *     heartbeat is lost or it closed its end; the agent is abandoned once the framework's
  *     heartbeat has stopped long enough, never after a shutdown.
  * Portable: also runs as FreeRTOS tasks on the POSIX simulator. */
+#include <stdatomic.h>
 #include <stdio.h>
 
 #include "wf/wf_ctl.h"
@@ -204,7 +210,6 @@ static void test_malformed(void)
     /* fields that break a rule although the check value is right */
     struct { size_t offset; uint8_t value; } cases[] = {
         {0, 0x00},                        /* magic */
-        {4, (uint8_t)(WF_CTL_VERSION + 1u)},  /* version */
         {5, 0},                           /* op 0 */
         {5, (uint8_t)WF_CTL_OP_END},      /* op past the end */
         {6, 0x02},                        /* unknown flag */
@@ -519,8 +524,8 @@ static void open_pair(void)
     CHECK_ST(wf_ctl_link_open(&g_client.link, &g_loop, "T.ctl", false, NULL, 100u), WF_OK);
     g_client.idle = agent_idle;
     g_agent_live = true;
-    g_client.link.watch.timeout_us = 20000u;   /* 20 ms instead of WF_PEER_TIMEOUT_MS_DEFAULT */
-    g_agent.link.watch.timeout_us = 20000u;
+    CHECK_ST(wf_ctl_link_set_loss_ms(&g_client.link, 20u), WF_OK);   /* instead of WF_CTL_LOSS_MS_DEFAULT */
+    CHECK_ST(wf_ctl_link_set_loss_ms(&g_agent.link, 20u), WF_OK);
 }
 
 static void test_liveness(void)
@@ -596,6 +601,433 @@ static void test_liveness(void)
     g_hb_on = false;
 }
 
+/* ---- protocol version ----------------------------------------------------------- */
+/* g_buf holds valid_frame() with its version byte set to `version` and the check value
+ * made right again: an intact frame of another version. */
+static size_t frame_of_version(uint8_t version)
+{
+    const size_t len = valid_frame();
+    g_buf[4] = version;
+    reseal(g_buf, len);
+    return len;
+}
+
+static wf_ctl_msg g_inject_reply;   /* sent by inject_idle in place of the agent's answer */
+static uint8_t g_inject_version;
+static bool g_inject_once;
+
+static void inject_idle(void *ctx)
+{
+    (void)ctx;
+    if (g_inject_once) {
+        g_inject_once = false;
+        size_t len = 0;
+        CHECK_ST(wf_ctl_encode(&g_inject_reply, g_buf, sizeof g_buf, &len), WF_OK);
+        g_buf[4] = g_inject_version;
+        reseal(g_buf, len);
+        CHECK_ST(g_loop.try_send(&g_agent.link.tx_state, g_buf, len), WF_OK);
+        return;
+    }
+    agent_idle(NULL);
+}
+
+static void test_version(void)
+{
+    wf_ctl_msg out;
+
+    /* an older and a newer version: the fields every version keeps, aux = its version */
+    for (uint8_t v = 1u; v <= (uint8_t)(WF_CTL_VERSION + 1u); v++) {
+        if (v == WF_CTL_VERSION) {
+            continue;
+        }
+        const size_t len = frame_of_version(v);
+        CHECK_ST(wf_ctl_decode(g_buf, len, &out), WF_VERSION);
+        CHECK(out.op == WF_CTL_CONFIGURE && out.seq == 9u && out.flags == 0u && out.aux == v);
+        CHECK(out.target[0] == '\0' && out.prop[0] == '\0' && out.value_len == 0u && out.status == 0);
+    }
+    /* a newer version may have ops and flags this one does not know: still told apart */
+    size_t len = frame_of_version(9u);
+    g_buf[5] = 200u;
+    g_buf[6] = 0x81u;
+    reseal(g_buf, len);
+    CHECK_ST(wf_ctl_decode(g_buf, len, &out), WF_VERSION);
+    CHECK(out.op == 200u && out.flags == 0x81u && out.aux == 9u);
+    /* but only an intact frame: a wrong check value, magic or length is malformed */
+    len = frame_of_version(1u);
+    g_buf[len - 1u] ^= 0x10u;
+    CHECK_ST(wf_ctl_decode(g_buf, len, &out), WF_INVALID);
+    len = frame_of_version(1u);
+    g_buf[0] = 0u;
+    reseal(g_buf, len);
+    CHECK_ST(wf_ctl_decode(g_buf, len, &out), WF_INVALID);
+    len = frame_of_version(1u);
+    g_buf[20] = 6u;   /* the lengths no longer add up */
+    reseal(g_buf, len);
+    CHECK_ST(wf_ctl_decode(g_buf, len, &out), WF_INVALID);
+    len = frame_of_version(1u);
+    CHECK_ST(wf_ctl_decode(g_buf, len - 1u, &out), WF_INVALID);
+
+    /* the agent answers a request of version 1 with WF_VERSION in its own version */
+    g_hb_on = false;
+    open_pair();
+    uint32_t done = 0;
+    len = frame_of_version(1u);
+    CHECK_ST(g_loop.try_send(&g_client.link.tx_state, g_buf, len), WF_OK);
+    CHECK_ST(wf_ctl_agent_poll(&g_agent, 4u, &done), WF_OK);
+    CHECK_EQ(done, 1u);
+    CHECK(g_agent.link.version_mismatch == 1u && g_agent.link.malformed == 0u && g_agent.handled == 0u);
+    CHECK_EQ(g_state.gain, 0u);   /* the configure was not applied */
+    size_t got = 0;
+    CHECK_ST(g_loop.try_recv(&g_client.link.rx_state, g_buf, sizeof g_buf, &got), WF_OK);
+    CHECK_ST(wf_ctl_decode(g_buf, got, &out), WF_OK);
+    CHECK(g_buf[4] == WF_CTL_VERSION && out.op == WF_CTL_CONFIGURE && out.seq == 9u);
+    CHECK(out.flags == WF_CTL_FLAG_REPLY && out.status == WF_VERSION && out.aux == WF_CTL_VERSION);
+    /* an op this version does not know is answered under HELLO; a reply is not answered */
+    len = frame_of_version(3u);
+    g_buf[5] = 200u;
+    reseal(g_buf, len);
+    CHECK_ST(g_loop.try_send(&g_client.link.tx_state, g_buf, len), WF_OK);
+    len = frame_of_version(1u);
+    g_buf[6] = WF_CTL_FLAG_REPLY;
+    reseal(g_buf, len);
+    CHECK_ST(g_loop.try_send(&g_client.link.tx_state, g_buf, len), WF_OK);
+    CHECK_ST(wf_ctl_agent_poll(&g_agent, 4u, &done), WF_OK);
+    CHECK_EQ(done, 1u);
+    CHECK_EQ(g_agent.link.version_mismatch, 3u);
+    CHECK_ST(g_loop.try_recv(&g_client.link.rx_state, g_buf, sizeof g_buf, &got), WF_OK);
+    CHECK_ST(wf_ctl_decode(g_buf, got, &out), WF_OK);
+    CHECK(out.op == WF_CTL_HELLO && out.status == WF_VERSION && out.seq == 9u);
+    CHECK_ST(g_loop.try_recv(&g_client.link.rx_state, g_buf, sizeof g_buf, &got), WF_EMPTY);
+
+    /* the client: a reply of another version under the call's seq ends the call at once */
+    g_client.idle = inject_idle;
+    wf_ctl_msg req, reply;
+    CHECK_ST(wf_ctl_request(&req, WF_CTL_STATE, "modem", NULL, NULL, 0), WF_OK);
+    memset(&g_inject_reply, 0, sizeof g_inject_reply);
+    g_inject_reply.op = WF_CTL_STATE;
+    g_inject_reply.flags = WF_CTL_FLAG_REPLY;
+    g_inject_reply.seq = g_client.next_seq;   /* the seq the call is about to use */
+    g_inject_version = 1u;
+    g_inject_once = true;
+    g_agent_live = false;
+    const uint64_t begin = wf_now_us();
+    CHECK_ST(wf_ctl_client_call(&g_client, &req, &reply, 5000000u), WF_VERSION);
+    CHECK(wf_now_us() - begin < 2000000u);
+    CHECK(reply.seq == req.seq && reply.aux == 1u);
+    CHECK(g_client.link.version_mismatch == 1u && g_client.link.timeouts == 0u && g_client.link.stale == 0u);
+    /* ... under another seq it is skipped as stale and the right reply still counts */
+    (void)wf_ctl_agent_poll(&g_agent, 4u, NULL);   /* drop the request of the call above */
+    CHECK_ST(g_loop.try_recv(&g_client.link.rx_state, g_buf, sizeof g_buf, &got), WF_OK);
+    g_inject_reply.seq = g_client.next_seq + 100u;
+    g_inject_version = 3u;
+    g_inject_once = true;
+    g_agent_live = true;
+    CHECK_ST(wf_ctl_client_call(&g_client, &req, &reply, 1000000u), WF_OK);
+    CHECK(reply.status == WF_OK && reply.op == WF_CTL_STATE);
+    CHECK(g_client.link.version_mismatch == 2u && g_client.link.stale == 1u);
+    wf_ctl_link_close(&g_client.link);
+    wf_ctl_link_close(&g_agent.link);
+}
+
+/* ---- liveness times set at run time ------------------------------------------------- */
+static void test_times(void)
+{
+    uint64_t ms = 77u;
+    CHECK(wf_ctl_parse_ms("1", &ms) && ms == 1u);
+    CHECK(wf_ctl_parse_ms("2000", &ms) && ms == 2000u);
+    CHECK(wf_ctl_parse_ms("0250", &ms) && ms == 250u);
+    CHECK(wf_ctl_parse_ms("86400000", &ms) && ms == 86400000u);   /* one day */
+    static const char *const bad[] = {
+        "", "0", "000", "86400001", "99999999", "100000000", "1000000000000000000000", "-5", "+5", " 5", "5 ",
+        "5ms", "1.5", "0x10", "1e3",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        ms = 77u;
+        CHECK(!wf_ctl_parse_ms(bad[i], &ms));
+        CHECK_EQ(ms, 77u);   /* left alone */
+    }
+    CHECK(!wf_ctl_parse_ms(NULL, &ms));
+    CHECK(!wf_ctl_parse_ms("5", NULL));
+
+    wf_ctl_link link;
+    memset(&link, 0, sizeof link);
+    link.watch.timeout_us = 123u;
+    CHECK_ST(wf_ctl_link_set_loss_ms(NULL, 5u), WF_INVALID);
+    CHECK_ST(wf_ctl_link_set_loss_ms(&link, 0u), WF_INVALID);
+    CHECK_ST(wf_ctl_link_set_loss_ms(&link, 86400001u), WF_INVALID);
+    CHECK_EQ(link.watch.timeout_us, 123u);
+    CHECK_ST(wf_ctl_link_set_loss_ms(&link, 86400000u), WF_OK);
+    CHECK_EQ(link.watch.timeout_us, 86400000000u);
+    CHECK_ST(wf_ctl_link_set_loss_ms(&link, 5u), WF_OK);
+    CHECK_EQ(link.watch.timeout_us, 5000u);
+
+    /* the defaults: a link opens with WF_CTL_LOSS_MS_DEFAULT, an agent with WF_CTL_ABANDON_MS */
+    g_hb_on = false;
+    reset_app();
+    memset(g_queues, 0, sizeof g_queues);
+    g_queue_count = 0;
+    CHECK_ST(wf_ctl_agent_init(&g_agent, &g_app, "rpu_main", "rpu"), WF_OK);
+    CHECK_EQ(g_agent.abandon_ms, (uint64_t)WF_CTL_ABANDON_MS);
+    CHECK_ST(wf_ctl_link_open(&g_agent.link, &g_loop, "T.ctl", true, NULL, 100u), WF_OK);
+    CHECK_EQ(g_agent.link.watch.timeout_us, (uint64_t)WF_CTL_LOSS_MS_DEFAULT * 1000u);
+    wf_ctl_link_close(&g_agent.link);
+}
+
+/* ---- connections (version 2) --------------------------------------------------------- */
+/* An application with ports: u.out (uses, a local queue to a.in: model connection c_model),
+ * a.in, b.in (provides, same interface), b.ctl (another interface), b.back (uses, its
+ * sending end is in another process), and c_in: a model connection from a component of
+ * another process to a.in (only the receiving end is here). */
+typedef struct {
+    uint32_t words[4];
+} pmsg;
+
+#define PDEPTH 4u
+TEST_STACK(g_pstacks, 2);
+static WF_ALIGNAS(16) unsigned char g_pstorage[WF_POOL_STORAGE_BYTES(sizeof(pmsg), PDEPTH)];
+static wf_conn g_pconn;
+static wf_context g_pctx[2];
+static wf_event g_pqueue[2][8];
+static _Atomic uint32_t g_pseen[2];
+static wf_component g_pcomp[3];
+static wf_component *g_ptable[3];
+static wf_connection g_prows[2];
+static wf_port_entry g_pports[5];
+static wf_app g_papp;
+
+static void psink(void *instance, void *msg, uint64_t arg)
+{
+    (void)msg;
+    (void)arg;
+    atomic_fetch_add((_Atomic uint32_t *)instance, 1u);
+}
+
+static void build_port_app(void)
+{
+    static const char *const ids[3] = { "u", "a", "b" };
+    for (unsigned i = 0; i < 2u; i++) {
+        wf_context_config cfg = { .name = i == 0u ? "pctx_a" : "pctx_b", .priority = 50, .stack = g_pstacks[i],
+                                  .stack_bytes = TEST_STACK_BYTES, .queue_storage = g_pqueue[i], .queue_capacity = 8 };
+        CHECK_ST(wf_context_init(&g_pctx[i], &cfg), WF_OK);
+        atomic_store(&g_pseen[i], 0u);
+    }
+    wf_conn_config cc = { .name = "u.out", .kind = WF_CONN_LOCAL_QUEUE, .overflow = WF_OVF_RETURN_FULL,
+                          .msg_bytes = sizeof(pmsg), .queue_depth = PDEPTH, .pool_storage = g_pstorage,
+                          .pool_storage_bytes = sizeof g_pstorage, .dst_ctx = &g_pctx[0], .dst_handler = psink,
+                          .dst_instance = &g_pseen[0] };
+    CHECK_ST(wf_conn_init(&g_pconn, &cc), WF_OK);
+    memset(&g_papp, 0, sizeof g_papp);
+    for (unsigned i = 0; i < 3u; i++) {
+        g_pcomp[i] = (wf_component){ .identifier = ids[i], .component_type = ids[i], .kind = WF_KIND_APPLICATION };
+        g_ptable[i] = &g_pcomp[i];
+    }
+    g_prows[0] = (wf_connection){ .id = "c_model", .from_instance = "u", .from_port = "out", .to_instance = "a",
+                                  .to_port = "in", .conn = &g_pconn };
+    g_prows[1] = (wf_connection){ .id = "c_in", .from_instance = "r", .from_port = "out", .to_instance = "a",
+                                  .to_port = "in", .conn = NULL };
+    g_pports[0] = (wf_port_entry){ .instance = "u", .port = "out", .provides = false, .interface_id = "Push",
+                                   .msg_bytes = sizeof(pmsg), .conn = &g_pconn, .kind = WF_CONN_LOCAL_QUEUE };
+    g_pports[1] = (wf_port_entry){ .instance = "a", .port = "in", .provides = true, .interface_id = "Push",
+                                   .msg_bytes = sizeof(pmsg), .ctx = &g_pctx[0], .handler = psink,
+                                   .dst_instance = &g_pseen[0] };
+    g_pports[2] = (wf_port_entry){ .instance = "b", .port = "in", .provides = true, .interface_id = "Push",
+                                   .msg_bytes = sizeof(pmsg), .ctx = &g_pctx[1], .handler = psink,
+                                   .dst_instance = &g_pseen[1] };
+    g_pports[3] = (wf_port_entry){ .instance = "b", .port = "ctl", .provides = true, .interface_id = "Control",
+                                   .msg_bytes = sizeof(pmsg), .ctx = &g_pctx[1], .handler = psink,
+                                   .dst_instance = &g_pseen[1] };
+    g_pports[4] = (wf_port_entry){ .instance = "b", .port = "back", .provides = false, .interface_id = "Push",
+                                   .msg_bytes = sizeof(pmsg), .conn = NULL };
+    g_papp.name = "ctl_ports";
+    g_papp.components = g_ptable;
+    g_papp.count = 3u;
+    g_papp.connections = g_prows;
+    g_papp.connection_count = 2u;
+    g_papp.ports = g_pports;
+    g_papp.port_count = 5u;
+}
+
+/* The value of CONNECT_PORTS: "<component>\0<port>\0<id>\0". */
+static size_t ports_value(char *out, const char *component, const char *port, const char *id)
+{
+    const size_t a = strlen(component) + 1u, b = strlen(port) + 1u, c = strlen(id) + 1u;
+    memcpy(out, component, a);
+    memcpy(out + a, port, b);
+    memcpy(out + a + b, id, c);
+    return a + b + c;
+}
+
+static wf_ctl_msg connect_ports_call(const char *target, const char *port, const char *to, const char *to_port,
+                                     const char *id)
+{
+    char v[WF_CTL_VALUE_MAX];
+    const size_t n = ports_value(v, to, to_port, id);
+    return call_agent(WF_CTL_CONNECT_PORTS, target, port, v, n, 1000u);
+}
+
+static void test_connections(void)
+{
+    build_port_app();
+    CHECK_ST(wf_ctl_agent_init(&g_agent, &g_papp, "rpu_main", "rpu"), WF_OK);
+
+    /* model connections: before initialize an end that lives here is not live */
+    wf_ctl_msg r = call_agent(WF_CTL_CONNECT, "c_model", NULL, NULL, 0, 0);
+    CHECK_EQ(r.status, WF_STATE);
+    CHECK_EQ(r.aux, WF_CTL_CONN_SENDS_HERE);
+    CHECK_ST(wf_app_initialize(&g_papp), WF_OK);
+    CHECK_ST(wf_context_start(&g_pctx[0]), WF_OK);
+    CHECK_ST(wf_context_start(&g_pctx[1]), WF_OK);
+    r = call_agent(WF_CTL_CONNECTION, "c_model", NULL, NULL, 0, 0);
+    CHECK(r.status == WF_OK && r.aux == (WF_CTL_CONN_SENDS_HERE | WF_CTL_CONN_CONNECTED) && r.state == 0u);
+    CHECK(strcmp(r.target, "c_model") == 0);
+    r = call_agent(WF_CTL_DISCONNECT, "c_model", NULL, NULL, 0, 0);
+    CHECK(r.status == WF_OK && r.aux == WF_CTL_CONN_SENDS_HERE && !wf_conn_enabled(&g_pconn));
+    r = call_agent(WF_CTL_DISCONNECT, "c_model", NULL, NULL, 0, 0);   /* again: still fine */
+    CHECK(r.status == WF_OK && r.aux == WF_CTL_CONN_SENDS_HERE);
+    r = call_agent(WF_CTL_CONNECT, "c_model", NULL, NULL, 0, 0);
+    CHECK(r.status == WF_OK && r.aux == (WF_CTL_CONN_SENDS_HERE | WF_CTL_CONN_CONNECTED) && wf_conn_enabled(&g_pconn));
+    /* the receiving end only: `connected` is recorded, nothing is switched here */
+    r = call_agent(WF_CTL_CONNECTION, "c_in", NULL, NULL, 0, 0);
+    CHECK(r.status == WF_OK && r.aux == WF_CTL_CONN_CONNECTED);
+    r = call_agent(WF_CTL_DISCONNECT, "c_in", NULL, NULL, 0, 0);
+    CHECK(r.status == WF_OK && r.aux == 0u && !g_prows[1].connected && wf_conn_enabled(&g_pconn));
+    r = call_agent(WF_CTL_CONNECT, "c_in", NULL, NULL, 0, 0);
+    CHECK(r.status == WF_OK && r.aux == WF_CTL_CONN_CONNECTED && g_prows[1].connected);
+    /* an id this process does not know, and none at all */
+    r = call_agent(WF_CTL_CONNECT, "c_nope", NULL, NULL, 0, 0);
+    CHECK(r.status == WF_INVALID && r.aux == 0u);
+    r = call_agent(WF_CTL_CONNECTION, NULL, NULL, NULL, 0, 0);
+    CHECK(r.status == WF_INVALID && r.aux == 0u);
+
+    /* ports: by id and by index */
+    r = call_agent(WF_CTL_PORT, "u", "out", NULL, 0, 0);
+    CHECK(r.status == WF_OK && strcmp(r.prop, "out") == 0 && r.value_len == 5u && memcmp(r.value, "Push", 5u) == 0);
+    CHECK(WF_CTL_PORT_COUNT(r.aux) == 1u && (r.aux & WF_CTL_PORT_SENDS_HERE) != 0u);
+    CHECK((r.aux & WF_CTL_PORT_LOCAL_PATH) != 0u);
+    CHECK((r.aux & (WF_CTL_PORT_PROVIDES | WF_CTL_PORT_RUNTIME)) == 0u);
+    g_pports[0].kind = WF_CONN_REMOTE;   /* a sending end on a transport: no local path to point elsewhere */
+    r = call_agent(WF_CTL_PORT, "u", "out", NULL, 0, 0);
+    CHECK(r.status == WF_OK && (r.aux & ~0xFFFFu) == WF_CTL_PORT_SENDS_HERE);
+    g_pports[0].kind = WF_CONN_LOCAL_QUEUE;
+    r = call_agent(WF_CTL_PORT, "b", NULL, NULL, 0, 1u);
+    CHECK(r.status == WF_OK && strcmp(r.prop, "ctl") == 0 && memcmp(r.value, "Control", 8u) == 0);
+    CHECK(WF_CTL_PORT_COUNT(r.aux) == 3u && (r.aux & ~0xFFFFu) == WF_CTL_PORT_PROVIDES);
+    r = call_agent(WF_CTL_PORT, "b", NULL, NULL, 0, 2u);   /* a uses port that sends from elsewhere */
+    CHECK(r.status == WF_OK && strcmp(r.prop, "back") == 0 && (r.aux & ~0xFFFFu) == 0u);
+    r = call_agent(WF_CTL_PORT, "b", NULL, NULL, 0, 3u);   /* past the last one */
+    CHECK(r.status == WF_UNAVAILABLE && WF_CTL_PORT_COUNT(r.aux) == 3u && r.value_len == 0u);
+    r = call_agent(WF_CTL_PORT, "b", "nope", NULL, 0, 0);
+    CHECK(r.status == WF_INVALID && WF_CTL_PORT_COUNT(r.aux) == 3u);
+    r = call_agent(WF_CTL_PORT, "z", "out", NULL, 0, 0);   /* a component of another process */
+    CHECK(r.status == WF_INVALID && r.aux == 0u);
+
+    /* connections made at run time: refused while the model connection holds the uses port */
+    r = connect_ports_call("u", "out", "b", "in", "rt1");
+    CHECK_EQ(r.status, WF_STATE);
+    r = call_agent(WF_CTL_DISCONNECT_PORT, "u", "rt1", NULL, 0, 1000u);   /* nothing was recorded */
+    CHECK_EQ(r.status, WF_INVALID);
+    r = call_agent(WF_CTL_DISCONNECT, "c_model", NULL, NULL, 0, 0);
+    CHECK_EQ(r.status, WF_OK);
+    /* malformed values and unknown ends */
+    char v[WF_CTL_VALUE_MAX];
+    r = call_agent(WF_CTL_CONNECT_PORTS, "u", "out", "b\0in", 5u, 0);   /* two strings */
+    CHECK_EQ(r.status, WF_INVALID);
+    size_t n = ports_value(v, "b", "in", "rt1");
+    v[n] = 'x';   /* a byte after the third string */
+    r = call_agent(WF_CTL_CONNECT_PORTS, "u", "out", v, n + 1u, 0);
+    CHECK_EQ(r.status, WF_INVALID);
+    r = call_agent(WF_CTL_CONNECT_PORTS, "u", "out", v, n - 1u, 0);     /* the id not terminated */
+    CHECK_EQ(r.status, WF_INVALID);
+    r = call_agent(WF_CTL_CONNECT_PORTS, "u", "out", NULL, 0, 0);
+    CHECK_EQ(r.status, WF_INVALID);
+    r = connect_ports_call("u", "out", "b", "in", "");
+    CHECK_EQ(r.status, WF_INVALID);
+    r = connect_ports_call("u", "out", "", "in", "rt1");
+    CHECK_EQ(r.status, WF_INVALID);
+    char long_id[WF_CTL_NAME_MAX + 2u];
+    memset(long_id, 'i', sizeof long_id);
+    long_id[WF_CTL_NAME_MAX + 1u] = '\0';
+    r = connect_ports_call("u", "out", "b", "in", long_id);
+    CHECK_EQ(r.status, WF_INVALID);
+    r = connect_ports_call("u", "nope", "b", "in", "rt1");
+    CHECK_EQ(r.status, WF_INVALID);
+    r = connect_ports_call("u", "out", "b", "nope", "rt1");
+    CHECK_EQ(r.status, WF_INVALID);
+    r = connect_ports_call("u", "out", "r", "in", "rt1");   /* a port of another process */
+    CHECK_EQ(r.status, WF_INVALID);
+    r = connect_ports_call("z", "out", "b", "in", "rt1");
+    CHECK_EQ(r.status, WF_INVALID);
+    r = connect_ports_call("u", "out", "b", "ctl", "rt1");  /* another interface */
+    CHECK_EQ(r.status, WF_INVALID);
+    r = connect_ports_call("b", "back", "a", "in", "rt1");  /* no sending connection here */
+    CHECK_EQ(r.status, WF_INVALID);
+    r = connect_ports_call("u", "out", "b", "in", "c_model");   /* the id of a model connection */
+    CHECK_EQ(r.status, WF_STATE);
+    for (unsigned i = 0; i < WF_CTL_RUNTIME_CONNECTIONS; i++) {
+        CHECK(g_agent.runtime[i].id[0] == '\0');   /* nothing was recorded */
+    }
+
+    /* made: the uses port's connection now carries the messages to b.in */
+    r = connect_ports_call("u", "out", "b", "in", "rt1");
+    CHECK(r.status == WF_OK && r.state == WF_STATE_INITIALIZED);
+    CHECK(wf_conn_external(&g_pconn) && wf_conn_enabled(&g_pconn) && wf_conn_targets(&g_pconn, &g_pports[2]));
+    pmsg m = { { 1u, 2u, 3u, 4u } };
+    CHECK_ST(wf_conn_send(&g_pconn, &m), WF_OK);
+    WAIT_FOR(atomic_load(&g_pseen[1]) == 1u, 5000);
+    CHECK_EQ(atomic_load(&g_pseen[0]), 0u);
+    r = call_agent(WF_CTL_PORT, "u", "out", NULL, 0, 0);
+    CHECK(r.status == WF_OK && (r.aux & ~0xFFFFu) == (WF_CTL_PORT_RUNTIME | WF_CTL_PORT_SENDS_HERE | WF_CTL_PORT_LOCAL_PATH));
+    r = connect_ports_call("u", "out", "b", "in", "rt1");   /* the same again: nothing changes */
+    CHECK_EQ(r.status, WF_OK);
+    r = connect_ports_call("u", "out", "a", "in", "rt1");   /* the same id on another pair */
+    CHECK_EQ(r.status, WF_STATE);
+    r = connect_ports_call("u", "out", "a", "in", "rt2");   /* the uses port carries one already */
+    CHECK_EQ(r.status, WF_STATE);
+    r = call_agent(WF_CTL_CONNECT, "c_model", NULL, NULL, 0, 0);   /* nor can the model take it back */
+    CHECK_EQ(r.status, WF_STATE);
+    /* every slot taken: refused before anything is switched */
+    for (unsigned i = 1; i < WF_CTL_RUNTIME_CONNECTIONS; i++) {
+        (void)snprintf(g_agent.runtime[i].id, sizeof g_agent.runtime[i].id, "held%u", i);
+        g_agent.runtime[i].from_instance = "b";
+        g_agent.runtime[i].from_port = "back";
+        g_agent.runtime[i].to_instance = "a";
+        g_agent.runtime[i].to_port = "in";
+    }
+    r = connect_ports_call("u", "out", "a", "in", "rt9");
+    CHECK_EQ(r.status, WF_EXHAUSTED);
+    for (unsigned i = 1; i < WF_CTL_RUNTIME_CONNECTIONS; i++) {
+        memset(&g_agent.runtime[i], 0, sizeof g_agent.runtime[i]);
+    }
+
+    /* ended: only by the component that made it, then the model connection can come back */
+    r = call_agent(WF_CTL_DISCONNECT_PORT, "a", "rt1", NULL, 0, 1000u);
+    CHECK_EQ(r.status, WF_INVALID);
+    r = call_agent(WF_CTL_DISCONNECT_PORT, "u", "nope", NULL, 0, 1000u);
+    CHECK_EQ(r.status, WF_INVALID);
+    r = call_agent(WF_CTL_DISCONNECT_PORT, "u", "rt1", NULL, 0, 1000u);
+    CHECK_EQ(r.status, WF_OK);
+    CHECK(!wf_conn_external(&g_pconn) && !wf_conn_enabled(&g_pconn) && wf_conn_targets(&g_pconn, NULL));
+    CHECK(g_agent.runtime[0].id[0] == '\0');
+    r = call_agent(WF_CTL_DISCONNECT_PORT, "u", "rt1", NULL, 0, 1000u);   /* gone */
+    CHECK_EQ(r.status, WF_INVALID);
+    r = call_agent(WF_CTL_CONNECT, "c_model", NULL, NULL, 0, 0);
+    CHECK(r.status == WF_OK && wf_conn_enabled(&g_pconn));
+    CHECK_ST(wf_conn_send(&g_pconn, &m), WF_OK);
+    WAIT_FOR(atomic_load(&g_pseen[0]) == 1u, 5000);
+    CHECK_EQ(atomic_load(&g_pseen[1]), 1u);
+    /* the id can be used again once it was ended */
+    r = call_agent(WF_CTL_DISCONNECT, "c_model", NULL, NULL, 0, 0);
+    CHECK_EQ(r.status, WF_OK);
+    r = connect_ports_call("u", "out", "b", "in", "rt1");
+    CHECK_EQ(r.status, WF_OK);
+    r = call_agent(WF_CTL_DISCONNECT_PORT, "u", "rt1", NULL, 0, 1000u);
+    CHECK_EQ(r.status, WF_OK);
+
+    CHECK_ST(wf_app_release(&g_papp), WF_OK);
+    CHECK_ST(wf_context_stop(&g_pctx[0], 1000000u), WF_OK);
+    CHECK_ST(wf_context_stop(&g_pctx[1], 1000000u), WF_OK);
+}
+
 int wf_main(int argc, char **argv)
 {
     (void)argc;
@@ -606,6 +1038,9 @@ int wf_main(int argc, char **argv)
     RUN(test_dispatch);
     RUN(test_link);
     RUN(test_liveness);
+    RUN(test_version);
+    RUN(test_times);
+    RUN(test_connections);
     wf_runtime_shutdown();
     return wf_test_finish("test_ctl");
 }

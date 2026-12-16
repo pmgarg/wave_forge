@@ -8,8 +8,10 @@
 // read in flight; word-aligned decode (the two low address bits and AxPROT are ignored). Indices
 // 0..13 answer OKAY; any other address answers SLVERR (reads return 0, writes change nothing).
 // Writes need all four byte strobes: a partial write of a counter register answers SLVERR and
-// changes nothing (the counter's registers are whole words). A read of TIME_LO latches TIME_HI
-// (one read strobe per accepted AR), so a LO-then-HI pair is one value.
+// changes nothing (the counter's registers are whole words). A read of TIME_LO, PPS_CAP_LO or
+// STROBE_CAP_LO latches the matching HI word (one read strobe per accepted AR), so a LO-then-HI
+// pair is one value even when a capture lands between the two reads. The C accessors are in
+// the generated include/wf_pl_time_regs.h (host/wf/generators/fpga/templates/wf_pl_time_regs.h.tmpl).
 //
 // Single clock, synchronous active-low reset. Hand-written library source (not generated).
 // Simulated with Verilator; not synthesised or timed by the WaveForge project.

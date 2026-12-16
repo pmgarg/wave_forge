@@ -24,8 +24,7 @@ wf_status Modem_on_stop(Modem *self)
 
 wf_status Modem_on_release(Modem *self)
 {
-    (void)self;
-    return WF_OK;
+    return modem_release(self);
 }
 
 wf_status Modem_on_configure(Modem *self, uint32_t prop_index)

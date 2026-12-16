@@ -3,6 +3,11 @@
 // across the 32-bit boundary, rate changes without a jump), LOAD only while disabled, the
 // atomic TIME_LO/TIME_HI latch, PPS capture through the synchroniser, strobe capture, the
 // one-shot alarm, STATUS write-1-to-clear, VERSION and reset.
+// FPGA-XCVR: the PPS_CAP and STROBE_CAP pairs are atomic too (the LO read latches HI). The
+// "capture tear" rounds put a second capture, with another high word, between the LO and the
+// HI read, in the cycle of the LO read and in the cycle of the HI read; the pair must stay the
+// first capture, and the next pair must be the second. Version 1 (HI read of the live capture)
+// fails them.
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -67,6 +72,25 @@ struct Tb {
         uint32_t h = read(lo + 1);
         return ((uint64_t)h << 32) | l;
     }
+    // One clock with the given inputs: an optional register read (data returned), the strobe
+    // pin and the PPS pin. *pre gets the count before the edge.
+    uint32_t cycle(bool rd, unsigned addr, bool strobe, bool pps, uint64_t *pre = nullptr) {
+        top->reg_rd = rd; top->reg_addr = addr; top->strobe_in = strobe; top->pps_in = pps;
+        top->eval();
+        const uint32_t v = top->reg_rdata;
+        tick();
+        if (pre) *pre = last_pre_edge;
+        top->reg_rd = 0;
+        return v;
+    }
+    // Stop, load `value`, run again with `ctrl` (ENABLE and optional PPS_EN); the model follows.
+    void jump(uint64_t value, uint32_t ctrl) {
+        write(CTRL, 0x0); enabled = false;
+        write(LOAD_LO, (uint32_t)value); write(LOAD_HI, (uint32_t)(value >> 32));
+        write(CTRL, 0x2);
+        write(CTRL, ctrl);
+        acc = (u128)top->time_ns << 24; enabled = true;
+    }
 };
 
 int main(int argc, char **argv) {
@@ -84,7 +108,7 @@ int main(int argc, char **argv) {
     // after reset: stopped at 0, reset increment, version
     if (top->time_ns != 0 || top->time_running) tb.fail("not stopped at 0 after reset");
     if (tb.read(INCR) != 0x04000000u) tb.fail("INCR reset value");
-    if (tb.read(VERSION) != 0x57540001u) tb.fail("VERSION");
+    if (tb.read(VERSION) != 0x57540002u) tb.fail("VERSION");
 
     // LOAD near the 32-bit boundary, then run
     const uint64_t start = 0x00000001FFFFF000ull;
@@ -171,6 +195,92 @@ int main(int argc, char **argv) {
         strobe_checks++;
     }
 
+    // capture tear: a second capture with another high word lands between the LO and the HI
+    // read of a capture pair (mode 0), in the cycle of the LO read (mode 1) or in the cycle of
+    // the HI read (mode 2). Both kinds, PPS (pin -> 2-flop synchroniser -> capture two cycles
+    // after the first sampling edge) and strobe (capture in the cycle of the rising edge).
+    unsigned long tear_checks = 0, tear_hi_differs = 0;
+    for (int n = 0; n < 120; n++) {
+        const bool pps = (n & 1) != 0;
+        const int mode = (n / 2) % 3;
+        const unsigned lo_reg = pps ? PPS_LO : STB_LO;
+        const uint32_t sbit = pps ? 1u : 2u;
+        // about 30..40 cycles before a carry into the high word
+        tb.jump((((uint64_t)(n + 3)) << 32) - 4u * (30u + rnd() % 10u), 0x5);
+        for (int i = 0; i < 4; i++) tb.cycle(false, 0, false, false);
+        // first capture (high word n + 2)
+        uint64_t cap1 = 0;
+        if (pps) {
+            tb.cycle(false, 0, false, true);
+            tb.cycle(false, 0, false, true);
+            tb.cycle(false, 0, false, true, &cap1);
+            tb.cycle(false, 0, false, true);
+        } else {
+            tb.cycle(false, 0, true, false, &cap1);
+        }
+        for (int i = 0; i < 4; i++) tb.cycle(false, 0, false, false);
+        if ((cap1 >> 32) != (uint64_t)(n + 2)) tb.fail("tear test: first capture not before the carry");
+        // run past the carry
+        for (int i = 0; i < 200 && (top->time_ns >> 32) == (uint64_t)(n + 2); i++) tb.cycle(false, 0, false, false);
+        for (unsigned w = rnd() % 3; w > 0; w--) tb.cycle(false, 0, false, false);
+        // the LO read, the second capture, the HI read
+        uint64_t cap2 = 0;
+        uint32_t lo = 0, hi = 0;
+        const unsigned gap = rnd() % 3;     // idle cycles around the second capture (modes 0 and 2)
+        if (mode == 0) {
+            lo = tb.cycle(true, lo_reg, false, false);
+            for (unsigned w = gap; w > 0; w--) tb.cycle(false, 0, false, false);
+            if (pps) {
+                tb.cycle(false, 0, false, true);
+                tb.cycle(false, 0, false, true);
+                tb.cycle(false, 0, false, true, &cap2);
+            } else {
+                tb.cycle(false, 0, true, false, &cap2);
+            }
+            for (unsigned w = gap; w > 0; w--) tb.cycle(false, 0, false, pps);
+            hi = tb.cycle(true, lo_reg + 1, false, pps);
+        } else if (mode == 1) {
+            if (pps) {
+                tb.cycle(false, 0, false, true);
+                tb.cycle(false, 0, false, true);
+                lo = tb.cycle(true, lo_reg, false, true, &cap2);     // the capture edge is the LO read's
+            } else {
+                lo = tb.cycle(true, lo_reg, true, false, &cap2);
+            }
+            for (unsigned w = gap; w > 0; w--) tb.cycle(false, 0, false, pps);
+            hi = tb.cycle(true, lo_reg + 1, false, pps);
+        } else {
+            lo = tb.cycle(true, lo_reg, false, false);
+            for (unsigned w = gap; w > 0; w--) tb.cycle(false, 0, false, false);
+            if (pps) {
+                tb.cycle(false, 0, false, true);
+                tb.cycle(false, 0, false, true);
+                hi = tb.cycle(true, lo_reg + 1, false, true, &cap2);  // the capture edge is the HI read's
+            } else {
+                hi = tb.cycle(true, lo_reg + 1, true, false, &cap2);
+            }
+        }
+        for (int i = 0; i < 4; i++) tb.cycle(false, 0, false, false);
+        if ((cap2 >> 32) != (cap1 >> 32)) tear_hi_differs++;
+        if ((((uint64_t)hi << 32) | lo) != cap1)
+            tb.fail(pps ? "PPS_CAP pair torn by a capture between its LO and HI reads"
+                        : "STROBE_CAP pair torn by a capture between its LO and HI reads");
+        if (tb.read64(lo_reg) != cap2) tb.fail("the next capture pair is not the second capture");
+        if (!(tb.read(STATUS) & sbit)) tb.fail("tear test: STATUS bit not set");
+        tb.write(STATUS, sbit);
+        tear_checks++;
+    }
+    tb.write(CTRL, 0x1);
+
+    // a HI read alone returns the word latched by the last LO read of its pair (0 after reset is
+    // checked at the end); a TIME_LO read does not move the capture latches
+    {
+        const uint64_t stb = tb.read64(STB_LO);
+        (void)tb.read(TIME_LO);
+        (void)tb.read(PPS_LO);
+        if (tb.read(STB_HI) != (uint32_t)(stb >> 32)) tb.fail("STROBE_CAP_HI moved without a STROBE_CAP_LO read");
+    }
+
     // alarm: one pulse in the cycle after the count reaches ALARM; the arm bit clears
     for (int n = 0; n < 20; n++) {
         top->eval();
@@ -204,15 +314,18 @@ int main(int argc, char **argv) {
         prev = top->time_ns;
     }
 
-    // reset in the middle: back to stopped at 0
+    // reset in the middle: back to stopped at 0, the HI latches too
     tb.enabled = false;
     top->rst_n = 0; tb.tick(); top->rst_n = 1; top->eval();
     if (top->time_ns != 0 || top->time_running || top->alarm) tb.fail("reset did not clear the counter");
+    if (tb.read(TIME_HI) != 0 || tb.read(PPS_HI) != 0 || tb.read(STB_HI) != 0) tb.fail("HI latches not cleared by reset");
     tb.top->final();
 
-    const bool ok = tb.errors == 0 && latch_checks >= 400 && pps_checks >= 20 && strobe_checks >= 50 && alarm_checks >= 20;
-    std::printf("%s tb_wf_time_counter: cycles=%lu latch_pairs=%lu rate_changes=%lu pps=%lu strobes=%lu alarms=%lu errors=%lu\n",
+    const bool ok = tb.errors == 0 && latch_checks >= 400 && pps_checks >= 20 && strobe_checks >= 50 && alarm_checks >= 20 &&
+                    tear_checks >= 120 && tear_hi_differs == tear_checks;
+    std::printf("%s tb_wf_time_counter: cycles=%lu latch_pairs=%lu rate_changes=%lu pps=%lu strobes=%lu alarms=%lu "
+                "capture_tear_checks=%lu errors=%lu\n",
                 ok ? "PASS" : "FAIL", tb.cycles, latch_checks, rate_changes, pps_checks, strobe_checks, alarm_checks,
-                tb.errors);
+                tear_checks, tb.errors);
     return ok ? 0 : 1;
 }

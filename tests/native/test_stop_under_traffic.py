@@ -187,11 +187,11 @@ static void test_stop_drain_timeout(void)
     WF_TEST_CHECK(wf_now_us() - begin >= 900000u);
     WF_TEST_CHECK(PhyLoopback_harness_component()->state == WF_STATE_RUNNING);
     WF_TEST_CHECK(PhyLoopback_is_running(self));
-    WF_TEST_CHECK(atomic_load(&self->d->stop_drain_timeouts) == 1u);
-    WF_TEST_CHECK(atomic_load(&self->d->stops_refused) == 0u);
+    WF_TEST_CHECK(PhyLoopback_harness_stop_drain_timeouts() == 1u);
+    WF_TEST_CHECK(PhyLoopback_harness_stops_refused() == 0u);
     atomic_fetch_sub(&self->d->calls_in_progress, 1u);
     WF_TEST_STATUS(PhyLoopback_harness_component_stop(), WF_OK);
-    WF_TEST_CHECK(atomic_load(&self->d->stop_drain_timeouts) == 1u);
+    WF_TEST_CHECK(PhyLoopback_harness_stop_drain_timeouts() == 1u);
 }
 """
 
@@ -226,4 +226,5 @@ def test_a_stop_drain_timeout_is_counted_and_logged(refusing):
     out = proc.stdout + proc.stderr
     assert proc.returncode == 0, out[-4000:]
     assert "[  OK  ] PhyLoopback.stop_drain_timeout_is_reported" in out, out[-4000:]
-    assert "phy: stop given up: 1 call(s) of the instance still running after 1000 ms" in out, out[-4000:]
+    # the harness instance is called "uut"
+    assert "uut: stop given up: 1 call(s) of the instance still running after 1000 ms" in out, out[-4000:]

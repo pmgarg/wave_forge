@@ -1097,10 +1097,30 @@ DEMO_TEXT = r"""
 namespace screst_pcf {
 
 namespace pcf = wf_sca::framework::pcf;
+namespace pd = wf_sca::framework::platform;
 
 pcf::PlatformComponentFactory g_probe;   // a second factory object for the refusals of execute
 CF::DataType g_items[3];
 char g_reference[wf_sca::ObjectReferences::REFERENCE_BYTES];
+
+// A factoryparam property of a component a factory creates, with values createComponent must refuse
+// (generated from the model): another value of its type (not the one the image holds), a value
+// outside its range, a text that is not a value of its type (a string: longer than max_length), and a
+// CF type that is not its own; and its own CF type with the image's value, which passes.
+struct ParamProbe {
+    const char *component;
+    const char *id;
+    const char *other;          // null: the type has no other value in the range
+    const char *outside;        // null: no range narrower than the type
+    const char *unreadable;
+    const char *unreadableWhy;  // the part of the factory's message it is refused with
+    CF::PropertyType wrongType;
+    CF::PropertyType ownType;
+    const char *image;          // the value the image holds
+};
+@PARAM_PROBES@
+constexpr std::size_t kProbeItems = @PROBE_ITEMS@;
+CF::DataType g_probe_items[kProbeItems];
 
 CF::Properties props(const char *id0, const char *v0, const char *id1 = nullptr, const char *v1 = nullptr) {
     const char *ids[2] = {id0, id1};
@@ -1125,6 +1145,80 @@ bool refused(pcf::PlatformComponentFactory &f, const char *id, const CF::Propert
     return f.createComponent(id, q, out) == CF::FrameworkStatus::CREATE_COMPONENT_FAILURE && out.componentObject == nullptr;
 }
 
+// Refused, and for the reason `why` names (a part of the factory's message).
+bool refusedFor(pcf::PlatformComponentFactory &f, const char *id, const CF::Properties &q, const char *why) {
+    if (!refused(f, id, q)) {
+        return false;
+    }
+    const char *message = f.lastError().message;
+    if (message == nullptr || std::strstr(message, why) == nullptr) {
+        wf_log("       refused for another reason: %s (expected: %s)", message != nullptr ? message : "-", why);
+        return false;
+    }
+    return true;
+}
+
+// A typed value of `type` from its text (the probes' image values), or false.
+bool typedValue(CF::PropertyType type, const char *text, CF::DataType &item) {
+    char *end = nullptr;
+    switch (type) {
+    case CF::PropertyType::OCTET: item.value.octet_value = static_cast<std::uint8_t>(std::strtoull(text, &end, 10)); break;
+    case CF::PropertyType::USHORT: item.value.ushort_value = static_cast<std::uint16_t>(std::strtoull(text, &end, 10)); break;
+    case CF::PropertyType::ULONG: item.value.ulong_value = static_cast<std::uint32_t>(std::strtoull(text, &end, 10)); break;
+    case CF::PropertyType::ULONGLONG: item.value.ulonglong_value = std::strtoull(text, &end, 10); break;
+    case CF::PropertyType::INT8: item.value.int8_value = static_cast<std::int8_t>(std::strtoll(text, &end, 10)); break;
+    case CF::PropertyType::SHORT: item.value.short_value = static_cast<std::int16_t>(std::strtoll(text, &end, 10)); break;
+    case CF::PropertyType::LONG: item.value.long_value = static_cast<std::int32_t>(std::strtoll(text, &end, 10)); break;
+    case CF::PropertyType::LONGLONG: item.value.longlong_value = std::strtoll(text, &end, 10); break;
+    case CF::PropertyType::BOOLEAN: item.value.boolean_value = std::strcmp(text, "true") == 0; return true;
+    case CF::PropertyType::FLOAT: item.value.float_value = std::strtof(text, &end); break;
+    case CF::PropertyType::DOUBLE: item.value.double_value = std::strtod(text, &end); break;
+    case CF::PropertyType::STRING:
+        item.data = const_cast<char *>(text);
+        item.bytes = std::strlen(text) + 1;
+        return true;
+    default: return false;
+    }
+    return end != nullptr && *end == '\0';
+}
+
+// A copy of `base` in which qualifier `id` is the STRING `value` (added when `base` has none); with
+// `value` null, a typed value of `type` (`typedText`, or zero) instead. `drop`: without qualifier `id`.
+CF::Properties variant(const CF::Properties &base, const char *id, const char *value,
+                       CF::PropertyType type = CF::PropertyType::STRING, const char *typedText = nullptr,
+                       bool drop = false) {
+    std::size_t n = 0;
+    bool placed = false;
+    for (std::size_t i = 0; i <= base.length && n < kProbeItems; i++) {
+        const bool last = i == base.length;
+        if (last && placed) {
+            break;
+        }
+        if (!last && std::strcmp(base.items[i].id, id) != 0) {
+            g_probe_items[n++] = base.items[i];
+            continue;
+        }
+        placed = true;
+        if (drop) {
+            continue;
+        }
+        CF::DataType &item = g_probe_items[n++];
+        item = CF::DataType{};
+        item.id = id;
+        if (value != nullptr) {
+            item.type = CF::PropertyType::STRING;
+            item.data = const_cast<char *>(value);
+            item.bytes = std::strlen(value) + 1;
+        } else {
+            item.type = type;
+            if (typedText != nullptr) {
+                (void)typedValue(type, typedText, item);
+            }
+        }
+    }
+    return {g_probe_items, n, kProbeItems};
+}
+
 fw::DeviceManager *managerOf(const char *identifier) {
     for (std::size_t m = 0; m < g_manager_count; m++) {
         if (std::strcmp(g_managers[m]->identifier(), identifier) == 0) {
@@ -1134,7 +1228,88 @@ fw::DeviceManager *managerOf(const char *identifier) {
     return nullptr;
 }
 
+// "id=value (source), ..." of the factoryparam values the DCD gives `component`.
+const char *givenValues(const char *component, char *out, std::size_t bytes) {
+    out[0] = '\0';
+    const pcf::Tables &t = pcf::tables();
+    for (std::size_t i = 0; i < t.valueCount; i++) {
+        if (std::strcmp(t.values[i].component, component) == 0) {
+            const std::size_t used = std::strlen(out);
+            (void)std::snprintf(out + used, bytes - used, "%s%s=%s (%s)", used ? ", " : "", t.values[i].id,
+                                t.values[i].value, t.values[i].source);
+        }
+    }
+    return out[0] != '\0' ? out : "none";
+}
+
 }  // namespace screst_pcf
+
+// The child devices of the board a factory created (SCA438): its refusals.
+void screst_factory_children(const wf_sca::framework::pcf::FactoryEntry &e, wf_sca::framework::pcf::PlatformComponentFactory &f) {
+    namespace pcf = wf_sca::framework::pcf;
+    namespace pd = wf_sca::framework::platform;
+    using screst_pcf::refusedFor;
+    using screst_pcf::variant;
+    const pd::Tables &t = pd::tables();
+    for (std::size_t k = 0; k < t.deviceCount; k++) {
+        const pd::DeviceEntry &child = t.devices[k];
+        if (child.factory == nullptr || std::strcmp(child.factory, e.identifier) != 0 || child.parent == nullptr) {
+            continue;
+        }
+        const bool reference = pd::aggregateReference(child.parent, screst_pcf::g_reference, sizeof screst_pcf::g_reference);
+        const CF::Properties right = pcf::childQualifiers(child.identifier, screst_pcf::g_reference);
+        const char *id = child.identifier;
+        const bool missing = refusedFor(f, id, variant(right, pcf::QUALIFIER_COMPOSITE_DEVICE_IOR, nullptr,
+                                                       CF::PropertyType::STRING, nullptr, true), "Composite_DEVICE_IOR missing");
+        const bool unknown = refusedFor(f, id, variant(right, pcf::QUALIFIER_COMPOSITE_DEVICE_IOR,
+                                                       "wfref:AggregateDevice:nowhere"), "does not name");
+        const bool both = refusedFor(f, id, variant(right, pcf::QUALIFIER_COMPOSITE_DEVICE_IOR_ALT, screst_pcf::g_reference),
+                                     "both spellings");
+        const bool other = refusedFor(f, id, variant(right, pcf::QUALIFIER_DEVICE_ID, "not_this_device"), "DEVICE_ID");
+        const bool service = refusedFor(f, id, variant(right, pcf::QUALIFIER_SERVICE_NAME, "x\\y"), "SERVICE_NAME given");
+        const bool undeclared = refusedFor(f, id, variant(right, "FACTORY_PARAM_X", "1"), "unknown qualifier");
+        const bool twice = refusedFor(f, id, right, "created already");
+        step(reference && missing && unknown && both && other && service && undeclared && twice,
+             "PlatformComponentFactory(%s).createComponent(%s) refused: no Composite_DEVICE_IOR, unknown aggregate, "
+             "both spellings, other DEVICE_ID, SERVICE_NAME, undeclared qualifier; again: created already (SCA438)",
+             e.identifier, id);
+    }
+}
+
+// The factoryparam qualifiers of the components a factory created (SCA438 3., SCA439 2.).
+void screst_factory_params(const wf_sca::framework::pcf::FactoryEntry &e, wf_sca::framework::pcf::PlatformComponentFactory &f) {
+    namespace pcf = wf_sca::framework::pcf;
+    using screst_pcf::refusedFor;
+    using screst_pcf::variant;
+    for (const screst_pcf::ParamProbe &p : screst_pcf::k_param_probes) {
+        if (p.component == nullptr || pcf::entryOf(p.component) != &e) {
+            continue;
+        }
+        const fw::ComponentEntry *c = g_node.findComponent(p.component);
+        if (c == nullptr) {
+            step(false, "factoryparam %s of %s: no such component", p.id, p.component);
+            continue;
+        }
+        char given[256];
+        wf_log("       factoryparam values the DeviceManager passed for %s: %s", p.component,
+               screst_pcf::givenValues(p.component, given, sizeof given));
+        const CF::Properties base = pcf::qualifiers(*c);
+        const bool other = p.other == nullptr
+            || refusedFor(f, p.component, variant(base, p.id, p.other), "not the value the static image was built with");
+        const bool outside = p.outside == nullptr
+            || refusedFor(f, p.component, variant(base, p.id, p.outside), "outside the property's range");
+        const bool unreadable = refusedFor(f, p.component, variant(base, p.id, p.unreadable), p.unreadableWhy);
+        const bool typed = refusedFor(f, p.component, variant(base, p.id, nullptr, p.wrongType), "another type");
+        const bool own = refusedFor(f, p.component, variant(base, p.id, nullptr, p.ownType, p.image), "created already");
+        const bool unknown = refusedFor(f, p.component, variant(base, "FACTORY_PARAM_X", "1"), "unknown qualifier");
+        const bool again = refusedFor(f, p.component, base, "created already");
+        step(other && outside && unreadable && typed && own && unknown && again,
+             "PlatformComponentFactory(%s).createComponent(%s) factoryparam %s=%s: refused %s (other value), %s "
+             "(out of range), unreadable, other CF type, undeclared; typed / DCD value: created already",
+             e.identifier, p.component, p.id, p.image, p.other != nullptr ? p.other : "-",
+             p.outside != nullptr ? p.outside : "-");
+    }
+}
 
 // After the DeviceManagers registered their components: each factory was started with its execute
 // parameters, registered, and created the components that name it; then its refusals.
@@ -1169,16 +1344,18 @@ void screst_factories() {
         if (f == nullptr || manager == nullptr) {
             continue;
         }
-        char names[160] = "";
+        char names[200] = "";
         const CF::ComponentSequence created = f->createdComponents();
         for (std::size_t k = 0; k < created.length; k++) {
             const std::size_t used = std::strlen(names);
             (void)std::snprintf(names + used, sizeof names - used, "%s%s", k ? ", " : "", created.items[k].identifier);
         }
         step(created.length == e.componentCount && e.componentCount > 0,
-             "PlatformComponentFactory(%s).createComponent during registerDevice: %u of %u component(s) its "
-             "componentfactoryrefs name (DEVICE_ID / SERVICE_NAME qualifiers): %s", e.identifier,
-             static_cast<unsigned>(created.length), static_cast<unsigned>(e.componentCount), names);
+             "PlatformComponentFactory(%s) created %u of %u component(s) its componentfactoryrefs name (board's "
+             "child at deployPlatformDevices, the model's at registerDevice): %s",
+             e.identifier, static_cast<unsigned>(created.length), static_cast<unsigned>(e.componentCount), names);
+
+        screst_factory_children(e, *f);   // SCA438 2.: Composite_DEVICE_IOR
 
         // createComponent refusals on the running factory
         const char *device = nullptr;
@@ -1205,15 +1382,18 @@ void screst_factories() {
             const bool undefined = refused(*f, device, props(pcf::QUALIFIER_DEVICE_ID, device, "FACTORY_PARAM_X", "1"));
             const bool composite = refused(*f, device, props(pcf::QUALIFIER_DEVICE_ID, device,
                                                               pcf::QUALIFIER_COMPOSITE_DEVICE_IOR, "wfref:AggregateDevice:x"));
+            const bool doubled = refused(*f, device, props(pcf::QUALIFIER_DEVICE_ID, device, pcf::QUALIFIER_DEVICE_ID, device));
             const bool twice = refused(*f, device, props(pcf::QUALIFIER_DEVICE_ID, device));
             const bool unknown = refused(*f, "no_such_component", props(pcf::QUALIFIER_DEVICE_ID, "no_such_component"));
-            step(sca416 && none && wrong && undefined && composite && twice && unknown
+            step(sca416 && none && wrong && undefined && composite && doubled && twice && unknown
                      && f->createdComponents().length == e.componentCount,
-                 "PlatformComponentFactory(%s).createComponent refused (CREATE_COMPONENT_FAILURE): application "
-                 "component %s (SCA416), %s without DEVICE_ID, with another DEVICE_ID, with an undefined qualifier, "
-                 "with a composite reference, a second time; an unknown id", e.identifier,
+                 "PlatformComponentFactory(%s).createComponent refused: application component %s (SCA416); %s "
+                 "without DEVICE_ID, other DEVICE_ID, undefined qualifier, composite reference, DEVICE_ID twice, "
+                 "second time; unknown id", e.identifier,
                  application != nullptr ? application : "-", device);
         }
+
+        screst_factory_params(e, *f);   // SCA438 3. / SCA439 2.: factoryparam qualifiers
 
         if (service != nullptr) {   // SCA439: SERVICE_NAME "<usagename>\<type>"
             char other[96];
@@ -1222,9 +1402,13 @@ void screst_factories() {
             const bool plain = refused(*f, service, props(pcf::QUALIFIER_SERVICE_NAME, service));
             const bool wrong = refused(*f, service, props(pcf::QUALIFIER_SERVICE_NAME, other));
             const bool device_id = refused(*f, service, props(pcf::QUALIFIER_DEVICE_ID, service));
-            step(none && plain && wrong && device_id && f->createdComponents().length == e.componentCount,
-                 "PlatformComponentFactory(%s).createComponent(%s) refused (CREATE_COMPONENT_FAILURE): without "
-                 "SERVICE_NAME, SERVICE_NAME without \\<type>, another usagename, DEVICE_ID only (SCA439)",
+            const CF::Properties right = pcf::qualifiers(*g_node.findComponent(service));
+            const bool with_device = screst_pcf::refusedFor(*f, service, screst_pcf::variant(right, pcf::QUALIFIER_DEVICE_ID,
+                                                                                               service),
+                                                            "a device qualifier given for a service");
+            step(none && plain && wrong && device_id && with_device && f->createdComponents().length == e.componentCount,
+                 "PlatformComponentFactory(%s).createComponent(%s) refused: without SERVICE_NAME, SERVICE_NAME "
+                 "without \\<type>, another usagename, DEVICE_ID only, SERVICE_NAME with DEVICE_ID (SCA439)",
                  e.identifier, service);
         }
 
@@ -1270,6 +1454,71 @@ void screst_factories_released() {
     }
 }
 """
+
+
+CF_TYPES = {"u8": "OCTET", "u16": "USHORT", "u32": "ULONG", "u64": "ULONGLONG", "i8": "INT8", "i16": "SHORT",
+            "i32": "LONG", "i64": "LONGLONG", "bool": "BOOLEAN", "f32": "FLOAT", "f64": "DOUBLE", "string": "STRING"}
+
+
+def param_probe(inst_id: str, prop: dict) -> dict:
+    """Values createComponent must refuse for one factoryparam property (the demo's checks): another
+    value of its type in its range, one outside its range, a text that is not a value of its type (a
+    string: one character over max_length), and a CF type that is not its own."""
+    from wf.generators.sca.common import format_value
+    t, v, rng = prop["type"], prop["value"], prop.get("range") or {}
+    probe = {"component": inst_id, "id": prop["id"], "image": format_value(t, v), "own": CF_TYPES[t],
+             "wrong": "DOUBLE" if t != "f64" else "LONG", "unreadable": "x",
+             "why": "not a value of the property's type", "other": None, "outside": None}
+    if t == "string":
+        most = prop.get("max_length", 0)
+        probe.update(unreadable="y" * (most + 1), why="longer than the property's max_length", wrong="ULONG")
+        if len(v) < most:
+            probe["other"] = v + "x"
+        elif v:
+            probe["other"] = ("y" if v[0] != "y" else "z") + v[1:]
+    elif t == "bool":
+        probe.update(other=format_value(t, not v), unreadable="maybe")
+    elif t in TYPE_LIMITS:
+        lo, hi = TYPE_LIMITS[t]
+        rlo, rhi = max(lo, int(rng.get("min", lo))), min(hi, int(rng.get("max", hi)))
+        probe["other"] = next((format_value(t, c) for c in (v + 1, v - 1) if rlo <= c <= rhi), None)
+        if "max" in rng and int(rng["max"]) < hi:
+            probe["outside"] = format_value(t, int(rng["max"]) + 1)
+        elif "min" in rng and int(rng["min"]) > lo:
+            probe["outside"] = format_value(t, int(rng["min"]) - 1)
+    else:   # f32, f64
+        rlo, rhi = rng.get("min"), rng.get("max")
+        probe["other"] = next((format_value(t, c) for c in (v + 1.0, v - 1.0)
+                               if (rlo is None or c >= rlo) and (rhi is None or c <= rhi)), None)
+        if rhi is not None:
+            probe["outside"] = format_value(t, rhi + 1.0)
+        elif rlo is not None:
+            probe["outside"] = format_value(t, rlo - 1.0)
+    return probe
+
+
+def param_probes(fw) -> list[dict]:
+    from wf.generators.sca.common import property_kinds
+    out = []
+    for domain in factory_domains(fw.view):
+        for inst in deployed_by_factory(fw.view, domain):
+            out += [param_probe(inst["id"], p) for p in inst.get("properties", [])
+                    if p["type"] in PARAM_TYPES and "factoryparam" in property_kinds(p)]
+    return out
+
+
+def demo_text(fw) -> str:
+    """DEMO_TEXT with the factoryparam probes of this deployment."""
+    from wf.generators.sca.framework.code import c_string
+    probes = param_probes(fw)
+    rows = [f"    {{{c_string(p['component'])}, {c_string(p['id'])}, {c_string(p['other'])}, {c_string(p['outside'])}, "
+            f"{c_string(p['unreadable'])}, {c_string(p['why'])}, CF::PropertyType::{p['wrong']}, "
+            f"CF::PropertyType::{p['own']}, {c_string(p['image'])}}}," for p in probes]
+    table = ("const ParamProbe k_param_probes[] = {\n" + "\n".join(rows) + "\n};" if rows else
+             "const ParamProbe k_param_probes[1] = {{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, "
+             "CF::PropertyType::STRING, CF::PropertyType::STRING, nullptr}};   // no factoryparam property")
+    most = max([sum(1 for p in probes if p["component"] == c) for c in {p["component"] for p in probes}] + [0])
+    return DEMO_TEXT.replace("@PARAM_PROBES@", table).replace("@PROBE_ITEMS@", str(3 + most))
 
 
 def library_sources(fw) -> list[str]:

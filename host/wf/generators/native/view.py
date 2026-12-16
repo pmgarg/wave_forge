@@ -841,7 +841,9 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
 
     n_props = sum(len(i["properties"]) for i in inst_views)
     extra_json = sum(json_value_bytes(p) for i in local for p in i["properties"] if p["type"] not in SCALAR_BYTES)
-    result_bytes = (1280 + 160 * len(inst_views) + 112 * n_props + extra_json + 384 * (len(senders) + len(ingresses))
+    # STOP-BUG: + 96 per instance (stops_refused, stop_drain_timeouts) and + 448 for failed_detail
+    result_bytes = (1280 + 448 + (160 + 96) * len(inst_views) + 112 * n_props + extra_json
+                    + 384 * (len(senders) + len(ingresses))
                     + 544 * (len(contexts) + 1))     # counters plus the scheduling line of each context
     result_bytes = (result_bytes + 255) // 256 * 256
 

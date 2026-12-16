@@ -304,7 +304,7 @@ const char *wfgen_state_str(wf_lifecycle_state state)
 }
 
 void wfgen_report_component(wfgen_json *j, const wf_component *component, uint64_t refused_while_stopped,
-                            uint64_t timer_calls_skipped)
+                            uint64_t timer_calls_skipped, uint64_t stops_refused, uint64_t stop_drain_timeouts)
 {
     wfgen_json_key(j, component->identifier);
     wfgen_json_open(j);
@@ -317,6 +317,11 @@ void wfgen_report_component(wfgen_json *j, const wf_component *component, uint64
     wfgen_json_u64(j, refused_while_stopped);
     wfgen_json_key(j, "timer_calls_skipped");
     wfgen_json_u64(j, timer_calls_skipped);
+    /* STOP-BUG: failed stops by cause: refused by on_stop, or given up because a call did not return. */
+    wfgen_json_key(j, "stops_refused");
+    wfgen_json_u64(j, stops_refused);
+    wfgen_json_key(j, "stop_drain_timeouts");
+    wfgen_json_u64(j, stop_drain_timeouts);
     wfgen_json_key(j, "properties");
     wfgen_json_open(j);
     for (uint32_t i = 0; i < component->property_count; i++) {

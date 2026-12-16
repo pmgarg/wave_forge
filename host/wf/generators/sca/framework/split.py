@@ -15,6 +15,7 @@ RPMsg/OpenAMP transport of the ZCU102 is hardware-dependent and is not generated
 from __future__ import annotations
 
 from wf.generators.sca.framework.code import c_string, cpp_literal, template
+from wf.generators.sca.framework.model import SCALAR_TYPES, kinds_of
 
 CONTROL_HEADER = "framework/include/wf_sca/RemoteControl.hpp"   # every deployment with the facade library
 CONTROL_SOURCE = "framework/src/remote_control.cpp"
@@ -92,6 +93,16 @@ def _counter(comp: dict):
     return found[0] if found else None
 
 
+def _connection(fw, comp: dict):
+    """A connection of the assembly from the remote component to a component of the facade's
+    process (the demo switches it at both ends), or None."""
+    local = {c["identifier"] for c in fw.components if c["local"]}
+    for conn in fw.connections:
+        if conn["uses_component"] == comp["identifier"] and conn["provides_component"] in local:
+            return conn
+    return None
+
+
 def enabled(fw) -> bool:
     return _choice(fw) is not None
 
@@ -102,8 +113,15 @@ def demo_cpp(fw) -> str:
     local = next((c["identifier"] for c in fw.components if c["local"]), "none")
     remotes = "\n".join(f"    {{{c_string(p['id'])}, {c_string(p['domain'])}}}," for p in remote_processes(fw))
     counter = _counter(comp) or prop
+    conn = _connection(fw, comp) or {}
     text = template("sca_split_demo.cpp.tmpl", fw)
     for key, val in {
+        "@HAS_CONNECTION@": "1" if conn else "0",
+        "@CONNECTION@": conn.get("id", ""),
+        "@CONN_USES_PORT@": conn.get("uses_port", ""),
+        "@CONN_PEER@": conn.get("provides_component", ""),
+        "@CONN_PEER_PORT@": conn.get("provides_port", ""),
+        "@PROP_SAD@": cpp_literal(prop["type"], prop["value"]),
         "@HAS_COUNTER@": "1" if _counter(comp) else "0",
         "@COUNTER_TYPE@": f"CF::PropertyType::{_SCALARS[counter['type']][0]}",
         "@COUNTER_FIELD@": _SCALARS[counter["type"]][1],
@@ -203,11 +221,44 @@ def library_sources(fw) -> list[str]:
     return ["  src/remote_control.cpp"] + (["  src/RemoteResource.cpp"] if enabled(fw) else [])
 
 
+def remote_properties(fw) -> list[dict]:
+    """The assembly's values for the remote components (phase 3): the same rule as fw.properties for
+    the local ones (scalar readwrite properties of kind configure, SAD-effective value)."""
+    if not enabled(fw):
+        return []
+    remotes = {p["id"] for p in remote_processes(fw)}
+    out = []
+    for comp in fw.components:
+        if comp["local"] or comp["fpga"] or comp["process"] not in remotes:
+            continue
+        for prop in comp["inst"]["properties"]:
+            if "configure" not in kinds_of(prop) or prop["access"] != "readwrite" or prop["type"] not in SCALAR_TYPES:
+                continue
+            out.append({"component": comp["identifier"], "id": prop["id"], "type": prop["type"],
+                        "value": prop["value"]})
+    return out
+
+
+def _remote_property_lines(fw) -> list[str]:
+    props = remote_properties(fw)
+    lines = [f"#define WF_SCA_REMOTE_PROPERTY_COUNT {len(props)}"]
+    for n, p in enumerate(props):
+        lines.append(f"const {SCALAR_TYPES[p['type']][1]} k_remote_value_{n} = {cpp_literal(p['type'], p['value'])};"
+                     f"   // {p['component']}.{p['id']}")
+    if props:
+        lines.append("const PropertyEntry k_remote_properties[] = {")
+        for n, p in enumerate(props):
+            lines.append(f"    {{{c_string(p['component'])}, {c_string(p['id'])}, {SCALAR_TYPES[p['type']][0]}, "
+                         f"&k_remote_value_{n}, static_cast<std::uint32_t>(sizeof k_remote_value_{n})}},")
+        lines.append("};")
+    return lines
+
+
 def control_cpp(fw) -> str:
     remotes = remote_processes(fw) if enabled(fw) else []
     table = "\n".join(f"    {{{c_string(p['id'])}, {c_string(p['domain'])}}}," for p in remotes)
     return (template("remote_control.cpp.tmpl", fw).replace("@REMOTE_COUNT@", str(len(remotes)))
-            .replace("@REMOTE_TABLE@", table))
+            .replace("@REMOTE_TABLE@", table).replace("@REMOTE_PROPERTIES@", "\n".join(_remote_property_lines(fw))))
 
 
 def plan(fw, has_code: bool, make) -> list:

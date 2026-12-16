@@ -263,6 +263,8 @@ public:
     virtual wf_status releaseAll() = 0;                // also ends the server process
     virtual bool allRunning() = 0;
     virtual const char *failedStep() = 0;              // step of the last failure, for messages
+    // STOP-BUG: which instance made the last stop fail, and how ("" when nothing to add).
+    virtual std::string stopFailureDetail() { return std::string(); }
     // Read-only process properties ("wf.<name>"). Returns false for an unknown name.
     virtual std::size_t statusPropertyCount() = 0;
     virtual const char *statusPropertyName(std::size_t index) = 0;

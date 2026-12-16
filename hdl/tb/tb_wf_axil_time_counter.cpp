@@ -10,12 +10,18 @@
 // (nothing changes), W before AW, B and R back-pressure, a read and a write in the same cycle
 // (ARREADY waits for the register port), the TIME_LO/TIME_HI latch across a 32-bit carry, LOAD
 // refused while the counter runs, and reset.
+// FPGA-XCVR: the PPS_CAP and STROBE_CAP pairs through AXI4-Lite with a second capture (another
+// high word) landing between the LO and the HI read, or in the LO read's AR cycle: the pair must
+// be the first capture (version 1, which returned the live HI word, fails). The software
+// accessors of the generated include/wf_pl_time_regs.h (staged by the Makefile from the FPGA
+// backend's templates) are used for the pairs, the load and the alarm.
 #include <cstdint>
 #include <cstdio>
 #include <memory>
 
 #include "Vwf_axil_time_counter.h"
 #include "verilated.h"
+#include "wf_pl_time_regs.h"
 
 #ifndef TB_COUPLED
 #define TB_COUPLED 1
@@ -53,6 +59,11 @@ struct Tb {
     uint32_t incr_next = 0;
     bool random_adv = true;
     uint64_t ar_time = 0;         // model time in the cycle the last AR was accepted
+    // capture model: strobe in the cycle of its rising edge; PPS through a 2-flop synchroniser
+    bool stb_prev = false, pps_s0 = false, pps_s1 = false, pps_prev = false, pps_en = false;
+    uint64_t stb_cap = 0, pps_cap = 0;
+    unsigned long stb_caps = 0, pps_caps = 0;
+    uint64_t time_lo_at = 0;      // model time of the last TIME_LO read made through the accessors
 
     Tb() { top.reset(new Vwf_axil_time_counter{ctx.get()}); }
     uint64_t model_time() const { return (uint64_t)(acc >> 24); }
@@ -81,6 +92,12 @@ struct Tb {
         if (running) check(top->time_ns == model_time(), "time_ns differs from the model");
         if (top->s_axi_arvalid && top->s_axi_arready) ar_time = top->time_ns;
         if (top->s_axi_arvalid && !top->s_axi_arready && !top->s_axi_rvalid) stalls++;
+        if (top->strobe_in && !stb_prev) { stb_cap = top->time_ns; stb_caps++; }
+        if (pps_en && pps_s1 && !pps_prev) { pps_cap = top->time_ns; pps_caps++; }
+        stb_prev = top->strobe_in;
+        pps_prev = pps_s1;
+        pps_s1 = pps_s0;
+        pps_s0 = top->pps_in;
         const bool bvalid_before = top->s_axi_bvalid;
         top->clk = 1; top->eval();
         top->clk = 0; top->eval();
@@ -177,6 +194,20 @@ struct Tb {
     }
 };
 
+// wf_reg_io over the testbench's AXI4-Lite master (byte offsets, OKAY expected)
+static uint32_t io_read32(void *ctx, uint32_t off) {
+    Tb *tb = static_cast<Tb *>(ctx);
+    unsigned resp = 0;
+    const uint32_t v = tb->read(off / 4u, &resp);
+    tb->check(resp == OKAY, "accessor read answered SLVERR");
+    if (off == WF_PL_TIME_REG_TIME_LO) tb->time_lo_at = tb->ar_time;
+    return v;
+}
+static void io_write32(void *ctx, uint32_t off, uint32_t v) {
+    Tb *tb = static_cast<Tb *>(ctx);
+    tb->check(tb->write(off / 4u, v) == OKAY, "accessor write answered SLVERR");
+}
+
 int main(int argc, char **argv) {
     Tb tb;
     tb.ctx->commandArgs(argc, argv);
@@ -189,7 +220,7 @@ int main(int argc, char **argv) {
     tb.reset();
 
     // identity and reset values
-    tb.check(tb.read(VERSION, &resp) == 0x57540001u && resp == OKAY, "VERSION");
+    tb.check(tb.read(VERSION, &resp) == WF_PL_TIME_VERSION_VALUE && resp == OKAY, "VERSION");
     tb.check(tb.read(INCR, &resp) == TB_RESET_INCR && resp == OKAY, "INCR reset value");
     tb.check(top->time_ns == 0 && !top->time_running, "counter idle after reset");
 
@@ -251,6 +282,91 @@ int main(int argc, char **argv) {
     }
     tb.check(hi_last != hi_first, "the latch checks did not cross a carry into TIME_HI");
 
+    // capture tear through AXI4-Lite, and the accessors of wf_pl_time_regs.h
+    const wf_reg_io io{io_read32, io_write32, &tb};
+    tb.check(wf_pl_time_version_ok(&io), "accessor VERSION");
+    tb.check(!wf_pl_time_load(&io, 0u), "wf_pl_time_load accepted a running counter");
+    unsigned tear_checks = 0;
+    for (int n = 0; n < 40; n++) {
+        const bool pps = (n & 1) != 0;
+        const bool in_ar_cycle = (n & 2) != 0;   // the second capture's edge is the LO read's AR cycle
+        const unsigned lo_reg = pps ? PPS_LO : STB_LO;
+#if TB_COUPLED
+        const uint64_t before_carry = 200000u;
+#else
+        const uint64_t before_carry = 200u;
+#endif
+        const uint64_t value = (((uint64_t)(n + 3)) << 32) - before_carry;
+        wf_pl_time_write_ctrl(&io, 0u);
+        tb.check(wf_pl_time_load(&io, value), "wf_pl_time_load refused a stopped counter");
+        tb.acc = (u128)value << 24;
+        tb.check(top->time_ns == value, "wf_pl_time_load did not set the count");
+        wf_pl_time_write_ctrl(&io, WF_PL_TIME_CTRL_ENABLE | WF_PL_TIME_CTRL_PPS_EN);
+        tb.pps_en = true;
+        for (int i = 0; i < 4; i++) tb.tick();
+        // first capture
+        const unsigned long before = pps ? tb.pps_caps : tb.stb_caps;
+        if (pps) top->pps_in = 1; else top->strobe_in = 1;
+        for (int i = 0; i < 4; i++) tb.tick();
+        top->pps_in = 0; top->strobe_in = 0;
+        for (int i = 0; i < 4; i++) tb.tick();
+        tb.check((pps ? tb.pps_caps : tb.stb_caps) == before + 1, "tear test: first capture missing");
+        const uint64_t cap1 = pps ? tb.pps_cap : tb.stb_cap;
+        // past the carry into the high word
+        for (int i = 0; i < 100000 && (top->time_ns >> 32) == (cap1 >> 32); i++) tb.tick();
+        tb.check((top->time_ns >> 32) != (cap1 >> 32), "tear test: no carry");
+        uint32_t lo = 0;
+        if (in_ar_cycle) {
+            // pin high so that the capture edge is the cycle the AR is accepted (ARREADY is high)
+            if (pps) { top->pps_in = 1; tb.tick(); tb.tick(); } else { top->strobe_in = 1; }
+            lo = tb.read(lo_reg);
+        } else {
+            lo = tb.read(lo_reg);
+            for (unsigned w = rnd() % 3; w > 0; w--) tb.tick();
+            if (pps) top->pps_in = 1; else top->strobe_in = 1;
+            for (int i = 0; i < 4; i++) tb.tick();
+        }
+        top->pps_in = 0; top->strobe_in = 0;
+        for (unsigned w = rnd() % 3; w > 0; w--) tb.tick();
+        const uint32_t hi = tb.read(lo_reg + 1);
+        const uint64_t cap2 = pps ? tb.pps_cap : tb.stb_cap;
+        tb.check((cap2 >> 32) != (cap1 >> 32), "tear test: the second capture has the same high word");
+        tb.check((((uint64_t)hi << 32) | lo) == cap1, pps ? "PPS_CAP pair torn by a capture between its LO and HI reads"
+                                                           : "STROBE_CAP pair torn by a capture between its LO and HI reads");
+        const uint64_t next = pps ? wf_pl_time_read_pps_capture(&io) : wf_pl_time_read_strobe_capture(&io);
+        tb.check(next == cap2, "the next capture pair (accessor) is not the second capture");
+        const uint32_t sbit = pps ? WF_PL_TIME_STATUS_PPS : WF_PL_TIME_STATUS_STROBE;
+        tb.check((wf_pl_time_read_status(&io) & sbit) != 0u, "tear test: STATUS bit not set");
+        wf_pl_time_clear_status(&io, sbit);
+        tb.check((wf_pl_time_read_status(&io) & sbit) == 0u, "tear test: STATUS bit not cleared");
+        tear_checks++;
+    }
+    // accessor reads of the count follow the model
+    for (int i = 0; i < 20; i++) {
+        const uint64_t now = wf_pl_time_read_now(&io);
+        tb.check(now == tb.time_lo_at, "wf_pl_time_read_now is not the count of its TIME_LO read");
+        for (unsigned w = rnd() % 40; w > 0; w--) tb.tick();
+    }
+    // the alarm accessor: keeps ENABLE and PPS_EN, fires once, the arm bit clears
+    {
+        tb.random_adv = false;     // host-coupled: hold the count while arming (a step can be 4.3 s)
+        const uint64_t when = wf_pl_time_read_now(&io) + 20000u;
+        wf_pl_time_arm_alarm(&io, when);
+        tb.check(wf_pl_time_read_ctrl(&io) == (WF_PL_TIME_CTRL_ENABLE | WF_PL_TIME_CTRL_PPS_EN | WF_PL_TIME_CTRL_ALARM_ARM),
+                 "wf_pl_time_arm_alarm CTRL");
+        tb.random_adv = true;
+        unsigned pulses = 0;
+        for (int i = 0; i < 100000 && pulses == 0; i++) {
+            top->eval();
+            if (top->alarm) pulses++;
+            tb.tick();
+        }
+        tb.check(pulses == 1 && top->time_ns >= when, "alarm armed by the accessor did not fire");
+        tb.check(wf_pl_time_read_ctrl(&io) == (WF_PL_TIME_CTRL_ENABLE | WF_PL_TIME_CTRL_PPS_EN), "ALARM_ARM not cleared");
+        tb.check((wf_pl_time_read_status(&io) & WF_PL_TIME_STATUS_ALARM) != 0u, "STATUS.ALARM");
+        wf_pl_time_clear_status(&io, WF_PL_TIME_STATUS_ALARM);
+    }
+
     // LOAD while running is refused: no step
     {
         tb.check(tb.write(LOAD_LO, 0u) == OKAY && tb.write(LOAD_HI, 0u) == OKAY, "LOAD regs");
@@ -303,12 +419,14 @@ int main(int argc, char **argv) {
     // reset stops and clears the counter
     tb.reset();
     tb.check(top->time_ns == 0 && !top->time_running && tb.read(CTRL) == 0u, "reset");
+    tb.check(tb.read(PPS_HI) == 0u && tb.read(STB_HI) == 0u && tb.read(TIME_HI) == 0u, "HI latches not cleared by reset");
     tb.check(tb.read(INCR) == TB_RESET_INCR, "INCR back to its reset value");
 
     if (tb.stalls == 0) tb.fail("no read was ever held off by a write (concurrent test did not exercise the stall)");
+    if (tear_checks != 40) tb.fail("not every capture tear round ran");
     if (tb.errors == 0) {
-        std::printf("PASS %s: coupled=%d checks=%lu latch_checks=%u read_stalls=%lu cycles=%lu errors=0\n", TB_STR(TB_NAME),
-                    TB_COUPLED, tb.checks, latch_checks, tb.stalls, tb.cycles);
+        std::printf("PASS %s: coupled=%d checks=%lu latch_checks=%u capture_tear_checks=%u read_stalls=%lu cycles=%lu errors=0\n",
+                    TB_STR(TB_NAME), TB_COUPLED, tb.checks, latch_checks, tear_checks, tb.stalls, tb.cycles);
         return 0;
     }
     std::printf("FAIL %s: %lu errors in %lu checks\n", TB_STR(TB_NAME), tb.errors, tb.checks);

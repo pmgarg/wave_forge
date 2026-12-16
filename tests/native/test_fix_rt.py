@@ -1,7 +1,8 @@
 """Review findings fixed in the runtime (docs/review/wp/FIX-RT.md).
 
 - R20: a peer process killed with SIGKILL is reported as peer_lost in WF_RESULT, and `wf run`
-  explains the gap of a link whose peer was lost.
+  explains the gap of a link whose peer was lost. On a unix_socket link the hang-up is seen at
+  once (no timeout), at either end, and a restarted peer is counted back (peer_back).
 - R11: WF_RESULT carries heap_calls_seen_by_guard next to the older heap_allocs, and the
   optional LD_PRELOAD recorder (runtime/tools/wf_alloc_recorder.c) counts allocator calls of a
   whole example process after the wf_heap_freeze() marker.
@@ -21,7 +22,8 @@ from pathlib import Path
 
 import pytest
 
-from native_support import REF_MODEL, REF_USER, REPO, RUNTIME, generate, need_freertos, need_runtime, need_tools, wf
+from native_support import (RELAY_MODEL, RELAY_USER, REF_MODEL, REF_USER, REPO, RUNTIME, generate, need_freertos,
+                            need_runtime, need_tools, wf)
 
 sys.path.insert(0, str(REPO / "host"))
 from wf import buildsys  # noqa: E402
@@ -300,3 +302,117 @@ def test_r20_lingering_and_stopping_process_is_not_reported_lost(ref_split):
     for lid, link in result_line(out)["links"].items():
         assert link["peer_lost"] == 0, (lid, link)
         assert link["peer_state"] == "closed", (lid, link)
+
+
+# --------------------------------------------------------------------------- R20 on unix_socket links
+
+@pytest.fixture(scope="module")
+def relay_split(tmp_path_factory):
+    """apu_main (src, r1) and apu_aux (r2): c_r1_r2 is a shm_ring, c_r2_src a unix_socket from
+    apu_aux (the sender, which listens) to apu_main (the receiver)."""
+    need_runtime()
+    tmp = tmp_path_factory.mktemp("fixrt_relay")
+    out, user = tmp / "out", tmp / "user"
+    shutil.copytree(RELAY_USER, user)
+    generate(RELAY_MODEL, "split", out, user)
+    proc = wf("build", out, "--strict")
+    assert proc.returncode == 0, f"wf build failed:\n{proc.stdout[-3000:]}\n{proc.stderr[-3000:]}"
+    return out / "build"
+
+
+LONG_TIMEOUT_MS = 60000   # far longer than the runs below: a loss reported in them is a hang-up
+BUSY = ("--set", "src.count=1000000")   # the source keeps sending for the whole run
+
+
+def start(exe: Path, name: str, env: dict, *args: str) -> subprocess.Popen:
+    return subprocess.Popen([exe / name, *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def stop(proc: subprocess.Popen, sig: int = signal.SIGTERM) -> str:
+    if proc.poll() is None:
+        proc.send_signal(sig)
+    out, _ = proc.communicate(timeout=60)
+    return out
+
+
+def test_r20_unix_socket_killed_sender_is_lost_at_once_and_back_on_restart(relay_split):
+    """SIGKILL of apu_aux: apu_main sees the hang-up of the unix_socket link at once (the shm_ring
+    link, with the same 60 s timeout, cannot tell yet). A new apu_aux connects again: peer_back."""
+    run_id = f"fixrtuds{os.getpid()}"
+    env = dict(os.environ, WF_RUN_ID=run_id, WF_PEER_TIMEOUT_MS=str(LONG_TIMEOUT_MS))
+    aux = start(relay_split, "wf_apu_aux", env)
+    aux2 = main = None
+    try:
+        main = start(relay_split, "wf_apu_main", env, "--duration-ms", "5000", *BUSY)
+        time.sleep(1.2)   # both up, links started and beating
+        aux.send_signal(signal.SIGKILL)
+        aux.wait(timeout=30)
+        time.sleep(0.8)
+        aux2 = start(relay_split, "wf_apu_aux", env)
+        out, _ = main.communicate(timeout=60)
+        out2 = stop(aux2)
+    finally:
+        for proc in (aux, aux2, main):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        remove_shm(run_id)
+    res = result_line(out)
+    uds, shm = res["links"]["c_r2_src"], res["links"]["c_r1_r2"]
+    assert uds["transport"] == "unix_socket" and uds["peer"] == "apu_aux"
+    assert uds["timeout_ms"] == LONG_TIMEOUT_MS
+    assert uds["peer_lost"] == 1, uds
+    assert uds["peer_back"] == 1, uds
+    assert uds["peer_state"] in ("alive", "closed"), uds
+    assert shm["transport"] == "shm_ring" and shm["peer_lost"] == 0, shm   # its timeout has not passed
+    assert "link c_r2_src: peer lost: the connection ended without an orderly close" in out
+    assert res["heap_violations"] == 0
+    # the restarted apu_aux found its peer on the unix_socket link
+    uds2 = result_line(out2)["links"]["c_r2_src"]
+    assert uds2["beats_seen"] > 0 and uds2["peer_lost"] == 0, uds2
+
+
+def test_r20_unix_socket_killed_receiver_is_lost_at_once(relay_split):
+    """SIGKILL of apu_main: apu_aux, the sending end, sees the hang-up at once."""
+    run_id = f"fixrtudsrx{os.getpid()}"
+    env = dict(os.environ, WF_RUN_ID=run_id, WF_PEER_TIMEOUT_MS=str(LONG_TIMEOUT_MS))
+    aux = start(relay_split, "wf_apu_aux", env)
+    main = None
+    try:
+        main = start(relay_split, "wf_apu_main", env, "--duration-ms", "20000", *BUSY)
+        time.sleep(1.2)
+        main.send_signal(signal.SIGKILL)
+        main.wait(timeout=30)
+        time.sleep(0.5)
+        out = stop(aux)
+    finally:
+        for proc in (aux, main):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        remove_shm(run_id)
+    res = result_line(out)
+    assert res["status"] == "ok"
+    uds, shm = res["links"]["c_r2_src"], res["links"]["c_r1_r2"]
+    assert uds["transport"] == "unix_socket" and uds["peer"] == "apu_main"
+    assert uds["peer_state"] == "peer_lost" and uds["peer_lost"] == 1, uds
+    assert uds["last_seen_ms"] < LONG_TIMEOUT_MS
+    assert shm["peer_lost"] == 0, shm
+    assert res["heap_violations"] == 0
+
+
+def test_r20_unix_socket_healthy_run_has_no_loss(relay_split):
+    """`wf run`: both processes report the unix_socket link with beats and no loss, and the
+    orderly stop is not a loss either."""
+    proc = wf("run", relay_split.parent, "--json", timeout=300, env=dict(os.environ, WF_PEER_TIMEOUT_MS="750"))
+    report = json.loads(proc.stdout)
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    summary = report["summary"]
+    assert summary["peer_lost"] == 0
+    uds = {key: link for key, link in summary["links"].items() if link["transport"] == "unix_socket"}
+    assert set(uds) == {"apu_main:c_r2_src", "apu_aux:c_r2_src"}
+    for key, link in uds.items():
+        assert link["peer_state"] in ("alive", "closed"), (key, link)
+        assert link["beats_seen"] > 0, (key, link)
+        assert link["timeout_ms"] == 750
+    assert all(link["peer_state"] != "unsupported" for link in summary["links"].values())

@@ -82,7 +82,10 @@ static inline wf_status modem_initialize(Modem *self)
     return WF_OK;
 }
 
-/* The verdict of the run. An error here becomes the result of the process. */
+/* What went wrong in the run, as the verdict (Modem_report_result): either makes the
+ * process result "failed". The status of on_stop only says whether stopping went wrong,
+ * and nothing does: it is always WF_OK, so the modem also stops and starts again in the
+ * middle of a run (wf run --cycle-component modem). Fixed reasons: no formatting library. */
 static inline wf_status modem_stop(Modem *self)
 {
     Modem_state *s = Modem_state_of(self);
@@ -96,12 +99,22 @@ static inline wf_status modem_stop(Modem *self)
            Modem_instance_id(self), ok, (unsigned long)s->total, corrupted,
            (unsigned long)s->refused, (unsigned long)s->resends);
     if (atomic_load(&s->timed_out)) {
-        return WF_TIMEOUT;
+        Modem_report_result(self, false, "Modem: timed out before every frame came back");
+    } else if (corrupted != 0u) {
+        Modem_report_result(self, false, "Modem: frames came back corrupted");
     }
-    if (corrupted != 0u) {
-        return WF_IO;
+    return WF_OK;
+}
+
+/* The end of the run: one stopped before every frame came back is incomplete, and fails. */
+static inline wf_status modem_release(Modem *self)
+{
+    Modem_state *s = Modem_state_of(self);
+
+    if (atomic_load(&s->transmitting) && atomic_load(&s->ok) != s->total) {
+        Modem_report_result(self, false, "Modem: stopped before every frame came back (incomplete run)");
     }
-    return (ok == s->total) ? WF_OK : WF_TIMEOUT;   /* stopped from outside before every frame came back */
+    return WF_OK;
 }
 
 /* A new value is already visible through the getter. WF_INVALID restores the old one. */

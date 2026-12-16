@@ -184,6 +184,39 @@ void report_adapters(wfgen_json &json) {
 }
 
 // WP-F: the control link to each remote process (none: no member).
+// WP-F: a --set for a property of the remote table goes through the component's proxy, after create
+// applied the assembly's values there. WF_OK also when the spec names no such property: a remote
+// process applies the --set it was started with itself (wf run passes every --set to every process).
+wf_status forward_remote_override(const char *spec) {
+    const char *dot = std::strchr(spec, '.');
+    const char *eq = dot != nullptr ? std::strchr(dot, '=') : nullptr;
+    char instance[WF_SCA_FW_NAME_BYTES];
+    char property[WF_SCA_FW_NAME_BYTES];
+    if (dot == nullptr || eq == nullptr || static_cast<std::size_t>(dot - spec) >= sizeof instance ||
+        static_cast<std::size_t>(eq - dot - 1) >= sizeof property) {
+        return WF_OK;   // wf_assembly_override has said what is wrong with it
+    }
+    std::memcpy(instance, spec, static_cast<std::size_t>(dot - spec));
+    instance[dot - spec] = '\0';
+    std::memcpy(property, dot + 1, static_cast<std::size_t>(eq - dot - 1));
+    property[eq - dot - 1] = '\0';
+    wf_prop_type type = WF_T_U8;
+    if (!fw::remoteHosts(instance) || !fw::remotePropertyType(instance, property, type)) {
+        return WF_OK;
+    }
+    wfgen_value value;
+    std::size_t bytes = 0;
+    if (wfgen_parse_value(type, eq + 1, &value, &bytes) != WF_OK) {
+        wf_log("wf: --set %s: '%s' is not a valid value for this property", spec, eq + 1);
+        return WF_INVALID;
+    }
+    const wf_status st = fw::remoteConfigure(instance, property, &value, bytes);
+    if (st != WF_OK) {
+        wf_log("wf: --set %s: rejected by the remote component: %s", spec, wf_status_str(st));
+    }
+    return st;
+}
+
 void report_remote_processes(wfgen_json &json) {
     if (fw::remoteProcessCount() == 0) {
         return;
@@ -210,6 +243,12 @@ void report_remote_processes(wfgen_json &json) {
         wfgen_json_u64(&json, info.timeouts);
         wfgen_json_key(&json, "refused");
         wfgen_json_u64(&json, info.refused);
+        wfgen_json_key(&json, "version_mismatch");
+        wfgen_json_u64(&json, info.versionMismatch);
+        wfgen_json_key(&json, "loss_ms");
+        wfgen_json_u64(&json, info.lossMs);
+        wfgen_json_key(&json, "call_timeout_ms");
+        wfgen_json_u64(&json, info.callTimeoutMs);
         wfgen_json_close(&json);
     }
     wfgen_json_close(&json);
@@ -313,9 +352,10 @@ int run(const Options &opt, const char *run_id) {
 
     bool ok = true;
     if (fw::remoteProcessCount() > 0) {   // WP-F hook: the control links to the RTOS-simulator processes
-        const wf_status attached = fw::attachRemoteProcesses(WF_PEER_WAIT_MS);
+        const wf_status attached = fw::attachRemoteProcesses(WF_PEER_WAIT_MS, &wf_assembly_app);
         ok = step("attachRemoteProcesses", attached == WF_OK, attached,
-                  "no control link to a process hosting components (is it running with --control?)");
+                  attached == WF_INVALID ? "WF_CTL_LOSS_MS or WF_CTL_ABANDON_MS is not a time in ms (1..86400000)"
+                                         : "no control link to a process hosting components (is it running with --control?)");
     }
     for (std::size_t m = 0; ok && m < d.deviceManagerCount && m < WF_SCA_FW_MAX_MANAGERS; m++) {
         fw::DeviceManager *manager = new (g_manager_storage + m * sizeof(fw::DeviceManager))
@@ -362,7 +402,8 @@ int run(const Options &opt, const char *run_id) {
                   created == CF::FrameworkStatus::OK && application != nullptr);
     }
     for (std::size_t i = 0; ok && i < opt.override_count; i++) {
-        const wf_status st = wf_assembly_override(opt.overrides[i]);
+        wf_status st = wf_assembly_override(opt.overrides[i]);
+        st = st == WF_OK ? forward_remote_override(opt.overrides[i]) : st;   // WP-F hook
         ok = step("overrides", st == WF_OK, st, "a --set value was refused");
     }
     if (ok) {

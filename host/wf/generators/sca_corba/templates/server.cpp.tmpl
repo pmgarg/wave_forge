@@ -153,6 +153,9 @@ void Server::noteFailure(const char *name, wf_status status)
     if (failed_step_ == nullptr) {
         failed_step_ = name;
         failed_status_ = status;
+        if (std::strcmp(name, "stop") == 0) {   // STOP-BUG: which instance made the stop fail, and how
+            (void)wf_assembly_stop_failures(failed_detail_, sizeof failed_detail_);
+        }
     }
 }
 
@@ -336,22 +339,27 @@ wf_status Server::stopAll()
     // Timers and contexts stop first, so no handler runs during on_stop.
     beforeStop();
     const wf_status st = appStop();
-    (void)step("stop", st);
+    (void)step("stop", st);   // a failure records which instance, and how (noteFailure)
     return st;
 }
 
 wf_status Server::releaseAll()
 {
+    // STOP-BUG: a stop that fails here is recorded (failed_step "stop" in the final report) but
+    // does not block the release: a component whose stop failed is released all the same, as
+    // the runtime allows, and the result is the release's own.
     wf_status result = WF_OK;
     if (anyRunning()) {
-        result = stopAll();
+        (void)stopAll();
     } else {
         beforeStop();
     }
     bool releasable = false;
     for (std::uint32_t i = 0; i < wf_assembly_app.count; ++i) {
-        const wf_lifecycle_state s = wf_assembly_app.components[i]->state;
-        releasable = releasable || s == WF_STATE_INITIALIZED || s == WF_STATE_STOPPED || s == WF_STATE_FAILED;
+        const wf_component *c = wf_assembly_app.components[i];
+        const wf_lifecycle_state s = c->state;
+        releasable = releasable || s == WF_STATE_INITIALIZED || s == WF_STATE_STOPPED || s == WF_STATE_FAILED ||
+                     wf_component_stop_failed(c);
     }
     if (releasable) {
         const wf_status st = appRelease();
@@ -374,6 +382,14 @@ wf_status Server::releaseAll()
     }
     released_.store(true);
     return result;
+}
+
+// STOP-BUG: "app: on_stop refused the stop (io)" or "phy: stop given up: ...", for the StopError.
+std::string Server::stopFailureDetail()
+{
+    char detail[384];
+    (void)wf_assembly_stop_failures(detail, sizeof detail);
+    return std::string(detail);
 }
 
 void Server::localShutdown()
@@ -603,9 +619,16 @@ int Server::run()
 bool Server::report()
 {
     const std::uint64_t violations = wf_heap_violations();
-    const bool ok = (failed_step_ == nullptr);
+    // STOP-BUG: the verdict components declared with <Component>_report_result(), as in the
+    // generated wf_main: a failure fails the run (an incomplete run is a verdict, not a stop error).
+    char reason[WF_RESULT_REASON_MAX] = "";
+    const wf_run_result verdict = runtime_up_ ? wf_app_result(&wf_assembly_app, reason, sizeof reason) : WF_RESULT_NONE;
+    const bool ok = (failed_step_ == nullptr) && (verdict != WF_RESULT_FAILED);
     wfgen_json json;
 
+    if (verdict == WF_RESULT_FAILED) {
+        wf_log("wf: %s: run result failed: %s", WF_PROCESS_ID, reason);
+    }
     wfgen_json_begin(&json, g_result, sizeof g_result);
     wfgen_json_raw(&json, "WF_RESULT ");
     wfgen_json_open(&json);
@@ -627,11 +650,21 @@ bool Server::report()
     wfgen_json_string(&json, WF_MODEL_DEPLOYMENT);
     wfgen_json_key(&json, "run_id");
     wfgen_json_string(&json, wfgen_run_id());
-    if (!ok) {
+    wfgen_json_key(&json, "result");   // STOP-BUG
+    wfgen_json_string(&json, (verdict == WF_RESULT_FAILED) ? "failed" : (verdict == WF_RESULT_OK) ? "ok" : "none");
+    if (verdict != WF_RESULT_NONE && reason[0] != '\0') {
+        wfgen_json_key(&json, "result_reason");
+        wfgen_json_string(&json, reason);
+    }
+    if (failed_step_ != nullptr) {
         wfgen_json_key(&json, "failed_step");
         wfgen_json_string(&json, failed_step_);
         wfgen_json_key(&json, "error");
         wfgen_json_string(&json, wf_status_str(failed_status_));
+        if (failed_detail_[0] != '\0') {   // STOP-BUG: e.g. "app: on_stop refused the stop (io)"
+            wfgen_json_key(&json, "failed_detail");
+            wfgen_json_string(&json, failed_detail_);
+        }
     }
     if (runtime_up_) {
         wf_assembly_report(&json);

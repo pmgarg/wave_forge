@@ -1,7 +1,7 @@
 // Pure edit operations on a model draft. Every user action is one transaction built from
 // these. They keep references consistent (rename and delete cascades) and choose defaults;
 // they do not judge whether the result is valid: that is the service's job.
-import type { Component, Connection, CppApi, CppMemory, Deployment, Implementation, Instance, Interface, LibraryEntry, Model, Operation, PackSummary, Placement, Port, Positions, Scalar, TargetKind } from "./types";
+import type { Component, Connection, CppApi, CppMemory, Deployment, Implementation, Instance, Interface, LibraryEntry, Model, Operation, PackSummary, Placement, Port, Positions, SampleType, Scalar, TargetKind } from "./types";
 
 /** BAREMETAL: targets with small static stacks and RTOS-scale priorities (an RTOS, or bare metal without an OS). */
 export const smallTarget = (kind: string): boolean => kind === "rtos" || kind === "baremetal";
@@ -714,12 +714,17 @@ export function laneLayout(instances: Instance[], connections: Connection[], lan
 
 /* ---- XCVR2 hook: interface style stream (host/wf/streams.py) ---------------------------------------------- */
 
-/** Sample types of a stream: complex 16-bit or 32-bit integers, complex 32-bit floats (types.ts SAMPLE_TYPES). */
-export const STREAM_SAMPLE_TYPES = ["ci16", "ci32", "cf32"] as const;
+/** Sample types of a stream: complex 16-bit or 32-bit integers, complex 32-bit floats (types.ts SampleType). */
+export const STREAM_SAMPLE_TYPES: readonly SampleType[] = ["ci16", "ci32", "cf32"];
 /** What a new stream starts with: 256 ci16 samples per block at 1 MHz. */
 export const STREAM_DEFAULTS = { sample_type: "ci16", block_samples: 256, rate_hz: 1_000_000 } as const;
 /** Largest block: 2 * block_samples I/Q values must fit an array field (65535 elements). */
 export const STREAM_MAX_BLOCK_SAMPLES = 32767;
+
+/** True when every interface is a stream: the model then needs no hand-written message (the schema allows none). */
+export function onlyStreams(model: Model): boolean {
+  return model.interfaces.length > 0 && model.interfaces.every((i) => i.style === "stream");
+}
 
 /** The id of the message the compiler generates for a stream interface. */
 export function streamBlockId(iface: Interface): string {
@@ -765,7 +770,7 @@ export function checkSampleRate(text: string): { ok: true; value: number } | { o
 export function streamProblems(model: Model, iface: Interface): string[] {
   if (iface.style !== "stream") return [];
   const out: string[] = [];
-  if (!STREAM_SAMPLE_TYPES.includes(iface.sample_type as never)) out.push("sample_type must be ci16, ci32 or cf32");
+  if (!STREAM_SAMPLE_TYPES.includes(iface.sample_type as SampleType)) out.push("sample_type must be ci16, ci32 or cf32");
   if (!Number.isInteger(iface.block_samples) || iface.block_samples! < 1 || iface.block_samples! > STREAM_MAX_BLOCK_SAMPLES) {
     out.push(`block_samples must be a whole number 1..${STREAM_MAX_BLOCK_SAMPLES}`);
   }
@@ -792,7 +797,7 @@ export function setInterfaceStyle(target: Interface, next: Interface["style"], f
   else if (next === "request_reply") { target.request = seed; target.reply = reply; }
   else if (next === "operations") target.operations = [{ id: "call", request: seed, reply }];
   else {
-    target.sample_type = (stream.sample_type ?? STREAM_DEFAULTS.sample_type) as Interface["sample_type"];
+    target.sample_type = stream.sample_type ?? STREAM_DEFAULTS.sample_type;
     target.block_samples = stream.block_samples ?? STREAM_DEFAULTS.block_samples;
     target.rate_hz = stream.rate_hz ?? STREAM_DEFAULTS.rate_hz;
   }

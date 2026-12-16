@@ -4,8 +4,14 @@
  * timer tick, with at most APP_WINDOW on their way so that no queue can overflow.
  * Checks every PDU that comes back: content, order, loss, duplication. When all have
  * returned it publishes `pdus_ok` and asks the application manager to stop. If the
- * run is not complete within a bound derived from `total_pdus` it stops as well, and
- * on_stop reports the failure, which makes the process result "failed".
+ * run is not complete within a bound derived from `total_pdus` it stops as well.
+ *
+ * The verdict goes through AppSource_report_result, never through the status of
+ * on_stop: on_stop reports what went wrong (timeout, loss, duplication, corruption,
+ * refused sends) and on_release reports a run stopped before every PDU came back
+ * (stopped by a duration, Ctrl+C or a client). Either makes the process result
+ * "failed". on_stop itself always succeeds, so the instance stops and can be released
+ * like any other; it can also be stopped and started again in the middle of a run.
  *
  * No heap, no blocking calls: state lives in AppSource_state inside the instance.
  */
@@ -18,6 +24,50 @@
  * 1 ms, so the nominal duration is total_pdus / APP_BURST milliseconds. */
 #define APP_TIMEOUT_BASE_US 3000000u
 #define APP_TIMEOUT_PER_PDU_US 5000u
+
+/* A reason for AppSource_report_result: "<instance>: <what> <ok> of <total> PDUs returned<tail>".
+ * Built by hand into a fixed buffer: no formatting library, no heap. */
+static void append(char *out, size_t cap, size_t *len, const char *text)
+{
+    while (*text != '\0' && *len + 1u < cap) {
+        out[(*len)++] = *text++;
+    }
+    out[*len] = '\0';
+}
+
+static void append_u32(char *out, size_t cap, size_t *len, uint32_t value)
+{
+    char digits[11];
+    size_t n = 0u;
+
+    do {
+        digits[n++] = (char)('0' + (value % 10u));
+        value /= 10u;
+    } while (value != 0u && n < sizeof digits);
+    while (n > 0u && *len + 1u < cap) {
+        out[(*len)++] = digits[--n];
+    }
+    out[*len] = '\0';
+}
+
+static void report_failure(AppSource *self, const char *what, const char *tail)
+{
+    AppSource_state *s = AppSource_state_of(self);
+    char reason[WF_RESULT_REASON_MAX];
+    size_t len = 0u;
+
+    reason[0] = '\0';
+    append(reason, sizeof reason, &len, AppSource_instance_id(self));
+    append(reason, sizeof reason, &len, ": ");
+    append(reason, sizeof reason, &len, what);
+    append(reason, sizeof reason, &len, " ");
+    append_u32(reason, sizeof reason, &len, (uint32_t)atomic_load(&s->ok));
+    append(reason, sizeof reason, &len, " of ");
+    append_u32(reason, sizeof reason, &len, AppSource_get_total_pdus(self));
+    append(reason, sizeof reason, &len, " PDUs returned");
+    append(reason, sizeof reason, &len, tail);
+    AppSource_report_result(self, false, reason);
+}
 
 static void finish(AppSource *self)
 {
@@ -51,7 +101,8 @@ wf_status AppSource_on_start(AppSource *self)
     return WF_OK;
 }
 
-/* The verdict of the run. An error here becomes the result of the process. */
+/* What went wrong in the run, as the verdict (AppSource_report_result). The status of
+ * on_stop only says whether stopping went wrong, and nothing does: it is always WF_OK. */
 wf_status AppSource_on_stop(AppSource *self)
 {
     AppSource_state *s = AppSource_state_of(self);
@@ -68,20 +119,23 @@ wf_status AppSource_on_stop(AppSource *self)
            AppSource_instance_id(self), ok, (unsigned long)total, lost, duplicated, corrupted,
            (unsigned long)s->next_seq, (unsigned long)s->full_retries);
     if (atomic_load(&s->timed_out)) {
-        return WF_TIMEOUT;
-    }
-    if (lost != 0u || duplicated != 0u || corrupted != 0u || s->send_errors != 0u) {
-        return WF_IO;
-    }
-    if (ok != total) {
-        return WF_TIMEOUT;   /* stopped from outside before every PDU came back */
+        report_failure(self, "timed out with", " (the run did not complete in time)");
+    } else if (lost != 0u || duplicated != 0u || corrupted != 0u) {
+        report_failure(self, "PDUs lost, duplicated or corrupted:", " intact");
+    } else if (s->send_errors != 0u) {
+        report_failure(self, "sends refused:", "");
     }
     return WF_OK;
 }
 
+/* The end of the run: one stopped before every PDU came back is incomplete, and fails. */
 wf_status AppSource_on_release(AppSource *self)
 {
-    (void)self;
+    AppSource_state *s = AppSource_state_of(self);
+
+    if (atomic_load(&s->ticked) && atomic_load(&s->ok) != AppSource_get_total_pdus(self)) {
+        report_failure(self, "stopped after", " (incomplete run)");
+    }
     return WF_OK;
 }
 

@@ -160,6 +160,11 @@ void {{ c.id }}_harness_reset(void)
     atomic_store(&uut_data.out_of_range_messages, 0u);
 {% endif %}
     atomic_store(&uut_data.skipped_timer_calls, 0u);
+    /* STOP-BUG: stop-failure counters and the verdict start fresh in every test */
+    atomic_store(&uut_data.stops_refused, 0u);
+    atomic_store(&uut_data.stop_drain_timeouts, 0u);
+    atomic_store(&uut_data.last_stop_failure, (int)WF_OK);
+    atomic_store(&uut_data.last_stop_drain, false);
 {% for p in c.uses %}
     uut.port_{{ p.id }} = &conn_{{ p.id }};
 {% endfor %}
@@ -191,6 +196,8 @@ void {{ c.id }}_harness_reset(void)
     uut_app.components = uut_components;
     uut_app.count = 1u;
     uut_app.stop_requested = 0;
+    uut_app.result = (uint32_t)WF_RESULT_NONE;   /* STOP-BUG: no verdict carried between tests */
+    uut_app.result_reason[0] = '\0';
 {% if c.uses %}
     /* Every port connected, as before the first initialize of a generated process. */
     for (size_t i = 0; i < sizeof uut_connections / sizeof uut_connections[0]; i++) {
@@ -269,7 +276,9 @@ wf_status {{ c.id }}_harness_shut_down(void)
     if (uut_component.state == WF_STATE_RUNNING) {
         first = wf_app_stop(&uut_app);
     }
-    if (uut_component.state == WF_STATE_INITIALIZED || uut_component.state == WF_STATE_STOPPED) {
+    /* STOP-BUG: released also after a failed stop (it stays RUNNING), as wf_app_release allows */
+    if (uut_component.state == WF_STATE_INITIALIZED || uut_component.state == WF_STATE_STOPPED ||
+        wf_component_stop_failed(&uut_component)) {
         const wf_status st = wf_app_release(&uut_app);
 
         if (first == WF_OK) {
@@ -310,6 +319,22 @@ uint64_t {{ c.id }}_harness_out_of_range_messages(void)
 uint64_t {{ c.id }}_harness_skipped_timer_calls(void)
 {
     return atomic_load(&uut_data.skipped_timer_calls);
+}
+
+/* STOP-BUG: the verdict and stop-failure counters, for tests of on_stop and report_result */
+wf_run_result {{ c.id }}_harness_result(char *reason, size_t cap)
+{
+    return wf_app_result(&uut_app, reason, cap);
+}
+
+uint64_t {{ c.id }}_harness_stops_refused(void)
+{
+    return atomic_load(&uut_data.stops_refused);
+}
+
+uint64_t {{ c.id }}_harness_stop_drain_timeouts(void)
+{
+    return atomic_load(&uut_data.stop_drain_timeouts);
 }
 {% if c.provides %}
 

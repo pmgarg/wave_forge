@@ -302,6 +302,24 @@ static wf_status gate_close({{ c.id }} *self, bool reopen)
     return WF_OK;
 }
 
+/* STOP-BUG: a stop that fails says why, in the log and in the counters of WF_RESULT
+ * (stops_refused, stop_drain_timeouts), so that a stop refused by on_stop is not mistaken for
+ * a drain timeout of the gate, or the other way round. */
+static void stop_failed({{ c.id }} *self, wf_status st, bool drain)
+{
+    atomic_store_explicit(&self->d->last_stop_drain, drain, memory_order_relaxed);
+    atomic_store_explicit(&self->d->last_stop_failure, (int)st, memory_order_release);
+    if (drain) {
+        atomic_fetch_add_explicit(&self->d->stop_drain_timeouts, 1u, memory_order_relaxed);
+        wf_log("%s: stop given up: %u call(s) of the instance still running after %u ms; the instance stays started",
+               self->id, atomic_load_explicit(&self->d->calls_in_progress, memory_order_relaxed),
+               (unsigned)(STOP_DRAIN_TIMEOUT_US / 1000u));
+    } else {
+        atomic_fetch_add_explicit(&self->d->stops_refused, 1u, memory_order_relaxed);
+        wf_log("%s: on_stop refused the stop (%s); the instance stays started", self->id, wf_status_str(st));
+    }
+}
+
 bool {{ c.id }}_is_running(const {{ c.id }} *self)
 {
     if (atomic_load_explicit(&self->d->gate_closed, memory_order_seq_cst)) {
@@ -593,6 +611,7 @@ static wf_status op_start(void *instance)
     const wf_status st = {{ c.id }}_on_start(self);
 
     if (st == WF_OK) {
+        atomic_store_explicit(&self->d->last_stop_failure, (int)WF_OK, memory_order_relaxed);
         gate_open(self);
     }
     return st;
@@ -600,19 +619,24 @@ static wf_status op_start(void *instance)
 
 /* ControllableInterface::stop. Quiesce first (no handler or timer hook of this instance runs
  * from here on), then on_stop. When on_stop or the drain fails the gate is opened again: the
- * manager keeps the component RUNNING and it goes on working. */
+ * manager keeps the component RUNNING and it goes on working. Either failure is logged and
+ * counted with its cause (stop_failed). */
 static wf_status op_stop(void *instance)
 {
     {{ c.id }} *self = ({{ c.id }} *)instance;
     wf_status st = gate_close(self, true);
 
     if (st != WF_OK) {
+        stop_failed(self, st, true);
         return st;
     }
     st = {{ c.id }}_on_stop(self);
     if (st != WF_OK) {
         gate_open(self);
+        stop_failed(self, st, false);
+        return st;
     }
+    atomic_store_explicit(&self->d->last_stop_failure, (int)WF_OK, memory_order_relaxed);
     return st;
 }
 
@@ -623,6 +647,8 @@ static wf_status op_release_object(void *instance)
     const wf_status st = gate_close(self, false);
 
     if (st != WF_OK) {
+        wf_log("%s: release given up: a call of the instance still running after %u ms", self->id,
+               (unsigned)(STOP_DRAIN_TIMEOUT_US / 1000u));
         return st;   /* a call of this instance does not return: on_release would race with it */
     }
     return {{ c.id }}_on_release(self);

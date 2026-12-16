@@ -524,6 +524,10 @@ bool Application::teardown() noexcept {
     }
     while (connected_ > 0) {
         const ConnectionEntry &c = d.connections[--connected_];
+        if (remoteConnectionEnd(c)) {   // WP-F hook: an end in another process: at every end, over the control link
+            node_->trace("disconnect", c.id, connectAcrossProcesses(*app, c, false), "over the control link");
+            continue;
+        }
         if (c.local && wf_app_find_connection(app, c.id) != nullptr) {
             const wf_status st = wf_app_disconnect(app, c.id);
             node_->trace("disconnect", c.id, st, "");
@@ -826,6 +830,15 @@ CF::Status Application::applyConnection(const char *connectionId, const char *po
         return CF::Status::INVALID_PORT;
     }
     wf_app *app = &node_->app();
+    if (remoteConnectionEnd(*entry)) {   // WP-F hook: an end in another process: switched at every end
+        const wf_status remote = connectAcrossProcesses(*app, *entry, connect);
+        node_->trace(operation, connectionId, remote, "over the control link");
+        if (remote != WF_OK) {
+            fail(operation, connectionId, remote, "an end in another process refused the request, or its process is gone");
+            return CF::Status::INVALID_PORT;
+        }
+        return CF::Status::OK;
+    }
     if (!entry->local || wf_app_find_connection(app, connectionId) == nullptr) {
         // The connection is not in the runtime's table of this process: nothing to switch here.
         fail(operation, connectionId, WF_UNAVAILABLE, "the connection is not in the connection table of this process");
@@ -887,6 +900,10 @@ CF::Status Application::disconnect(const char *connectionId) noexcept {
 }
 
 bool Application::connected(const char *connectionId) noexcept {
+    const ConnectionEntry *entry = node_->findConnection(connectionId);   // WP-F hook: an end in another process
+    if (entry != nullptr && remoteConnectionEnd(*entry)) {
+        return connectedAcrossProcesses(node_->app(), *entry);
+    }
     const wf_connection *connection = wf_app_find_connection(&node_->app(), connectionId);
     return connection != nullptr && connection->connected;
 }
@@ -1103,6 +1120,23 @@ CF::FrameworkStatus ApplicationFactory::create(
                           "PropertySet::configure with the values of the assembly failed");
         }
     }
+    for (std::size_t i = 0; i < d.componentCount; i++) {   // WP-F hook: the remote ones, through their proxies
+        const ComponentEntry &entry = d.components[i];
+        if (isPlatform(entry) || entry.local || !remoteHosts(entry.identifier)) {
+            continue;
+        }
+        std::size_t count = 0;
+        const char *failed = nullptr;
+        const wf_status st = remoteConfigureFromTable(entry.identifier, count, failed);
+        node_->trace("configure", entry.identifier, st,
+                     st == WF_OK ? "values of the assembly, over the control link" : failed);
+        if (st != WF_OK) {
+            (void)a.teardown();
+            return refuse(CF::FrameworkStatus::CREATE_APPLICATION_ERROR, "configure",
+                          failed != nullptr ? failed : entry.identifier, st,
+                          "PropertySet::configure of a remote component with the values of the assembly failed");
+        }
+    }
     if (initConfiguration.length != 0) {
         a.state_ = Application::State::CREATED;   // configure() below needs an application
         const CF::Status status = a.configure(initConfiguration);
@@ -1119,6 +1153,16 @@ CF::FrameworkStatus ApplicationFactory::create(
     for (std::size_t i = 0; i < d.connectionCount; i++) {
         const ConnectionEntry &c = d.connections[i];
         a.connected_ = i + 1;
+        if (remoteConnectionEnd(c)) {   // WP-F hook: an end in another process: at every end, over the control link
+            const wf_status remote = connectAcrossProcesses(*app, c, true);
+            node_->trace("connect", c.id, remote, "over the control link");
+            if (remote != WF_OK) {
+                (void)a.teardown();
+                return refuse(CF::FrameworkStatus::CREATE_APPLICATION_ERROR, "connect", c.id, remote,
+                              "PortAccessor::connectUsesPorts failed at an end in another process");
+            }
+            continue;
+        }
         if (!c.local || wf_app_find_connection(app, c.id) == nullptr) {
             continue;
         }

@@ -58,11 +58,14 @@ typedef struct {
     bool stopped;                 /* between stop() and the next start(): no connect, no accept */
     _Atomic uint64_t sent, received, full, malformed, unavailable, resets;
     /* R20, all under lock: beats of the peer seen on this end (monotonic across connections),
-     * a goodbye seen on the current connection, why the last connection ended. */
+     * a goodbye seen on the current connection; how the last connection ended and the beats
+     * seen until then, kept until heartbeat() has reported it (the data path may already
+     * have connected again by then). */
     uint64_t peer_beats;
     uint64_t last_beat_tx_us;
     bool goodbye_seen;
-    uds_end end;
+    uds_end end_report;
+    uint64_t end_beats;
     wf_osal_lock lock;
     bool lock_ready;
 } uds_state;
@@ -115,7 +118,8 @@ static bool fd_hung_up(int fd)
 static void end_connection(uds_state *s, uds_end why)
 {
     close_fd(&s->fd);
-    s->end = why;
+    s->end_report = why;
+    s->end_beats = s->peer_beats;
 }
 
 /* Under lock: one control record to the other end. A beat only once the interval has passed
@@ -292,7 +296,6 @@ static wf_status uds_connect(uds_state *s)
     }
     s->had_peer = true;
     s->goodbye_seen = false; /* R20: a new connection, a new peer */
-    s->end = UDS_END_NONE;
     s->last_beat_tx_us = 0u;
     return WF_OK;
 }
@@ -374,7 +377,10 @@ static wf_status recv_locked(uds_state *s, uint8_t *frame, size_t cap, size_t *l
     /* recv() returns 0 both for an empty record and at the end of the stream. A peer
      * that is still connected can only have sent an empty record: it is counted and
      * skipped. After the peer hung up the two cannot be told apart, so a bounded number
-     * of zero-length reads is skipped to reach records that are still queued. */
+     * of zero-length reads is skipped to reach records that are still queued.
+     * R20: the sender's control records are counted (a beat, a goodbye) and skipped; a data
+     * frame counts as a beat too. */
+    bool reset = false;
     for (uint32_t empties = 0u;;) {
         ssize_t n;
         do {
@@ -385,7 +391,17 @@ static wf_status recv_locked(uds_state *s, uint8_t *frame, size_t cap, size_t *l
                 atomic_fetch_add_explicit(&s->malformed, 1u, memory_order_relaxed);
                 return WF_TOO_SMALL; /* record was longer than the buffer and is discarded */
             }
+            const uint32_t kind = ctrl_kind(frame, (size_t)n);
+            if (kind != 0u) {
+                if (kind == UDS_CTRL_BEAT) {
+                    s->peer_beats++;
+                } else {
+                    s->goodbye_seen = true;
+                }
+                continue;
+            }
             *len = (size_t)n;
+            s->peer_beats++;
             atomic_fetch_add_explicit(&s->malformed, empties, memory_order_relaxed);
             atomic_fetch_add_explicit(&s->received, 1u, memory_order_relaxed);
             return WF_OK;
@@ -393,15 +409,14 @@ static wf_status recv_locked(uds_state *s, uint8_t *frame, size_t cap, size_t *l
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             return WF_EMPTY;
         }
+        if (n < 0 && errno == ECONNRESET && !reset) {
+            reset = true; /* the peer closed with records of ours unread: reported once, ahead of its own */
+            continue;
+        }
         if (n < 0) {
             break; /* connection error */
         }
-        struct pollfd pfd = { .fd = s->fd, .events = POLLIN | POLLRDHUP, .revents = 0 };
-        int rc;
-        do {
-            rc = poll(&pfd, 1, 0);
-        } while (rc < 0 && errno == EINTR);
-        if (rc >= 0 && (pfd.revents & (POLLHUP | POLLRDHUP | POLLERR | POLLNVAL)) == 0) {
+        if (!fd_hung_up(s->fd)) {
             atomic_fetch_add_explicit(&s->malformed, 1u, memory_order_relaxed);
             return WF_INVALID; /* an empty record; the connection stays */
         }
@@ -409,9 +424,36 @@ static wf_status recv_locked(uds_state *s, uint8_t *frame, size_t cap, size_t *l
             break; /* the end of the stream */
         }
     }
-    close_fd(&s->fd);
+    end_connection(s, s->goodbye_seen ? UDS_END_GOODBYE : UDS_END_HANGUP);
     atomic_fetch_add_explicit(&s->unavailable, 1u, memory_order_relaxed);
     return WF_UNAVAILABLE;
+}
+
+static wf_status uds_try_recv(void *state, uint8_t *frame, size_t cap, size_t *len)
+{
+    uds_state *s = (uds_state *)state;
+    if (s == NULL || s->magic != UDS_STATE_MAGIC || frame == NULL || len == NULL || s->sender) {
+        return WF_INVALID; /* one direction per link, as configured */
+    }
+    *len = 0u;
+    uds_lock(s);
+    const wf_status st = recv_locked(s, frame, cap, len);
+    uds_unlock(s);
+    return st;
+}
+
+/* Under lock: an orderly close. The sender first reads what the receiver sent, so that the
+ * receiver reaches the goodbye rather than an ECONNRESET. */
+static void say_goodbye(uds_state *s)
+{
+    if (s->fd < 0) {
+        return;
+    }
+    if (s->sender) {
+        (void)read_reverse(s);
+    }
+    send_ctrl(s, UDS_CTRL_GOODBYE, 0u);
+    end_connection(s, UDS_END_LOCAL);
 }
 
 static wf_status uds_stop(void *state)
@@ -420,8 +462,10 @@ static wf_status uds_stop(void *state)
     if (s == NULL || s->magic != UDS_STATE_MAGIC) {
         return WF_INVALID;
     }
-    close_fd(&s->fd);
+    uds_lock(s);
+    say_goodbye(s);
     s->stopped = true; /* a stopped end neither connects nor accepts until start() */
+    uds_unlock(s);
     return WF_OK;
 }
 
@@ -431,13 +475,63 @@ static wf_status uds_release(void *state)
     if (s == NULL || s->magic != UDS_STATE_MAGIC) {
         return WF_INVALID;
     }
-    close_fd(&s->fd);
+    uds_lock(s);
+    say_goodbye(s);
     close_fd(&s->listen_fd);
     if (s->owner && !s->abstract) {
         (void)unlink(s->addr.sun_path);
     }
     s->magic = 0u;
+    uds_unlock(s);
+    s->lock_ready = false;
+    wf_osal_lock_destroy(&s->lock);
     return WF_OK;
+}
+
+/* R20: send this end's beat, read the peer's (see the top of the file). WF_OK: connected;
+ * WF_UNAVAILABLE: no peer connected yet, a goodbye seen, or this end stopped; WF_IO: a
+ * connection ended without a goodbye (the peer hung up); WF_FULL (receiver): records wait
+ * in the socket for the data path, the latest beat may be among them. *peer_beat counts the
+ * peer's beats and data frames seen on this end. How a connection ended is reported once,
+ * with the beats seen until then, even when the data path has connected again since. */
+static wf_status uds_heartbeat(void *state, uint64_t *peer_beat)
+{
+    uds_state *s = (uds_state *)state;
+    if (s == NULL || peer_beat == NULL || s->magic != UDS_STATE_MAGIC || !s->lock_ready) {
+        return WF_INVALID;
+    }
+    const uint64_t now = wf_osal_now_us();
+    wf_status st = WF_OK;
+    uds_lock(s);
+    if (s->fd >= 0 && s->sender && read_reverse(s)) {
+        end_connection(s, s->goodbye_seen ? UDS_END_GOODBYE : UDS_END_HANGUP);
+    }
+    if (s->end_report != UDS_END_NONE) {
+        st = (s->end_report == UDS_END_HANGUP) ? WF_IO : WF_UNAVAILABLE;
+        s->end_report = UDS_END_NONE;
+        *peer_beat = s->end_beats;
+        uds_unlock(s);
+        return st;
+    }
+    if (s->fd < 0 && !s->stopped) {
+        (void)uds_connect(s); /* a peer that came back is taken up even while no data moves */
+    }
+    if (s->fd < 0) {
+        st = WF_UNAVAILABLE;
+    } else if (s->goodbye_seen) {
+        st = WF_UNAVAILABLE; /* the connection ends with the stream, orderly */
+    } else {
+        send_ctrl(s, UDS_CTRL_BEAT, now);
+        int queued = 0;
+        if (!s->sender && ioctl(s->fd, FIONREAD, &queued) == 0 && queued > 0) {
+            st = WF_FULL;
+        } else if (!s->sender && fd_hung_up(s->fd)) {
+            st = WF_IO; /* ended without a goodbye and nothing is left to read */
+        }
+    }
+    *peer_beat = s->peer_beats;
+    uds_unlock(s);
+    return st;
 }
 
 static wf_status uds_stats(const void *state, wf_transport_stats *out)
@@ -467,4 +561,5 @@ const wf_transport_v1 wf_transport_unix_socket = {
     .stop = uds_stop,
     .release = uds_release,
     .stats = uds_stats,
+    .heartbeat = uds_heartbeat,
 };

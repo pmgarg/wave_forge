@@ -140,7 +140,7 @@ is still covered by tests/sca_framework.
 |-----|--------|-----|-------|
 | T1 transceiver as platform component | Partial | Partial | Host and RTOS models complete. No RF driver or PL transceiver (hardware, other package) |
 | T2 channels, duplex | Partial | **Covered** (host) | N Tx / M Rx configurable 1..4, per-channel bursts, state, gain and AGC, 2x2 test |
-| T3 sample streaming | Partial | **Covered** (software) | `stream` style with sample type, block size and rate; first-sample time and flags. Run-time packet length change (RxPacketsLengthControl) is still model-fixed |
+| T3 sample streaming | Partial | **Covered** (software) | `stream` style with sample type, block size and rate; first-sample time and flags. Block capacity is fixed by the model; the length used per block (`count`) is set at run time |
 | T4 burst creation | Partial | **Covered** (software) | strobed creation added; PL time gate wiring is in the FPGA package |
 | T6 gain | Partial | **Covered** (simulation) | AGC model; a real AGC loop needs a front end |
 | T8 events, errors | Partial | **Covered** | per-error policy report / stop burst / reset channel |
@@ -161,7 +161,12 @@ is still covered by tests/sca_framework.
   - new: `host/wf/rules_xcvr.py`, `host/wf/rules_fields.py`, `host/wf/streams.py`;
   - hooks: `host/wf/rules_deploy.py`, `host/wf/resolve.py`, `host/wf/lower.py`;
   - `host/wf/agent/checks.py` (E-XCVR-01, I-XCVR-01, E-MSG-01, E-STREAM-01).
-- Schema (shared): `schemas/model.schema.json` (field `range`, style `stream` with its three keys).
+- Schema (shared): `schemas/model.schema.json` (field `range`, style `stream` with its three keys,
+  `messages` may be empty).
+- Studio (follow-up, marked "XCVR2 hook"):
+  - `studio/src/types.ts`, `studio/src/modelOps.ts`;
+  - `studio/src/components/TypesPanel.tsx`, `studio/src/components/ConnectionEdge.tsx`;
+  - `host/wf/service.py` (stream entries in the transports view).
 - Native generator:
   - `host/wf/generators/native/view.py`;
   - templates `message.h.j2`, `message_codec.c.j2`, `component_gen.c.j2`, `component_internal.h.j2`,
@@ -171,7 +176,9 @@ is still covered by tests/sca_framework.
 - Tests:
   - new: `tests/core/test_xcvr_rules.py`, `tests/core/test_field_range_rules.py`,
     `tests/core/test_stream_rules.py`, `tests/native/test_field_ranges.py`, `tests/native/test_streams.py`;
-  - new fixtures: `tests/native/fixtures/field_ranges/`, `tests/native/fixtures/stream/`;
+  - new fixtures: `tests/native/fixtures/field_ranges/`, `tests/native/fixtures/stream/` (with
+    `stream_only.json`);
+  - new (follow-up): `tests/studio/test_studio_stream.py`, `tests/studio/browser_stream.cjs`;
   - changed: `tests/tooling/test_transceiver_loopback.py`, `tests/packs/test_rf_frontends.py`.
 
 ## Tests
@@ -198,13 +205,60 @@ is still covered by tests/sca_framework.
   - an electrical strobe input (T10);
   - the PL transceiver with time gate and AXI-Stream `tuser` time stamps (FPGA package);
   - real `rf_frontends` values imported from boards (T15).
-- **Not done here**:
-  - Run-time change of the packet length (TS-0008 RxPacketsLengthControl). The block size of a
-    stream is fixed by the model; `count` only says how much of a block is used.
-  - The Studio does not offer `stream` in its interface style list, so a stream model shows its
-    lowered push form in the edge labels (Studio is another package's code).
-  - The schema still needs at least one hand-written message, even when every message would be
-    generated from streams.
+- **Run-time block size (TS-0008 RxPacketsLengthControl): documented, not implemented.**
+  - The block capacity N of a stream cannot change at run time. It is the size of a C message,
+    of every queue slot and of the shared-memory and AXI frames. All of them are sized at freeze,
+    and nothing is allocated after freeze.
+  - The length actually used per block can change at run time: `count` is 1..N, checked by the
+    generated range check. A sender can take its packet length from a readwrite property.
+    tests/native/test_streams.py already sends a different `count` in every block.
+  - A transceiver-level `rx_packet_samples` property that splits received blocks is not added. The
+    library Transceiver also has the FPGA implementation of another package: one RTL port per
+    property, plus a differential testbench against the C reference. A new property would break
+    that package's build and would need the RTL to implement it, so it has to be a joint change.
+
+## Follow-up (coordinator request): stream-only models, Studio, run-time block size
+
+1. **A model needs no hand-written message.**
+   - `schemas/model.schema.json`: `messages` has `minItems` 0 (marked WINNF-XCVR2 hook). The key is
+     still required.
+   - A push interface naming an unknown message is still E-REF-02.
+   - Fixture: `tests/native/fixtures/stream/stream_only.json`.
+   - Tests:
+     - `tests/core/test_stream_rules.py` (+3): compiles, the IR holds only `RxIqBlock`, E-REF-02,
+       `messages` still required;
+     - `tests/native/test_streams.py` (+1): generate, `wf build --strict`, the generated Radio and
+       Sink tests pass, heap 0.
+   - The SCA backend also generates for it.
+2. **Studio offers `stream`.** All Studio edits are marked "XCVR2 hook". studio/dist was not
+   rebuilt.
+   - `studio/src/types.ts`: style `stream`, `SampleType`, and the three keys on `Interface`.
+   - `studio/src/modelOps.ts`:
+     - `interfaceLabel` and `interfaceDetail` name a stream ("ci16 ×64 @ 1.92 MHz", and the
+       generated message);
+     - `handlerIdsOfPort` handles a stream port like push;
+     - new functions: `streamBlockId`, `streamLabel`, `streamDetail`, `checkBlockSamples`,
+       `checkSampleRate`, `streamProblems` (schema keys and E-STREAM-01 as the compiler sees them),
+       `onlyStreams`, `setInterfaceStyle`;
+     - the style-change logic moved here from TypesPanel and now covers stream.
+   - `studio/src/components/TypesPanel.tsx`:
+     - the style picker offers stream;
+     - stream editor: sample type picker, block size (1..32767) and rate (> 0) with inline refusal
+       messages, the generated message name, and problem lines;
+     - the last message can be removed when every interface is a stream;
+     - the note text explains streams.
+   - `studio/src/components/ConnectionEdge.tsx`: a stream link is labelled "→ stream".
+   - `host/wf/service.py` (the transports panel): a stream reports its generated block message and
+     wire size, and its sample keys. The Code tab shows the generated `RxIqBlock` files with no
+     change needed.
+   - Tests: `tests/studio/test_studio_stream.py`, 11 tests:
+     - modelOps through node;
+     - service validate, save and generate of a stream-only model, and transports;
+     - a browser test (`tests/studio/browser_stream.cjs`): canvas label, Types tab fields, a
+       refused and an accepted block size, CtlPush turned into a stream, the last message
+       removed, saved. It runs on a build of the current studio/src made by `vite build
+       --outDir <tmp>`. studio/dist is untouched; rebuild it at integration.
+3. **Run-time block size**: documented above under "What remains".
 
 ## User-guide text (to merge into docs/user-guide.md)
 
@@ -219,7 +273,10 @@ is still covered by tests/sca_framework.
 > "rate_hz": 1.92e6}` declares a one-way sample stream. WaveForge generates the message
 > `<interface>Block`: channel, flags, burst_id, block_seq, first_sample, time_ns, count (1..N) and
 > iq (2N values). The interface itself becomes a push interface of that message. On a transceiver
-> port, `rate_hz` is checked against the board's RF front end (E-XCVR-01).
+> port, `rate_hz` is checked against the board's RF front end (E-XCVR-01). A model whose
+> interfaces are all streams may have an empty `messages` list. In Studio, pick the style
+> `stream` in the Types tab, then set the sample type, block size and rate. The block size is fixed
+> when the model is built; `count` says how much of each block is used.
 >
 > **Transceiver.**
 > - Set `tx_channels` and `rx_channels` (1..4) on the instance. E-XCVR-01 checks them against the

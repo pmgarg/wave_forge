@@ -3,7 +3,8 @@
  * Each watch asks its transport for the peer's heartbeat counter. The counter itself
  * carries no time (the two processes need not share a clock): this end notes, on its own
  * clock, when the counter last changed. A peer that is attached but whose counter has not
- * moved for timeout_us is PEER_LOST. Detection, not security (see wf.h).
+ * moved for timeout_us is PEER_LOST; so is, at once, one whose connection the transport saw
+ * end without an orderly close (heartbeat() WF_IO, unix_socket). Detection, not security (see wf.h).
  *
  * Fields shared with readers on other threads go through atomic builtins; the list of
  * registered watches is guarded by a spin flag (registration happens at start-up and
@@ -86,15 +87,11 @@ wf_peer_state wf_link_watch_tick(wf_link_watch *w, uint64_t now_us)
     }
     uint64_t beat = 0u;
     wf_status rc = w->transport->heartbeat(w->transport_state, &beat);
-    if (rc != WF_OK) {
-        /* no peer attached: before the first attach, or after an orderly close */
-        if (st == WF_PEER_ALIVE) {
-            set_state(w, WF_PEER_CLOSED);
-            st = WF_PEER_CLOSED;
-        }
-        return st;
-    }
-    if (beat != 0u && beat != w->last_beat) {
+    /* A beat that moved counts first, whatever else the transport reports: the peer may have
+     * beaten and then hung up between two ticks. */
+    const bool moved = (rc == WF_OK || rc == WF_IO || rc == WF_UNAVAILABLE || rc == WF_FULL) && beat != 0u &&
+                       beat != w->last_beat;
+    if (moved) {
         w->last_beat = beat;
         __atomic_store_n(&w->last_seen_us, now_us, __ATOMIC_RELAXED);
         bump(&w->beats_seen);
@@ -105,6 +102,35 @@ wf_peer_state wf_link_watch_tick(wf_link_watch *w, uint64_t now_us)
             set_state(w, WF_PEER_ALIVE);
             st = WF_PEER_ALIVE;
         }
+    }
+    if (rc == WF_IO) {
+        /* the peer hung up (its process died): lost at once, without waiting for the timeout */
+        if (st == WF_PEER_ALIVE) {
+            bump(&w->peer_lost);
+            set_state(w, WF_PEER_LOST);
+            st = WF_PEER_LOST;
+            wf_log("wf: link %s: peer lost: the connection ended without an orderly close (detection only, see the "
+                   "trust model)",
+                   (w->name != NULL) ? w->name : "?");
+        }
+        return st;
+    }
+    if (rc == WF_FULL) {
+        /* this end has not read what the peer sent yet: no verdict, the timeout starts again */
+        if (st == WF_PEER_ALIVE) {
+            __atomic_store_n(&w->last_seen_us, now_us, __ATOMIC_RELAXED);
+        }
+        return st;
+    }
+    if (rc != WF_OK) {
+        /* no peer attached: before the first attach, or after an orderly close */
+        if (st == WF_PEER_ALIVE) {
+            set_state(w, WF_PEER_CLOSED);
+            st = WF_PEER_CLOSED;
+        }
+        return st;
+    }
+    if (moved) {
         return st;
     }
     if (st == WF_PEER_ALIVE && now_us - w->last_seen_us > w->timeout_us) {

@@ -552,6 +552,9 @@ static wf_status port_info(const wf_app *app, const wf_component *component, con
     if (!found->provides && found->conn != NULL && wf_conn_external(found->conn)) {
         reply->aux |= WF_CTL_PORT_RUNTIME;
     }
+    if (!found->provides && found->conn != NULL && found->kind != WF_CONN_REMOTE) {
+        reply->aux |= WF_CTL_PORT_LOCAL_PATH;
+    }
     const char *iface = found->interface_id != NULL ? found->interface_id : "";
     size_t il = bounded_len(iface, WF_CTL_VALUE_MAX - 1u);
     il = il > WF_CTL_VALUE_MAX - 1u ? WF_CTL_VALUE_MAX - 1u : il;

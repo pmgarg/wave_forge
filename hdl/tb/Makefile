@@ -82,20 +82,29 @@ $(OBJ_DIR)/wf_axis_stamp/Vwf_axis_stamp: $(HDL)/wf_axis_stamp.sv $(TB)/tb_wf_axi
 	$(VERILATOR) $(VFLAGS) --Mdir $(OBJ_DIR)/wf_axis_stamp \
 	    --top-module wf_axis_stamp $(HDL)/wf_axis_stamp.sv $(TB)/tb_wf_axis_stamp.cpp
 
-# FPGA-XCVR: the PL time counter behind AXI4-Lite, host-coupled (adv_ns) and counting TIME_INCR
+# FPGA-XCVR: the PL time counter behind AXI4-Lite, host-coupled (adv_ns) and counting TIME_INCR.
+# The testbench uses the software accessors the FPGA backend ships (wf_pl_time_regs.h, wf_reg_io.h),
+# staged from its templates into $(OBJ_DIR)/include.
 AXIL_TIME := $(HDL)/wf_axil_time_counter.sv $(HDL)/wf_time_counter.sv
-$(OBJ_DIR)/wf_axil_time_counter_coupled/Vwf_axil_time_counter: $(AXIL_TIME) $(TB)/tb_wf_axil_time_counter.cpp
+FPGA_TPL  := $(HDL)/../host/wf/generators/fpga/templates
+TB_INC    := $(abspath $(OBJ_DIR))/include
+TB_HDRS   := $(TB_INC)/wf_reg_io.h $(TB_INC)/wf_pl_time_regs.h
+$(TB_INC)/%.h: $(FPGA_TPL)/%.h.tmpl
+	@mkdir -p $(TB_INC)
+	cp $< $@
+
+$(OBJ_DIR)/wf_axil_time_counter_coupled/Vwf_axil_time_counter: $(AXIL_TIME) $(TB)/tb_wf_axil_time_counter.cpp $(TB_HDRS)
 	@mkdir -p $(OBJ_DIR)/wf_axil_time_counter_coupled
 	$(VERILATOR) --lint-only -Wall -GHOST_COUPLED=1 --top-module wf_axil_time_counter $(AXIL_TIME)
 	$(VERILATOR) $(VFLAGS) -GHOST_COUPLED=1 -GRESET_INCR=32\'h0A000000 --Mdir $(OBJ_DIR)/wf_axil_time_counter_coupled \
-	    -CFLAGS "-DTB_COUPLED=1 -DTB_RESET_INCR=0x0A000000u -DTB_NAME=tb_wf_axil_time_counter_coupled" \
+	    -CFLAGS "-I$(TB_INC) -DTB_COUPLED=1 -DTB_RESET_INCR=0x0A000000u -DTB_NAME=tb_wf_axil_time_counter_coupled" \
 	    --top-module wf_axil_time_counter $(AXIL_TIME) $(TB)/tb_wf_axil_time_counter.cpp
 
-$(OBJ_DIR)/wf_axil_time_counter_incr/Vwf_axil_time_counter: $(AXIL_TIME) $(TB)/tb_wf_axil_time_counter.cpp
+$(OBJ_DIR)/wf_axil_time_counter_incr/Vwf_axil_time_counter: $(AXIL_TIME) $(TB)/tb_wf_axil_time_counter.cpp $(TB_HDRS)
 	@mkdir -p $(OBJ_DIR)/wf_axil_time_counter_incr
 	$(VERILATOR) --lint-only -Wall -GHOST_COUPLED=0 --top-module wf_axil_time_counter $(AXIL_TIME)
 	$(VERILATOR) $(VFLAGS) -GHOST_COUPLED=0 -GRESET_INCR=32\'h0A000000 --Mdir $(OBJ_DIR)/wf_axil_time_counter_incr \
-	    -CFLAGS "-DTB_COUPLED=0 -DTB_RESET_INCR=0x0A000000u -DTB_NAME=tb_wf_axil_time_counter_incr" \
+	    -CFLAGS "-I$(TB_INC) -DTB_COUPLED=0 -DTB_RESET_INCR=0x0A000000u -DTB_NAME=tb_wf_axil_time_counter_incr" \
 	    --top-module wf_axil_time_counter $(AXIL_TIME) $(TB)/tb_wf_axil_time_counter.cpp
 
 # FPGA-XCVR: sequential divider and message-to-stream queue of the FPGA Transceiver (lint is fatal)

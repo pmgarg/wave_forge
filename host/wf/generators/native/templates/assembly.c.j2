@@ -599,11 +599,65 @@ bool wf_assembly_instance_calls(const char *instance, wf_assembly_calls *out)
         out->calls = atomic_load(&data_{{ i.id }}.calls);
         out->refused_messages = atomic_load(&data_{{ i.id }}.refused_messages);
         out->skipped_timer_calls = atomic_load(&data_{{ i.id }}.skipped_timer_calls);
+        out->stops_refused = atomic_load(&data_{{ i.id }}.stops_refused);
+        out->stop_drain_timeouts = atomic_load(&data_{{ i.id }}.stop_drain_timeouts);
+        out->last_stop_failure = (wf_status)atomic_load(&data_{{ i.id }}.last_stop_failure);
+        out->last_stop_drain = atomic_load(&data_{{ i.id }}.last_stop_drain);
         return true;
     }
 {% endfor %}
     (void)out;
     return false;
+}
+
+/* STOP-BUG: bounded string append for wf_assembly_stop_failures (no formatting library). */
+static size_t append_text(char *out, size_t cap, size_t len, const char *text)
+{
+    while (*text != '\0' && len + 1u < cap) {
+        out[len++] = *text++;
+    }
+    if (cap > 0u) {
+        out[len] = '\0';
+    }
+    return len;
+}
+
+size_t wf_assembly_stop_failures(char *out, size_t cap)
+{
+    size_t len = 0u;
+    static const char *const k_order[] = {
+{% for i in p.start_order | reverse %}
+        "{{ i.id }}",
+{% endfor %}
+        NULL,
+    };
+
+    if (out == NULL || cap == 0u) {
+        return 0u;
+    }
+    out[0] = '\0';
+    for (size_t k = 0; k_order[k] != NULL; k++) {   /* in stop order */
+        wf_assembly_calls c;
+        const wf_component *component = wf_app_find(&wf_assembly_app, k_order[k]);
+
+        memset(&c, 0, sizeof c);
+        if (component == NULL || wf_component_state(component) != WF_STATE_RUNNING ||
+            !wf_assembly_instance_calls(k_order[k], &c) || c.last_stop_failure == WF_OK) {
+            continue;
+        }
+        if (len != 0u) {
+            len = append_text(out, cap, len, "; ");
+        }
+        len = append_text(out, cap, len, k_order[k]);
+        if (c.last_stop_drain) {
+            len = append_text(out, cap, len, ": stop given up: a handler or timer hook did not return in time");
+        } else {
+            len = append_text(out, cap, len, ": on_stop refused the stop (");
+            len = append_text(out, cap, len, wf_status_str(c.last_stop_failure));
+            len = append_text(out, cap, len, ")");
+        }
+    }
+    return len;
 }
 
 void wf_assembly_report(wfgen_json *json)
@@ -612,7 +666,9 @@ void wf_assembly_report(wfgen_json *json)
     wfgen_json_open(json);
 {% for i in p.start_order %}
     wfgen_report_component(json, &{{ i.comp_var }}, atomic_load(&data_{{ i.id }}.refused_messages),
-                           atomic_load(&data_{{ i.id }}.skipped_timer_calls));
+                           atomic_load(&data_{{ i.id }}.skipped_timer_calls),
+                           atomic_load(&data_{{ i.id }}.stops_refused),          /* STOP-BUG */
+                           atomic_load(&data_{{ i.id }}.stop_drain_timeouts));
 {% endfor %}
     wfgen_json_close(json);
 

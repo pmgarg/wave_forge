@@ -16,8 +16,10 @@
 // transports) and the remote agent registers its process, domain and components
 // (attachRemoteProcesses: one RemoteResource proxy per remote component), one DeviceManager per
 // CPU domain registers with the DomainManager (SCA216), the application is installed and created
-// through the facade (create() initializes the remote components through their proxies; the heap
-// is frozen after that), the proxy of @REMOTE_COMPONENT@ is queried and configured, then ONE
+// through the facade (create() initializes and configures the remote components through their
+// proxies and connects the connections at every end; the heap is frozen after that), the proxy of
+// @REMOTE_COMPONENT@ is queried and configured, a connection between the processes is switched
+// through the application and through the proxy's PortAccessor, then ONE
 // ApplicationManager.start starts the components of both processes in start order, the waveform
 // runs across the domains, ApplicationManager.stop and releaseObject stop and release them all;
 // finally the remote run is ended and the DeviceManager of the remote domain unregisters.
@@ -38,6 +40,8 @@ extern "C" {
 #include "wf_sca/AdapterControl.hpp"
 #include "wf_sca/RemoteControl.hpp"
 #include "wf_sca/RemoteResource.hpp"
+#include "wf_sca/PlatformDeployment.hpp"         // SCA-REST hook: platform devices of the DCDs (SCA442, SCA438)
+#include "wf_sca/PlatformComponentFactory.hpp"   // SCA-REST hook
 
 namespace fw = wf_sca::framework;
 
@@ -194,10 +198,13 @@ void configureRemote(fw::RemoteResource &remote) {
          "ApplicationFactory.create initialized %s through its RemoteResource proxy: remote state %s",
          remote.identifier(), stateName(remote));
 
+    // create() configured the remote component with the assembly's values, as the local ones: whatever
+    // the remote process was started with (--set), the value is now the SAD's.
     CF::Status status = remote.query(entry("@PROP@"));
     const auto before = g_entry.value.@PROP_FIELD@;
-    step(status == CF::Status::OK, "RemoteResource(%s).query(@PROP@) -> %s, value @PROP_FMT@", remote.identifier(),
-         CF::to_string(status), @PROP_PRINT@(before));
+    step(status == CF::Status::OK && before == @PROP_SAD@,
+         "RemoteResource(%s).query(@PROP@) after create -> %s, value @PROP_FMT@ (the assembly's value)",
+         remote.identifier(), CF::to_string(status), @PROP_PRINT@(before));
 
     entry("@PROP@").items[0].value.@PROP_FIELD@ = @PROP_VALUE@;
     status = remote.configure(g_props);
@@ -215,6 +222,55 @@ void configureRemote(fw::RemoteResource &remote) {
 
     queryEverything(remote);
 }
+
+#define WF_SPLIT_HAS_CONNECTION @HAS_CONNECTION@
+#if WF_SPLIT_HAS_CONNECTION
+// A connection of the assembly from the remote component to a component of this process
+// (@CONNECTION@): the remote process has its sending end and switches the traffic, this process
+// records it. Through the application, then through the proxy's PortAccessor; a connection made at
+// run time to a port of this process is refused (the data path between processes is the model's).
+void connectionsAcrossProcesses(fw::RemoteResource &remote, fw::Application &application) {
+    const char *id = "@CONNECTION@";
+    CF::Status status = application.disconnect(id);
+    step(status == CF::Status::OK && !application.connected(id),
+         "ApplicationManager.disconnect(%s) -> %s: traffic cut in %s (sending end), recorded here", id,
+         CF::to_string(status), remote.controlLink().remoteProcess());
+    status = application.connect(id);
+    step(status == CF::Status::OK && application.connected(id), "ApplicationManager.connect(%s) -> %s: at both ends",
+         id, CF::to_string(status));
+
+    const CF::PortAccessor::ConnectionIdType named = {id, "@CONN_USES_PORT@"};
+    const CF::PortAccessor::Disconnections off = {&named, 1};
+    status = remote.disconnectPorts(off);
+    const bool cut = !application.connected(id);
+    CF::PortAccessor::ConnectionType again = {{id, "@CONN_USES_PORT@"}, {nullptr, nullptr, nullptr}};
+    const CF::PortAccessor::Connections on = {&again, 1, 1};
+    const CF::Status back = remote.connectUsesPorts(on);
+    step(status == CF::Status::OK && cut && back == CF::Status::OK && application.connected(id),
+         "RemoteResource(%s).disconnectPorts / connectUsesPorts(%s) -> %s / %s", remote.identifier(), id,
+         CF::to_string(status), CF::to_string(back));
+
+    static CF::PortAccessor::ConnectionType ports[fw::RemoteResource::MAX_PORTS];
+    CF::PortAccessor::Connections provided = {ports, 0, fw::RemoteResource::MAX_PORTS};
+    status = remote.getProvidesPorts(provided);
+    step(status == CF::Status::OK && (provided.length == 0 || ports[0].portReference.handle == remote.handle()),
+         "RemoteResource(%s).getProvidesPorts() -> %s: %u provides port(s)%s%s%s%s", remote.identifier(),
+         CF::to_string(status), static_cast<unsigned>(provided.length), provided.length != 0 ? ", first " : "",
+         provided.length != 0 ? ports[0].portConnectionId.portName : "", provided.length != 0 ? " of " : "",
+         provided.length != 0 ? ports[0].portReference.interfaceRepId : "");
+
+    CF::PortAccessor::ConnectionType cross = {{"wf_demo_runtime", "@CONN_USES_PORT@"},
+                                              {nullptr, wf_app_find(&wf_assembly_app, "@CONN_PEER@"), "@CONN_PEER_PORT@"}};
+    const CF::PortAccessor::Connections attempt = {&cross, 1, 1};
+    status = remote.connectUsesPorts(attempt);
+    step(status == CF::Status::INVALID_PORT &&
+             remote.lastInvalidConnection().errorCode == CF::PortAccessor::ERROR_INVALID_REFERENCE &&
+             application.connected(id),
+         "RemoteResource(%s).connectUsesPorts(new id -> @CONN_PEER@.@CONN_PEER_PORT@ of this process) refused -> %s, "
+         "errorCode %u (no data path made at run time between processes)", remote.identifier(), CF::to_string(status),
+         static_cast<unsigned>(remote.lastInvalidConnection().errorCode));
+}
+#endif
 
 // One ApplicationManager.start for the components of both processes, the waveform across the
 // domains, one ApplicationManager.stop.
@@ -281,7 +337,7 @@ int wf_main(int argc, char **argv) {
     bool up = step(g_node.boot(WF_PEER_WAIT_MS) == CF::FrameworkStatus::OK,
                    "Node.boot: process %s wired, data links to the other processes up", d.process);
     if (up) {
-        const wf_status st = fw::attachRemoteProcesses(WF_PEER_WAIT_MS);
+        const wf_status st = fw::attachRemoteProcesses(WF_PEER_WAIT_MS, &wf_assembly_app);
         up = step(st == WF_OK && fw::remoteControlActive(),
                   "attachRemoteProcesses: control link(s) %s.ctl.<process> open (shm_ring pair, RPMsg-style host "
                   "simulation) -> %s", d.model, wf_status_str(st));
@@ -312,6 +368,29 @@ int wf_main(int argc, char **argv) {
         fw::DeviceManager *manager = new (g_manager_storage + m * sizeof(fw::DeviceManager))
             fw::DeviceManager(g_node, entryOf);
         g_managers[g_manager_count++] = manager;
+        {   // SCA-REST hook: the platform devices of this manager's DCD, before its other devices: the board
+            // aggregate with its execute parameters (SCA442), the executable device through the DCD's
+            // platform component factory (DEVICE_ID, Composite_DEVICE_IOR; SCA449, SCA438)
+            const char *failed = nullptr;
+            CF::Status started = CF::Status::OK;
+            const CF::FrameworkStatus deployed = fw::platform::deployDevices(*manager, failed, started);
+            const CF::ComponentSequence registered = manager->registeredDevices();
+            char names[160] = "";
+            for (std::size_t i = 0; i < registered.length; i++) {
+                (void)std::snprintf(names + std::strlen(names), sizeof names - std::strlen(names), "%s%s",
+                                    i != 0 ? ", " : "", registered.items[i].identifier);
+            }
+            if (!step(deployed == CF::FrameworkStatus::OK && registered.length > 0,
+                      "DeviceManager(%s).deployPlatformDevices -> %s: registeredDevices %s", manager->label(),
+                      CF::to_string(deployed), names)) {
+                const fw::platform::DeviceEntry *entry = failed != nullptr ? fw::platform::findEntry(failed) : nullptr;
+                const fw::pcf::PlatformComponentFactory *factory = entry != nullptr && entry->factory != nullptr
+                    ? fw::pcf::factory(entry->factory) : nullptr;
+                wf_log("       reason: %s -> %s%s%s", failed != nullptr ? failed : "?", CF::to_string(started),
+                       factory != nullptr && factory->lastError().message != nullptr ? ": " : "",
+                       factory != nullptr && factory->lastError().message != nullptr ? factory->lastError().message : "");
+            }
+        }
         unsigned devices = 0;
         for (std::size_t i = 0; i < d.componentCount; i++) {
             const fw::ComponentEntry &c = d.components[i];
@@ -366,6 +445,9 @@ int wf_main(int argc, char **argv) {
     fw::RemoteResource *remote = fw::remoteProxy("@REMOTE_COMPONENT@");
     if (up && rpu != nullptr && remote != nullptr && application != nullptr) {
         configureRemote(*remote);
+#if WF_SPLIT_HAS_CONNECTION
+        connectionsAcrossProcesses(*remote, *application);
+#endif
         runAcrossDomains(*rpu, *remote, *application);
     } else {
         step(false, "remote component @REMOTE_COMPONENT@: no proxy over a control link, or no application");
