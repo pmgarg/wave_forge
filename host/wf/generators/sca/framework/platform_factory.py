@@ -798,7 +798,12 @@ CF::FrameworkStatus pcf::PlatformComponentFactory::createComponent(const char *c
     if (!initialized_ || entry_ == nullptr || node_ == nullptr) {
         return refuse(componentId, "the platform component factory is not initialised");
     }
+    if (componentId == nullptr || componentId[0] == '\0') {
+        return refuse("", "no component identifier");
+    }
     const ComponentEntry *target = node_->findComponent(componentId);
+    // A child platform device of the DCD (compositepartofdevice): the executable device of a CPU domain.
+    const platform::DeviceEntry *child = target == nullptr ? platform::findEntry(componentId) : nullptr;
     if (target != nullptr && !isDevice(target->type) && !isService(target->type)) {
         return refuse(componentId, "SCA416: a platform component factory deploys only devices and services");
     }
@@ -806,24 +811,54 @@ CF::FrameworkStatus pcf::PlatformComponentFactory::createComponent(const char *c
     for (std::size_t k = 0; k < entry_->componentCount; k++) {
         named = named || same(entry_->components[k], componentId);
     }
-    if (target == nullptr || !named) {
+    if ((target == nullptr && child == nullptr) || !named) {
         return refuse(componentId, "not a component of this factory (no componentfactoryref names it)");
     }
-    bool bad = false;
     for (std::size_t i = 0; i < qualifiers.length; i++) {
-        if (!knownQualifier(qualifiers.items[i].id)) {
-            return refuse(qualifiers.items[i].id, "qualifier not defined (the DCD has no factoryparam)");
+        const char *id = qualifiers.items[i].id;
+        if (id == nullptr || id[0] == '\0') {
+            return refuse(componentId, "a qualifier has no id");
+        }
+        for (std::size_t k = 0; k < i; k++) {
+            if (same(qualifiers.items[k].id, id)) {
+                return refuse(id, "qualifier given twice");
+            }
+        }
+        if (!knownQualifier(id) && findParam(componentId, id) == nullptr) {
+            return refuse(id, "unknown qualifier: not a factoryparam property of the component");
         }
     }
-    const bool device = isDevice(target->type);
+    bool bad = false;
+    const bool device = child != nullptr || isDevice(target->type);
     if (device) {   // SCA438
         const char *id = stringOf(qualifiers, QUALIFIER_DEVICE_ID, bad);
         if (bad || id == nullptr || !same(id, componentId)) {
             return refuse(componentId, "DEVICE_ID qualifier missing, no string, or not the componentinstantiation id");
         }
-        if (stringOf(qualifiers, QUALIFIER_COMPOSITE_DEVICE_IOR, bad) != nullptr
-            || stringOf(qualifiers, QUALIFIER_COMPOSITE_DEVICE_IOR_ALT, bad) != nullptr || bad) {
+        if (stringOf(qualifiers, QUALIFIER_SERVICE_NAME, bad) != nullptr || bad) {
+            return refuse(componentId, "SERVICE_NAME given for a device");
+        }
+        const char *composite = stringOf(qualifiers, QUALIFIER_COMPOSITE_DEVICE_IOR, bad);
+        const char *alternative = stringOf(qualifiers, QUALIFIER_COMPOSITE_DEVICE_IOR_ALT, bad);
+        if (bad || (composite != nullptr && alternative != nullptr)) {
+            return refuse(componentId, "composite device reference no string, or given in both spellings");
+        }
+        composite = composite != nullptr ? composite : alternative;
+        const platform::PlacementEntry *placement = child == nullptr ? platform::findPlacement(componentId) : nullptr;
+        const char *parent = child != nullptr ? child->parent : (placement != nullptr ? placement->parent : nullptr);
+        if (parent == nullptr && composite != nullptr) {
             return refuse(componentId, "composite device reference given: the DCD has no compositepartofdevice for it");
+        }
+        if (parent != nullptr && composite == nullptr) {
+            return refuse(componentId, "Composite_DEVICE_IOR missing: the DCD makes it part of an aggregate device");
+        }
+        if (parent != nullptr) {
+            CF::AggregateDevice *named_parent = static_cast<CF::AggregateDevice *>(
+                wf_sca::ObjectReferences::resolve(composite, wf_sca::ReferenceKind::AGGREGATE_DEVICE));
+            if (named_parent == nullptr || named_parent != platform::aggregateOf(parent)) {
+                return refuse(componentId, "Composite_DEVICE_IOR does not name the started aggregate device of its "
+                                           "compositepartofdevice");
+            }
         }
     } else {   // SCA439
         const char *name = stringOf(qualifiers, QUALIFIER_SERVICE_NAME, bad);
@@ -832,21 +867,46 @@ CF::FrameworkStatus pcf::PlatformComponentFactory::createComponent(const char *c
             || name[length + 1] == '\0') {
             return refuse(componentId, "SERVICE_NAME qualifier missing or not \"<usagename>\\<type>\"");
         }
+        if (stringOf(qualifiers, QUALIFIER_DEVICE_ID, bad) != nullptr
+            || stringOf(qualifiers, QUALIFIER_COMPOSITE_DEVICE_IOR, bad) != nullptr
+            || stringOf(qualifiers, QUALIFIER_COMPOSITE_DEVICE_IOR_ALT, bad) != nullptr || bad) {
+            return refuse(componentId, "a device qualifier given for a service");
+        }
+    }
+    for (std::size_t i = 0; i < qualifiers.length; i++) {   // SCA438 3. / SCA439 2.: factoryparam values
+        const FactoryParam *param = knownQualifier(qualifiers.items[i].id) ? nullptr
+            : findParam(componentId, qualifiers.items[i].id);
+        const char *why = param != nullptr ? checkParam(*param, qualifiers.items[i]) : nullptr;
+        if (why != nullptr) {
+            return refuse(qualifiers.items[i].id, why);
+        }
     }
     for (std::size_t i = 0; i < created_.length; i++) {
         if (same(created_.items[i].identifier, componentId)) {
             return refuse(componentId, "created already: the static image holds one instance");
         }
     }
-    wf_component *object = node_->runtimeComponent(*target);
-    if (target->local && object == nullptr) {
-        return refuse(componentId, "the process has no such component");
-    }
-    component = {target->identifier, target->softwareProfile, target->type, object};
-    if (!created_.push(component)) {
-        component = CF::ComponentType{};
+    if (created_.length == sizeof created_.items / sizeof created_.items[0]) {
         return refuse(componentId, "the factory's table is full");
     }
+    if (child != nullptr) {   // the factory starts the device: identifier, initialize, joins its parent
+        wf_sca::PlatformDevice *dev = platform::device(componentId);
+        if (dev == nullptr) {
+            return refuse(componentId, "the board has no such device");
+        }
+        const CF::Status started = wf_sca::applyExecParams(*dev, qualifiers);
+        if (started != CF::Status::OK) {
+            return refuse(componentId, "the device did not start (identifier, initialize or joining its parent)");
+        }
+        component = {child->identifier, child->profile, CF::ComponentEnumType::DEVICE_COMPONENT, dev};
+    } else {
+        wf_component *object = node_->runtimeComponent(*target);
+        if (target->local && object == nullptr) {
+            return refuse(componentId, "the process has no such component");
+        }
+        component = {target->identifier, target->softwareProfile, target->type, object};
+    }
+    (void)created_.push(component);
     node_->trace("createComponent", componentId, WF_OK, identifier_);
     return CF::FrameworkStatus::OK;
 }
@@ -914,21 +974,32 @@ const CF::Properties *pcf::execParams(const char *identifier) noexcept {
 }
 
 CF::Properties pcf::qualifiers(const ComponentEntry &component) noexcept {
-    CF::DataType &item = g_qualifier_items[0];
-    item = CF::DataType{};
-    item.type = CF::PropertyType::STRING;
-    if (isService(component.type)) {   // SCA439: "<usagename>\<type>"
+    CF::Properties out = {g_qualifier_items, 0, kQualifierCapacity};
+    if (isService(component.type)) {   // SCA439 1.: "<usagename>\<type>"
         (void)std::snprintf(g_service_name, sizeof g_service_name, "%s\\%s", component.identifier,
                             component.componentType != nullptr ? component.componentType : "service");
-        item.id = QUALIFIER_SERVICE_NAME;
-        item.data = g_service_name;
-        item.bytes = std::strlen(g_service_name) + 1;
-    } else {   // SCA438: DEVICE_ID; no Composite_DEVICE_IOR (no compositepartofdevice)
-        item.id = QUALIFIER_DEVICE_ID;
-        item.data = const_cast<char *>(component.identifier);
-        item.bytes = std::strlen(component.identifier) + 1;
+        putString(out, QUALIFIER_SERVICE_NAME, g_service_name);
+    } else {   // SCA438 1., and 2. when the DCD makes it part of an aggregate device that is started
+        putString(out, QUALIFIER_DEVICE_ID, component.identifier);
+        const platform::PlacementEntry *placement = platform::findPlacement(component.identifier);
+        if (placement != nullptr && placement->parent != nullptr
+            && platform::aggregateReference(placement->parent, g_composite, sizeof g_composite)) {
+            putString(out, QUALIFIER_COMPOSITE_DEVICE_IOR, g_composite);
+        }
     }
-    return {g_qualifier_items, 1, 1};
+    putFactoryParams(out, component.identifier);   // SCA438 3. / SCA439 2.
+    return out;
+}
+
+CF::Properties pcf::childQualifiers(const char *identifier, const char *composite) noexcept {
+    CF::Properties out = {g_qualifier_items, 0, kQualifierCapacity};
+    putString(out, QUALIFIER_DEVICE_ID, identifier);   // SCA438 1.
+    if (composite != nullptr && std::strlen(composite) < sizeof g_composite) {   // SCA438 2.
+        std::memcpy(g_composite, composite, std::strlen(composite) + 1);
+        putString(out, QUALIFIER_COMPOSITE_DEVICE_IOR, g_composite);
+    }
+    putFactoryParams(out, identifier);   // SCA438 3.
+    return out;
 }
 
 bool pcf::belongsTo(const char *deviceManager, const char *identifier) noexcept {
@@ -958,9 +1029,12 @@ def source(fw, factories: list[dict]) -> str:
              "//",
              f"// Generated by WaveForge {fw.tool} (SCA backend, framework facade). Do not edit.",
              "// The tables are read from the generated DCDs (componentplacement of",
-             f"// {FACTORY_SPD}, componentfactoryref). SCA 4.1-aligned, not assessed.",
+             f"// {FACTORY_SPD}, componentfactoryref, componentfactoryproperties), the PRFs",
+             "// (factoryparam values) and the model (the factoryparam values the image is built with).",
+             "// SCA 4.1-aligned, not assessed.",
              '#include "wf_sca/PlatformComponentFactory.hpp"', "",
-             "#include <cstdio>", "#include <cstring>", "#include <new>", "",
+             "#include <cerrno>", "#include <cfloat>", "#include <cmath>", "#include <cstdint>", "#include <cstdio>",
+             "#include <cstdlib>", "#include <cstring>", "#include <new>", "",
              '#include "wf_sca/ExecParams.hpp"', '#include "wf_sca/PlatformDeployment.hpp"', "",
              "using namespace wf_sca::framework;", "", "namespace {", ""]
     for n, f in enumerate(factories):
@@ -977,7 +1051,35 @@ def source(fw, factories: list[dict]) -> str:
         lines += ["// No DCD places a platform component factory: the table is empty.",
                   "const pcf::FactoryEntry k_factories[1] = {{nullptr, nullptr, nullptr, nullptr, nullptr, 0}};"]
         tables = "k_factories, 0"
-    lines += [f"const pcf::Tables k_tables = {{{tables}}};", "", "}  // namespace"]
+    params = declared_params(fw, factories)
+    if params:
+        lines += ["// The factoryparam properties of the components the factories create (model kind factoryparam,",
+                  "// scalar or string) and the value the process is built with.",
+                  "const pcf::FactoryParam k_params[] = {"]
+        for p in params:
+            lines.append(f"    {{{c_string(p['component'])}, {c_string(p['id'])}, {WF_TYPES[p['type']]}, "
+                         f"{p['max_length']}u, {c_string(p['min'])}, {c_string(p['max'])}, {c_string(p['value'])}}},")
+        lines.append("};")
+        tables += ", k_params, sizeof k_params / sizeof k_params[0]"
+    else:
+        lines.append("// No component a factory creates has a factoryparam property.")
+        tables += ", nullptr, 0"
+    values = [v for f in factories for v in f["values"]]
+    if values:
+        lines += ["// The factoryparam values the DCDs give (componentfactoryproperties, componentproperties, PRF).",
+                  "const pcf::QualifierValue k_values[] = {"]
+        for v in values:
+            lines.append(f"    {{{c_string(v['component'])}, {c_string(v['id'])}, {c_string(v['value'])}, "
+                         f"{c_string(v['source'])}}},")
+        lines.append("};")
+        tables += ", k_values, sizeof k_values / sizeof k_values[0]"
+    else:
+        lines.append("// No DCD gives a factoryparam value.")
+        tables += ", nullptr, 0"
+    most = max([sum(1 for v in values if v["component"] == c) for f in factories for c in f["components"]] + [0])
+    lines += [f"const pcf::Tables k_tables = {{{tables}}};",
+              "// DEVICE_ID or SERVICE_NAME, Composite_DEVICE_IOR, and the most factoryparam values of one component",
+              f"constexpr std::size_t kQualifierCapacity = {2 + most};", "", "}  // namespace"]
     return "\n".join(lines) + "\n" + SOURCE.replace("@FACTORY_SPD@", FACTORY_SPD)
 
 

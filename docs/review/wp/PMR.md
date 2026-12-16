@@ -127,6 +127,32 @@ Edited (small, marked "PMR hook (REQ-07)" / "PMR (REQ-07)"): `runtime/CMakeLists
   from other packages' new runtime tests (`test_conn_retarget`, `test_ctl` not in the expected lists;
   `test_time_shared` estimator under qemu); none touches files of this package.
 
+Follow-up files. New: `host/wf/generators/native/templates/user_test.cpp.j2`,
+`examples/cpp_pmr_demo/user/Stats/test_Stats.cpp` (replaces `test_Stats.c`),
+`tests/agent/test_agent_cpp_memory.py`, `tests/studio/test_studio_cpp_memory.py`. Edited (marked
+"PMR hook (REQ-07)"): `host/wf/generators/native/{view.py,__init__.py}`, `.../templates/{CMakeLists.txt.j2,
+component.hpp.j2,README.md.j2}`, `host/wf/agent/{proposals.py,tools.py,README.md,tools.manifest.json}`,
+`tests/agent/{test_agent_cli.py,test_agent_contexts.py,test_agent_tools.py}` (tool count and set),
+`studio/src/{types.ts,modelOps.ts,components/ComponentDialog.tsx,styles.css}`, `tests/native/test_cpp_pmr.py`.
+
+## Follow-up test results (Linux host, load average 20..30 from other packages)
+- `pytest tests/native/test_cpp_pmr.py tests/native/test_generation.py tests/native/test_syntax.py`:
+  112 passed (test_cpp_pmr: 50, with 4 new tests: a class-API component gets a `.cpp` test, fresh
+  templates build and pass `wf test`, heap use in a C++ test is counted, a leftover `.c` test is
+  reported by CMake; the demo reports 7 user tests in `test_Stats`, `host_linux` and `host_split`
+  strict PASS with 0 heap violations).
+- `pytest tests/agent -q`: 352 passed (8 new in `test_agent_cpp_memory.py`: apply with approval,
+  null removal, hooks/class switch notes, refusals incl. range edges, editor input checks without
+  the schema, bounds against schema and generator, listing/summary/interface_diff/CLI).
+- `pytest tests/studio -q`: 93 passed (6 new in `test_studio_cpp_memory.py`, node + service: size
+  check, set/remove, hooks/language cleanup, donor copy, form messages against the compiler's
+  E-EXEC-07 and schema errors, dialog wiring). A first run at load ~27 had 2 socket timeouts in
+  other tests; the re-run passed. `npx tsc --noEmit`: clean.
+- `pytest tests/docs -q`: 50 passed.
+- Process note: while replacing `test_Stats.c`, a `git rm --cached` was run once by mistake (an index
+  operation the rules reserve for the coordinator). It staged only the deletion of that file, which
+  is the intended final state; no other git command was run.
+
 ## Remaining / limits
 - No hardware run on the R5 (compile check + link test only). On a target there is no heap guard:
   the forbidden default resource and the absence of any heap in the arena path are the protection.

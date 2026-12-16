@@ -384,6 +384,29 @@ def test_client_fails_when_the_expected_traffic_does_not_arrive(corba_build, tmp
     assert code == 0, server.output()
 
 
+def test_stop_and_release_while_the_traffic_runs(corba_build, tmp_path):
+    """STOP-BUG: application.stop after 300 ms, while the 2000 PDUs (at least 500 ms) are still under
+    way. The stop and the releaseObject succeed and every component ends released; that the run was
+    incomplete is the application's verdict, not a failed stop."""
+    server = Server(corba_build["server"], tmp_path / "run")
+    try:
+        client = run_client(corba_build["client"], server, ["--run-ms", "300"])
+        code = server.wait_exit()
+    finally:
+        server.close()
+    log = steps(client.stdout)
+    assert log["application.stop"][0] == "ok", client.stdout + server.output()
+    assert log["application.releaseObject"][0] == "ok", client.stdout + server.output()
+    assert client.returncode == 0 and client.stdout.strip().splitlines()[-1] == "RESULT ok", client.stdout
+    result = server.result()
+    assert "failed_step" not in result, server.output()
+    assert {i["state"] for i in result["instances"].values()} == {"RELEASED"}, result["instances"]
+    pdus_ok = result["instances"]["app"]["properties"]["pdus_ok"]
+    assert 0 < pdus_ok < PDUS
+    assert result["result"] == "failed" and "incomplete" in result["result_reason"], server.output()
+    assert code == 1 and result["heap_violations"] == 0
+
+
 def test_client_fails_without_a_server(corba_build, tmp_path):
     run = subprocess.run([str(corba_build["client"]), "--ior-file", str(tmp_path / "nothing.ior"),
                           "--wait-server-ms", "300"], capture_output=True, text=True, timeout=60)

@@ -31,6 +31,12 @@ typedef struct {
     _Atomic uint64_t out_of_range_messages; /* WINNF-XCVR2: messages outside their declared field ranges */
 {% endif %}
     _Atomic uint64_t skipped_timer_calls;   /* timer calls not handed to a hook: the gate was closed */
+    /* STOP-BUG: why stops failed. A stop fails when on_stop returns an error (refused), or when a
+     * handler or timer hook of the instance is still running after STOP_DRAIN_TIMEOUT_US. */
+    _Atomic uint64_t stops_refused;         /* stops that on_stop refused */
+    _Atomic uint64_t stop_drain_timeouts;   /* stops given up: a call did not return in time */
+    _Atomic int last_stop_failure;          /* wf_status of the last failed stop; WF_OK: none since start */
+    _Atomic bool last_stop_drain;           /* the last failed stop was a drain timeout (else refused) */
     {{ c.id }}_state state;          /* user state, by value */
 } {{ c.id }}_data;
 

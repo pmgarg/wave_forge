@@ -75,6 +75,7 @@ export function interfaceLabel(iface: Interface | undefined): string {
     const ops = iface.operations ?? [];
     return ops.length === 1 ? `${ops[0].id}()` : `${ops.length} operations`;
   }
+  if (iface.style === "stream") return streamLabel(iface);   // XCVR2 hook
   return iface.message ?? "";
 }
 
@@ -82,6 +83,7 @@ export function interfaceLabel(iface: Interface | undefined): string {
 export function interfaceDetail(iface: Interface | undefined): string {
   if (!iface) return "";
   if (iface.style === "push" || !iface.style) return `push of ${iface.message ?? "?"}`;
+  if (iface.style === "stream") return streamDetail(iface);   // XCVR2 hook
   return operationsOf(iface).map((op) => `${op.id}: ${op.request}${op.reply ? ` \u2192 reply ${op.reply}` : " (no reply)"}`).join("; ");
 }
 
@@ -97,8 +99,9 @@ export function interfaceMessages(iface: Interface): string[] {
  */
 export function handlerIdsOfPort(interfaces: Interface[], port: Port): { id: string; note: string }[] {
   const iface = interfaces.find((i) => i.id === port.interface);
-  if (!iface || iface.style === "push" || !iface.style) {
-    return port.direction === "provides" ? [{ id: port.id, note: iface?.message ?? "" }] : [];
+  if (!iface || iface.style === "push" || !iface.style || iface.style === "stream") {   // XCVR2 hook: a stream is one-way, like push
+    const note = iface?.style === "stream" ? streamBlockId(iface) : iface?.message ?? "";
+    return port.direction === "provides" ? [{ id: port.id, note }] : [];
   }
   return operationsOf(iface).flatMap((op) => (port.direction === "provides"
     ? [{ id: `${port.id}_${op.id}`, note: `request ${op.request}` }]
@@ -707,4 +710,90 @@ export function laneLayout(instances: Instance[], connections: Connection[], lan
     positions[inst.id] = { x: 44 + r * 380, y: LANE_PAD + n * LANE_SLOT };
   }
   return positions;
+}
+
+/* ---- XCVR2 hook: interface style stream (host/wf/streams.py) ---------------------------------------------- */
+
+/** Sample types of a stream: complex 16-bit or 32-bit integers, complex 32-bit floats (types.ts SAMPLE_TYPES). */
+export const STREAM_SAMPLE_TYPES = ["ci16", "ci32", "cf32"] as const;
+/** What a new stream starts with: 256 ci16 samples per block at 1 MHz. */
+export const STREAM_DEFAULTS = { sample_type: "ci16", block_samples: 256, rate_hz: 1_000_000 } as const;
+/** Largest block: 2 * block_samples I/Q values must fit an array field (65535 elements). */
+export const STREAM_MAX_BLOCK_SAMPLES = 32767;
+
+/** The id of the message the compiler generates for a stream interface. */
+export function streamBlockId(iface: Interface): string {
+  return `${iface.id}Block`;
+}
+
+function rateText(hz: number | undefined): string {
+  if (hz === undefined || !Number.isFinite(hz)) return "?";
+  if (hz >= 1e6) return `${+(hz / 1e6).toPrecision(6)} MHz`;
+  if (hz >= 1e3) return `${+(hz / 1e3).toPrecision(6)} kHz`;
+  return `${hz} Hz`;
+}
+
+/** Short label of a stream: sample type, block size and rate. */
+export function streamLabel(iface: Interface): string {
+  return `${iface.sample_type ?? "?"} ×${iface.block_samples ?? "?"} @ ${rateText(iface.rate_hz)}`;
+}
+
+/** Tooltip of a stream: what the generated message holds. */
+export function streamDetail(iface: Interface): string {
+  return `stream of ${iface.sample_type ?? "?"} samples at ${rateText(iface.rate_hz)}, up to ${iface.block_samples ?? "?"} per block `
+    + `(generated message ${streamBlockId(iface)}: channel, flags, burst_id, block_seq, first_sample, time_ns, count, iq)`;
+}
+
+/** Check of the block size field: a whole number 1..32767. */
+export function checkBlockSamples(text: string): { ok: true; value: number } | { ok: false; error: string } {
+  const trimmed = text.trim();
+  if (!/^\d+$/.test(trimmed)) return { ok: false, error: "a whole number of samples is required" };
+  const value = Number(trimmed);
+  if (value < 1 || value > STREAM_MAX_BLOCK_SAMPLES) return { ok: false, error: `1..${STREAM_MAX_BLOCK_SAMPLES} samples per block` };
+  return { ok: true, value };
+}
+
+/** Check of the sample rate field: a finite number above 0 (Hz). */
+export function checkSampleRate(text: string): { ok: true; value: number } | { ok: false; error: string } {
+  const parsed = checkScalar("f64", text);
+  if (!parsed.ok) return parsed;
+  if (!(parsed.value > 0)) return { ok: false, error: "the sample rate must be above 0 Hz" };
+  return parsed;
+}
+
+/** Problems of a stream interface as the compiler would see them (schema keys and rule E-STREAM-01), or []. */
+export function streamProblems(model: Model, iface: Interface): string[] {
+  if (iface.style !== "stream") return [];
+  const out: string[] = [];
+  if (!STREAM_SAMPLE_TYPES.includes(iface.sample_type as never)) out.push("sample_type must be ci16, ci32 or cf32");
+  if (!Number.isInteger(iface.block_samples) || iface.block_samples! < 1 || iface.block_samples! > STREAM_MAX_BLOCK_SAMPLES) {
+    out.push(`block_samples must be a whole number 1..${STREAM_MAX_BLOCK_SAMPLES}`);
+  }
+  if (typeof iface.rate_hz !== "number" || !(iface.rate_hz > 0)) out.push("rate_hz must be above 0");
+  const block = streamBlockId(iface);
+  if (model.messages.some((m) => m.id === block)) out.push(`message '${block}' already exists: the stream generates it (E-STREAM-01)`);
+  if (block.length > 64) out.push(`the generated message id '${block}' is longer than 64 characters (E-STREAM-01)`);
+  return out;
+}
+
+/**
+ * Change the style of an interface in place, keeping what it carried where the new style has a place for it:
+ * push, request_reply and operations share their messages; a stream has no message (it is generated) and
+ * gets STREAM_DEFAULTS, or keeps its sample keys; leaving stream for another style starts from `firstMessage`.
+ */
+export function setInterfaceStyle(target: Interface, next: Interface["style"], firstMessage: string): void {
+  const seed = target.message ?? target.request ?? target.operations?.[0]?.request ?? firstMessage;
+  const reply = target.reply ?? target.operations?.[0]?.reply ?? seed;
+  const stream = { sample_type: target.sample_type, block_samples: target.block_samples, rate_hz: target.rate_hz };
+  delete target.message; delete target.request; delete target.reply; delete target.operations;
+  delete target.sample_type; delete target.block_samples; delete target.rate_hz;
+  target.style = next;
+  if (next === "push") target.message = seed;
+  else if (next === "request_reply") { target.request = seed; target.reply = reply; }
+  else if (next === "operations") target.operations = [{ id: "call", request: seed, reply }];
+  else {
+    target.sample_type = (stream.sample_type ?? STREAM_DEFAULTS.sample_type) as Interface["sample_type"];
+    target.block_samples = stream.block_samples ?? STREAM_DEFAULTS.block_samples;
+    target.rate_hz = stream.rate_hz ?? STREAM_DEFAULTS.rate_hz;
+  }
 }

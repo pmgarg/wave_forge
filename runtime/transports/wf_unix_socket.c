@@ -5,12 +5,26 @@
  * default address is in the abstract namespace ("\0wf.<endpoint>.<WF_RUN_ID>");
  * a wf_unix_socket_config with a directory selects a filesystem socket.
  * Intended for control and event links: the kernel socket buffer, not
- * queue_depth, bounds what is in flight. */
+ * queue_depth, bounds what is in flight.
+ *
+ * R20 peer liveness (heartbeat()). Each end sends an 8-byte control record to the other,
+ * at most every UDS_BEAT_INTERVAL_US and only while its previous records have been read
+ * (so beats never pile up in the socket buffer). The sender's records travel with the
+ * data and are skipped by try_recv; the receiver's travel the otherwise unused reverse
+ * direction and are read by the sender's heartbeat(). A data frame also counts as a beat
+ * of the sender. stop() and release() send a goodbye record first, so an orderly close
+ * (CLOSED) is told apart from a hang-up: end of stream, ECONNRESET or EPIPE without a
+ * goodbye, which heartbeat() reports at once as WF_IO (the watch: PEER_LOST). A peer that
+ * is alive but hung sends no beats: the watch reports it lost after its timeout. A new
+ * connection after a loss (the peer process restarted) resumes the beats (peer_back); the
+ * sender's heartbeat() accepts or connects it even while no data is sent. heartbeat() runs
+ * on another thread than the data path: every use of the fd is under `lock`. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <poll.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -22,6 +36,14 @@
 #define UDS_STATE_MAGIC 0x57465553u /* "WFUS" */
 #define UDS_CONNECT_RETRY_US 1000u
 #define UDS_EMPTY_AT_EOF 16u /* empty records skipped after the peer hung up before the stream is taken as ended */
+/* R20 control records: 8 bytes (shorter than any frame header), a magic and its complement. */
+#define UDS_CTRL_BYTES 8u
+#define UDS_CTRL_BEAT 0x57464842u    /* "WFHB" */
+#define UDS_CTRL_GOODBYE 0x57464259u /* "WFBY" */
+#define UDS_BEAT_INTERVAL_US 20000u
+#define UDS_REVERSE_MAX 64u          /* records the sender's heartbeat() reads per call */
+
+typedef enum { UDS_END_NONE = 0, UDS_END_LOCAL, UDS_END_GOODBYE, UDS_END_HANGUP } uds_end;
 
 typedef struct {
     uint32_t magic;
@@ -35,6 +57,14 @@ typedef struct {
     bool had_peer;
     bool stopped;                 /* between stop() and the next start(): no connect, no accept */
     _Atomic uint64_t sent, received, full, malformed, unavailable, resets;
+    /* R20, all under lock: beats of the peer seen on this end (monotonic across connections),
+     * a goodbye seen on the current connection, why the last connection ended. */
+    uint64_t peer_beats;
+    uint64_t last_beat_tx_us;
+    bool goodbye_seen;
+    uds_end end;
+    wf_osal_lock lock;
+    bool lock_ready;
 } uds_state;
 
 _Static_assert(sizeof(uds_state) <= WF_TRANSPORT_STATE_MAX_BYTES, "unix_socket state size");
@@ -46,6 +76,111 @@ static void close_fd(int *fd)
         (void)close(*fd);
         *fd = -1;
     }
+}
+
+static inline void uds_lock(uds_state *s) { wf_osal_lock_acquire(&s->lock); }
+static inline void uds_unlock(uds_state *s) { wf_osal_lock_release(&s->lock); }
+
+static void ctrl_record(uint8_t rec[UDS_CTRL_BYTES], uint32_t kind)
+{
+    wf_wr_u32le(rec, kind);
+    wf_wr_u32le(rec + 4, ~kind);
+}
+
+/* UDS_CTRL_BEAT, UDS_CTRL_GOODBYE, or 0 for anything else. */
+static uint32_t ctrl_kind(const uint8_t *rec, size_t len)
+{
+    if (len != UDS_CTRL_BYTES) {
+        return 0u;
+    }
+    const uint32_t kind = wf_rd_u32le(rec);
+    if (wf_rd_u32le(rec + 4) != ~kind || (kind != UDS_CTRL_BEAT && kind != UDS_CTRL_GOODBYE)) {
+        return 0u;
+    }
+    return kind;
+}
+
+/* The other end has closed (or the poll failed): a zero-length read is the end of the stream. */
+static bool fd_hung_up(int fd)
+{
+    struct pollfd pfd = { .fd = fd, .events = POLLIN | POLLRDHUP, .revents = 0 };
+    int rc;
+    do {
+        rc = poll(&pfd, 1, 0);
+    } while (rc < 0 && errno == EINTR);
+    return rc < 0 || (pfd.revents & (POLLHUP | POLLRDHUP | POLLERR | POLLNVAL)) != 0;
+}
+
+/* Under lock: the current connection is over; `why` is kept for heartbeat(). */
+static void end_connection(uds_state *s, uds_end why)
+{
+    close_fd(&s->fd);
+    s->end = why;
+}
+
+/* Under lock: one control record to the other end. A beat only once the interval has passed
+ * and everything sent before has been read (so beats never fill the socket buffer); a
+ * goodbye always. Failures are left to the data path and the next heartbeat. */
+static void send_ctrl(uds_state *s, uint32_t kind, uint64_t now_us)
+{
+    if (s->fd < 0) {
+        return;
+    }
+    if (kind == UDS_CTRL_BEAT) {
+        int queued = 0;
+        if ((s->last_beat_tx_us != 0u && now_us - s->last_beat_tx_us < UDS_BEAT_INTERVAL_US) ||
+            ioctl(s->fd, TIOCOUTQ, &queued) != 0 || queued > 0) {
+            return;
+        }
+        s->last_beat_tx_us = now_us;
+    }
+    uint8_t rec[UDS_CTRL_BYTES];
+    ctrl_record(rec, kind);
+    ssize_t n;
+    do {
+        n = send(s->fd, rec, sizeof(rec), MSG_DONTWAIT | MSG_NOSIGNAL);
+    } while (n < 0 && errno == EINTR);
+}
+
+/* Sender side, under lock: reads the receiver's control records (the reverse direction
+ * carries nothing else). True when the connection has ended: the end of the stream, or an
+ * error once the queued records are read. */
+static bool read_reverse(uds_state *s)
+{
+    uint8_t rec[16];
+    bool reset = false;
+    for (uint32_t i = 0u; i < UDS_REVERSE_MAX; i++) {
+        ssize_t n;
+        do {
+            n = recv(s->fd, rec, sizeof(rec), MSG_DONTWAIT | MSG_TRUNC);
+        } while (n < 0 && errno == EINTR);
+        if (n > 0) {
+            const uint32_t kind = ((size_t)n <= sizeof(rec)) ? ctrl_kind(rec, (size_t)n) : 0u;
+            if (kind == UDS_CTRL_BEAT) {
+                s->peer_beats++;
+            } else if (kind == UDS_CTRL_GOODBYE) {
+                s->goodbye_seen = true;
+            } else {
+                atomic_fetch_add_explicit(&s->malformed, 1u, memory_order_relaxed);
+            }
+            continue;
+        }
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                return false;
+            }
+            if (errno == ECONNRESET && !reset) {
+                reset = true; /* reported once, ahead of the records still queued */
+                continue;
+            }
+            return true;
+        }
+        if (fd_hung_up(s->fd)) {
+            return true; /* the end of the stream */
+        }
+        atomic_fetch_add_explicit(&s->malformed, 1u, memory_order_relaxed); /* an empty record */
+    }
+    return false;
 }
 
 static wf_status uds_init(void *state, const wf_transport_config *cfg)
@@ -86,6 +221,10 @@ static wf_status uds_init(void *state, const wf_transport_config *cfg)
         s->addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1u + nlen);
         s->abstract = true;
     }
+    if (wf_osal_lock_init(&s->lock) != WF_OK) {
+        return WF_IO;
+    }
+    s->lock_ready = true;
     s->magic = UDS_STATE_MAGIC;
     if (!s->owner) {
         return WF_OK;
@@ -93,20 +232,26 @@ static wf_status uds_init(void *state, const wf_transport_config *cfg)
     int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         s->magic = 0u;
+        s->lock_ready = false;
+        wf_osal_lock_destroy(&s->lock);
         return WF_IO;
     }
     if (!s->abstract) {
         (void)unlink(s->addr.sun_path);
     }
     if (bind(fd, (const struct sockaddr *)&s->addr, s->addr_len) != 0 || listen(fd, 1) != 0) {
+        const int err = errno;
         (void)close(fd);
         s->magic = 0u;
-        return (errno == EADDRINUSE) ? WF_STATE : WF_IO;
+        s->lock_ready = false;
+        wf_osal_lock_destroy(&s->lock);
+        return (err == EADDRINUSE) ? WF_STATE : WF_IO;
     }
     s->listen_fd = fd;
     return WF_OK;
 }
 
+/* Under lock. */
 static wf_status uds_connect(uds_state *s)
 {
     if (s->stopped) {
@@ -146,6 +291,9 @@ static wf_status uds_connect(uds_state *s)
         atomic_fetch_add_explicit(&s->resets, 1u, memory_order_relaxed);
     }
     s->had_peer = true;
+    s->goodbye_seen = false; /* R20: a new connection, a new peer */
+    s->end = UDS_END_NONE;
+    s->last_beat_tx_us = 0u;
     return WF_OK;
 }
 
@@ -155,22 +303,18 @@ static wf_status uds_start(void *state)
     if (s == NULL || s->magic != UDS_STATE_MAGIC) {
         return WF_INVALID;
     }
+    uds_lock(s);
     if (!s->owner) {
         s->last_try_us = 0u;
     }
     s->stopped = false;
-    return uds_connect(s);
+    const wf_status st = uds_connect(s);
+    uds_unlock(s);
+    return st;
 }
 
-static wf_status uds_try_send(void *state, const uint8_t *frame, size_t len)
+static wf_status send_locked(uds_state *s, const uint8_t *frame, size_t len)
 {
-    uds_state *s = (uds_state *)state;
-    if (s == NULL || s->magic != UDS_STATE_MAGIC || frame == NULL || !s->sender) {
-        return WF_INVALID; /* one direction per link, as configured */
-    }
-    if (len > s->max_frame_bytes) {
-        return WF_TOO_SMALL;
-    }
     wf_status st = uds_connect(s);
     if (st != WF_OK) {
         atomic_fetch_add_explicit(&s->unavailable, 1u, memory_order_relaxed);
@@ -192,20 +336,36 @@ static wf_status uds_try_send(void *state, const uint8_t *frame, size_t len)
         return WF_FULL;
     }
     if (errno == EPIPE || errno == ECONNRESET || errno == ENOTCONN) {
-        close_fd(&s->fd); /* peer went away; reconnect on a later call */
+        /* peer went away; reconnect on a later call. Its goodbye, if it sent one, is still
+         * queued in the reverse direction: read it to tell a close from a hang-up (R20). */
+        (void)read_reverse(s);
+        end_connection(s, s->goodbye_seen ? UDS_END_GOODBYE : UDS_END_HANGUP);
         atomic_fetch_add_explicit(&s->unavailable, 1u, memory_order_relaxed);
         return WF_UNAVAILABLE;
     }
     return (errno == EMSGSIZE) ? WF_TOO_SMALL : WF_IO;
 }
 
-static wf_status uds_try_recv(void *state, uint8_t *frame, size_t cap, size_t *len)
+static wf_status uds_try_send(void *state, const uint8_t *frame, size_t len)
 {
     uds_state *s = (uds_state *)state;
-    if (s == NULL || s->magic != UDS_STATE_MAGIC || frame == NULL || len == NULL || s->sender) {
+    if (s == NULL || s->magic != UDS_STATE_MAGIC || frame == NULL || !s->sender) {
         return WF_INVALID; /* one direction per link, as configured */
     }
-    *len = 0u;
+    if (len > s->max_frame_bytes) {
+        return WF_TOO_SMALL;
+    }
+    if (ctrl_kind(frame, len) != 0u) {
+        return WF_INVALID; /* would read as a control record (no frame is this short) */
+    }
+    uds_lock(s);
+    const wf_status st = send_locked(s, frame, len);
+    uds_unlock(s);
+    return st;
+}
+
+static wf_status recv_locked(uds_state *s, uint8_t *frame, size_t cap, size_t *len)
+{
     wf_status st = uds_connect(s);
     if (st != WF_OK) {
         atomic_fetch_add_explicit(&s->unavailable, 1u, memory_order_relaxed);

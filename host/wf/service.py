@@ -170,6 +170,13 @@ def _link_message(iface: dict | None, messages: dict) -> dict | None:
     against the transport by the compiler on its own lowered connection)."""
     if not iface:
         return None
+    if iface.get("style") == "stream":   # XCVR2 hook: the generated sample block message (wf.streams)
+        from .streams import block_message
+        try:
+            block = block_message(iface)
+        except (KeyError, TypeError, ValueError):
+            return None
+        return {"id": block["id"], "max_wire_bytes": message_layout(block)["max_wire_bytes"]}
     if iface.get("style", "push") == "push":
         message = messages.get(iface.get("message"))
         return {"id": message["id"], "max_wire_bytes": message_layout(message)["max_wire_bytes"]} if message else None
@@ -187,7 +194,9 @@ def _link_interface(iface: dict | None) -> dict | None:
     if not iface:
         return None
     out = {"id": iface.get("id"), "style": iface.get("style", "push")}
-    if out["style"] != "push":
+    if out["style"] == "stream":   # XCVR2 hook: a stream is one-way, like push
+        out.update({k: iface[k] for k in ("sample_type", "block_samples", "rate_hz") if k in iface})
+    elif out["style"] != "push":
         out["operations"] = [{"id": op["id"], "request": op["request"], "reply": op.get("reply")}
                              for op in _link_operations(iface)]
     return out
