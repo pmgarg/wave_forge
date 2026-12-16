@@ -16,7 +16,8 @@ test: $(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo $(OBJ_DIR)/wf_axis_register_slice/Vw
       $(OBJ_DIR)/wf_cmd_mailbox/Vwf_cmd_mailbox \
       $(OBJ_DIR)/wf_axis_stamp/Vwf_axis_stamp \
       $(OBJ_DIR)/wf_axil_time_counter_coupled/Vwf_axil_time_counter \
-      $(OBJ_DIR)/wf_axil_time_counter_incr/Vwf_axil_time_counter
+      $(OBJ_DIR)/wf_axil_time_counter_incr/Vwf_axil_time_counter \
+      $(OBJ_DIR)/wf_divu/Vwf_divu $(OBJ_DIR)/wf_axis_msg_out/Vwf_axis_msg_out
 	$(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo
 	$(OBJ_DIR)/wf_sync_fifo_reg/Vwf_sync_fifo
 	$(OBJ_DIR)/wf_sync_fifo_auto/Vwf_sync_fifo
@@ -27,6 +28,8 @@ test: $(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo $(OBJ_DIR)/wf_axis_register_slice/Vw
 	$(OBJ_DIR)/wf_axis_stamp/Vwf_axis_stamp
 	$(OBJ_DIR)/wf_axil_time_counter_coupled/Vwf_axil_time_counter
 	$(OBJ_DIR)/wf_axil_time_counter_incr/Vwf_axil_time_counter
+	$(OBJ_DIR)/wf_divu/Vwf_divu
+	$(OBJ_DIR)/wf_axis_msg_out/Vwf_axis_msg_out
 
 $(OBJ_DIR)/wf_sync_fifo/Vwf_sync_fifo: $(HDL)/wf_sync_fifo.sv $(TB)/tb_wf_sync_fifo.cpp
 	@mkdir -p $(OBJ_DIR)/wf_sync_fifo
@@ -94,6 +97,24 @@ $(OBJ_DIR)/wf_axil_time_counter_incr/Vwf_axil_time_counter: $(AXIL_TIME) $(TB)/t
 	$(VERILATOR) $(VFLAGS) -GHOST_COUPLED=0 -GRESET_INCR=32\'h0A000000 --Mdir $(OBJ_DIR)/wf_axil_time_counter_incr \
 	    -CFLAGS "-DTB_COUPLED=0 -DTB_RESET_INCR=0x0A000000u -DTB_NAME=tb_wf_axil_time_counter_incr" \
 	    --top-module wf_axil_time_counter $(AXIL_TIME) $(TB)/tb_wf_axil_time_counter.cpp
+
+# FPGA-XCVR: sequential divider and message-to-stream queue of the FPGA Transceiver (lint is fatal)
+$(OBJ_DIR)/wf_divu/Vwf_divu: $(HDL)/wf_divu.sv $(TB)/tb_wf_divu.cpp
+	@mkdir -p $(OBJ_DIR)/wf_divu
+	$(VERILATOR) --lint-only -Wall -GN=64 -GD=32 --top-module wf_divu $(HDL)/wf_divu.sv
+	$(VERILATOR) --lint-only -Wall -GN=16 -GD=16 --top-module wf_divu $(HDL)/wf_divu.sv
+	$(VERILATOR) $(VFLAGS) -GN=64 -GD=32 --Mdir $(OBJ_DIR)/wf_divu \
+	    --top-module wf_divu $(HDL)/wf_divu.sv $(TB)/tb_wf_divu.cpp
+
+MSG_OUT := $(HDL)/wf_axis_msg_out.sv $(HDL)/wf_sync_fifo.sv
+$(OBJ_DIR)/wf_axis_msg_out/Vwf_axis_msg_out: $(MSG_OUT) $(TB)/tb_wf_axis_msg_out.cpp
+	@mkdir -p $(OBJ_DIR)/wf_axis_msg_out
+	$(VERILATOR) --lint-only -Wall -GBYTES=19 -GDEPTH=4 --top-module wf_axis_msg_out $(MSG_OUT)
+	$(VERILATOR) --lint-only -Wall -GBYTES=16 -GDEPTH=32 --top-module wf_axis_msg_out $(MSG_OUT)
+	$(VERILATOR) --lint-only -Wall -GBYTES=1 -GDEPTH=2 --top-module wf_axis_msg_out $(MSG_OUT)
+	$(VERILATOR) --lint-only -Wall -GBYTES=14 -GDEPTH=8 -GDATA_W=64 --top-module wf_axis_msg_out $(MSG_OUT)
+	$(VERILATOR) $(VFLAGS) -GBYTES=19 -GDEPTH=4 --Mdir $(OBJ_DIR)/wf_axis_msg_out \
+	    --top-module wf_axis_msg_out $(MSG_OUT) $(TB)/tb_wf_axis_msg_out.cpp
 
 clean:
 	rm -rf $(OBJ_DIR)

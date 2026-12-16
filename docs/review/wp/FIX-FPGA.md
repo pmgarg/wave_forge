@@ -103,17 +103,19 @@ unaligned transfers, write strobes, read/write response structure and the AXI4-L
 - `tests/fpga/test_fpga_generate.py` (expected regmap `bus` dict)
 - NEW `tests/fpga/test_fpga_regs64.py`, `tests/fpga/regs64/tb_regs64.cpp`, `tests/fpga/test_fpga_fifo.py`
 
-## Test commands and results
+## Test commands and results (final, after the edge-case additions)
 
-- `pytest tests/fpga -q` -> 120 passed in 212 s (before the last added test); then
-  `pytest tests/fpga/test_fpga_regs64.py -q` -> 11 passed, `pytest tests/fpga/test_fpga_generate.py tests/fpga/test_fpga_sca_device.py -q` -> 37 passed.
+- `pytest tests/fpga -q` -> 157 passed in 986 s (includes `test_fpga_regs64.py` 14, `test_fpga_fifo.py` 27,
+  `test_fpga_sca_device.py` 5, `test_fpga_process.py` 17).
 - `pytest tests/packs/test_validate.py -q` -> 76 passed (schema change).
-- `make -C hdl/tb OBJ_DIR=<scratch>` -> all six library testbenches PASS (fifo, fifo_reg, fifo_auto, register slice, time counter, time gate).
+- `make -C hdl/tb OBJ_DIR=<scratch>` -> every library testbench PASS (fifo, fifo_reg, fifo_auto,
+  register slice, time counter, time gate, cmd mailbox).
 - `wf generate examples/ref_waveform/model.json --deployment host_full --out <scratch>` then
-  `wf test <scratch> --strict` -> RESULT: PASS (component tests 2/2, system run ok, phy.loop_count=2000, heap violations 0).
-- Verilator warnings stay fatal: generated `sim/Makefile` and `sim/CMakeLists.txt` unchanged
-  (no -Wno-fatal); new library variants lint clean with -Wall; the stand-alone register-block
-  build of `tb_regs64` waives only UNUSEDPARAM (stream constants used by the wrapper, not by the block).
+  `wf test <scratch> --strict` -> RESULT: PASS (component tests 2/2, system run ok,
+  phy.loop_count=2000, heap violations 0).
+- Verilator warnings stay fatal: generated `sim/Makefile` and `sim/CMakeLists.txt` have no
+  -Wno-fatal; the FIFO variants lint clean with -Wall; the stand-alone build of `tb_regs64` waives
+  only UNUSEDPARAM (stream constants of the package, used by the wrapper, not by the block).
 
 ## Work-arounds for other packages' in-flight changes (marked `FIX-FPGA hook`)
 
