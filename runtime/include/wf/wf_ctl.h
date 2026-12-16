@@ -1,0 +1,143 @@
+/* wf/wf_ctl.h - control plane between CPU domains (WP-F): request/reply messages for the
+ * life cycle, the properties and the tests of the components of another process, carried
+ * over a wf_transport_v1 (an "RPMsg-style" link).
+ *
+ * SCA 4.1-aligned host simulation. On the host the link is two shm_ring transports (one per
+ * direction) between the Linux process that runs the core framework facade and the process
+ * that runs the RTOS simulator. On the ZCU102 the same messages are meant for an RPMsg
+ * endpoint pair between the APU (Linux, OpenAMP) and the R5 (FreeRTOS); that transport needs
+ * the hardware and is NOT part of this file or of the runtime.
+ *
+ * Plain C11, no heap: fixed-size messages, static buffers owned by the caller. The agent (the
+ * remote side) uses only the wf API and the transport, so it runs on FreeRTOS as well.
+ *
+ * Wire format (little endian), WF_CTL_HEADER_BYTES then three variable fields:
+ *   u32 magic "WFC1" | u8 version | u8 op | u8 flags | u8 state | u32 seq | i32 status
+ *   | u32 aux | u8 target_len | u8 prop_len | u16 value_len | u32 check (FNV-1a of the frame
+ *   with this field zero) | target bytes | prop bytes | value bytes
+ * The lengths are bounded (WF_CTL_NAME_MAX, WF_CTL_VALUE_MAX) and must add up to the frame
+ * length exactly; a frame that breaks any rule is refused by wf_ctl_decode (WF_INVALID) and
+ * is never used to address memory. */
+#ifndef WF_CTL_H
+#define WF_CTL_H
+
+#include "wf/wf.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define WF_CTL_MAGIC 0x31434657u          /* "WFC1" */
+#define WF_CTL_VERSION 1u
+#define WF_CTL_HEADER_BYTES 28u
+#define WF_CTL_NAME_MAX 31u               /* bytes of a component or property id, without NUL */
+#define WF_CTL_VALUE_MAX 192u             /* bytes of a property value (wf_app_configure / query) */
+#define WF_CTL_WIRE_MAX (WF_CTL_HEADER_BYTES + 2u * WF_CTL_NAME_MAX + WF_CTL_VALUE_MAX)
+#define WF_CTL_FLAG_REPLY 1u
+
+typedef enum {
+    WF_CTL_HELLO = 1,      /* registration: reply target = process, prop = CPU domain,
+                            * aux = component count, value = component ids, NUL separated */
+    WF_CTL_INITIALIZE,     /* LifeCycle::initialize (OK when already INITIALIZED at boot) */
+    WF_CTL_CONFIGURE,      /* PropertySet::configure: target, prop, value = raw bytes */
+    WF_CTL_QUERY,          /* PropertySet::query: reply value = raw bytes */
+    WF_CTL_START,          /* ControllableInterface::start */
+    WF_CTL_STOP,           /* ControllableInterface::stop */
+    WF_CTL_RELEASE,        /* LifeCycle::releaseObject */
+    WF_CTL_RUN_TEST,       /* TestableInterface::runTest, aux = test id */
+    WF_CTL_STATE,          /* the component's life-cycle state (reply `state`) */
+    WF_CTL_SHUTDOWN,       /* orderly end of the remote process (wf_app_request_stop) */
+    WF_CTL_OP_END
+} wf_ctl_op;
+
+/* One decoded message. `state` of a reply is the component's wf_lifecycle_state after the
+ * operation (0 when there is no component). `status` of a reply is the wf_status of the
+ * remote operation. */
+typedef struct {
+    uint8_t op;
+    uint8_t flags;
+    uint8_t state;
+    uint32_t seq;
+    int32_t status;
+    uint32_t aux;
+    char target[WF_CTL_NAME_MAX + 1u];
+    char prop[WF_CTL_NAME_MAX + 1u];
+    uint16_t value_len;
+    uint8_t value[WF_CTL_VALUE_MAX];
+} wf_ctl_msg;
+
+const char *wf_ctl_op_str(uint8_t op);   /* "hello", "initialize", ...; "?" otherwise */
+
+/* A request with the ids copied (WF_INVALID when an id is longer than WF_CTL_NAME_MAX or a
+ * value longer than WF_CTL_VALUE_MAX; target, prop and value may be NULL). */
+wf_status wf_ctl_request(wf_ctl_msg *msg, wf_ctl_op op, const char *target, const char *prop, const void *value,
+                         size_t value_len);
+
+/* Encode: WF_OK and *len, WF_INVALID for a message that breaks a bound, WF_TOO_SMALL when
+ * cap is too small. Decode: WF_OK, or WF_INVALID for any malformed frame (short, long,
+ * wrong magic / version / op / flags, a length beyond its bound or not adding up, a NUL
+ * inside an id, a wrong check value); *msg is then all zero. */
+wf_status wf_ctl_encode(const wf_ctl_msg *msg, uint8_t *buf, size_t cap, size_t *len);
+wf_status wf_ctl_decode(const uint8_t *buf, size_t len, wf_ctl_msg *msg);
+
+/* ---- the two ends of a link -------------------------------------------------------- */
+/* A link is two transports: requests go one way, replies the other. The endpoint names are
+ * "<prefix>.req" and "<prefix>.rep" (the transport appends WF_RUN_ID). The client (the
+ * framework side) owns the request transport, the agent (the remote side) the reply one. */
+#define WF_CTL_DEPTH 4u
+#define WF_CTL_ENDPOINT_MAX 96u
+
+typedef struct {
+    const wf_transport_v1 *transport;
+    wf_transport_state tx_state, rx_state;
+    char tx_endpoint[WF_CTL_ENDPOINT_MAX], rx_endpoint[WF_CTL_ENDPOINT_MAX];
+    uint8_t tx_buf[WF_CTL_WIRE_MAX], rx_buf[WF_CTL_WIRE_MAX];
+    bool open;
+    uint64_t sent, received, malformed, stale, timeouts;
+} wf_ctl_link;
+
+/* Init both transports and wait (at most timeout_ms) until both are ready. Call before the
+ * heap is frozen. `agent` selects the side. */
+wf_status wf_ctl_link_open(wf_ctl_link *link, const wf_transport_v1 *transport, const char *prefix, bool agent,
+                           const void *plugin_config, uint64_t timeout_ms);
+void wf_ctl_link_close(wf_ctl_link *link);
+
+/* The remote side: answers requests by calling the wf_app of its process. */
+typedef struct {
+    wf_ctl_link link;
+    wf_app *app;
+    const char *process;
+    const char *domain;
+    uint64_t handled;
+    bool shutdown_requested;
+    wf_ctl_msg request, reply;   /* working storage of wf_ctl_agent_poll */
+} wf_ctl_agent;
+
+wf_status wf_ctl_agent_init(wf_ctl_agent *agent, wf_app *app, const char *process, const char *domain);
+/* Answer one request; `msg` is the decoded request, `reply` is filled in. Exposed so that a
+ * test can drive the dispatch without a transport. */
+void wf_ctl_agent_dispatch(wf_ctl_agent *agent, const wf_ctl_msg *msg, wf_ctl_msg *reply);
+/* Receive, answer and send up to max requests; nonblocking. *done (may be NULL) counts the
+ * requests answered. A malformed frame is counted (link.malformed) and not answered. */
+wf_status wf_ctl_agent_poll(wf_ctl_agent *agent, uint32_t max, uint32_t *done);
+
+/* The framework side: one request at a time, from one control thread. */
+typedef void (*wf_ctl_idle_fn)(void *ctx);   /* called between polls while waiting (may be NULL) */
+typedef struct {
+    wf_ctl_link link;
+    uint32_t next_seq;
+    wf_ctl_idle_fn idle;
+    void *idle_ctx;
+} wf_ctl_client;
+
+wf_status wf_ctl_client_init(wf_ctl_client *client);
+/* Send `req` (its seq is set here) and wait for the reply with the same seq. WF_OK: *reply
+ * holds the reply (its status is the remote operation's). WF_TIMEOUT: no reply in time.
+ * Replies of earlier requests are counted (link.stale) and skipped. */
+wf_status wf_ctl_client_call(wf_ctl_client *client, wf_ctl_msg *req, wf_ctl_msg *reply, uint64_t timeout_us);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* WF_CTL_H */

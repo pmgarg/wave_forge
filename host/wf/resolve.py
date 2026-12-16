@@ -679,6 +679,15 @@ def _resolve_lowered(model: dict, deployment_id: str, pack: dict, diags: Diagnos
                         f"{' including the frame header' if framed else ''} but "
                         f"'{tid}' carries at most {limit}")
             continue
+        # WINNF-TIME W-TIME-01: a deadline between domains needs a clock both can read. Only checked
+        # when the pack declares its timebases; without them nothing is known either way.
+        if conn.get("deadline_us") and f_dom["id"] != t_dom["id"] and pack.get("timebases") and not any(
+                f_dom["id"] in tb["readable_from"] and t_dom["id"] in tb["readable_from"] for tb in pack["timebases"]):
+            diags.warning("W-TIME-01", bpath,
+                          f"connection '{cid}' has a deadline between domains '{f_dom['id']}' and '{t_dom['id']}', "
+                          f"but board '{pack['id']}' declares no timebase both can read: the deadline is checked "
+                          "against two unrelated clocks",
+                          "declare a shared timebase in the pack's timebases[], or drop the deadline")
         if tid == "rpmsg" and conn["class"] == "data":
             diags.warning("W-LINK-01", bpath, "RPMsg is a control channel; its latency varies too much for data links",
                           "bind data links to shm_ring")
@@ -787,7 +796,9 @@ def _resolve_lowered(model: dict, deployment_id: str, pack: dict, diags: Diagnos
         "standard": dict(model["standard"]),
         "board": {"id": pack["id"], "name": pack["name"], "soc_family": pack["soc_family"],
                   "qualification": pack["qualification"], "fpga": pack.get("fpga", {}),
-                  "memory_regions": pack.get("memory_regions", [])},
+                  "memory_regions": pack.get("memory_regions", []),
+                  # WINNF-TIME: the clocks of the board, when the pack declares them
+                  **({"timebases": [dict(t) for t in pack["timebases"]]} if pack.get("timebases") else {})},
         "messages": [message_layout(m) for m in used_messages],
         "interfaces": [dict(i) for i in model["interfaces"]
                        if any(p["interface"] == i["id"] for c in used_components for p in components[c]["ports"])],

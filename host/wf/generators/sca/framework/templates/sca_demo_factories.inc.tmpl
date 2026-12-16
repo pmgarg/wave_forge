@@ -65,6 +65,29 @@ void wpa_wrong_channel(fw::ApplicationFactory &factory, const char *application_
     step(status == CF::FrameworkStatus::CREATE_APPLICATION_REQUEST_ERROR && untouched,
          "ApplicationFactory.create(DEPLOYMENT_CHANNEL=[%s]) -> %s: nothing created", k_other_channel,
          CF::to_string(status));
+
+    // The other forms the facade accepts: one string; an empty sequence names no channel; no
+    // DEPLOYMENT_CHANNEL at all leaves the ADD's channel.
+    const char *rejected = nullptr;
+    const char *selected = nullptr;
+    CF::DataType one = {};
+    one.id = CF::DEPLOYMENT_CHANNEL_ID;
+    one.type = CF::PropertyType::STRING;
+    one.data = const_cast<char *>(wpa_deployment_channel());
+    CF::Properties single = {&one, 1, 1};
+    const bool string_ok = fw::deploymentChannelAccepted(single, rejected, selected)
+        && selected != nullptr && std::strcmp(selected, wpa_deployment_channel()) == 0;
+    CF::DataType empty = one;
+    empty.type = CF::PropertyType::SEQUENCE;
+    empty.data = g_channel_alternatives;
+    empty.bytes = 0;
+    CF::Properties none_named = {&empty, 1, 1};
+    const bool empty_refused = !fw::deploymentChannelAccepted(none_named, rejected, selected);
+    CF::Properties absent = {nullptr, 0, 0};
+    const bool absent_ok = fw::deploymentChannelAccepted(absent, rejected, selected) && selected == nullptr;
+    step(string_ok && empty_refused && absent_ok,
+         "DEPLOYMENT_CHANNEL forms: string %s accepted, empty sequence refused, absent -> ADD channel",
+         wpa_deployment_channel());
 }
 
 // The demo's create(): DEPLOYMENT_CHANNEL tries another platform's channel first, then the channel
@@ -153,6 +176,15 @@ void wpa_after_release() {
         if (!step(released, "ComponentFactory(%s).releaseObject: %u component(s) it created are released, 0 held",
                   factory.identifier(), static_cast<unsigned>(factory.entry().componentCount))) {
             why(factory.lastError());
+        }
+        // A released factory creates nothing until it is initialised again.
+        if (factory.entry().componentCount > 0) {
+            CF::Properties none = {nullptr, 0, 0};
+            CF::ComponentType out = {};
+            const CF::FrameworkStatus after = factory.createComponent(factory.entry().components[0], none, out);
+            step(after == CF::FrameworkStatus::CREATE_COMPONENT_FAILURE,
+                 "ComponentFactory(%s).createComponent(%s) after releaseObject -> %s: not initialised",
+                 factory.identifier(), factory.entry().components[0], CF::to_string(after));
         }
     }
 }

@@ -7,7 +7,8 @@
 
 #include "assembly.h"
 #include "wf_model.h"
-
+{% if p.kind != 'linux' %}#include "wf/wf_ctl.h"   /* WP-F hook: control agent (--control) */
+{% endif %}
 #define MAX_OVERRIDES 32
 #define WF_CYCLE_WAIT_MS 5000u   /* --cycle-connection: longest wait for each of its three steps */
 #define WF_CYCLE_ROUNDS 3u        /* --cycle-component: stop / start rounds */
@@ -57,11 +58,64 @@ static bool step(const char *name, wf_status st)
     return st == WF_OK;
 }
 
-static void usage(void)
+{% if p.kind != 'linux' %}/* WP-F hook: --control. The core framework facade of the deployment (sca_split_demo, in the
+ * Linux process) drives the components of this process over a control link: an RPMsg-style
+ * request/reply channel (wf/wf_ctl.h), simulated on the host by two shm_ring transports.
+ * The components are wired, initialized and configured at boot as usual (the static image
+ * allocates only before the freeze point); start, stop, configure, query and runTest come
+ * over the link, and a shutdown request ends the run. On the ZCU102 the link would be an
+ * RPMsg endpoint pair (OpenAMP): hardware-dependent, not generated. */
+static bool g_ctl_on;
+static wf_ctl_agent g_ctl;
+
+static wf_status ctl_open(void)
+{
+    wf_status st = wf_ctl_agent_init(&g_ctl, &wf_assembly_app, WF_PROCESS_ID, "{{ p.domain }}");
+
+    if (st == WF_OK) {
+        st = wf_ctl_link_open(&g_ctl.link, &wf_transport_shm_ring, WF_MODEL_ID ".ctl." WF_PROCESS_ID, true, NULL,
+                              WF_PEER_WAIT_MS);
+    }
+    if (st == WF_OK) {
+        wf_log("wf: %s: control link %s up; the framework drives the components", WF_PROCESS_ID,
+               WF_MODEL_ID ".ctl." WF_PROCESS_ID);
+    }
+    return st;
+}
+
+/* Answer requests until the framework asks for the shutdown, a termination signal arrives
+ * or duration_ms (0 = no limit) elapses (WF_TIMEOUT). */
+static wf_status ctl_serve(uint64_t duration_ms)
+{
+    const uint64_t begin = wf_osal_now_us();
+
+    while (!wf_app_stop_requested(&wf_assembly_app)) {
+        (void)wf_ctl_agent_poll(&g_ctl, 4u, NULL);
+        if (duration_ms != 0u && wf_osal_now_us() - begin >= duration_ms * 1000u) {
+            return WF_TIMEOUT;
+        }
+        (void)wf_app_wait(&wf_assembly_app, 1u);
+    }
+    (void)wf_ctl_agent_poll(&g_ctl, 4u, NULL);
+    return WF_OK;
+}
+
+static bool ctl_any_running(void)
+{
+    for (uint32_t i = 0; i < wf_assembly_app.count; i++) {
+        if (wf_component_state(wf_assembly_app.components[i]) == WF_STATE_RUNNING) {
+            return true;
+        }
+    }
+    return false;
+}
+
+{% endif %}static void usage(void)
 {
     wf_log("usage: {{ p.exe }} [--duration-ms N] [--linger-ms N] [--set <instance>.<property>=<value>]... "
            "[--cycle-connection <connection>] [--cycle-component <instance>] [--quiet] [--help]");
-    wf_log("  numbers are decimal, or hexadecimal with 0x; WF_RUN_ID in the environment names the run");
+{% if p.kind != 'linux' %}    wf_log("  --control: the core framework of the deployment drives the components over the control link");   /* WP-F hook */
+{% endif %}    wf_log("  numbers are decimal, or hexadecimal with 0x; WF_RUN_ID in the environment names the run");
 }
 
 static wf_status parse_arguments(int argc, char **argv, options *opt)
@@ -100,7 +154,9 @@ static wf_status parse_arguments(int argc, char **argv, options *opt)
             opt->cycle_connection = argv[++i];
         } else if (strcmp(arg, "--cycle-component") == 0 && i + 1 < argc) {
             opt->cycle_component = argv[++i];
-        } else {
+{% if p.kind != 'linux' %}        } else if (strcmp(arg, "--control") == 0) {   /* WP-F hook */
+            g_ctl_on = true;
+{% endif %}        } else {
             wf_log("wf: %s: unknown or incomplete option '%s'", WF_PROCESS_ID, arg);
             usage();
             return WF_INVALID;
@@ -428,6 +484,10 @@ int wf_main(int argc, char **argv)
     memset(&opt, 0, sizeof opt);
     ok = step("runtime_init", wf_runtime_init());
     runtime_up = ok;
+{% if p.time_rate_ppb is not none %}
+    /* WINNF-TIME: rate uncertainty of the terminal clock, from the board pack's timebases */
+    ok = ok && step("time_rate", wf_time_set_rate_uncertainty_ppb({{ p.time_rate_ppb }}u));
+{% endif %}
     ok = ok && step("arguments", parse_arguments(argc, argv, &opt));
     if (ok && !opt.quiet) {
         wf_log("wf: %s: model %s, deployment %s, run %s", WF_PROCESS_ID, WF_MODEL_ID, WF_MODEL_DEPLOYMENT, run_id);
@@ -436,7 +496,8 @@ int wf_main(int argc, char **argv)
     /* Static wiring, then the links to the other processes of the deployment. */
     ok = ok && step("wire", wf_assembly_wire());
     ok = ok && step("link_up", wf_assembly_link_up(WF_PEER_WAIT_MS));
-
+{% if p.kind != 'linux' %}    ok = ok && (!g_ctl_on || step("control_link", ctl_open()));   /* WP-F hook */
+{% endif %}
     /* initialize -> configure: the last point where a component may allocate. */
     if (ok) {
         ok = step("initialize", wf_app_initialize(&wf_assembly_app));
@@ -452,8 +513,10 @@ int wf_main(int argc, char **argv)
     /* From here on an allocation in a strict context is a violation. */
     if (ok) {
         wf_heap_freeze();
-        ok = step("start", wf_app_start(&wf_assembly_app));
-        started = ok;
+{% if p.kind != 'linux' %}        /* WP-F hook: under --control the framework starts the components over the link. */
+        ok = step("start", g_ctl_on ? WF_OK : wf_app_start(&wf_assembly_app));
+{% else %}        ok = step("start", wf_app_start(&wf_assembly_app));
+{% endif %}        started = ok;
     }
     ok = ok && step("activate", wf_assembly_activate());
     if (ok && opt.cycle_connection != NULL) {
@@ -463,8 +526,9 @@ int wf_main(int argc, char **argv)
         (void)step("component_test", cycle_component(opt.cycle_component));      /* the run goes on either way */
     }
     if (ok) {
-        const wf_status st = wf_app_wait(&wf_assembly_app, opt.duration_ms);
-
+{% if p.kind != 'linux' %}        const wf_status st = g_ctl_on ? ctl_serve(opt.duration_ms) : wf_app_wait(&wf_assembly_app, opt.duration_ms);   /* WP-F hook */
+{% else %}        const wf_status st = wf_app_wait(&wf_assembly_app, opt.duration_ms);
+{% endif %}
         (void)step("wait", (st == WF_TIMEOUT) ? WF_OK : st);   /* the duration elapsing is a normal end */
 
         /* Orderly stop under `wf run` (--linger-ms N): a process that decides to stop says so
@@ -482,8 +546,9 @@ int wf_main(int argc, char **argv)
     if (runtime_up) {
         wf_assembly_deactivate();
     }
-    if (started) {
-        (void)step("stop", wf_app_stop(&wf_assembly_app));
+{% if p.kind != 'linux' %}    if (started && (!g_ctl_on || ctl_any_running())) {   /* WP-F hook: the framework may have stopped them */
+{% else %}    if (started) {
+{% endif %}        (void)step("stop", wf_app_stop(&wf_assembly_app));
     }
     if (initialized) {
         (void)step("release", wf_app_release(&wf_assembly_app));
@@ -491,7 +556,8 @@ int wf_main(int argc, char **argv)
     if (runtime_up) {
         wf_assembly_unlink();
     }
-
+{% if p.kind != 'linux' %}    wf_ctl_link_close(&g_ctl.link);   /* WP-F hook: nothing when --control was not given */
+{% endif %}
     passed = report(run_id, runtime_up);
     if (runtime_up) {
         wf_runtime_shutdown();

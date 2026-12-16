@@ -46,11 +46,12 @@ Status: implemented; tests green for this package (see the end). Spec: section 4
 | Ids | State | Note |
 |---|---|---|
 | SCA1, SCA400, SCA402, SCA403 (row 1) | FULL | Checked on every path; tests at 40/41 and 1024/1025 |
-| SCA320-SCA337, SCA443 (File, row 47) | FULL | SCA320 via FileManager: `fileName` is the path inside the mounted file system |
+| SCA321-SCA337, SCA443 (File, row 47) | FULL | - |
+| SCA320 | PARTIAL | Direct on a file system: FULL. Through FileManager, `fileName` is the path inside the mounted file system, without the mount point |
 | SCA338-SCA375, SCA440, SCA445-SCA448 (FileSystem, row 48) | FULL | Created time on POSIX is the status change time (POSIX keeps no birth time) |
 | SCA376-SCA384, SCA441, SCA461 (FileManager, row 49) | FULL | A full mount table returns FILE_EXCEPTION (ENOSPC), outside the IDL's exceptions |
 | SCA397-SCA399, SCA401, SCA404-SCA406, SCA408, SCA409 (components, row 50) | FULL | SCA363 vs SCA398: open for write puts the pointer at the end (SCA398) |
-| SCA217, SCA218 (row 42) | PARTIAL | One POSIX file system per Linux DeviceManager; the directory is chosen at start-up, not read from the DCD; RTOS nodes have the read-only domain profile only |
+| SCA217, SCA218 (row 42) | PARTIAL | One POSIX file system per Linux DeviceManager, mounted at the DCD's `filesystemname`; the host directory is chosen at start-up. The RTOS variant (`WF_SCA_FS_POSIX=0`) is compiled and tested on the host, but the facade is not built for RTOS processes yet, so no R5 image contains it |
 | Row 35 (`fileMgr` stub) | FULL | `fileMgr()` is a working file manager |
 
 ## Files
@@ -74,9 +75,15 @@ section, status values), `Framework.hpp.tmpl`, `Framework.cpp.tmpl`, `sca_demo.c
   build `-DWF_SCA_FS_POSIX=0`: 0 failed, 0 heap calls).
 - `pytest tests/sca_framework/test_fw_descriptors.py -q`: 92 passed (official DTDs, with the
   new DCD `filesystemnames`). `pytest tests/sca/test_sca_descriptors.py -q`: 121 passed.
-- ref_waveform host_linux, `wf build --strict -j2`, `sca_demo`: 70 steps, 0 failed,
-  `SCA_DEMO_RESULT {"status": "ok", ... "heap_violations": 0}`; the step log matches
-  `test_fw_demo.SEQUENCE` (checked with `assert_sequence` on the output).
+- `CMAKE_BUILD_PARALLEL_LEVEL=2 pytest tests/sca_framework/test_fw_demo.py -q`: 20 passed
+  (ref_waveform and sca_showcase host_linux, strict builds; the sequence includes the WP-E
+  steps, `heap_violations` 0).
+- Fixed after a coordinator report: `sca_demo_files.inc` had a `-Wformat-truncation` warning
+  (fatal under `-Werror`); every `snprintf` result is now checked and the mount-name buffer
+  is sized from `WF_SCA_FS_MAX_MOUNTS`.
+- `pytest tests/sca_framework -q --deselect tests/sca_framework/test_fw_demo.py`: 342 passed
+  (at 20:00 UTC). `tests/sca/test_sca_reports.py::test_every_document_states_its_status` failed
+  at that time for `platform/wf_sca_platform.hpp` (WP-C's file, not this package).
 
 ## What remains
 

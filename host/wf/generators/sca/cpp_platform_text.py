@@ -160,10 +160,17 @@ public:
     void setRegistry(UnregisterFn fn, void *context) noexcept;
     CF::ErrorNumberType lastErrorNumber() const noexcept { return last_errno_; }
     const PlatformProperty *findProperty(const char *idOrName) const noexcept;
+    // State-change events (WP-B hook, see docs/review/wp/WP-B.md): one process-wide observer,
+    // called on each real change of adminState or operationalState. Category and states use the
+    // StandardEvent order: category 0 administrative, 1 operational; LOCKED 0, UNLOCKED 1,
+    // SHUTTING_DOWN 2, ENABLED 3, DISABLED 4. The deployment installs a forwarder to
+    // wf_event_publish_state(); without one nothing is published.
+    using StateEventFn = void (*)(const char *producer, unsigned category, unsigned from, unsigned to);
+    static void setStateEventHook(StateEventFn fn) noexcept;
 
 protected:
     ~PlatformDevice() = default;
-    void setOperational(CF::DeviceAttributes::OperationalType state) noexcept { operational_ = state; }
+    void setOperational(CF::DeviceAttributes::OperationalType state) noexcept;
     void setStarted(bool started) noexcept { started_ = started; }
     // The common release steps (SCA237-SCA241); a subclass calls it after its own clean-up.
     CF::Status releaseDevice() noexcept;
@@ -183,6 +190,8 @@ private:
     void *registry_context_;
     CF::ErrorNumberType last_errno_;
     AggregateDevice children_;
+
+    void setAdmin(CF::AdministratableInterface::AdminType state) noexcept;
 };
 
 // The board-level aggregate device: a parent whose children are the executable device of each
@@ -318,8 +327,8 @@ CF::Status PlatformDevice::initialize() noexcept {
     if (released_) {
         return CF::Status::INITIALIZE_ERROR;   // a released object stays released
     }
-    operational_ = CF::DeviceAttributes::ENABLED;
-    admin_ = CF::AdministratableInterface::UNLOCKED;
+    setOperational(CF::DeviceAttributes::ENABLED);
+    setAdmin(CF::AdministratableInterface::UNLOCKED);
     return CF::Status::OK;
 }
 
@@ -332,8 +341,7 @@ CF::Status PlatformDevice::releaseDevice() noexcept {
         return CF::Status::OK;
     }
     if (admin_ == CF::AdministratableInterface::UNLOCKED) {
-        admin_ = CF::AdministratableInterface::LOCKED;   // SCA237
-        // TODO(WP-B hook): emit an ADMINISTRATIVE_STATE_EVENT here once a state-event hook exists.
+        setAdmin(CF::AdministratableInterface::LOCKED);   // SCA237; ADMINISTRATIVE_STATE_EVENT (WP-B hook)
     }
     CF::Status result = CF::Status::OK;
     if (kind_ == Kind::AGGREGATE) {
@@ -345,7 +353,7 @@ CF::Status PlatformDevice::releaseDevice() noexcept {
         (void)parent->removeDevice(identifier_);   // SCA239
     }
     started_ = false;
-    operational_ = CF::DeviceAttributes::DISABLED;
+    setOperational(CF::DeviceAttributes::DISABLED);
     released_ = true;
     if (registry_ != nullptr) {
         const UnregisterFn fn = registry_;
@@ -366,6 +374,42 @@ CF::Status PlatformDevice::joinComposite(CF::AggregateDevice &parent) noexcept {
 void PlatformDevice::setRegistry(UnregisterFn fn, void *context) noexcept {
     registry_ = fn;
     registry_context_ = context;
+}
+
+namespace {
+PlatformDevice::StateEventFn g_state_event_hook = nullptr;   // WP-B hook
+
+unsigned stateOf(CF::AdministratableInterface::AdminType state) noexcept {
+    switch (state) {
+    case CF::AdministratableInterface::LOCKED: return 0U;
+    case CF::AdministratableInterface::UNLOCKED: return 1U;
+    default: return 2U;   // SHUTTING_DOWN
+    }
+}
+
+unsigned stateOf(CF::DeviceAttributes::OperationalType state) noexcept {
+    return state == CF::DeviceAttributes::ENABLED ? 3U : 4U;
+}
+}  // namespace
+
+void PlatformDevice::setStateEventHook(StateEventFn fn) noexcept {
+    g_state_event_hook = fn;
+}
+
+void PlatformDevice::setAdmin(CF::AdministratableInterface::AdminType state) noexcept {
+    const CF::AdministratableInterface::AdminType before = admin_;
+    admin_ = state;
+    if (before != state && g_state_event_hook != nullptr) {
+        g_state_event_hook(identifier_, 0U, stateOf(before), stateOf(state));
+    }
+}
+
+void PlatformDevice::setOperational(CF::DeviceAttributes::OperationalType state) noexcept {
+    const CF::DeviceAttributes::OperationalType before = operational_;
+    operational_ = state;
+    if (before != state && g_state_event_hook != nullptr) {
+        g_state_event_hook(identifier_, 1U, stateOf(before), stateOf(state));
+    }
 }
 
 CF::Status PlatformDevice::start() noexcept {
@@ -463,7 +507,7 @@ CF::Status PlatformDevice::adminState(CF::AdministratableInterface::AdminType st
     if (state == CF::AdministratableInterface::SHUTTING_DOWN || released_) {
         return CF::Status::INVALID_STATE;
     }
-    admin_ = state;   // nothing is allocated: LOCKED is reached at once
+    setAdmin(state);   // nothing is allocated: LOCKED is reached at once
     return CF::Status::OK;
 }
 

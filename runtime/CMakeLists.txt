@@ -72,6 +72,7 @@ add_library(wf_runtime STATIC
     src/wf_time.c
     src/wf_event.c
     src/wf_logsvc.c
+    src/wf_ctl.c   # WP-F: control plane between CPU domains
     transports/wf_transport_util.c
     transports/wf_shm_ring.c
     transports/wf_unix_socket.c)

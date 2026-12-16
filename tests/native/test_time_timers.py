@@ -124,3 +124,21 @@ def test_time_service_library_components_end_to_end(tmp_path):
     assert ts["accepted"] == 5 and ts["refused"] == 0 and ts["last_source"] == 200   # WF_TIME_SOURCE_SIMULATED
     assert ts["system_time_known"] is True
     assert 100 <= ts["tai_uncertainty_ns"] < 1000000, ts   # reference + resolution + 20000 ppb x elapsed
+
+
+def test_pack_rate_uncertainty_reaches_wf_main():
+    """The board pack's terminal-time rate uncertainty is applied at start-up; null emits nothing."""
+    import copy as _copy
+
+    from native_support import plan_ir
+    from wf.generators import native
+
+    ir = plan_ir(MODEL, "one")
+    tbs = ir["board"]["timebases"]
+    assert tbs[0]["kind"] == "terminal" and tbs[0]["source"] == "host_monotonic"
+    main = next(a.content for a in native.plan(ir) if a.path.endswith("wf_main.c"))
+    assert "wf_time_set_rate_uncertainty_ppb" not in main            # host_sim states no rate (null)
+    stated = _copy.deepcopy(ir)
+    stated["board"]["timebases"][0]["rate_uncertainty_ppb"] = 20000
+    main = next(a.content for a in native.plan(stated) if a.path.endswith("wf_main.c"))
+    assert 'step("time_rate", wf_time_set_rate_uncertainty_ppb(20000u))' in main

@@ -157,7 +157,9 @@ def test_demo_names_the_adapters_of_its_process():
     process = re.search(r"class (\w+)_ScaAssembly final", "\n".join(
         t for rel, t in files.items() if rel.startswith("processes/") and rel.endswith("_sca.hpp"))).group(1)
     assert f'#include "{process}_sca.hpp"' in demo
-    assert f"new (g_assembly_storage) {process}_ScaAssembly(wf_assembly_app)" in demo
+    # B1: the facade owns the one assembly of adapters (framework_adapters.cpp); the demo uses it.
+    assert "g_assembly = &fw::processAssembly(wf_assembly_app);" in demo
+    assert f"new (g_storage) {process}_ScaAssembly(app)" in files["framework/src/framework_adapters.cpp"]
     rows = re.findall(r'^    \{"(\w+)", "(\w+)"\},$', demo, re.M)
     assert sorted(i for i, _c in rows) == ["app", "mac", "phy"]
     assert dict(rows) == {"app": "AppSource_Resource", "mac": "MacScheduler_Resource", "phy": "PhyLoopback_Device"}

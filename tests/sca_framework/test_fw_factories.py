@@ -164,6 +164,7 @@ WPA_STEPS = [
     r"DomainManager\.installApplication\([\w.]+\.sad\.xml\) -> OK",
     r"ApplicationFactory\.create\(DEPLOYMENT_CHANNEL=\[ch_not_in_this_platform\]\) -> CREATE_APPLICATION_REQUEST_ERROR: "
     r"nothing created",
+    r"DEPLOYMENT_CHANNEL forms: string ch_\w+ accepted, empty sequence refused, absent -> ADD channel",
     r"ApplicationFactory\.create\(\w+\) -> OK",
     r"ApplicationFactory\.create: DEPLOYMENT_CHANNEL \[ch_not_in_this_platform, ch_\w+\] -> ch_\w+ used, "
     r"specializedInfo COMPONENTS lists [1-9]\d* component\(s\)",
@@ -174,6 +175,8 @@ WPA_STEPS = [
     r"deploys",
     r"ApplicationManager\.releaseObject -> OK",
     r"ComponentFactory\(\w+\)\.releaseObject: [1-9]\d* component\(s\) it created are released, 0 held",
+    r"ComponentFactory\(\w+\)\.createComponent\(\w+\) after releaseObject -> CREATE_COMPONENT_FAILURE: not "
+    r"initialised",
     r"DomainManager\.uninstallApplication\(DCE:[0-9a-f-]+\) -> OK",
     r"DomainInstallation notifications: 1 install, 1 uninstall",
 ]

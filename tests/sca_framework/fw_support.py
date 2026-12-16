@@ -50,11 +50,15 @@ LIBRARY = ("framework/CMakeLists.txt", "framework/include/wf_sca/Framework.hpp",
            # WP-D: the deployment plan checks of create() and the deployment plan verifier
            "framework/include/wf_sca/DeploymentPlan.hpp", "framework/src/DeploymentPlan.cpp",
            "framework/src/deployment_plan_tables.cpp", "framework/tests/plan_dump.cpp",
-           "framework/tests/verify_deployment_plan.py")
+           "framework/tests/verify_deployment_plan.py",
+           # B1: the life cycle through the per-component adapters
+           "framework/include/wf_sca/AdapterControl.hpp", "framework/include/wf_sca/ProcessAdapters.hpp",
+           "framework/src/framework_adapters.cpp")
 DEMO = ("framework/demo/sca_demo.cpp", "framework/demo/sca_demo_factories.inc",
         "framework/demo/sca_demo_files.inc",   # WP-E
         "framework/demo/sca_demo_events.inc",  # WP-B
-        "framework/demo/sca_demo_plan.inc")    # WP-D
+        "framework/demo/sca_demo_plan.inc",    # WP-D
+        "framework/demo/sca_demo_lifecycle.inc")   # B1
 
 _IR: dict[tuple[str, str], dict] = {}
 _PLAN: dict[tuple[str, str], dict[str, str]] = {}

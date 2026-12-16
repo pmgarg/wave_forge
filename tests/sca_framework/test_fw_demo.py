@@ -55,8 +55,15 @@ SEQUENCE = [
     r"run verdict of the application: (ok|none)",
     r"ApplicationManager\.releaseObject -> OK",
     r"DomainManager\.uninstallApplication\(DCE:[0-9a-f-]+\) -> OK",
-    r"DeviceManager\(\w+\)\.unregisterDevice\(\w+\) -> OK",
+    # WP-C: a device's own releaseObject sets LOCKED and unregisters it (SCA237, SCA241); with a single
+    # device per manager it replaces the explicit DeviceManager.unregisterDevice step.
+    r"DeviceComponent\(\w+\)\.releaseObject -> OK: adminState UNLOCKED -> LOCKED, unregistered from "
+    r"DeviceManager\(\w+\)",
     r"DeviceManager\(\w+\)\.shutdown: \d+ more component\(s\) released and unregistered -> OK",
+    # WP-C: the board aggregate releases its children (SCA238, SCA239) and publishes their state changes.
+    r"AggregateDevice\(\w+_board_device\)\.releaseObject -> OK: \d+ child device\(s\) released and removed, all LOCKED",
+    r"IDM_Channel: [1-9]\d* StateChangeEventType\(s\) from the platform devices, the last \w+_board_device "
+    r"OPERATIONAL_STATE_EVENT -> DISABLED",
     r"DomainManager: managers=0, registered components=0",
     r"DomainManager\.fileMgr\.getMounts after the shutdown -> 1 mount\(s\): /domain",   # WP-E
     r"Node\.halt: links released -> OK",

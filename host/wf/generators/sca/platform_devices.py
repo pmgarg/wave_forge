@@ -626,9 +626,16 @@ void wpc_unregister(void *context, const char *identifier) {
     (void)static_cast<fw::DeviceManager *>(context)->unregisterComponent(identifier);
 }
 
+// WP-B hook: the platform devices publish each state change on IDM_Channel.
+void wpc_state_event(const char *producer, unsigned category, unsigned from, unsigned to) {
+    (void)wf_event_publish_state(producer, nullptr, static_cast<wf_state_category>(category),
+                                 static_cast<wf_state_change>(from), static_cast<wf_state_change>(to));
+}
+
 // After the DeviceManagers registered: the board aggregate with one executable device per CPU
 // domain (SCA313, SCA458), and the D-1 Attachment 1 properties of this process's domain.
 void wpc_platform() {
+    wf_sca::PlatformDevice::setStateEventHook(wpc_state_event);
     g_wpc_platform = new (g_wpc_platform_storage) WfScaPlatform();
     WfScaPlatform &platform = *g_wpc_platform;
     const CF::Status status = platform.initialize();
@@ -669,13 +676,15 @@ void wpc_platform() {
 
 // Tear-down, once, before a DeviceManager unregisters its devices: the releaseObject of a device
 // adapter sets adminState LOCKED and unregisters the device from its DeviceManager (SCA237, SCA241).
-// The last deployed device is left to the explicit unregisterDevice step that follows.
+// With two or more devices the last one is left to the explicit unregisterDevice step that
+// follows; a manager with a single device has it released here instead.
 void wpc_release(fw::DeviceManager &manager) {
     if (g_wpc_released || g_assembly == nullptr) {
         return;
     }
     const CF::ComponentSequence deployed = manager.deployedComponents();
-    for (std::size_t i = 0; i + 1 < deployed.length; i++) {
+    const std::size_t candidates = deployed.length > 1 ? deployed.length - 1 : deployed.length;
+    for (std::size_t i = 0; i < candidates; i++) {
         const char *instance = deployed.items[i].identifier;
         wf_sca::Device *device = g_assembly->findDevice(instance);
         if (device == nullptr) {
@@ -706,6 +715,8 @@ void wpc_board_release() {
     }
     WfScaPlatform &platform = *g_wpc_platform;
     const std::size_t children = platform.board().aggregate()->count();
+    wf_event_channel_stats before = {};
+    (void)wf_event_channel_get_stats(WF_EVENT_IDM_CHANNEL, &before);
     const CF::Status status = platform.board().releaseObject();
     bool locked = platform.board().adminState() == CF::AdministratableInterface::LOCKED;
     for (std::size_t i = 0; i < platform.executableDeviceCount(); i++) {
@@ -715,6 +726,20 @@ void wpc_board_release() {
     step(status == CF::Status::OK && platform.board().devices().length == 0 && locked,
          "AggregateDevice(%s).releaseObject -> %s: %u child device(s) released and removed, all LOCKED",
          platform.board().identifier(), CF::to_string(status), static_cast<unsigned>(children));
+    // Each device: adminState UNLOCKED -> LOCKED and operationalState ENABLED -> DISABLED; the
+    // board's own operational change comes last.
+    wf_event_channel_stats after = {};
+    (void)wf_event_channel_get_stats(WF_EVENT_IDM_CHANNEL, &after);
+    wf_std_event last = {};
+    const bool newest = wf_event_channel_last(WF_EVENT_IDM_CHANNEL, 0, &last) == WF_OK &&
+                        last.kind == WF_EVENT_STATE_CHANGE &&
+                        std::strncmp(last.producer_id, platform.board().identifier(), sizeof last.producer_id) == 0 &&
+                        last.state_category == WF_SC_OPERATIONAL_STATE_EVENT && last.state_to == WF_SC_DISABLED;
+    const unsigned published = static_cast<unsigned>(after.pushed - before.pushed);
+    step(newest && published == 2u * static_cast<unsigned>(children + 1),
+         "IDM_Channel: %u StateChangeEventType(s) from the platform devices, the last %s %s -> %s",
+         published, newest ? last.producer_id : "?", newest ? wf_state_category_str(last.state_category) : "?",
+         newest ? wf_state_change_str(last.state_to) : "?");
 }
 """.replace("@TOOL@", tool)
     return [_art("platform/wf_sca_platform.hpp", hpp, f"board:{view.board}"),

@@ -59,7 +59,7 @@ Rules for every package:
   `freertos_posix_sim`, `verilated_process` or `target`
 - `instances[]`: `{id, component, kind, implementation, target_kind, language, memory_profile, domain, process,
   properties[] ({id, index, type, c_type, access, value}), ports[] ({id, direction, interface, message, optional, connections[]}),
-  contexts[] ({id, priority, stack_bytes, affinity}), timers[] ({id, period_us, overrun, context}), handlers {port: context}}`
+  contexts[] ({id, priority, stack_bytes, affinity}), timers[] ({id, period_us, overrun, context}, optional mode and timebase: WINNF-TIME), handlers {port: context}}`
 - `connections[]`: `{id, class, queue_depth, overflow, deadline_us, interface, message, scope,
   from {instance, port, domain, process}, to {instance, port, domain, process, context},
   transport {id, config, qualification, implementation, max_payload_bytes}}`. `scope` is

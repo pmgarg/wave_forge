@@ -205,6 +205,9 @@ COMPILER_RULES: dict[str, tuple[str, str]] = {
     "W-LINK-01": ("RPMsg is bound to a data link.", "Bind data links to shm_ring."),
     "W-LINK-02": ("A message connection is bound to axi_lite, which carries properties only; it is carried as a stream.",
                   "Bind data connections to axi_stream."),
+    "W-TIME-01": ("A connection with a deadline crosses domains that share no timebase in the board pack, so the "
+                  "sender's stamp and the receiver's clock are unrelated (WINNF-TIME).",
+                  "Declare a timebase readable from both domains in the pack's timebases[], or drop the deadline."),
     "E-PROP-03": ("A property declaration has a key that its type needs and lacks, or a key that does not apply "
                   "(max_length, fields, elem, max_count, range, default).",
                   "A string needs max_length, a sequence elem and max_count, a struct fields; scalars need default."),

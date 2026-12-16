@@ -151,6 +151,9 @@ def test_demo_aggregate_and_release_steps(demo):
               r"DeviceComponent\(\w+\)\.releaseObject -> OK: adminState UNLOCKED -> LOCKED, unregistered from "
               r"DeviceManager",
               r"AggregateDevice\(\w+_board_device\)\.releaseObject -> OK: 2 child device\(s\) released and removed, "
-              r"all LOCKED"]
+              r"all LOCKED",
+              # WP-B hook: LOCKED and DISABLED of the board and its two children, the board's last.
+              r"IDM_Channel: 6 StateChangeEventType\(s\) from the platform devices, the last \w+_board_device "
+              r"OPERATIONAL_STATE_EVENT -> DISABLED"]
     for pattern in expect:
         assert any(re.match(pattern, t) for t in titles), f"no step matches {pattern!r}:\n" + "\n".join(titles)

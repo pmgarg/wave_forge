@@ -52,9 +52,12 @@ in the static in-process facade. Nothing was assessed.
    - `create(DEPLOYMENT_CHANNEL=[ch_not_in_this_platform])` gives REQUEST_ERROR and nothing is created.
    - The real `create()` uses `DEPLOYMENT_CHANNEL=[other, ch_<deployment>]`. Its step reports the
      channel used and the `COMPONENTS` list.
+   - A further step checks the other DEPLOYMENT_CHANNEL forms: a single string is accepted, an empty
+     sequence is refused, and with no property the ADD channel applies.
    - Steps also show: the factory handed out N of N; a second `createComponent` gives
      CREATE_COMPONENT_FAILURE; `createComponent` of a device gives CREATE_COMPONENT_FAILURE; after
-     `releaseObject` the factory's components are released and none are held; the installation
+     `releaseObject` the factory's components are released and none are held; a `createComponent`
+     after `releaseObject` gives CREATE_COMPONENT_FAILURE (not initialised); the installation
      notifications are 1 install and 1 uninstall.
 7. **Quick win 9** (`reports.py`, `sca_mapping.md` checklist):
    - PRF `test` is now Draft. It is emitted, and `enumerations` has its own row.
@@ -99,6 +102,10 @@ New:
 - `tests/sca_framework/test_fw_factories.py`
 - `docs/review/wp/WP-A.md`
 
+Note: another change, marked "B1 hook", later routed the factory's stop and release in
+`ComponentFactory.cpp.tmpl` through `wf_sca/AdapterControl.hpp`. It was kept as found, and the
+tests above pass with it.
+
 Edited (small, marked `WP-A`):
 - `host/wf/generators/sca/framework/__init__.py`: three new artifacts.
 - `host/wf/generators/sca/framework/code.py`: factory and channel tables, CMake source,
@@ -119,10 +126,19 @@ Edited (small, marked `WP-A`):
 - `PYTHONPATH=host python3 -m pytest tests/sca_framework/test_fw_factories.py -q`: 50 passed. This
   covers 6 deployments × 8 generation tests, plus a strict build and run of the showcase `sca_demo`
   and its fault-injected run.
+- `pytest tests/sca_framework/test_fw_factories.py tests/sca_framework/test_fw_demo.py -q`: 70 passed
+  at 20:06 UTC.
+- `pytest tests/sca_framework/test_fw_generation.py -k compiles_without_warnings`: 12 passed. This is
+  g++ and clang++ with `-Wall -Wextra -Wpedantic -Werror`, now including `ComponentFactory.cpp`.
+- `pytest tests/sca tests/sca_framework -q` at 19:54 UTC: 619 passed, 14 failed. Every failure was
+  outside WP-A (other packages mid-edit: new WP-B/WP-D files in `test_expected_files`, ctest
+  registration, builds broken while WP-E/WP-B templates were changing). The demo tests passed again
+  at 20:06.
 - Manual runs: `wf generate` + `wf build --strict` of examples/sca_showcase host_linux and
   examples/ref_waveform host_linux.
   - Every WP-A step is OK on both, with 0 heap violations.
-  - ref_waveform `sca_demo` gives `SCA_DEMO_RESULT {"status": "ok", ...}`.
+  - ref_waveform `sca_demo` gives `SCA_DEMO_RESULT {"status": "ok", "steps": 84, "failed": 0, ...,
+    "heap_guard": true, "heap_violations": 0}`, with no compiler warning in `sca/framework`.
   - `--fail-initialize mac` rolls back through the factory (rollback verified).
 - `xmllint --dtdvalid third_party/sca41-official/dtd/softwareassembly.4.1.dtd` on the showcase SAD:
   valid. The DCD is valid too.

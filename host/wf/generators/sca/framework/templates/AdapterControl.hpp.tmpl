@@ -54,5 +54,7 @@ bool adapterCalls(wf_app &app, const char *identifier, ::wf_sca::Resource::Lifec
 }  // namespace framework
 }  // namespace wf_sca
 
-@PROCESS_ADAPTERS@
+// The assembly of adapters itself (the generated <process>_ScaAssembly) is declared in
+// wf_sca/ProcessAdapters.hpp, which needs the include directories of wf_sca_adapters.
+
 #endif  // WF_SCA_FW_ADAPTER_CONTROL_HPP

@@ -50,6 +50,7 @@ extern "C" {
 #include "wf_sca/ComponentFactory.hpp"   // WP-A hook
 #include "wf_sca/Events.hpp"   // WP-B hook
 #include "wf_sca/DeploymentPlan.hpp"     // WP-D hook
+#include "wf_sca/ProcessAdapters.hpp"    // B1 hook: the facade's adapters and their call counts
 #include "wf_sca_platform.hpp"           // WP-C hook: board aggregate and executable devices (gen/sca/platform)
 #include "@PROCESS@_sca.hpp"
 
@@ -392,7 +393,8 @@ const AdapterName k_adapter_names[] = {
     {nullptr, nullptr},
 };
 
-alignas(@PROCESS@_ScaAssembly) unsigned char g_assembly_storage[sizeof(@PROCESS@_ScaAssembly)];
+// B1 hook: the facade owns the one assembly of adapters (fw::processAssembly, static storage);
+// the demo uses the same object, so the adapters' call counts cover the facade's calls too.
 @PROCESS@_ScaAssembly *g_assembly = nullptr;
 
 // The component started, stopped and started again through its adapter, and the messages on
@@ -765,6 +767,8 @@ void adapter_phase(const fw::Deployment &d) {
 #include "sca_demo_files.inc"
 // WP-C hook: steps of the board aggregate, the executable devices and the device releaseObject.
 #include "sca_demo_platform.inc"
+// B1 hook: steps that show the application life cycle going through the per-component adapters.
+#include "sca_demo_lifecycle.inc"
 
 // ---- the sequence ------------------------------------------------------------------------
 // Steps that tear the domain down again; also run after a failed create().
@@ -856,7 +860,7 @@ int run(const Options &opt) {
         }
     }
     // The per-component adapters over the wired assembly: static storage, before the freeze point.
-    g_assembly = new (g_assembly_storage) @PROCESS@_ScaAssembly(wf_assembly_app);
+    g_assembly = &fw::processAssembly(wf_assembly_app);   // B1 hook: the facade's own adapters
     if (opt.fail_initialize != nullptr) {
         if (!step(inject_initialize_failure(opt.fail_initialize),
                   "fault injection: LifeCycle::initialize of '%s' will fail", opt.fail_initialize)) {
@@ -1049,12 +1053,16 @@ int run(const Options &opt) {
     }
     const std::uint64_t sent_before = total_sent();
     bool running = false;
+    b1_snapshot();   // B1 hook
     {
         const CF::Status status = application->start();
         running = status == CF::Status::OK && application->started();
         if (!step(running, "ApplicationManager.start -> %s", CF::to_string(status))) {
             why(application->lastError());
         }
+    }
+    if (running) {
+        b1_after_start();   // B1 hook: one Resource::start per component, in start order
     }
     if (running) {
         bool flowing = false;
@@ -1100,6 +1108,7 @@ int run(const Options &opt) {
                  adapter_class(instance), instance, static_cast<unsigned long long>(carried),
                  controllable.started() ? "true" : "false");
         }
+        b1_cycle_component();   // B1 hook: stop and start one component through its Resource
 
         // -- disconnect and reconnect one connection ---------------------------------------------
         if (!opt.live_switch) {
@@ -1107,11 +1116,13 @@ int run(const Options &opt) {
         }
 
         // -- stop ---------------------------------------------------------------------------------
+        b1_snapshot();   // B1 hook
         const CF::Status stopped = application->stop();
         if (!step(stopped == CF::Status::OK && !application->started(), "ApplicationManager.stop -> %s",
                   CF::to_string(stopped))) {
             why(application->lastError());
         }
+        b1_after_stop();   // B1 hook: one Resource::stop per component, in reverse start order
 
         // -- the run verdict the components reported (wf_app_report_result) -------------------
         char reason[WF_RESULT_REASON_MAX] = "";
@@ -1122,6 +1133,7 @@ int run(const Options &opt) {
 
     // -- releaseObject --------------------------------------------------------------------------
     {
+        b1_snapshot();   // B1 hook
         const CF::Status released = application->releaseObject();
         bool clean = released == CF::Status::OK && g_domain.applications().length == 0;
         for (std::size_t i = 0; i < d.componentCount; i++) {
@@ -1138,6 +1150,7 @@ int run(const Options &opt) {
                   CF::to_string(released))) {
             why(application->lastError());
         }
+        b1_after_release(d);   // B1 hook: one Resource::releaseObject per application component
         wpa_after_release();   // WP-A hook
         wpb_after_release(application_name);   // WP-B hook: REMOVED event, unregister, log summary
     }

@@ -735,6 +735,10 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
         "platform": _platform(proc), "rtos": rtos,
         "contexts": contexts, "io": io, "timers": timers, "senders": senders, "ingresses": ingresses,
         "has_oneshot": any(t["oneshot"] for t in timers),   # WINNF-TIME
+        # WINNF-TIME: rate uncertainty of the terminal clock this domain reads, from the board pack
+        "time_rate_ppb": next((tb["rate_uncertainty_ppb"] for tb in ir["board"].get("timebases", [])
+                               if tb["kind"] == "terminal" and proc["domain"] in tb["readable_from"]
+                               and tb.get("rate_uncertainty_ppb") is not None), None),
         "links": links, "connections": table, "instances": inst_views, "start_order": start_order, "variants": used_variants,
         "messages": messages, "external_transports": externals,
         "strict_any": any(c["strict"] for c in contexts),
