@@ -2813,7 +2813,7 @@
      "type": "cmd",
      "slow": true,
      "timeout": 2400,
-     "run": "python3 -m pytest tests/fpga/test_fpga_mailbox.py tests/fpga/test_transceiver_fpga.py -q -p no:cacheprovider",
+     "run": "python3 -m pytest tests/fpga/test_fpga_mailbox.py tests/fpga/test_transceiver_fpga.py tests/fpga/test_fpga_time_counter.py -q -p no:cacheprovider",
      "expect": " passed"
     }
    ]

@@ -1,6 +1,6 @@
 # FPGA-XCVR: AXI4-Lite command mailbox, PL time in the generated cores, FPGA Transceiver
 
-Status: DONE (22:15 UTC). Gap analysis: `docs/review/07-winnf-facilities-gap-analysis.md`, rows T4, T9, S7,
+Status: DONE (22:15 UTC); follow-up on the PL time counter's capture registers DONE (22:35 UTC). Gap analysis: `docs/review/07-winnf-facilities-gap-analysis.md`, rows T4, T9, S7,
 S13, and contract request F-3 / warning `W-LINK-02` (`docs/review/04-requirements-and-claims.md` m9). Everything
 here runs on the host: Verilator simulation, no FPGA hardware, no synthesis and no timing analysis.
 
@@ -66,6 +66,39 @@ here runs on the host: Verilator simulation, no FPGA hardware, no synthesis and 
      `WF_INVALID`.
    - `WF_STANDIN_NO_TIME=1` forces `WF_UNAVAILABLE`, so the fallback path is tested explicitly.
 
+5. **Follow-up: atomic PPS/STROBE capture pairs (`hdl/wf_time_counter.sv`, now owned here).**
+   - Before, a PPS or strobe capture landing between the LO and the HI read of `PPS_CAP` / `STROBE_CAP`
+     gave a torn value: the HI read returned the live capture.
+   - Now, as in FIX-FPGA F-10, a read of `PPS_CAP_LO` / `STROBE_CAP_LO` latches the HI word of the same
+     capture (`pps_hi_q` / `stb_hi_q`, reset to 0), and the HI read returns the latch.
+   - A capture in the very cycle of the LO read gives the previous capture, whole. The next LO read gives the
+     new one.
+   - `VERSION` is now 0x5754_0002, because a HI read now means something else.
+   - `LOAD` and `ALARM` are written by software only and take effect through `CTRL`. The header now says to
+     write both words first, and never to rewrite `ALARM` while armed.
+   - New software header `include/wf_pl_time_regs.h`, generated when a core uses the PL time. Template:
+     `host/wf/generators/fpga/templates/wf_pl_time_regs.h.tmpl`. It has offsets, CTRL and STATUS bits,
+     `VERSION`, and accessors:
+     - `read_now` and the capture pair reads (LO then HI, under `WF_REG_LOCK`);
+     - `load` (refused while running), `arm_alarm`, and the `incr` / `ctrl` / `status` accessors.
+   - The Verilated process now uses these accessors instead of literal offsets.
+   - The generated README has a new "PL time" section with the register table and the read rule. The
+     comments in `pl_top.sv.j2` and `wf_axil_time_counter.sv` are updated.
+   - Tests:
+     - `tb_wf_time_counter`: 120 "capture tear" rounds, PPS and strobe, with a second capture (another HI
+       word) between the LO and HI reads, in the LO read's cycle, or in the HI read's cycle. Also checks that
+       the latches reset to 0.
+     - `tb_wf_axil_time_counter`, both modes: 40 rounds through AXI4-Lite, with the second capture between
+       the reads or in the LO read's AR cycle. This testbench also uses the header's accessors for pairs,
+       load, alarm and status (the Makefile stages the header).
+     - `tests/fpga/test_fpga_time_counter.py` (6 tests): the version 1 behaviour fails.
+       - Mutant "PPS HI live": the register-port testbench fails, with PPS tears only.
+       - Mutant "strobe HI live": it fails, with strobe tears only.
+       - Mutant "LO latches nothing": it fails.
+       - Through AXI4-Lite, version 1 fails exactly the 40 tear rounds and nothing else.
+       - The header compiles alone as C99 and C++17 with `-Wall -Wextra -Werror -pedantic`. Its `VERSION` and
+         its 14 offsets match the RTL.
+
 ## Rows closed
 
 | Row | Before | Now | Notes |
@@ -82,6 +115,11 @@ here runs on the host: Verilator simulation, no FPGA hardware, no synthesis and 
 
 - New RTL: `hdl/wf_cmd_mailbox.sv`, `hdl/wf_axil_time_counter.sv`, `hdl/wf_axis_stamp.sv`, `hdl/wf_divu.sv`,
   `hdl/wf_axis_msg_out.sv`.
+- Follow-up: `hdl/wf_time_counter.sv` (capture HI latches, VERSION 2), `hdl/tb/tb_wf_time_counter.cpp`,
+  `hdl/tb/tb_wf_axil_time_counter.cpp`, `hdl/tb/Makefile` (header staging),
+  `host/wf/generators/fpga/templates/wf_pl_time_regs.h.tmpl` (new), `host/wf/generators/fpga/__init__.py`
+  (emits it), `pl_sim_main.cpp.j2`, `README.md.j2` (PL time section), `pl_top.sv.j2`,
+  `tests/fpga/test_fpga_time_counter.py` (new), `tests/fpga/test_fpga_sim.py` (tear counts).
 - New testbenches: `hdl/tb/tb_wf_cmd_mailbox.cpp`, `hdl/tb/tb_wf_axil_time_counter.cpp`,
   `hdl/tb/tb_wf_axis_stamp.cpp`, `hdl/tb/tb_wf_divu.cpp`, `hdl/tb/tb_wf_axis_msg_out.cpp`. `hdl/tb/Makefile`
   gets the targets.
@@ -99,10 +137,14 @@ here runs on the host: Verilator simulation, no FPGA hardware, no synthesis and 
   - edited: `tests/fpga/test_fpga_sim.py` (lint and testbench cases for the new modules),
     `tests/fpga/twoproc/wf_standin_runtime.c`, `tests/core/test_compiler.py` (axi_lite cases).
 
-## Tests (run 22:00–22:15 UTC, 4-core machine)
+## Tests (run 22:00–22:15 UTC, 4-core machine; follow-up rows 22:20–22:35 UTC)
 
 | Command | Result |
 |---|---|
+| Follow-up: `python3 -m pytest tests/fpga -q -p no:cacheprovider` | **184 passed** in 488 s |
+| Follow-up: `python3 -m pytest tests/fpga/test_fpga_time_counter.py -q` | 6 passed |
+| Follow-up: `make -C hdl/tb -j2 OBJ_DIR=<scratch> test` | all 12 PASS, errors=0. `tb_wf_time_counter` capture_tear_checks=120; `tb_wf_axil_time_counter_coupled` and `_incr` capture_tear_checks=40 each. Against version 1 the same testbenches FAIL: 80 errors (direct) and 40 errors (AXI, each mode). |
+| Follow-up: `python3 -m pytest tests/tooling/test_tooling_generate.py tests/core/test_compiler.py -q` | 73 passed, 1 skipped |
 | `python3 -m pytest tests/fpga -q -p no:cacheprovider` | **178 passed** in 399 s |
 | `python3 -m pytest tests/tooling/test_transceiver_loopback.py tests/compiler/test_library_versions.py tests/core/test_xcvr_rules.py tests/tooling/test_tooling_generate.py -q` | 79 passed, 1 skipped (see note) |
 | `python3 -m pytest tests/core/test_compiler.py -k "axi_lite or mailbox" -q` | 2 passed |
@@ -149,9 +191,12 @@ What `tests/fpga/test_transceiver_fpga.py` covers (12 test functions, 17 cases):
 
   The Verilated process polls the mailbox over a simulated AXI4-Lite bus.
 - Messages over 256 bytes on `axi_lite` still use the stream fallback (`W-LINK-02`).
-- The WINNF-TIME counter's PPS/STROBE capture registers (`wf_axil_time_counter`) are read as LO then HI with
-  no capture-on-LO. A capture that lands between the two reads can tear. This is not changed here, because
-  the registers are owned by WINNF-TIME. FIX-FPGA's F-10 rule (capture on LO read) would fix it.
+- PPS/STROBE capture tearing: fixed in the follow-up (item 5). The `ALARM` and `LOAD` pairs are still plain
+  registers that take effect through `CTRL`; rewriting `ALARM` while it is armed can compare against a
+  half-written value. The header and README say not to do that, and `wf_pl_time_arm_alarm` disarms first.
+  This was left as a documented rule rather than given a shadow register.
+- Each 64-bit pair has one latch. Two masters that read the same pair interleaved can still mix values,
+  which is the same rule as the generated register blocks.
 - Differences of the RTL Transceiver from the C model, by design (listed in the core's header):
   - sequential engine, so decisions use the time a command is handled;
   - back-pressure instead of rx overflow;
@@ -169,7 +214,9 @@ What `tests/fpga/test_transceiver_fpga.py` covers (12 test functions, 17 cases):
 > **PL time.** An `fpga` implementation that declares `"fpga_time": {"input": true, "stamp_ports": [...]}`
 > gets the PL time counter as `time_ns[63:0]`, and its listed master streams carry the time of each packet's
 > first beat on TUSER. In the Verilated simulation the counter follows the platform terminal time; the
-> `WF_RESULT` line shows `time_coupling` and `time_source`.
+> `WF_RESULT` line shows `time_coupling` and `time_source`. Software reads the counter through
+> `include/wf_pl_time_regs.h`. Every 64-bit value (time, PPS capture, strobe capture) is read LO then HI;
+> the LO read latches HI, so a capture between the two reads cannot tear it.
 >
 > **FPGA Transceiver.** The library Transceiver has an `fpga_sv` implementation. Try it with
 > `wf build --strict` and `wf test --strict` on deployment `host_fpga` of `examples/transceiver_loopback`.
