@@ -291,12 +291,23 @@ router, a Linux + FPGA accelerator and the SCA showcase. Pick one and the Studio
 and, next to it, a `user/` directory with the logic of the template's components, so the first
 Generate, Build and Run work before you change anything. Then:
 
-1. Define messages and interfaces in the Types tab.
+1. Define messages and interfaces in the Types tab. An interface is `push` (one message one way),
+   `request/reply` (a request and its reply) or `operations` (named operations, each a request with
+   an optional reply).
 2. Create components: kind, ports, properties, and an implementation per target kind with its
-   threads, timers and which thread handles each input port.
-3. Drag components onto the canvas and connect output ports to input ports.
+   threads, timers and which thread handles each input port. A request/reply or operations port has
+   one handler per operation (`<port>_<operation>` where it is served, `<port>_<operation>_reply`
+   where it is called), each with its own context picker. A property is a scalar, a `string` (max
+   length), a `struct` (fields) or a `sequence` (element type, max count), with optional kinds
+   (configure, query, allocation, execparam, factoryparam, test, event), units and range.
+3. Drag components onto the canvas and connect output ports to input ports. Select a block to set
+   its property values for that instance; values are checked against type and range as you type.
 4. In the Deployment tab pick a board, place each instance and choose transports.
-5. Fix what the diagnostics panel reports, then Generate, Build and Run.
+5. Fix what the diagnostics panel reports, then Generate, Build, Test and Run. A run lasts 3000 ms
+   unless you change "run for". Run and Test are disabled for a deployment on a target board: the
+   Studio cross-builds for it but nothing runs on a board from here.
+
+`docs/review/assets/studio/` has screenshots of this walk, taken by `tests/studio/test_studio_walkthrough.py`.
 
 ### By hand
 
