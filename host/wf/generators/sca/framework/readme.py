@@ -205,7 +205,8 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
         ["`CF::LoadableInterface`, `CF::ExecutableInterface` during `create()`", "Not called: nothing is loaded or executed"],
         ["Naming service, CORBA transport", "None. The CORBA transfer mechanism is a separate backend"],
         ["`installApplication` of another profile", "`INVALID_FILE_NAME`"],
-        ["`executionAffinityAssignments` of `create()`", "`CREATE_APPLICATION_REQUEST_ERROR` when not empty: affinity is fixed by the model"],
+        ["`executionAffinityAssignments` of `create()`", "Accepted when equal to the model (SAD `processcollocation` "
+         "and `coreaffinity`), else `CREATE_APPLICATION_REQUEST_ERROR`: affinity is fixed by the model (SCA575)"],
         ["External ports of the application (`getProvidesPorts`)", "The model declares none: `INVALID_PORT` for a named port"],
         ["String, struct and sequence properties through the application manager", "Scalar properties only; use the component adapters for the others"],
         ["Several processes", "The facade manages the components of one process; instances elsewhere are in the tables with `local = false`"],
@@ -213,9 +214,19 @@ def readme(fw: FwView, paths: list[str], skipped_idl: list[str], reference: str)
     ]))
     w("")
     w("Device capacity: `create()` allocates one unit of every allocation-kind property of a device for each "
-      "application component connected to that device (the model has no `usesdevice` element yet). A "
-      "`deploymentDependencies` entry named `<property>` or `<device>.<property>` replaces the amount. "
-      "`releaseObject()` returns the capacity.")
+      "application component connected to that device, the amounts of the SPD `usesdevice` propertyrefs and the "
+      "SAD `deploymentdependencies`. A `deploymentDependencies` entry named `<property>` or "
+      "`<device>.<property>` replaces the amount (SCA69). `releaseObject()` returns the capacity.")
+    w("")
+    w("Deployment plan (WP-D, `include/wf_sca/DeploymentPlan.hpp`): before it allocates anything, `create()` "
+      "matches the `os_name` / `processor_name` dependencies of the software packages against the executable "
+      "device of each component's CPU domain (SCA68), refuses a `deviceAssignments` entry whose device provides "
+      "none of the component's allocation properties, refuses a device whose capacity is smaller than the "
+      "amount asked, with the numbers in the reason (SCA71), and accepts `executionAffinityAssignments` only when "
+      "equal to the model (SCA575). The tables it uses are compiled in; `tests/verify_deployment_plan.py` "
+      "(the deployment plan verifier) checks that they equal the SAD, DCDs, PDD, ADD and software packages: "
+      "`python3 tests/verify_deployment_plan.py --dump <build>/sca/framework/wf_sca_plan_dump --descriptors ..`, "
+      "or `cmake -DWF_SCA_PLAN_CTEST=ON` and `ctest -R sca_deployment_plan_verifier`.")
     if fw.capacities:
         w("")
         out.extend(md_table(["Device", "Allocation property", "Amount", "Reason"],

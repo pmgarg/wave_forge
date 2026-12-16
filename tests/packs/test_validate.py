@@ -190,6 +190,36 @@ def m_schema_timebase_bad_kind(p):
     p["timebases"] = [_tb(kind="wallclock")]
 
 
+# WINNF-XCVR: the optional rf_frontends section
+def _fe(**extra):
+    return {"id": "fe0", "chip": "AD9361", "qualification": "illustrative", "values": "nominal",
+            "control_path": "linux_iio", "control_domain": "apu", "stream_domain": "pl", **extra}
+
+
+def m_rf_unknown_domain(p):
+    p["rf_frontends"] = [_fe(stream_domain="nowhere")]
+
+
+def m_rf_duplicate_id(p):
+    p["rf_frontends"] = [_fe(), _fe(chip="AD9371")]
+
+
+def m_rf_carrier_range_inverted(p):
+    p["rf_frontends"] = [_fe(min_carrier_hz=6000000000, max_carrier_hz=70000000)]
+
+
+def m_rf_measured_in_illustrative_pack(p):
+    p["rf_frontends"] = [_fe(values="measured")]
+
+
+def m_rf_host_model_on_board(p):
+    p["rf_frontends"] = [_fe(values="host_model", control_path="host_loopback_model")]
+
+
+def m_schema_rf_bad_control_path(p):
+    p["rf_frontends"] = [_fe(control_path="magic")]
+
+
 NEGATIVE = [
     ("P-001", "error", m_schema_missing_links),
     ("P-001", "error", m_schema_unknown_key),
@@ -231,6 +261,12 @@ NEGATIVE = [
     ("P-040", "error", m_timebase_unknown_domain),
     ("P-040", "error", m_timebase_duplicate_id),
     ("P-041", "error", m_timebase_host_clock_on_board),
+    ("P-001", "error", m_schema_rf_bad_control_path),
+    ("P-042", "error", m_rf_unknown_domain),
+    ("P-042", "error", m_rf_duplicate_id),
+    ("P-042", "error", m_rf_carrier_range_inverted),
+    ("P-043", "error", m_rf_measured_in_illustrative_pack),
+    ("P-043", "error", m_rf_host_model_on_board),
 ]
 
 

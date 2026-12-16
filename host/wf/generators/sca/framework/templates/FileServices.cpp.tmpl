@@ -472,8 +472,8 @@ const char *errorText(int err) noexcept {
     }
 }
 
-std::uint64_t seconds(const struct timespec &t) noexcept {
-    return t.tv_sec > 0 ? static_cast<std::uint64_t>(t.tv_sec) : 0u;
+std::uint64_t seconds(time_t t) noexcept {
+    return t > 0 ? static_cast<std::uint64_t>(t) : 0u;
 }
 
 }  // namespace
@@ -815,9 +815,9 @@ CF::FrameworkStatus PosixFileSystem::list(const char *pattern, FileInformationSe
         if (files.length > 0 && std::strcmp(files.items[files.length - 1].name, name) == 0) {
             FileInformationType &item = files.items[files.length - 1];
             item.hasTimes = true;
-            item.createdTime = seconds(st.st_ctim);   // POSIX keeps no creation time: the status change time
-            item.modifiedTime = seconds(st.st_mtim);
-            item.lastAccessTime = seconds(st.st_atim);
+            item.createdTime = seconds(st.st_ctime);   // POSIX keeps no creation time: the status change time
+            item.modifiedTime = seconds(st.st_mtime);
+            item.lastAccessTime = seconds(st.st_atime);
         }
     };
 #if defined(__linux__)
