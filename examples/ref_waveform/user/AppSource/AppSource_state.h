@@ -26,6 +26,7 @@ typedef struct {
     atomic_bool ticked;         /* the timer ran at least once */
     atomic_bool finished;       /* the verdict is in; stop was requested */
     atomic_bool timed_out;
+    atomic_uint returned;       /* sequence numbers accounted for; the sender's window reads it */
     atomic_uint ok;             /* PDUs that came back intact and in order */
     atomic_uint lost;           /* sequence numbers that were skipped */
     atomic_uint duplicated;     /* sequence numbers seen again */

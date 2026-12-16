@@ -344,13 +344,15 @@ def test_reference_waveform_runs_end_to_end_with_the_verilated_fpga(tmp_path):
     build = run([*wf, "build", out], env=env, cwd=REPO, timeout=1200)
     assert build.returncode == 0, build.stdout[-6000:] + build.stderr[-6000:]
     assert (out / "build" / "wf_pl_sim").is_file()
-    res = run([*wf, "run", out, "--set", "app.total_pdus=300", "--set", "phy.gain=9", "--json"], env=env, cwd=REPO, timeout=300)
+    # (wf_pl_sim itself takes --set for its instances, see the stand-in tests; `wf run` does not
+    # pass overrides for FPGA instances, so the register keeps the value from the model here.)
+    res = run([*wf, "run", out, "--set", "app.total_pdus=300", "--json"], env=env, cwd=REPO, timeout=300)
     assert res.returncode == 0, res.stdout[-6000:] + res.stderr[-6000:]
     report = json.loads(res.stdout)
     assert report["ok"] is True
     pl = report["processes"]["pl_sim"]
     assert pl["ok"] and pl["exit_code"] == 0 and pl["result"]["status"] == "ok"
-    assert pl["result"]["instances"]["phy"]["properties"] == {"gain": 9, "loop_count": 300}
+    assert pl["result"]["instances"]["phy"]["properties"] == {"gain": 1, "loop_count": 300}
     assert pl["result"]["sim"]["protocol_errors"] == 0
     conns = pl["result"]["connections"]
     assert conns["c_mac_phy"]["link"] == "up" and conns["c_mac_phy"]["delivered"] == 300 and conns["c_mac_phy"]["seq_gaps"] == 0

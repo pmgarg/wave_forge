@@ -8,3 +8,5 @@ out/
 third_party/freertos/
 *.wf-tmp
 .DS_Store
+.wf/
+*.bak

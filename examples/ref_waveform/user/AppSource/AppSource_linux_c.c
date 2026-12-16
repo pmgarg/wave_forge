@@ -1,6 +1,7 @@
 /* AppSource, implementation linux_c (reference waveform user logic).
  *
- * Sends `total_pdus` PDUs, one per timer tick, each filled from its sequence number.
+ * Sends `total_pdus` PDUs, each filled from its sequence number: up to APP_BURST per
+ * timer tick, with at most APP_WINDOW on their way so that no queue can overflow.
  * Checks every PDU that comes back: content, order, loss, duplication. When all have
  * returned it publishes `pdus_ok` and asks the application manager to stop. If the
  * run is not complete within a bound derived from `total_pdus` it stops as well, and
@@ -14,7 +15,7 @@
 #include "AppSource_pdu.h"
 
 /* Time allowed for the whole run: a fixed margin plus a budget per PDU. The tick is
- * 1 ms, so the nominal duration is total_pdus milliseconds. */
+ * 1 ms, so the nominal duration is total_pdus / APP_BURST milliseconds. */
 #define APP_TIMEOUT_BASE_US 3000000u
 #define APP_TIMEOUT_PER_PDU_US 5000u
 
@@ -35,6 +36,7 @@ wf_status AppSource_on_initialize(AppSource *self)
     atomic_init(&s->ticked, false);
     atomic_init(&s->finished, false);
     atomic_init(&s->timed_out, false);
+    atomic_init(&s->returned, 0u);
     atomic_init(&s->ok, 0u);
     atomic_init(&s->lost, 0u);
     atomic_init(&s->duplicated, 0u);
@@ -106,24 +108,33 @@ void AppSource_on_timer_tick(AppSource *self, uint64_t now_us)
     if (!atomic_exchange(&s->ticked, true)) {
         s->deadline_us = now_us + APP_TIMEOUT_BASE_US + (uint64_t)total * APP_TIMEOUT_PER_PDU_US;
     }
-    if (s->next_seq < total) {
-        Pdu *pdu = NULL;
-        const wf_status st = AppSource_tx_loan(self, &pdu);
-
-        if (st == WF_OK) {
-            app_pdu_fill(pdu, s->next_seq, AppSource_get_payload_len(self));
-            if (AppSource_tx_commit(self, pdu) == WF_OK) {
-                s->next_seq++;
-            } else {
-                s->send_errors++;
-            }
-        } else if (st == WF_FULL) {
-            s->full_retries++;   /* bounded queue is full: the same PDU goes out on a later tick */
-        } else {
-            s->send_errors++;
-        }
-    } else if (total == 0u) {
+    if (total == 0u) {
         finish(self);            /* nothing to send */
+    }
+    for (uint32_t burst = 0; burst < APP_BURST && s->next_seq < total; burst++) {
+        const uint32_t returned = (uint32_t)atomic_load(&s->returned);
+        const uint32_t in_flight = (returned < s->next_seq) ? s->next_seq - returned : 0u;
+        Pdu *pdu = NULL;
+        wf_status st;
+
+        if (in_flight >= APP_WINDOW) {
+            break;               /* window closed: wait for PDUs to come back */
+        }
+        st = AppSource_tx_loan(self, &pdu);
+        if (st == WF_FULL) {
+            s->full_retries++;   /* bounded queue is full: the same PDU goes out on a later tick */
+            break;
+        }
+        if (st != WF_OK) {
+            s->send_errors++;
+            break;
+        }
+        app_pdu_fill(pdu, s->next_seq, AppSource_get_payload_len(self));
+        if (AppSource_tx_commit(self, pdu) != WF_OK) {
+            s->send_errors++;
+            break;
+        }
+        s->next_seq++;
     }
     if (now_us > s->deadline_us) {
         atomic_store(&s->timed_out, true);
@@ -154,6 +165,7 @@ void AppSource_on_rx(AppSource *self, const Pdu *msg)
         s->expected_seq = msg->seq + 1u;
         AppSource_set_pdus_ok(self, (uint32_t)atomic_fetch_add(&s->ok, 1u) + 1u);
     }
+    atomic_store(&s->returned, s->expected_seq);
     if (s->expected_seq >= total) {
         finish(self);   /* the last sequence number is accounted for */
     }

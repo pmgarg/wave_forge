@@ -151,7 +151,7 @@ Off unless configured through the environment:
 |---|---|
 | `WF_AGENT_PROVIDER` | `anthropic`, `openai_compatible` or `mock`. Unset, `off` or `none`: assistant off |
 | `WF_AGENT_MODEL` | model id. Default for `anthropic`: `claude-opus-5-5`. Required for `openai_compatible` |
-| `WF_AGENT_BASE_URL` | API base. Required for `openai_compatible` (for example `http://localhost:8000/v1` for a local vLLM server) |
+| `WF_AGENT_BASE_URL` | API base. Required for `openai_compatible` (for example `http://localhost:8000/v1` for a local vLLM server). For `anthropic` it defaults to `https://api.anthropic.com`; `ANTHROPIC_BASE_URL` is honoured when this is unset |
 | `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), `OPENAI_API_KEY` | the provider's usual key variable |
 | `WF_AGENT_EFFORT` | Anthropic output effort: `low`, `medium` (default), `high`, `xhigh`, `max`, or `off` to omit the field for models that reject it |
 | `WF_AGENT_FALLBACKS` | Anthropic server-side refusal fallback: `auto` (default), `on`, `off` |
@@ -175,7 +175,9 @@ definitions (an id the catalogue does not have is reported and left out), choose
 the board pack, and validates with the real compiler. Diagnostics are fed back for at most
 `WF_AGENT_REPAIR_ROUNDS` corrections. The result is written only as a new file (an existing path is
 refused) and remaining diagnostics are printed. `draft` needs a provider; without one it exits with
-code 3 and writes nothing.
+code 3 and writes nothing. The catalogue is the component library under `library/components` plus
+every `--catalogue PATH` (a model file whose components are offered, or a directory of component
+files); `--no-library` leaves the built-in library out.
 
 **Budgets** (hard limits per run; defaults are conservative):
 

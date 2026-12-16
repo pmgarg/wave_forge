@@ -13,6 +13,13 @@
  * burst, so the application payload is limited to 254 bytes. */
 #define APP_MAX_PAYLOAD 254u
 
+/* Flow control of the sender: at most APP_BURST PDUs per timer tick and at most
+ * APP_WINDOW PDUs on their way through MAC and PHY. The window is smaller than every
+ * queue on the path (the model gives them 32 or 64 places), so no stage can overflow
+ * however slowly a stage runs, for example a simulated FPGA. */
+#define APP_BURST 4u
+#define APP_WINDOW 16u
+
 static inline uint16_t app_pdu_dst(uint32_t seq)
 {
     return (uint16_t)(seq * 7u + 1u);
