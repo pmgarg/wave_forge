@@ -192,6 +192,16 @@ struct Link {
     std::size_t pending_len = 0;
     uint32_t seq = 0;
     uint64_t sent = 0, full = 0, dropped = 0, send_errors = 0;
+    // FPGA-XCVR: connection carried by the AXI4-Lite command mailbox of instance mbox_inst
+    // (source and sink stay null). CPU -> FPGA: a frame read from the ring waits in mbox_payload
+    // until the mailbox is free; FPGA -> CPU: replies with op mbox_op are framed and sent.
+    int mbox_inst = -1;
+    uint8_t mbox_op = 0;
+    std::vector<uint8_t> mbox_payload;
+    bool mbox_waiting = false;
+    uint64_t mbox_posted = 0, mbox_busy = 0;
+    // TUSER time stamps of a stamped FPGA -> CPU stream (S13)
+    uint64_t stamps = 0, stamp_errors = 0, last_stamp = 0;
 };
 
 bool link_init(Link &l, bool sender) {
@@ -242,9 +252,11 @@ const char *link_state_name(const Link &l) {
     return l.started ? "up" : l.mismatch ? "mismatch" : "down";
 }
 
-// CPU -> FPGA: move at most one frame from the ring into the stream source.
-bool pump_rx(Link &l) {
-    if (!l.started || l.source->queue.size() >= 2) return false;
+// CPU -> FPGA: take at most one frame from the ring and check it. Returns true when a frame was
+// taken; *payload_len is then the length of a valid payload at frame + header, or 0 for a frame
+// that was counted as malformed or mismatching and is not passed on.
+bool take_frame(Link &l, std::size_t *out_len) {
+    *out_len = 0;
     std::size_t len = 0;
     const wf_status st = wf_transport_shm_ring.try_recv(&l.state, l.frame.data(), l.frame.size(), &len);
     if (st == WF_EMPTY || st == WF_UNAVAILABLE) return false;
@@ -280,7 +292,92 @@ bool pump_rx(Link &l) {
         const uint64_t now = wf_now_us();
         if (now > send_time && now - send_time > l.desc.deadline_us) l.deadline_miss++;
     }
-    l.source->push(std::vector<uint8_t>(h + WF_FRAME_HEADER_BYTES, h + len));
+    *out_len = payload_len;
+    return true;
+}
+
+// CPU -> FPGA: move at most one frame from the ring into the stream source.
+bool pump_rx(Link &l) {
+    if (!l.started || l.source->queue.size() >= 2) return false;
+    std::size_t len = 0;
+    if (!take_frame(l, &len)) return false;
+    if (len != 0) {
+        const uint8_t *payload = l.frame.data() + WF_FRAME_HEADER_BYTES;
+        l.source->push(std::vector<uint8_t>(payload, payload + len));
+    }
+    return true;
+}
+
+// ------------------------------------------------------------------ AXI4-Lite command mailbox (FPGA-XCVR)
+// The accessors of the instance's component header: <Component>_mbox_post (0 posted, 1 busy,
+// -1 too long), _mbox_take_reply and _mbox_free_reply.
+struct MboxOps {
+    int (*post)(const wf_reg_io *, uint8_t, const void *, uint32_t);
+    int (*take)(const wf_reg_io *, uint8_t *, void *, uint32_t, uint32_t *);
+    void (*free_reply)(const wf_reg_io *);
+};
+
+// CPU -> FPGA through the mailbox: post the waiting command, or take the next frame and post it.
+// While the core has not taken the previous command, the frame waits here and the ring fills.
+bool pump_mbox_rx(Link &l, const wf_reg_io &io, const MboxOps &ops, uint64_t cycles) {
+    if (!l.started) return false;
+    bool moved = false;
+    if (!l.mbox_waiting) {
+        std::size_t len = 0;
+        if (!take_frame(l, &len)) return false;
+        moved = true;
+        if (len == 0) return true;
+        const uint8_t *payload = l.frame.data() + WF_FRAME_HEADER_BYTES;
+        l.mbox_payload.assign(payload, payload + len);
+        l.mbox_waiting = true;
+    } else if ((cycles & 0xFu) != 0) {
+        return false;                  // busy before: look again every 16 cycles, not every cycle
+    }
+    const int st = ops.post(&io, l.mbox_op, l.mbox_payload.data(), static_cast<uint32_t>(l.mbox_payload.size()));
+    if (st == 0) {
+        l.mbox_waiting = false;
+        l.mbox_posted++;
+        return true;
+    }
+    if (st > 0) {
+        l.mbox_busy++;
+        return moved;
+    }
+    l.mbox_waiting = false;            // longer than the mailbox: the generator never lets this happen
+    l.malformed++;
+    return true;
+}
+
+// FPGA -> CPU through the mailbox: when the instance's irq says a reply is held, take it into the
+// link with its op id and frame it. A link whose previous frame is still pending (ring full)
+// leaves the reply held, so the core waits: nothing is dropped. A reply with an op id the model
+// does not have, or longer than its message, is freed and counted (bad_replies). Returns true
+// when a reply was taken or freed.
+bool pump_mbox_tx(std::vector<Link> &links, int inst, const wf_reg_io &io, const MboxOps &ops, bool irq,
+                  uint64_t *bad_replies) {
+    if (!irq) return false;
+    uint8_t op = 0;
+    uint32_t len = 0;
+    // Peek: with no buffer take() reports op and length and leaves the reply held (-1), or
+    // takes a zero-length one (0), or says that none is held (1: the irq was for an overflow).
+    const int peek = ops.take(&io, &op, nullptr, 0, &len);
+    if (peek == 1) return false;
+    Link *target = nullptr;
+    for (Link &l : links)
+        if (l.mbox_inst == inst && l.mbox_op == op) target = &l;
+    if (target == nullptr || len > target->desc.max_wire_bytes) {
+        if (peek != 0) ops.free_reply(&io);
+        (*bad_replies)++;
+        return true;
+    }
+    if (peek == 0) {                   // zero bytes: not a message (frame_tx counts it as dropped)
+        frame_tx(*target, std::vector<uint8_t>(), false);
+        return true;
+    }
+    if (target->pending) return false;
+    std::vector<uint8_t> packet(len);
+    if (ops.take(&io, &op, packet.data(), len, &len) != 0) return false;
+    frame_tx(*target, packet, false);
     return true;
 }
 
@@ -448,6 +545,71 @@ std::string counter(const char *key, uint64_t v, bool comma = true) {
     std::snprintf(buf, sizeof buf, "\"%s\": %" PRIu64 "%s", key, v, comma ? ", " : "");
     return buf;
 }
+
+// ------------------------------------------------------------------ PL time (FPGA-XCVR, WINNF-TIME S13)
+uint64_t host_terminal_ns() {
+    wf_time t;
+    if (wf_time_now(WF_TB_TERMINAL, &t) == WF_OK && t.ns >= 0) return static_cast<uint64_t>(t.ns);
+    return wf_now_us() * 1000ull;
+}
+
+// Host-simulation time coupling: in every cycle, time_adv_ns is the host terminal time that
+// elapsed since the previous cycle, so the PL counter (HOST_COUPLED) shows the host's terminal
+// time although a simulated cycle takes far longer than a real one. Inactive: 0 (no advance).
+template <class T>
+struct TimeCoupler final : wfsim::Bfm {
+    T &adv;
+    bool active = false;
+    uint64_t last_ns = 0;
+    explicit TimeCoupler(T &a) : adv(a) {}
+    void start(uint64_t from_ns) {
+        last_ns = from_ns;
+        active = true;
+    }
+    void drive() override {
+        if (!active) {
+            adv = 0;
+            return;
+        }
+        const uint64_t now = host_terminal_ns();
+        uint64_t step = now > last_ns ? now - last_ns : 0;
+        if (step > 0xFFFFFFFFull) step = 0xFFFFFFFFull;
+        adv = static_cast<uint32_t>(step);
+        last_ns += step;
+    }
+    void sample() override {}
+    void update() override {}
+};
+
+// TUSER stamps of a stamped FPGA -> CPU stream: one stamp per packet (the same on every beat),
+// never decreasing, never later than the host terminal time the counter follows.
+template <class TU, class TB>
+struct StampCheck final : wfsim::Bfm {
+    TU &tuser;
+    TB &tvalid, &tready, &tlast;
+    Link *link;
+    bool in_packet = false, fire = false, last = false;
+    uint64_t stamp = 0, packet_stamp = 0;
+    StampCheck(TU &u, TB &v, TB &r, TB &l, Link *lk) : tuser(u), tvalid(v), tready(r), tlast(l), link(lk) {}
+    void drive() override {}
+    void sample() override {
+        fire = tvalid && tready;
+        stamp = static_cast<uint64_t>(tuser);
+        last = tlast != 0;
+    }
+    void update() override {
+        if (!fire) return;
+        if (!in_packet) {
+            link->stamps++;
+            if (stamp < link->last_stamp || stamp > host_terminal_ns()) link->stamp_errors++;
+            link->last_stamp = stamp;
+            packet_stamp = stamp;
+        } else if (stamp != packet_stamp) {
+            link->stamp_errors++;
+        }
+        in_packet = !last;
+    }
+};
 
 }   // namespace
 

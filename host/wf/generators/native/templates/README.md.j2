@@ -130,6 +130,14 @@ context whose priority or CPU affinity was not applied. On Linux a priority abov
 `heap_violations` count allocator calls made by code linked into the executable (runtime,
 generated code, your code); calls inside shared libraries are not seen. A context on Linux gets a
 thread stack from libc, not the model's `stack_bytes`; RTOS contexts use static stacks of that size.
+{% if m.processes | selectattr("kind", "equalto", "baremetal") | list %}{# BAREMETAL hook #}
+
+On a bare-metal domain there are no threads: every context is a cooperative run-to-completion task
+of one superloop (`runtime/platform/baremetal`), picked by priority whenever it has a due timer or a
+queued event, and all of them share the main stack, so `stack_bytes` is not a stack per context.
+A handler must not wait for something only the main program or a lower task can do; a wait inside
+a handler runs the other tasks nested on the same stack (one blocking context per process, rule E-BM-01).
+{% endif %}
 
 The generated checks in `test_<Component>` need no knowledge of your logic: codec round trips and
 golden wire bytes of every message, malformed frames, the property table against the model,

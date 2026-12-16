@@ -94,6 +94,12 @@ void Transceiver_on_mgmt_silence(Transceiver *self, const XcvrSilence *msg)
     xcvr_rearm(self);
 }
 
+void Transceiver_on_mgmt_strobe(Transceiver *self, const XcvrStrobe *msg)
+{
+    xcvr_on_strobe(self, msg);
+    xcvr_rearm(self);
+}
+
 void Transceiver_on_time_call(Transceiver *self, const XcvrTimeQuery *msg)
 {
     xcvr_on_time(self, msg);

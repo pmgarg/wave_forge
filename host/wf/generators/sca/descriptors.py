@@ -553,6 +553,9 @@ def _componentproperties(view: View, parent: Element, inst: dict, platform: bool
 def _placement(view: View, parent: Element, inst: dict, in_sad: bool) -> None:
     node = parent.add("componentplacement")
     node.add("componentfileref", [("refid", _file_id(inst["component"]))])
+    if not in_sad and has_framework(view):   # SCA-REST hook: deployondevice, the executable device of the domain
+        from wf.generators.sca import platform_devices
+        platform_devices.deployondevice_hook(view, node, inst)
     if not in_sad and has_framework(view):   # WP-C hook: an FPGA device is part of the board aggregate
         from wf.generators.sca import platform_devices
         platform_devices.fpga_placement_hook(view, node, inst)

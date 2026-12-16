@@ -13,12 +13,14 @@
 #define XCVR_HOLD_BLOCKS 32u    /* transmit blocks held until their air time */
 #define XCVR_MAX_PRESETS 8u     /* tuning presets 0..7 */
 #define XCVR_MAX_PENDING_TUNES 4u
+#define XCVR_MAX_CHANNELS 4u    /* per direction; tx_channels / rx_channels are 1..4 */
 
 typedef struct {
     bool used;
     bool started;
     bool done;
     bool aborted;
+    bool strobed;               /* waiting for a strobe: start_ns not known yet */
     uint8_t direction;          /* 0 transmit, 1 receive */
     uint8_t channel_mask;
     uint16_t preset;            /* 65535: none */
@@ -27,6 +29,8 @@ typedef struct {
     uint32_t rate_hz;           /* sample rate the burst runs at (fixed at creation) */
     uint64_t start_ns;          /* transceiver time of sample 0 */
     uint64_t end_ns;            /* transceiver time after the last sample; UINT64_MAX while open */
+    uint64_t delay_ns;          /* strobed: start = strobe time + delay_ns */
+    uint64_t strobe_deadline_ns;/* strobed: no strobe by then is a strobe timeout */
 } xcvr_burst;
 
 typedef struct {
@@ -66,8 +70,24 @@ typedef struct {
     uint32_t sample_rate_hz;
     uint32_t bandwidth_hz;
     int32_t gain_mdb;
-    bool gain_locked;
+    uint8_t gain_lock_mask;    /* receive channels whose gain is locked */
     bool silenced;
+
+    /* Simulated AGC: receive gain per channel (starts at the tuned gain). */
+    int32_t rx_gain_mdb[XCVR_MAX_CHANNELS];
+    int32_t last_level_mdbfs[XCVR_MAX_CHANNELS];
+
+    /* Channel state machine: RESETTING until this time, per direction and channel. */
+    uint64_t resetting_until[2][XCVR_MAX_CHANNELS];
+    bool reset_pending;         /* the "reset done" event is still to be sent */
+    uint8_t reset_mask;         /* channels of that pending reset */
+    uint64_t reset_done_ns;
+    uint8_t last_state[2][XCVR_MAX_CHANNELS];   /* for state change events */
+
+    /* Strobes (ApplicationStrobe): from mgmt.strobe or the periodic source. */
+    uint64_t next_strobe_ns;    /* periodic source: next strobe; 0 off */
+    bool has_last_strobe;
+    uint64_t last_strobe_ns;
 
     /* Reference for relative creation, per direction. */
     bool has_last[2];
@@ -90,6 +110,10 @@ typedef struct {
     uint32_t tx_discarded;
     uint32_t errors_sent;
     uint32_t events_sent;
+    uint32_t strobes;
+    uint32_t strobe_timeouts;
+    uint32_t policy_actions;
+    uint32_t agc_changes;
 } Transceiver_state;
 
 #endif /* TRANSCEIVER_STATE_H */

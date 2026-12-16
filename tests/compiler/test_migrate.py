@@ -141,3 +141,119 @@ def test_rtos_and_fpga_targets(old) -> None:
     assert {b["connection"]: b["transport"] for b in model["deployments"][0]["bindings"]}["c_loop"] == "shm_ring"
     placements = {p["instance"]: p["domain"] for p in model["deployments"][0]["placements"]}
     assert placements["Loopback"] == "rpu"
+
+
+def test_clocked_fpga_component_without_plugin_gets_the_pack_transport(old) -> None:
+    old["targets"].append({"id": "fab", "kind": "fpga", "pack": "host_sim"})
+    old["components"][2].update(target="fab", execution="clocked")
+    model, changes, diags = migrate.migrate_and_validate(old)
+    assert not diags.has_errors, diags.to_list()
+    loop = model["components"][2]
+    assert loop["implementations"] == [{"id": "fpga_sv", "target_kind": "fpga", "language": "sv",
+                                        "memory_profile": "STATIC_ONLY"}]
+    bindings = {b["connection"]: b["transport"] for b in model["deployments"][0]["bindings"]}
+    assert bindings["c_loop"] == "axi_stream"          # the host_sim apu-pl link for data
+    assert any("transport 'axi_stream' chosen from board pack 'host_sim' (apu to pl)" in c for c in changes)
+    assert {p["instance"]: p["domain"] for p in model["deployments"][0]["placements"]}["Loopback"] == "pl"
+
+
+def test_clocked_needs_an_fpga_target_and_has_no_threads(old) -> None:
+    old["components"][2]["execution"] = "clocked"
+    with pytest.raises(migrate.MigrationError, match="does not fit a linux target"):
+        migrate.migrate_model(old)
+    old["components"][2]["execution"] = "passive"
+    old["targets"].append({"id": "fab", "kind": "fpga", "pack": "host_sim"})
+    old["components"][0].update(target="fab", execution="clocked")
+    with pytest.raises(migrate.MigrationError, match="clocked FPGA component has no"):
+        migrate.migrate_model(old)
+
+
+def test_no_transport_in_the_pack_for_the_class_stops_the_migration(old) -> None:
+    old["targets"].append({"id": "fab", "kind": "fpga", "pack": "host_sim"})
+    old["components"][2].update(target="fab", execution="clocked")
+    old["connections"][1]["class"] = "control"
+    old["connections"][1]["overflow"] = "return_full"
+    model, _ = migrate.migrate_model(old)            # apu-pl offers axi_lite for control
+    assert model["deployments"][0]["bindings"][1]["transport"] == "axi_lite"
+    old["targets"][1] = {"id": "fab", "kind": "rtos", "pack": "host_sim"}
+    old["components"][2].update(execution="rtos_task")
+    model, _ = migrate.migrate_model(old)            # apu-rpu: shm_ring
+    assert model["deployments"][0]["bindings"][1]["transport"] == "shm_ring"
+
+
+def test_top_level_id_without_profile_becomes_a_native_model(old) -> None:
+    system = old.pop("system")
+    old["id"] = system["id"]
+    model, changes = migrate.migrate_model(old)
+    assert model["id"] == "Loopback" and model["standard"] == {"name": "native"}
+    assert "description" not in model
+    assert any("{name: native}" in c for c in changes)
+    old["system"] = {"id": "Other"}
+    with pytest.raises(migrate.MigrationError, match="not both"):
+        migrate.migrate_model(old)
+
+
+@pytest.mark.parametrize("edit, message", [
+    (lambda m: m["system"].update(profile="huge"), "unknown profile"),
+    (lambda m: m["targets"][0].update(kind="dsp"), "unknown target kind"),
+    (lambda m: m["targets"][0].pop("pack"), "names no board pack"),
+    (lambda m: m["targets"][0].update(pack="no_such_board"), "no_such_board"),
+    (lambda m: m["targets"][0].update(domain="rpu"), "is of kind rtos"),
+    (lambda m: m["targets"][0].update(domain="nowhere"), "no domain 'nowhere'"),
+    (lambda m: m.update(targets=[]), "at least one target"),
+    (lambda m: m["components"][0].update(target="mars"), "not one of the model's targets"),
+    (lambda m: m["components"][0].update(execution="sometimes"), "unknown execution"),
+    (lambda m: m["components"][0]["ports"][0].update(kind="sideways"), "unknown port kind"),
+    (lambda m: m["connections"][0].update(to="Nobody.in"), "is not <component>.<port>"),
+    (lambda m: m["connections"][0].pop("queue_depth"), "queue_depth is missing"),
+    (lambda m: m.update(system={"description": "no id"}), "has no id"),
+    (lambda m: m.update(messages={}), "expected an array"),
+])
+def test_more_inputs_that_cannot_be_mapped(old, edit, message) -> None:
+    edit(old)
+    with pytest.raises(migrate.MigrationError, match=message):
+        migrate.migrate_model(old)
+
+
+def test_only_01_models_are_migrated(tmp_path, capsys) -> None:
+    for version in ("0.3.0", "1.0", None):
+        with pytest.raises(migrate.MigrationError, match="not a 0.1.x model"):
+            migrate.migrate_model({"schema_version": version})
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps({"schema_version": "0.3.0"}))
+    assert main(["migrate", str(path)]) == 2
+    assert "not one this tool migrates from" in capsys.readouterr().err
+    assert migrate.needs_migration({"schema_version": "0.1"}) and migrate.needs_migration({"schema_version": "0.1.7"})
+    assert not migrate.needs_migration({"schema_version": "0.10.0"}) and not migrate.needs_migration([])
+
+
+def test_cli_refuses_unreadable_input_and_conflicting_options(tmp_path, capsys) -> None:
+    assert main(["migrate", str(tmp_path / "missing.json")]) == 2
+    assert "file not found" in capsys.readouterr().err
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    assert main(["migrate", str(bad)]) == 2
+    assert main(["migrate", str(FIXTURE), "--in-place", "--out", str(tmp_path / "x.json")]) == 2
+    assert "not both" in capsys.readouterr().err
+
+
+def test_a_result_that_does_not_validate_is_not_written(tmp_path, old, capsys) -> None:
+    old["components"][0]["ports"][0]["id"] = "int"            # a C reserved word: valid JSON, invalid model
+    old["connections"][0]["from"] = "Source.int"
+    src = tmp_path / "old.json"
+    src.write_text(json.dumps(old))
+    out = tmp_path / "new.json"
+    assert main(["migrate", str(src), "--out", str(out)]) == 2
+    err = capsys.readouterr().err
+    assert "does not validate" in err and "E-NAME-02" in err
+    assert not out.exists()
+
+
+def test_version_for_message_without_one_and_required_false(old) -> None:
+    del old["messages"][0]["version"]
+    old["components"][1]["ports"][1]["required"] = False
+    model, changes = migrate.migrate_model(old)
+    assert model["messages"][0]["version"] == "1.0.0"
+    assert model["components"][1]["ports"][1] == {"id": "out", "direction": "uses", "interface": "FramePush",
+                                                  "optional": True}
+    assert any("version 1.0.0 added" in c for c in changes)

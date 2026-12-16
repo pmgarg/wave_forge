@@ -64,6 +64,8 @@ def test_core_never_sees_a_torn_64bit_value(synth, tmp_path, seed):
     # The test has teeth: thousands of cycles in which a LO word was written and HI was not yet.
     assert int(res["writes"]) > 1500 and int(res["exposed_cycles"]) > 20000
     assert int(res["reads"]) > 500 and int(res["reads_between"]) > 300
+    # Edge cases: byte strobes on both words, HI written alone, rst_n pulse between LO and HI.
+    assert int(res["strobed"]) > 200 and int(res["hi_only"]) > 100 and int(res["resets_between"]) > 100
 
 
 def _non_atomic_write(text: str) -> str:
@@ -81,8 +83,24 @@ def _unlatched_read(text: str) -> str:
     return text.replace(old, "rd_value = prop_samples_i[63:32];")
 
 
+def _shadow_not_reset(text: str) -> str:
+    """The LO shadow keeps a half-written word across rst_n: the next HI write commits it."""
+    out = re.sub(r"\n\s*prop_epoch_lo_shadow_q <= \S+;", "", text, count=1)
+    assert out != text
+    return out
+
+
+def _hi_strobes_ignored(text: str) -> str:
+    """The HI write commits all four bytes whatever WSTRB says."""
+    out = re.sub(r"if \(w_strb_q\[\d\]\) (prop_epoch_q\[(3[2-9]|[4-6]\d):)", r"\1", text)
+    assert out != text
+    return out
+
+
 @needs_verilator
-@pytest.mark.parametrize("mutant,expect", [(_non_atomic_write, "torn value of"), (_unlatched_read, "torn read of samples")])
+@pytest.mark.parametrize("mutant,expect", [(_non_atomic_write, "torn value of"), (_unlatched_read, "torn read of samples"),
+                                           (_shadow_not_reset, "epoch: after the HI write the core sees"),
+                                           (_hi_strobes_ignored, "epoch: after the HI write the core sees")])
 def test_torn_value_testbench_detects_the_old_register_block(synth, tmp_path, mutant, expect):
     src = (synth["fpga"] / "rtl" / "Framer_regs.sv").read_text()
     regs = tmp_path / "Framer_regs.sv"

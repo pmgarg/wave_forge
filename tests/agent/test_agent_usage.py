@@ -107,8 +107,14 @@ def test_run_reports_provider_tokens_per_step_and_records_them(project: Path) ->
     # Counts and names only: nothing of the question or the answer is in the record.
     text = json.dumps(record)
     assert "MAC" not in text and "All good" not in text and "per_step" not in record
-    # The tool call the model made is in the same log, recorded by the kernel as before.
-    assert [r["tool"] for r in audit(project.parent)] == ["validate", "assistant.ask"]
+    # The tool call the model made is in the same log, recorded by the kernel as before; each request to the
+    # provider is recorded as a digest of what was sent (WF-SEC-05), never its text.
+    rows = audit(project.parent)
+    assert [r["tool"] for r in rows] == ["assistant.prompt", "validate", "assistant.prompt", "assistant.ask"]
+    prompts = [r for r in rows if r["tool"] == "assistant.prompt"]
+    assert [p["step"] for p in prompts] == [1, 2] and all(len(p["prompt_sha256"]) == 64 for p in prompts)
+    assert prompts[0]["prompt_sha256"] != prompts[1]["prompt_sha256"] and prompts[1]["messages"] > prompts[0]["messages"]
+    assert "MAC" not in json.dumps(prompts) and "All good" not in json.dumps(prompts)
 
 
 def test_run_without_reported_usage_is_marked_as_an_estimate(project: Path) -> None:

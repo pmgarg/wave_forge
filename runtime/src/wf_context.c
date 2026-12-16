@@ -7,6 +7,7 @@
 #include <stdio.h>
 
 #include "wf_internal.h"
+#include "wf_time_internal.h"   /* WINNF-TIME2: message stamps */
 
 #define WF_CONTEXT_MAGIC 0x57464358u /* "WFCX" */
 #define WF_TIMER_MAGIC 0x5746544Du   /* "WFTM" */
@@ -44,7 +45,8 @@ typedef struct wf_context_impl {
     wf_timer_impl *timers;        /* append-only list (guarded by lock) */
     struct wf_conn_impl *flush_list; /* touched only by the context thread */
     uint64_t call_missed;         /* missed periods of the timer call in progress (context thread only) */
-    bool ever_started;            /* the thread storage holds scheduling results */
+    uint64_t msg_tag;             /* WINNF-TIME2: tag of the message being handled, 0 none (context thread only) */
+    bool ever_started;           /* the thread storage holds scheduling results */
     _Atomic uint64_t dispatched, posted, post_full, timer_fired, timer_overruns, max_handler_us;
     _Atomic uint32_t queue_high_water;
 } wf_context_impl;
@@ -391,6 +393,21 @@ uint64_t wf_timer_call_missed(void)
 {
     const wf_context_impl *c = (const wf_context_impl *)wf_osal_tls_get(WF_OSAL_TLS_CONTEXT);
     return (c != NULL) ? c->call_missed : 0u;
+}
+
+/* WINNF-TIME2: the send stamp of the message whose handler runs (wf_time_msg_stamp). */
+void wf_context_set_msg_tag_(uint64_t tag)
+{
+    wf_context_impl *c = (wf_context_impl *)wf_osal_tls_get(WF_OSAL_TLS_CONTEXT);
+    if (c != NULL) {
+        c->msg_tag = tag;
+    }
+}
+
+uint64_t wf_context_msg_tag_(void)
+{
+    const wf_context_impl *c = (const wf_context_impl *)wf_osal_tls_get(WF_OSAL_TLS_CONTEXT);
+    return (c != NULL) ? c->msg_tag : 0u;
 }
 
 /* ---- requested and effective scheduling ----------------------------------- */

@@ -271,7 +271,7 @@ static void test_exchange(void)
             test_msg m;
             uint64_t sent_at = wf_rd_u64le(got + 16), now = wf_now_us();
             if (len != MAX_FRAME || wf_rd_u32le(got) != TEST_MSG_HASH || wf_rd_u32le(got + 4) != received ||
-                wf_rd_u32le(got + 8) != TEST_MSG_WIRE || wf_rd_u32le(got + 12) != 0u || sent_at > now ||
+                wf_rd_u32le(got + 8) != TEST_MSG_WIRE || (wf_rd_u32le(got + 12) & ~0x800003FFu) != 0u /* WINNF-TIME2: ns stamp flag + rest */ || sent_at > now ||
                 test_msg_decode(got + WF_FRAME_HEADER_BYTES, TEST_MSG_WIRE, &m) != WF_OK || !test_msg_ok(&m) ||
                 m.seq != received + RESPONSE_OFFSET) {
                 bad++;

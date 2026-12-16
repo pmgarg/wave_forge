@@ -80,6 +80,7 @@ typedef struct {
     /* Channel state machine: RESETTING until this time, per direction and channel. */
     uint64_t resetting_until[2][XCVR_MAX_CHANNELS];
     bool reset_pending;         /* the "reset done" event is still to be sent */
+    uint8_t reset_mask;         /* channels of that pending reset */
     uint64_t reset_done_ns;
     uint8_t last_state[2][XCVR_MAX_CHANNELS];   /* for state change events */
 

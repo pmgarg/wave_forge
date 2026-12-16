@@ -178,6 +178,11 @@ component, except `test_*.c` (tests) and the files of other implementations (tho
 - Do not block or sleep. Return quickly; use a timer for periodic work.
 - Do not keep the `msg` pointer after the hook returns.
 - Check the result of `loan`, `commit` and `send`. `WF_FULL` means the receiver's queue is full.
+- Do not keep a loaned pointer after `commit` or `cancel`: the block goes back to the pool and is
+  loaned again. Where a loan can outlive its turn (kept in the state struct, cancelled later), use
+  `<Component>_<port>_loan_tagged`, `_commit_loan` and `_cancel_loan`: they carry a tag per loan,
+  so a late commit or cancel of an old loan is refused (`WF_INVALID`) and counted as
+  `stale_loan_refused` instead of taking the block from its new holder.
 - Everything that runs in one execution context is serialised, so the state of a component whose
   ports and timers share a context needs no lock.
 - A component can be stopped on its own while the rest runs (SCA `Resource::stop`,
@@ -194,6 +199,48 @@ component, except `test_*.c` (tests) and the files of other implementations (tho
 Whether `to_phy` is a function call, a queue to another thread, a shared-memory ring to the RTOS
 or an AXI stream to the FPGA is decided by the deployment, not by your code.
 
+### Debugging your logic
+
+`wf build` compiles with optimisation and debug information (`RelWithDebInfo`), so every built
+process can be run under `gdb` as it is. The debug information uses short path names so that
+the executable holds no path of the build machine: `wf_user/` (your user directory), `wf_gen/`
+(`OUT/gen`), `wf_runtime/` (the runtime) and `wf_build/`. Tell `gdb` where they are, then break on a
+hook and look at the message and your state:
+
+```
+cd out/host_linux
+gdb --args build/wf_apu_main --duration-ms 2000
+(gdb) set substitute-path wf_user /path/to/your/user
+(gdb) set substitute-path wf_gen gen
+(gdb) set substitute-path wf_runtime /path/to/wave_forge/runtime
+(gdb) break AppSource_on_rx if msg->seq == 3
+(gdb) run
+(gdb) bt                               # hook <- generated port handler <- wf_mq_service_ <- context thread
+(gdb) print *msg
+(gdb) print *AppSource_state_of(self)  # your state struct
+(gdb) info threads                     # one thread per execution context, named <instance>.<context>
+```
+
+Some locals show as `<optimized out>` in this build. For stepping line by line, build the same
+generated project once more without optimisation, in a directory of its own:
+
+```
+cmake -S out/host_linux/gen -B out/host_linux/build-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+      -DWF_RUNTIME_DIR=/path/to/wave_forge/runtime -DWF_USER_DIR=/path/to/your/user
+cmake --build out/host_linux/build-debug --target wf_apu_main
+```
+
+Add `-DWF_SANITIZE=address` (AddressSanitizer with UndefinedBehaviorSanitizer) or
+`-DWF_SANITIZE=thread` (ThreadSanitizer) to that configure line to build the process with the
+runtime's sanitizer options, and run the executable as usual: a report is printed on stderr when
+your code reads out of bounds, uses a message after its hook returned, or shares state between
+contexts without synchronisation. `-DWF_STRICT=ON` adds the heap guard of `wf build --strict` and
+works together with either sanitizer. Run RTOS-simulator processes without a sanitizer (the
+simulator port is not built with sanitizers). On a split deployment, start the other processes by hand with the same `WF_RUN_ID`
+in the environment so the links meet. A process held at a breakpoint stops its link heartbeat:
+the other processes report it as `peer_lost` after `WF_PEER_TIMEOUT_MS` (2000 ms by default), so
+raise that value in their environment for a debugging session.
+
 ## 5. Test
 
 Each component gets a generated test that checks what can be checked without knowing your logic:
@@ -208,6 +255,42 @@ output port, get and set properties. No threads are involved, so the tests are d
 wf test out/host_linux --strict          # component tests, then the system run
 wf test out/host_linux --strict --json   # the same as a machine-readable report
 ```
+
+### Reading the run statistics
+
+Every process prints one `WF_RESULT` line; `wf run` and `wf test` merge them into one report. The
+counters of a connection mean the same on every kind of link:
+
+- `sent`: messages the connection accepted (`commit` or `send` returned `WF_OK`).
+- `delivered`: accepted messages that left the connection: the handler returned (in one process),
+  or the transport took the frame (between processes; the receiving process reports its own
+  `received` and `delivered`).
+- `dropped`: messages the overflow policy discarded: a new one that was not accepted (`drop_new`,
+  not in `sent`) or an accepted one evicted before it left (`drop_oldest`, `keep_latest`).
+- `full`: calls that returned `WF_FULL` (`return_full` back-pressure); nothing was lost.
+- `sent` = `delivered` + evicted + still waiting at any time; with `return_full` nothing is
+  evicted, so after a clean stop `sent` equals `delivered`.
+
+Depth. Inside one process a connection holds at most `queue_depth` messages (on loan, waiting or
+in the handler). A link between processes has three stages, each bounded by its own
+`queue_depth`: the sending connection, the transport (`shm_ring`: `queue_depth` frames;
+`unix_socket`: the kernel buffer) and the receiving side. A `return_full` sender therefore sees
+`WF_FULL` only when up to three times `queue_depth` messages are under way. The generated memory
+ledger (`gen/docs/memory.md`) repeats this rule for the links of the deployment.
+
+For a link between processes `wf run` compares the sender's `sent` with the receiver's
+`delivered` (`reconciliation`): `balanced`, `in_flight_at_stop` (the processes stopped on a timer
+or a signal), `unaccounted` (after a clean stop; fails the run on a `return_full` link) or
+`peer_lost`. Each link also reports the liveness of the other process (`links` in `--json`:
+`peer_state` `alive`, `closed`, `waiting`, `peer_lost` or `unsupported`, with `peer_lost`,
+`last_seen_ms` and `timeout_ms`): a process whose heartbeat stopped for longer than
+`WF_PEER_TIMEOUT_MS` (default 2000 ms) while it was still attached, because it was killed or
+hung, is reported lost and the gap of its links is put down to that. This detects a dead or hung
+process; it is not a security check. `heap_calls_seen_by_guard` (older name `heap_allocs`, same
+value) counts the allocator calls the heap guard saw in code linked into the executable, and
+`heap_violations` those made by checked contexts after start-up; the runtime README ("Heap
+guard") lists what the guard cannot see and the `LD_PRELOAD` recorder that counts the whole
+process.
 
 ## 6. The SCA output
 
@@ -360,6 +443,9 @@ To use them:
 - Log with `wf_logl(WF_LOG_ADMINISTRATIVE_EVENT, "my_component", "...")`.
 
 Each producer's `PRODUCER_LOG_LEVEL` property chooses which levels are kept. Delivery is synchronous.
+Kept records of level 1 to 9 are also printed, as `[<seconds>.<microseconds>] [<LEVEL>] <producer>:
+<text>` (monotonic clock, the same in every process of one host); `--log-level N` on a process, or
+`WF_LOG_LEVEL=N` in the environment of `wf run`, prints levels 1 to N instead (0: none, up to 25).
 SIGQUIT stops a process in order, like SIGTERM.
 
 **File services.** `DomainManager::fileMgr()` is a FileManager with a fixed mount table.

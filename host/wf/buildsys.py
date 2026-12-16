@@ -58,6 +58,8 @@ EXIT_CODES = {
 HOST_EXECUTIONS = ("native_process", "freertos_posix_sim", "verilated_process", "baremetal_host_sim")   # BAREMETAL
 GEN_FLAGS = ["-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
 USER_FLAGS = ["-std=c11", "-Wall", "-Wextra"]
+# PMR hook (REQ-07): C++ components, as in the generated CMakeLists.txt (no exceptions, no RTTI)
+USER_CXX_FLAGS = ["-std=c++17", "-Wall", "-Wextra", "-fno-exceptions", "-fno-rtti"]
 RESULT_PREFIX = "WF_RESULT "
 TEST_RESULT_PREFIX = "WF_TEST_RESULT "
 STOP_MARKER = "WF_STOP_REQUESTED"       # printed by a process that decided to stop (see wf_main.c)
@@ -328,7 +330,7 @@ def plan_units(o: Output) -> list[Unit]:
                               system={"name": "Linux", "processor": d.get("arch", "")}, processes=procs))
         elif d["kind"] in ("rtos", "baremetal"):   # BAREMETAL: compile check of the bare-metal image too
             units.append(Unit(name=d["id"], kind="compile_check", domains=[d["id"]], cc=tc.get("cc"),
-                              cflags=list(tc.get("cflags", [])), build_dir=bdir, processes=procs))
+                              cxx=tc.get("cxx"), cflags=list(tc.get("cflags", [])), build_dir=bdir, processes=procs))
         else:
             units.append(Unit(name=d["id"], kind="skipped", domains=[d["id"]], processes=procs,
                               note="FPGA target: built by the vendor FPGA flow from gen/fpga, not by wf build"))
@@ -491,6 +493,8 @@ def _compile_check_unit(o: Output, unit: Unit, say) -> StepResult:
             jobs.append((o.out / v["dir"] / f"{v['id']}_gen.c", GEN_FLAGS, "generated"))
             if v["language"] == "c":
                 jobs.append((o.user_dir / v["user_source"], USER_FLAGS, "user"))
+            elif v["language"] == "cpp":   # PMR hook (REQ-07): compiled with the domain's C++ compiler
+                jobs.append((o.user_dir / v["user_source"], USER_CXX_FLAGS, "user"))
         jobs.append((o.out / p["dir"] / "assembly.c", GEN_FLAGS, "generated"))
         jobs.append((o.out / p["dir"] / "wf_main.c", GEN_FLAGS, "generated"))
     core = sorted(s for s in (rt / "src").glob("*.c") if s.name != "wf_heap_guard.c")
@@ -511,7 +515,13 @@ def _compile_check_unit(o: Output, unit: Unit, say) -> StepResult:
             failed.append(f"{src} (missing)")
             continue
         obj = obj_dir / f"{index:03d}_{src.stem}.o"
-        code, out = _run_tool([unit.cc, *unit.cflags, *flags, *inc_flags, "-c", str(src), "-o", str(obj)])
+        compiler = unit.cc
+        if src.suffix == ".cpp":   # PMR hook (REQ-07)
+            compiler = unit.cxx
+            if not compiler or shutil.which(compiler) is None:
+                failed.append(f"{src.name} ({group}; C++ tool chain '{compiler}' is not installed)")
+                continue
+        code, out = _run_tool([compiler, *unit.cflags, *flags, *inc_flags, "-c", str(src), "-o", str(obj)])
         log += out
         if code != 0:
             failed.append(f"{src.name} ({group})")
@@ -708,8 +718,8 @@ def _controlled_processes(o: Output, plain: dict[str, Path], exes: dict[str, Pat
         return set()
     controlled = set()
     for pid, proc in procs.items():
-        if (pid in exes and exes[pid] == plain[pid] and proc.get("kind") == "rtos" and proc.get("instances")
-                and proc.get("execution") == "freertos_posix_sim"):
+        if (pid in exes and exes[pid] == plain[pid] and proc.get("instances")
+                and proc.get("execution") in ("freertos_posix_sim", "baremetal_host_sim")):   # BAREMETAL: also bare metal
             try:
                 if exes[pid].stat().st_size <= 256 * 1024 * 1024 and CONTROL_OPTION.encode() in exes[pid].read_bytes():
                     controlled.add(pid)

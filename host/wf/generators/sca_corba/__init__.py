@@ -552,7 +552,8 @@ def _cmakelists(plan: Plan) -> str:
         idl += [f'  "${{WF_CORBA_SCA_DIR}}/{name}"' for name in plan.framework_idl]
     idl += ['  "${CMAKE_CURRENT_SOURCE_DIR}/idl/WFRemote.idl"']
     if plan.has_framework:
-        idl += ['  "${CMAKE_CURRENT_SOURCE_DIR}/idl/WFLog.idl"']
+        idl += ['  "${CMAKE_CURRENT_SOURCE_DIR}/idl/WFLog.idl"',
+                '  "${CMAKE_CURRENT_SOURCE_DIR}/idl/CosEventChannelAdmin.idl"']
     if plan.placeholders and not plan.has_framework:
         idl += ['  "${CMAKE_CURRENT_SOURCE_DIR}/idl/WFPlaceholders.idl"']
     if plan.remote_components():
@@ -669,6 +670,7 @@ def plan(ir: dict) -> list[Artifact]:
             _art("include/wf_corba/framework.hpp", _static(p, "framework.hpp.tmpl"), "standard:sca"),
             _art("src/framework.cpp", _static(p, "framework.cpp.tmpl"), "standard:sca"),
             _art("idl/WFLog.idl", _static(p, "WFLog.idl.tmpl"), "standard:sca"),
+            _art("idl/CosEventChannelAdmin.idl", _static(p, "CosEventChannelAdmin.idl.tmpl"), "standard:sca"),
         ]
     out += [
         _art("client/sca_corba_client.cpp", _client(p), origin),

@@ -1,0 +1,63 @@
+{
+  "schema_version": "0.2.0",
+  "id": "TimeShared",
+  "description": "Test model of the shared time table (WINNF-TIME2): a reference provided in the Linux process is read in the RTOS-simulator process.",
+  "standard": {"name": "sca", "version": "4.1", "profile": "lightweight"},
+  "messages": [
+    {"id": "Tick", "version": "1.0.0", "description": "Sent after the reference was provided", "fields": [{"id": "seq", "type": "u32"}]}
+  ],
+  "interfaces": [
+    {"id": "TickPush", "version": "1.0.0", "style": "push", "message": "Tick"}
+  ],
+  "components": [
+    {"id": "TimeSource", "kind": "application",
+     "description": "Provides TAI = offset_s + terminal time once, then sends a tick every 10 ms.",
+     "ports": [{"id": "out", "direction": "uses", "interface": "TickPush"}],
+     "properties": [
+       {"id": "offset_s", "type": "u32", "default": 790000000, "access": "readwrite", "description": "TAI minus terminal time, s"},
+       {"id": "provided", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "sent", "type": "u32", "default": 0, "access": "readonly"}],
+     "implementations": [
+       {"id": "linux_c", "target_kind": "linux", "language": "c", "memory_profile": "STATIC_ONLY",
+        "contexts": [{"id": "main", "priority": 20, "stack_bytes": 65536}],
+        "timers": [{"id": "beat", "period_us": 10000, "overrun": "skip", "context": "main"}],
+        "handlers": []}]},
+    {"id": "TimeReader", "kind": "application",
+     "description": "On every tick reads TAI and UTC and checks them against offset_s + terminal time, within the stated uncertainty.",
+     "ports": [{"id": "in", "direction": "provides", "interface": "TickPush"}],
+     "properties": [
+       {"id": "offset_s", "type": "u32", "default": 790000000, "access": "readwrite", "description": "TAI minus terminal time, s"},
+       {"id": "expect_shared", "type": "bool", "default": true, "access": "readwrite",
+        "description": "true: TAI must be known and right; false: it must stay unknown (no shared table)"},
+       {"id": "rounds", "type": "u32", "default": 20, "access": "readwrite"},
+       {"id": "checked", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "bad", "type": "u32", "default": 0, "access": "readonly"},
+       {"id": "uncertainty_ns", "type": "u32", "default": 0, "access": "readonly"}],
+     "implementations": [
+       {"id": "rtos_c", "target_kind": "rtos", "language": "c", "memory_profile": "STATIC_ONLY",
+        "contexts": [{"id": "main", "priority": 5, "stack_bytes": 16384}],
+        "timers": [],
+        "handlers": [{"port": "in", "context": "main"}]},
+       {"id": "linux_c", "target_kind": "linux", "language": "c", "memory_profile": "STATIC_ONLY",
+        "contexts": [{"id": "main", "priority": 20, "stack_bytes": 65536}],
+        "timers": [],
+        "handlers": [{"port": "in", "context": "main"}]}]}
+  ],
+  "assembly": {
+    "instances": [{"id": "src", "component": "TimeSource"}, {"id": "rd", "component": "TimeReader"}],
+    "connections": [{"id": "c_tick", "from": "src.out", "to": "rd.in", "class": "control", "queue_depth": 8, "overflow": "drop_new"}]
+  },
+  "deployments": [
+    {"id": "split", "board": "host_sim",
+     "description": "Source on Linux, reader on the RTOS simulator, one shared time table.",
+     "placements": [{"instance": "src", "domain": "apu", "implementation": "linux_c"},
+                    {"instance": "rd", "domain": "rpu", "implementation": "rtos_c"}],
+     "bindings": [{"connection": "c_tick", "transport": "shm_ring"}],
+     "time": {"shared": true}},
+    {"id": "one", "board": "host_sim",
+     "description": "Both in one Linux process: the table of the process is shared anyway.",
+     "placements": [{"instance": "src", "domain": "apu", "implementation": "linux_c"},
+                    {"instance": "rd", "domain": "apu", "implementation": "linux_c"}],
+     "bindings": [{"connection": "c_tick", "transport": "local_queue"}]}
+  ]
+}

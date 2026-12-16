@@ -100,20 +100,30 @@ wf_status wf_time_sim_sample(uint32_t domain, wf_time_sync_sample *out);
 /* ---- 3. nanosecond stamps in the frame header -------------------------------------- */
 /* The 24-byte frame header keeps `u64 send_time_us` at offset 16. A sender that knows the
  * nanoseconds sets WF_FRAME_F_STAMP_NS in `flags` (offset 12) and the sub-microsecond rest
- * (0..999) in the low bits. Receivers that ignore `flags` (every release so far) keep reading
- * the same microseconds; receivers that know the flag get nanoseconds. Other flag bits are
- * preserved. */
+ * (0..999) in the low bits. Receivers that ignore `flags` (every release before this one)
+ * keep reading the same microseconds; receivers that know the flag get nanoseconds. Other
+ * flag bits are preserved. The runtime's remote connections send this way, and its ingress
+ * reads either form. */
 #define WF_FRAME_F_STAMP_NS 0x80000000u
 #define WF_FRAME_STAMP_SUBUS_MASK 0x000003FFu
 /* Writes send_time_us and the flag bits of `terminal_ns` (>= 0) into a frame header. */
 void wf_frame_stamp_write(uint8_t *frame, uint64_t terminal_ns);
 /* The send stamp of a received frame as terminal time: ns resolution when the flag is set
- * (uncertainty: the clock resolution), else microseconds (uncertainty 1000 ns).
+ * (uncertainty: the clock resolution), else microseconds (uncertainty 1000 ns, or the
+ * resolution when coarser).
  * WF_INVALID: len < WF_FRAME_HEADER_BYTES, NULL, or a rest above 999. */
 wf_status wf_frame_stamp_read(const uint8_t *frame, size_t len, wf_time *out);
 /* The reference time a handler receives (`now_us`, microseconds of this domain's clock) as
- * a wf_time in WF_TB_TERMINAL, uncertainty 1000 ns. */
+ * a wf_time in WF_TB_TERMINAL, uncertainty 1000 ns (or the resolution when coarser). */
 wf_status wf_time_from_us(uint64_t us, wf_time *out);
+/* Inside a message handler: the time the message being handled was committed by its sender,
+ * as WF_TB_TERMINAL time of the sender's clock (on the host every process reads the same
+ * clock; on a board only domains that share a terminal timebase can compare it). Uncertainty:
+ * the clock resolution when the stamp has nanoseconds (local and direct connections, and
+ * remote frames with WF_FRAME_F_STAMP_NS), 1000 ns (or the resolution when coarser) when it
+ * has only microseconds (frames of an older sender). WF_UNAVAILABLE outside a message handler (timer handlers, life-cycle
+ * hooks, threads that are not a context); WF_INVALID: out == NULL. */
+wf_status wf_time_msg_stamp(wf_time *out);
 
 #ifdef __cplusplus
 }

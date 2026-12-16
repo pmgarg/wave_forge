@@ -55,17 +55,32 @@ module {{ c.id }}_regs
     // CONTROL and STATUS
     output      logic               ctrl_enable_o,
     output      logic               ctrl_soft_reset_o,
-    input  wire logic [31:0]        status_i{{ ',' if c.props }}
+    input  wire logic [31:0]        status_i{{ ',' if c.props or c.mbox }}
 {% if c.props %}
 
     // Properties: read-write ones are outputs to the core, read-only ones inputs from it.
 {% for p in c.props %}
 {% if p.rw %}
-    output      logic {{ p.bits | rng(13) }} {{ p.sig }}_o{{ ',' if not loop.last }}
+    output      logic {{ p.bits | rng(13) }} {{ p.sig }}_o{{ ',' if not loop.last or c.mbox }}
 {% else %}
-    input  wire logic {{ p.bits | rng(13) }} {{ p.sig }}_i{{ ',' if not loop.last }}
+    input  wire logic {{ p.bits | rng(13) }} {{ p.sig }}_i{{ ',' if not loop.last or c.mbox }}
 {% endif %}
 {% endfor %}
+{% endif %}
+{% if c.mbox %}
+
+    // FPGA-XCVR: command mailbox (hdl/wf_cmd_mailbox.sv), command to and reply from the core
+    output      logic               mbox_cmd_valid_o,
+    input  wire logic               mbox_cmd_ready_i,
+    output      logic [7:0]         mbox_cmd_op_o,
+    output      logic [15:0]        mbox_cmd_len_o,
+    output      logic [{{ 32 * c.mbox.words - 1 }}:0]  mbox_cmd_args_o,
+    input  wire logic               mbox_rep_valid_i,
+    output      logic               mbox_rep_ready_o,
+    input  wire logic [7:0]         mbox_rep_op_i,
+    input  wire logic [15:0]        mbox_rep_len_i,
+    input  wire logic [{{ 32 * c.mbox.words - 1 }}:0]  mbox_rep_data_i,
+    output      logic               mbox_irq_o
 {% endif %}
 );
 
@@ -85,7 +100,7 @@ module {{ c.id }}_regs
     assign s_axi_wready  = !w_pending_q;
     assign wr_do         = aw_pending_q && w_pending_q && !s_axi_bvalid;
 
-{% set okay_regs = c.regs | selectattr('access', 'equalto', 'rw') | list if c.ro_write_slverr else c.regs %}
+{% set okay_regs = (c.regs | selectattr('access', 'equalto', 'rw') | list if c.ro_write_slverr else c.regs) | rejectattr('mbox') | list %}
     always_comb begin
         case (aw_idx_q)
 {% for r in okay_regs %}
@@ -93,7 +108,7 @@ module {{ c.id }}_regs
 {% endfor %}
                 wr_okay = 1'b1;
             default:
-                wr_okay = 1'b0;
+                wr_okay = {{ 'mbox_wr_hit' if c.mbox else "1'b0" }};
         endcase
     end
 
@@ -184,6 +199,43 @@ module {{ c.id }}_regs
     assign {{ p.sig }}_o = {{ p.sig }}_q;
 {% endfor %}
 
+{% if c.mbox %}
+    // ------------------------------------------------------------------ command mailbox (FPGA-XCVR)
+    // Registers MBOX_* from word index MBOX_BASE_IDX; writes go through wr_do like every other
+    // register, reads are combinational and registered by the read channel below.
+    logic        mbox_wr_hit;
+    logic        mbox_rd_hit;
+    logic [31:0] mbox_rd_data;
+
+    wf_cmd_mailbox #(
+        .IDX_W (IDX_W),
+        .BASE  (MBOX_BASE_IDX),
+        .WORDS (MBOX_WORDS)
+    ) u_mbox (
+        .clk       (clk),
+        .rst_n     (rst_n),
+        .wr_en     (wr_do),
+        .wr_idx    (aw_idx_q),
+        .wr_data   (w_data_q),
+        .wr_strb   (w_strb_q),
+        .wr_hit    (mbox_wr_hit),
+        .rd_idx    (s_axi_araddr[ADDR_W-1:2]),
+        .rd_data   (mbox_rd_data),
+        .rd_hit    (mbox_rd_hit),
+        .cmd_valid (mbox_cmd_valid_o),
+        .cmd_ready (mbox_cmd_ready_i),
+        .cmd_op    (mbox_cmd_op_o),
+        .cmd_len   (mbox_cmd_len_o),
+        .cmd_args  (mbox_cmd_args_o),
+        .rep_valid (mbox_rep_valid_i),
+        .rep_ready (mbox_rep_ready_o),
+        .rep_op    (mbox_rep_op_i),
+        .rep_len   (mbox_rep_len_i),
+        .rep_data  (mbox_rep_data_i),
+        .irq       (mbox_irq_o)
+    );
+
+{% endif %}
     // ------------------------------------------------------------------ read channel
     logic [IDX_W-1:0] ar_idx;
     logic             ar_fire;
@@ -214,8 +266,8 @@ module {{ c.id }}_regs
 {% endif %}
 {% endfor %}
             default: begin
-                rd_value  = 32'd0;
-                rd_mapped = 1'b0;
+                rd_value  = {{ 'mbox_rd_data' if c.mbox else "32'd0" }};
+                rd_mapped = {{ 'mbox_rd_hit' if c.mbox else "1'b0" }};
             end
         endcase
     end

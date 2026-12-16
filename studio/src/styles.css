@@ -612,3 +612,19 @@ tr.struct-head > td { border-bottom: none; }
 .edge-count-sub { display: inline-flex; gap: 6px; color: #5b6676; }
 .proposal-shared { min-width: 0; overflow-wrap: anywhere; display: grid; gap: 4px; margin: 6px 0; padding: 6px 8px; border: 1px solid #fcd34d; background: #fffbeb; border-radius: 4px; }
 .proposals-list > * { min-width: 0; max-width: 100%; }
+
+/* BAREMETAL: the bare-metal target kind (no operating system, one superloop) */
+:root {
+  --baremetal: #6a4fb3;
+  --baremetal-bg: #ece6fa;
+  --baremetal-lane: #f7f4fd;
+}
+.domain-baremetal.swatch, .chip.domain-baremetal { background: var(--baremetal-bg); border-color: var(--baremetal); }
+.node.domain-baremetal { border-top-color: var(--baremetal); }
+.node.domain-baremetal .node-foot { background: var(--baremetal-bg); color: #3e2a75; }
+.lane-baremetal { border-color: #c3b3ea; background: var(--baremetal-lane); }
+.lane-baremetal .lane-kind { color: var(--baremetal); }
+.tpl-domain.lane-baremetal { color: #4f3896; border-color: #c3b3ea; background: var(--baremetal-bg); }
+.node.domain-baremetal .kind-icon { color: var(--baremetal); }
+.target-chip.active.target-baremetal { color: #fff; background: var(--baremetal); border-color: var(--baremetal); }
+.filter-chip.target-baremetal.on { background: var(--baremetal); border-color: var(--baremetal); }

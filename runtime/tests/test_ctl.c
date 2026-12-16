@@ -5,7 +5,11 @@
  *   - the agent's dispatch onto the wf_app (life cycle, configure / query, run_test, state,
  *     unknown component, a reply sent as a request, shutdown);
  *   - client and agent over an in-memory loopback transport: request/reply, timeouts, stale
- *     replies skipped, a malformed frame counted and not answered.
+ *     replies skipped, a malformed frame counted and not answered;
+ *   - a query by index (every property of kind query, as for a zero-length CF query);
+ *   - peer liveness over the loopback's heartbeat: a client call is refused once the agent's
+ *     heartbeat is lost or it closed its end; the agent is abandoned once the framework's
+ *     heartbeat has stopped long enough, never after a shutdown.
  * Portable: also runs as FreeRTOS tasks on the POSIX simulator. */
 #include <stdio.h>
 
@@ -53,6 +57,9 @@ static const wf_component_ops g_ops = {
 static const wf_property_desc g_props[] = {
     {.id = "gain", .type = WF_T_U32, .readonly = false, .bytes = 4},
     {.id = "frames", .type = WF_T_U32, .readonly = true, .bytes = 4},
+    {.id = "secret", .type = WF_T_U32, .readonly = false, .bytes = 4, .kinds = WF_PK_CONFIGURE},   /* not queried */
+    {.id = "a_property_id_longer_than_the_link_carries", .type = WF_T_U16, .readonly = true, .bytes = 2,
+     .kinds = WF_PK_QUERY},
 };
 static comp g_state;
 static wf_component g_comp;
@@ -64,7 +71,7 @@ static void reset_app(void)
     memset(&g_state, 0, sizeof g_state);
     g_state.frames = 7u;
     g_comp = (wf_component){.identifier = "modem", .component_type = "Modem", .kind = WF_KIND_APPLICATION,
-                            .ops = &g_ops, .self = &g_state, .properties = g_props, .property_count = 2u};
+                            .ops = &g_ops, .self = &g_state, .properties = g_props, .property_count = 4u};
     g_table[0] = &g_comp;
     memset(&g_app, 0, sizeof g_app);
     g_app.name = "ctl_test";
@@ -267,6 +274,26 @@ static void test_dispatch(void)
     r = call_agent(WF_CTL_QUERY, "modem", "nope", NULL, 0, 0);
     CHECK(r.status != WF_OK && r.value_len == 0u);
 
+    /* query by index: the properties of kind query in table order ("secret" is configure only) */
+    r = call_agent(WF_CTL_QUERY, "modem", NULL, NULL, 0, 0u);
+    CHECK(r.status == WF_OK && strcmp(r.prop, "gain") == 0 && r.value_len == 4u);
+    CHECK(WF_CTL_QUERY_COUNT(r.aux) == 3u && WF_CTL_QUERY_TYPE(r.aux) == (uint32_t)WF_T_U32);
+    memcpy(&got, r.value, 4u);
+    CHECK_EQ(got, 31u);
+    r = call_agent(WF_CTL_QUERY, "modem", NULL, NULL, 0, 1u);
+    CHECK(r.status == WF_OK && strcmp(r.prop, "frames") == 0 && r.value_len == 4u);
+    memcpy(&got, r.value, 4u);
+    CHECK_EQ(got, 7u);
+    r = call_agent(WF_CTL_QUERY, "modem", NULL, NULL, 0, 2u);   /* an id the message cannot carry */
+    CHECK(r.status == WF_TOO_SMALL && r.prop[0] == '\0' && r.value_len == 0u);
+    CHECK(WF_CTL_QUERY_COUNT(r.aux) == 3u && WF_CTL_QUERY_TYPE(r.aux) == (uint32_t)WF_T_U16);
+    r = call_agent(WF_CTL_QUERY, "modem", NULL, NULL, 0, 3u);   /* past the last one */
+    CHECK(r.status == WF_UNAVAILABLE && WF_CTL_QUERY_COUNT(r.aux) == 3u && WF_CTL_QUERY_TYPE(r.aux) == 0u);
+    r = call_agent(WF_CTL_QUERY, "modem", NULL, NULL, 0, 0xFFFFFFFFu);
+    CHECK(r.status == WF_UNAVAILABLE && r.value_len == 0u);
+    r = call_agent(WF_CTL_QUERY, "radio", NULL, NULL, 0, 0u);   /* not in this process */
+    CHECK(r.status == WF_INVALID && r.aux == 0u && r.prop[0] == '\0');
+
     r = call_agent(WF_CTL_START, "modem", NULL, NULL, 0, 0);
     CHECK(r.status == WF_OK && r.state == WF_STATE_RUNNING && g_state.starts == 1u);
     r = call_agent(WF_CTL_RUN_TEST, "modem", NULL, NULL, 0, 1u);
@@ -305,6 +332,8 @@ typedef struct {
     uint8_t frame[LOOP_SLOTS][WF_CTL_WIRE_MAX];
     size_t len[LOOP_SLOTS];
     uint32_t head, tail;
+    uint64_t beat[2];     /* heartbeat of the sending [0] and the receiving [1] end */
+    bool closed[2];
 } loop_queue;
 static loop_queue g_queues[2];
 static uint32_t g_queue_count;
@@ -334,8 +363,18 @@ static wf_status loop_init(void *state, const wf_transport_config *cfg)
     }
     return WF_OK;
 }
-static wf_status loop_start(void *state) { (void)state; return WF_OK; }
-static wf_status loop_stop(void *state) { (void)state; return WF_OK; }
+static wf_status loop_start(void *state)
+{
+    loop_state *s = state;
+    s->q->closed[s->sender ? 0 : 1] = false;
+    return WF_OK;
+}
+static wf_status loop_stop(void *state)
+{
+    loop_state *s = state;
+    s->q->closed[s->sender ? 0 : 1] = true;
+    return WF_OK;
+}
 static wf_status loop_release(void *state) { (void)state; return WF_OK; }
 static wf_status loop_send(void *state, const uint8_t *frame, size_t len)
 {
@@ -373,8 +412,30 @@ static wf_status loop_stats(const void *state, wf_transport_stats *out)
     out->received = s->received;
     return WF_OK;
 }
+/* The heartbeat: off (no peer ever seen) unless g_hb_on; an end whose g_hb_frozen is set stops
+ * beating (a dead or hung process). */
+static bool g_hb_on;
+static bool g_hb_frozen[2];
+static wf_status loop_heartbeat(void *state, uint64_t *peer_beat)
+{
+    loop_state *s = state;
+    const int me = s->sender ? 0 : 1;
+    *peer_beat = 0u;
+    if (!g_hb_on) {
+        return WF_UNAVAILABLE;
+    }
+    if (!g_hb_frozen[me]) {
+        s->q->beat[me]++;
+    }
+    if (s->q->closed[1 - me]) {
+        return WF_UNAVAILABLE;
+    }
+    *peer_beat = s->q->beat[1 - me];
+    return WF_OK;
+}
 static const wf_transport_v1 g_loop = {
     1u, "loop", sizeof(loop_state), loop_init, loop_start, loop_send, loop_recv, loop_stop, loop_release, loop_stats,
+    loop_heartbeat,
 };
 
 static wf_ctl_client g_client;
@@ -447,6 +508,94 @@ static void test_link(void)
     CHECK_ST(wf_ctl_agent_poll(&g_agent, 1u, &done), WF_INVALID);
 }
 
+static void open_pair(void)
+{
+    reset_app();
+    memset(g_queues, 0, sizeof g_queues);
+    g_queue_count = 0;
+    CHECK_ST(wf_ctl_agent_init(&g_agent, &g_app, "rpu_main", "rpu"), WF_OK);
+    CHECK_ST(wf_ctl_link_open(&g_agent.link, &g_loop, "T.ctl", true, NULL, 100u), WF_OK);
+    CHECK_ST(wf_ctl_client_init(&g_client), WF_OK);
+    CHECK_ST(wf_ctl_link_open(&g_client.link, &g_loop, "T.ctl", false, NULL, 100u), WF_OK);
+    g_client.idle = agent_idle;
+    g_agent_live = true;
+    g_client.link.watch.timeout_us = 20000u;   /* 20 ms instead of WF_PEER_TIMEOUT_MS_DEFAULT */
+    g_agent.link.watch.timeout_us = 20000u;
+}
+
+static void test_liveness(void)
+{
+    g_hb_on = true;
+    g_hb_frozen[0] = g_hb_frozen[1] = false;
+    open_pair();
+    wf_ctl_msg req, reply;
+    CHECK_ST(wf_ctl_request(&req, WF_CTL_HELLO, NULL, NULL, NULL, 0), WF_OK);
+    CHECK_ST(wf_ctl_client_call(&g_client, &req, &reply, 1000000u), WF_OK);
+    CHECK_EQ(wf_ctl_link_peer(&g_client.link), WF_PEER_ALIVE);
+    CHECK_EQ(wf_ctl_link_peer(&g_agent.link), WF_PEER_ALIVE);
+    CHECK(!wf_ctl_agent_abandoned(&g_agent, 50u));
+
+    /* the agent hangs (no poll, no beat): the call ends WF_UNAVAILABLE long before its timeout */
+    g_agent_live = false;
+    g_hb_frozen[1] = true;
+    const uint64_t begin = wf_now_us();
+    CHECK_ST(wf_ctl_request(&req, WF_CTL_STATE, "modem", NULL, NULL, 0), WF_OK);
+    CHECK_ST(wf_ctl_client_call(&g_client, &req, &reply, 5000000u), WF_UNAVAILABLE);
+    CHECK(wf_now_us() - begin < 2000000u);
+    CHECK_EQ(g_client.link.timeouts, 0u);
+    /* and the next call is refused without being sent */
+    const uint64_t sent = g_client.link.sent;
+    CHECK_ST(wf_ctl_client_call(&g_client, &req, &reply, 5000000u), WF_UNAVAILABLE);
+    CHECK(g_client.link.sent == sent && g_client.link.refused == 1u);
+    /* the agent beats again: calls go through again */
+    g_hb_frozen[1] = false;
+    g_agent_live = true;
+    (void)wf_ctl_agent_poll(&g_agent, 4u, NULL);   /* answers the request of the call that ended unavailable */
+    CHECK_ST(wf_ctl_client_call(&g_client, &req, &reply, 1000000u), WF_OK);
+    CHECK(reply.status == WF_OK);
+
+    /* the framework's process stops beating: abandoned once its beat is gone for 50 ms */
+    g_hb_frozen[0] = true;
+    bool abandoned = wf_ctl_agent_abandoned(&g_agent, 50u);
+    CHECK(!abandoned);
+    const uint64_t lost_from = wf_now_us();
+    while (!abandoned && wf_now_us() - lost_from < 2000000u) {
+        (void)wf_ctl_agent_poll(&g_agent, 4u, NULL);
+        wf_sleep_us(1000u);
+        abandoned = wf_ctl_agent_abandoned(&g_agent, 50u);
+    }
+    CHECK(abandoned);
+    CHECK(wf_now_us() - lost_from >= 50000u);
+    CHECK_EQ(wf_ctl_link_peer(&g_agent.link), WF_PEER_LOST);
+    g_agent.shutdown_requested = true;   /* after a shutdown nobody is expected to call */
+    CHECK(!wf_ctl_agent_abandoned(&g_agent, 50u));
+    wf_ctl_link_close(&g_client.link);
+    wf_ctl_link_close(&g_agent.link);
+
+    /* an orderly close of the framework's end, without a shutdown: abandoned at once */
+    g_hb_frozen[0] = g_hb_frozen[1] = false;
+    open_pair();
+    CHECK_ST(wf_ctl_request(&req, WF_CTL_HELLO, NULL, NULL, NULL, 0), WF_OK);
+    CHECK_ST(wf_ctl_client_call(&g_client, &req, &reply, 1000000u), WF_OK);
+    CHECK_EQ(wf_ctl_link_peer(&g_agent.link), WF_PEER_ALIVE);
+    wf_ctl_link_close(&g_client.link);
+    CHECK(wf_ctl_agent_abandoned(&g_agent, 60000u));
+    wf_ctl_link_close(&g_agent.link);
+
+    /* the agent closes its end: the client's next call is refused */
+    open_pair();
+    CHECK_ST(wf_ctl_request(&req, WF_CTL_HELLO, NULL, NULL, NULL, 0), WF_OK);
+    CHECK_ST(wf_ctl_client_call(&g_client, &req, &reply, 1000000u), WF_OK);
+    CHECK_EQ(wf_ctl_link_peer(&g_client.link), WF_PEER_ALIVE);
+    g_agent_live = false;
+    wf_ctl_link_close(&g_agent.link);
+    CHECK_ST(wf_ctl_request(&req, WF_CTL_STATE, "modem", NULL, NULL, 0), WF_OK);
+    CHECK_ST(wf_ctl_client_call(&g_client, &req, &reply, 1000000u), WF_UNAVAILABLE);
+    CHECK_EQ(wf_ctl_link_peer(&g_client.link), WF_PEER_CLOSED);
+    wf_ctl_link_close(&g_client.link);
+    g_hb_on = false;
+}
+
 int wf_main(int argc, char **argv)
 {
     (void)argc;
@@ -456,6 +605,7 @@ int wf_main(int argc, char **argv)
     RUN(test_malformed);
     RUN(test_dispatch);
     RUN(test_link);
+    RUN(test_liveness);
     wf_runtime_shutdown();
     return wf_test_finish("test_ctl");
 }

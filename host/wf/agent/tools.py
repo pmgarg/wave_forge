@@ -538,7 +538,7 @@ def _project_summary(k: ToolKernel, args: dict, caller: str) -> dict:
       "catalogue id, never invented. An empty query lists everything of the given kind.",
       _in({"query": {"type": "string", "maxLength": 200, "description": "Words that must all match."},
            "kind": {"enum": ["component", "board", "transport"]},
-           "target_kind": {"enum": ["linux", "rtos", "fpga"],
+           "target_kind": {"enum": ["linux", "rtos", "fpga", "baremetal"],   # BAREMETAL
                            "description": "Only entries that support this target kind."}}, ("query",), paging=True),
       _out({"items": {"type": "array", "items": {"type": "object", "required": ["id", "kind"]}}}, ("items",)),
       page_field="items")

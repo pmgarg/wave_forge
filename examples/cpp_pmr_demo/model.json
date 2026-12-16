@@ -1,0 +1,94 @@
+{
+  "schema_version": "0.2.0",
+  "id": "CppPmrDemo",
+  "description": "C++ component with std::pmr containers on a static arena (REQ-07): a C sensor sends readings, the C++ Stats component keeps a sliding window in a std::pmr::vector, computes median and mean, and answers with a summary whose label is built in a std::pmr::string. No heap after start-up.",
+  "standard": {"name": "native"},
+  "messages": [
+    {"id": "Reading", "version": "0.1.0", "description": "One sensor reading",
+     "fields": [{"id": "seq", "type": "u32"}, {"id": "value", "type": "i32"}]},
+    {"id": "Summary", "version": "0.1.0",
+     "description": "Statistics of the window after a reading: count readings in the window, their median and mean, and a text label",
+     "fields": [{"id": "seq", "type": "u32"}, {"id": "count", "type": "u32"}, {"id": "median", "type": "i32"},
+                {"id": "mean", "type": "i32"}, {"id": "label", "type": "bytes", "max_bytes": 48}]}
+  ],
+  "interfaces": [
+    {"id": "ReadingPush", "version": "0.1.0", "style": "push", "message": "Reading"},
+    {"id": "SummaryPush", "version": "0.1.0", "style": "push", "message": "Summary"}
+  ],
+  "components": [
+    {"id": "Sensor", "kind": "application",
+     "description": "Sends count readings on a timer and checks every summary that comes back against its own reference statistics.",
+     "ports": [
+       {"id": "out", "direction": "uses", "interface": "ReadingPush"},
+       {"id": "back", "direction": "provides", "interface": "SummaryPush"}],
+     "properties": [
+       {"id": "count", "type": "u32", "default": 300, "access": "readwrite", "description": "Readings to send before stopping"},
+       {"id": "window", "type": "u16", "default": 16, "access": "readwrite", "description": "Window length the checks assume (set it like Stats.window)"},
+       {"id": "summaries_ok", "type": "u32", "default": 0, "access": "readonly", "description": "Summaries that matched the reference"}],
+     "implementations": [
+       {"id": "linux_c", "target_kind": "linux", "language": "c", "memory_profile": "STATIC_ONLY",
+        "contexts": [{"id": "main", "priority": 20, "stack_bytes": 65536}],
+        "timers": [{"id": "tick", "period_us": 500, "overrun": "skip", "context": "main"}],
+        "handlers": [{"port": "back", "context": "main"}]},
+       {"id": "rtos_c", "target_kind": "rtos", "language": "c", "memory_profile": "STATIC_ONLY",
+        "contexts": [{"id": "main", "priority": 20, "stack_bytes": 16384}],
+        "timers": [{"id": "tick", "period_us": 1000, "overrun": "skip", "context": "main"}],
+        "handlers": [{"port": "back", "context": "main"}]}]},
+    {"id": "Stats", "kind": "service",
+     "description": "Sliding-window statistics in C++: a std::pmr::vector window, a std::pmr::vector scratch copy for the median and a std::pmr::string label, all on the static arena of the instance.",
+     "ports": [
+       {"id": "in", "direction": "provides", "interface": "ReadingPush"},
+       {"id": "out", "direction": "uses", "interface": "SummaryPush"}],
+     "properties": [
+       {"id": "window", "type": "u16", "default": 16, "access": "readwrite", "description": "Readings kept in the window, 1 to 256"},
+       {"id": "heap_probe", "type": "bool", "default": false, "access": "readwrite",
+        "description": "Demonstration of the heap guard: also copy the window into a plain std::vector (global heap) in every handler call; wf test --strict then reports heap violations"},
+       {"id": "processed", "type": "u32", "default": 0, "access": "readonly", "description": "Readings handled"},
+       {"id": "arena_peak", "type": "u32", "default": 0, "access": "readonly", "description": "Most arena bytes held at once by the containers"}],
+     "implementations": [
+       {"id": "linux_cpp", "target_kind": "linux", "language": "cpp", "memory_profile": "NO_HEAP",
+        "cpp_api": "class", "memory": {"pmr_bytes": 16384, "pmr_resource": "pool"},
+        "contexts": [{"id": "work", "priority": 40, "stack_bytes": 65536}],
+        "timers": [],
+        "handlers": [{"port": "in", "context": "work"}]},
+       {"id": "rtos_cpp", "target_kind": "rtos", "language": "cpp", "memory_profile": "NO_HEAP",
+        "cpp_api": "class", "memory": {"pmr_bytes": 8192, "pmr_resource": "monotonic"},
+        "contexts": [{"id": "work", "priority": 40, "stack_bytes": 16384}],
+        "timers": [],
+        "handlers": [{"port": "in", "context": "work"}]}]}
+  ],
+  "assembly": {
+    "instances": [
+      {"id": "sensor", "component": "Sensor"},
+      {"id": "stats", "component": "Stats"}],
+    "connections": [
+      {"id": "c_readings", "from": "sensor.out", "to": "stats.in", "class": "data", "queue_depth": 16, "overflow": "return_full"},
+      {"id": "c_summaries", "from": "stats.out", "to": "sensor.back", "class": "data", "queue_depth": 16, "overflow": "return_full"}]
+  },
+  "deployments": [
+    {"id": "host_linux", "board": "host_sim",
+     "description": "Both components in one Linux process.",
+     "placements": [
+       {"instance": "sensor", "domain": "apu", "implementation": "linux_c"},
+       {"instance": "stats", "domain": "apu", "implementation": "linux_cpp"}],
+     "bindings": [
+       {"connection": "c_readings", "transport": "local_queue"},
+       {"connection": "c_summaries", "transport": "local_queue"}]},
+    {"id": "host_split", "board": "host_sim",
+     "description": "Sensor on Linux, the C++ Stats component on the FreeRTOS simulator; shared-memory rings between the two processes.",
+     "placements": [
+       {"instance": "sensor", "domain": "apu", "implementation": "linux_c"},
+       {"instance": "stats", "domain": "rpu", "implementation": "rtos_cpp"}],
+     "bindings": [
+       {"connection": "c_readings", "transport": "shm_ring"},
+       {"connection": "c_summaries", "transport": "shm_ring"}]},
+    {"id": "zcu102_r5", "board": "zcu102",
+     "description": "Both components on the Cortex-R5 cores of a Zynq UltraScale+ under FreeRTOS. Generation and cross-compilation (arm-none-eabi) only; not run on hardware.",
+     "placements": [
+       {"instance": "sensor", "domain": "rpu", "implementation": "rtos_c"},
+       {"instance": "stats", "domain": "rpu", "implementation": "rtos_cpp"}],
+     "bindings": [
+       {"connection": "c_readings", "transport": "local_queue"},
+       {"connection": "c_summaries", "transport": "local_queue"}]}
+  ]
+}

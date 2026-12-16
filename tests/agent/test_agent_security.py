@@ -11,7 +11,7 @@ import socket
 from pathlib import Path
 
 import pytest
-from agent_support import REF, load, local_server
+from agent_support import REF, approve, load, local_server
 
 from wf import cli
 from wf.agent import assistant, providers, tools
@@ -244,6 +244,7 @@ def test_approval_source_is_recorded_and_a_string_from_the_caller_is_not_an_appr
         studio.call("apply_proposal", {"id": p["id"], "approved_by": "x", "approval_source": "cli"})
     assert bad.value.code == "invalid_input" and project.read_bytes() == before
 
+    approve(studio, p["id"], "A. Reviewer")
     out = studio.call("apply_proposal", {"id": p["id"], "approved_by": "A. Reviewer"})
     assert out["status"] == "applied" and out["approval_source"] == "studio" and out["approved_by"] == "A. Reviewer"
     stored = load(project.parent / ".wf" / "proposals" / f"{p['id']}.json")
@@ -272,7 +273,8 @@ def test_manifest_pins_definitions_and_handler_module_sources(project: Path, tmp
     import hashlib
     manifest = tools.load_manifest()
     assert manifest["manifest_version"] == 2
-    assert set(manifest["modules"]) == {"tools.py", "proposals.py", "project.py", "catalogue.py", "jsonfmt.py"}
+    assert set(manifest["modules"]) == {"tools.py", "proposals.py", "project.py", "catalogue.py", "jsonfmt.py",
+                                        "approvals.py", "audit.py", "runner.py", "_sandbox_exec.py"}
     agent_dir = Path(tools.__file__).resolve().parent
     for name, pinned in manifest["modules"].items():
         assert pinned == hashlib.sha256((agent_dir / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest(), \

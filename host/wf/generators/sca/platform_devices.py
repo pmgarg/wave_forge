@@ -159,6 +159,19 @@ def fpga_placement_hook(view: View, node: Element, inst: dict) -> None:
         node.add("compositepartofdevice", [("refid", board_device_id(view))])
 
 
+def deployondevice_hook(view: View, node: Element, inst: dict) -> None:
+    """SCA-REST (D-1.11.1.4.1.2): a platform component of a DCD is deployed on the executable device
+    of its CPU domain, placed in the same DCD by dcd_hook. Called by descriptors._placement right
+    after componentfileref (the DTD order: deployondevice before compositepartofdevice)."""
+    domain = view.placed_in.get(inst["id"])
+    if domain is None or domain == "sad" or view.domains[domain]["kind"] == "fpga":
+        return
+    exe = executable_device_id(domain)
+    node.comment(f"deployondevice: linked into the image that executable device {exe} of CPU domain {domain} runs "
+                 "(nothing is loaded); the facade's DeviceManager deploys that device first.")
+    node.add("deployondevice", [("refid", exe)])
+
+
 # ---------------------------------------------------------------------------- descriptors
 def executable_device_prf(view: View) -> Artifact:
     from wf.generators.sca.descriptors import _art, _header
@@ -228,9 +241,11 @@ def platform_code(view: View) -> list[Artifact]:
         "//",
         f"// {cls} owns the board-level aggregate device ({board_device_id(view)}, wf_sca::BoardDevice)",
         "// and one wf_sca::ExecutableDevice per CPU domain of the board, with the D-1 Attachment 1",
-        "// allocation properties os_name, processor_name and supported_load_types. initialize() makes",
-        "// every executable device a child of the board (SCA458, SCA299); an FPGA device adapter joins",
-        "// with joinComposite(board()). board().releaseObject() releases the children (SCA238).",
+        "// allocation properties os_name, processor_name and supported_load_types. initialize() starts",
+        "// the board and then every executable device with the execute parameters DEVICE_ID and",
+        "// COMPOSITE_DEVICE_IOR (wf_sca::applyExecParams, SCA442, SCA458, SCA299), so each one adds",
+        "// itself to the board; the framework facade does the same through its DeviceManagers, with",
+        "// COMPONENT_REGISTRY_IOR as well. board().releaseObject() releases the children (SCA238).",
         "// Static storage only. SCA 4.1-aligned code, not assessed against the SCA requirements.",
         f"#ifndef {guard}",
         f"#define {guard}",
@@ -238,6 +253,7 @@ def platform_code(view: View) -> list[Artifact]:
         "#include <cstddef>",
         "",
         '#include "wf_sca/PlatformDevice.hpp"',
+        '#include "wf_sca/ExecParams.hpp"   // SCA-REST: execute parameters of the child devices',
         "",
         f"class {cls} final {{",
         "public:",
@@ -260,8 +276,9 @@ def platform_code(view: View) -> list[Artifact]:
                  f"   // {os_name(d)}, {processor_name(d)}")
     h += [
         "",
-        "    // initialize the board and every executable device, and add each executable device to",
-        "    // the board. OK, or the first failing status.",
+        "    // Start-up without a DeviceManager: the board with DEVICE_ID, then each executable device",
+        "    // with DEVICE_ID and COMPOSITE_DEVICE_IOR (the board's in-process reference), through",
+        "    // wf_sca::applyExecParams. OK, or the first failing status.",
         "    CF::Status initialize() noexcept;",
         "",
         "private:",
@@ -320,12 +337,22 @@ def platform_code(view: View) -> list[Artifact]:
         "}",
         "",
         f"CF::Status {cls}::initialize() noexcept {{",
-        "    CF::Status status = board_.initialize();",
+        "    wf_sca::ExecParams board = {};",
+        "    (void)board.add(wf_sca::EXEC_DEVICE_ID, BOARD_DEVICE_ID);",
+        "    CF::Status status = wf_sca::applyExecParams(board_, board.properties());",
+        "    char parent[wf_sca::ObjectReferences::REFERENCE_BYTES] = {};",
+        "    if (status == CF::Status::OK",
+        "        && (!wf_sca::ObjectReferences::bind(wf_sca::ReferenceKind::AGGREGATE_DEVICE, board_.identifier(),",
+        "                                            static_cast<CF::AggregateDevice *>(&board_))",
+        "            || !wf_sca::ObjectReferences::stringify(static_cast<CF::AggregateDevice *>(&board_), parent,",
+        "                                                    sizeof parent))) {",
+        "        status = CF::Status::INVALID_OBJECT_REFERENCE;",
+        "    }",
         "    for (std::size_t i = 0; i < EXECUTABLE_DEVICE_COUNT && status == CF::Status::OK; ++i) {",
-        "        status = executables_[i]->initialize();",
-        "        if (status == CF::Status::OK) {",
-        "            status = executables_[i]->joinComposite(board_);   // SCA458",
-        "        }",
+        "        wf_sca::ExecParams params = {};",
+        "        (void)params.add(wf_sca::EXEC_DEVICE_ID, executables_[i]->identifier());",
+        "        (void)params.add(wf_sca::EXEC_COMPOSITE_DEVICE_IOR, parent);",
+        "        status = wf_sca::applyExecParams(*executables_[i], params.properties());   // SCA458, SCA299",
         "    }",
         "    return status;",
         "}",
@@ -553,6 +580,7 @@ def cmake_lines(view: View) -> list[str]:
         "# WP-C: the platform devices (board aggregate, executable devices) and, when the FPGA backend",
         "# generated the register maps next to this directory, the FPGA device adapters.",
         "target_sources(wf_sca_adapters PRIVATE src/PlatformDevice.cpp platform/" + base + "_platform.cpp)",
+        "target_sources(wf_sca_adapters PRIVATE src/ExecParams.cpp)   # SCA-REST: execute parameters (SCA442)",
         "target_include_directories(wf_sca_adapters PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/platform)",
     ]
     for comp in fpga_components(view):
@@ -572,6 +600,9 @@ def plan(view: View) -> list[Artifact]:
         _art("include/wf_sca/PlatformDevice.hpp", tool_text(cpp_platform_text.PLATFORM_DEVICE_HPP), "standard:sca"),
         _art("src/PlatformDevice.cpp", tool_text(cpp_platform_text.PLATFORM_DEVICE_CPP), "standard:sca"),
     ]
+    from wf.generators.sca import cpp_execparams_text   # SCA-REST hook: execute parameters (SCA442, SCA458)
+    out += [_art("include/wf_sca/ExecParams.hpp", tool_text(cpp_execparams_text.EXEC_PARAMS_HPP), "standard:sca"),
+            _art("src/ExecParams.cpp", tool_text(cpp_execparams_text.EXEC_PARAMS_CPP), "standard:sca")]
     out += platform_code(view)
     for comp in fpga_components(view):
         out += fpga_device(view, comp)

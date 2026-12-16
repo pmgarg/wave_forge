@@ -233,6 +233,14 @@
             "pmr_bytes": {"type": "integer", "minimum": 256, "maximum": 268435456, "description": "Bytes of the static arena behind mr(), per instance (default 16384)."},
             "pmr_resource": {"enum": ["pool", "monotonic"], "description": "pool (default): unsynchronized_pool_resource over the arena, freed blocks are reused. monotonic: monotonic_buffer_resource, memory is reused only after release."}
           }
+        },
+        "fpga_time": {
+          "type": "object", "additionalProperties": false,
+          "description": "FPGA-XCVR hook (WINNF-TIME S13). target_kind fpga only. The PL top then instantiates the time counter (hdl/wf_time_counter.sv).",
+          "properties": {
+            "input": {"type": "boolean", "description": "The core gets the PL time as a 64-bit ns input time_ns."},
+            "stamp_ports": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}, "description": "Uses ports (push) whose AXI4-Stream packets get a 64-bit TUSER time stamp from the shell."}
+          }
         }
       }
     },
@@ -339,7 +347,13 @@
         "description": {"$ref": "#/$defs/text2000"},
         "board": {"$ref": "#/$defs/id"},
         "placements": {"type": "array", "minItems": 1, "maxItems": 4096, "items": {"$ref": "#/$defs/placement"}},
-        "bindings": {"type": "array", "maxItems": 16384, "items": {"$ref": "#/$defs/binding"}}
+        "bindings": {"type": "array", "maxItems": 16384, "items": {"$ref": "#/$defs/binding"}},
+        "time": {
+          "description": "WINNF-TIME2: time service options of this deployment. shared: one time table (TAI/UTC, specific and transceiver times) for all processes of the deployment, in host shared memory (host simulation only).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"shared": {"type": "boolean"}}
+        }
       }
     }
   }

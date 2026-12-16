@@ -74,8 +74,12 @@ export const api = {
   agentPropose: (action: string, args: Record<string, unknown>) => call<{ proposal: Proposal }>("POST", "/api/agent/propose", { action, args }),
   agentProposals: () => call<{ proposals: ProposalSummary[]; audit: Record<string, unknown>[] }>("POST", "/api/agent/proposals", {}),
   agentProposal: (id: string) => call<{ proposal: Proposal }>("POST", "/api/agent/proposal", { id }),
-  agentApply: (id: string, acceptSharedState = false) => call<{ applied: boolean; message?: string; code?: string; model_sha256?: string | null }>(
-    "POST", "/api/agent/apply", acceptSharedState ? { id, approved: true, accept_shared_state: true } : { id, approved: true }),
+  agentApply: (id: string, acceptSharedState = false, contentSha256?: string) => call<{ applied: boolean; message?: string; code?: string; model_sha256?: string | null }>(
+    "POST", "/api/agent/apply", {
+      id, approved: true, ...(acceptSharedState ? { accept_shared_state: true } : {}),
+      // WF-SEC-06: the approval is bound to the content this card showed; a changed proposal is refused.
+      ...(contentSha256 ? { content_sha256: contentSha256 } : {}),
+    }),
   agentDiscard: (id: string) => call<{ discarded: boolean }>("POST", "/api/agent/discard", { id }),
   agentAsk: (question: string, deployment: string) => call<AssistantReply>("POST", "/api/agent/ask", { question, deployment }),
   agentDraft: (description: string, name: string) =>

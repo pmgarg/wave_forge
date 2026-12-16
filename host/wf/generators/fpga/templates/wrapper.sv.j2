@@ -12,8 +12,16 @@
 //   {{ '%-18s' % (p.sig ~ '_*') }} AXI4-Stream slave, provides port '{{ p.id }}' (message {{ p.message }}, up to {{ p.max_bytes }} bytes per packet)
 {% endfor %}
 {% for p in c.uses %}
-//   {{ '%-18s' % (p.sig ~ '_*') }} AXI4-Stream master, uses port '{{ p.id }}' (message {{ p.message }}, up to {{ p.max_bytes }} bytes per packet)
+//   {{ '%-18s' % (p.sig ~ '_*') }} AXI4-Stream master, uses port '{{ p.id }}' (message {{ p.message }}, up to {{ p.max_bytes }} bytes per packet){{ '; TUSER = 64-bit time stamp' if p.stamp }}
 {% endfor %}
+{% if c.mbox %}
+//   irq                AXI4-Lite command mailbox interrupt (level): reply held or command overflow
+//                      (MBOX_IRQ_EN). Mailbox ports: {% for p in c.mbox.cmds %}{{ p.id }} (op {{ p.op }}){{ ', ' if not loop.last }}{% endfor %}{{ '; ' if c.mbox.cmds and c.mbox.reps }}{% for p in c.mbox.reps %}{{ p.id }} (reply {{ p.op }}){{ ', ' if not loop.last }}{% endfor %}
+
+{% endif %}
+{% if c.time %}
+//   time_ns            transceiver/terminal time in ns from the PL time counter (wf_time_counter)
+{% endif %}
 //
 {{ k.stream_contract('//', d.data_bits, d.keep_bits) }}
 //
@@ -54,7 +62,17 @@ module {{ c.id }}_wrapper
     output      logic [31:0]               s_axi_rdata,
     output      logic [1:0]                s_axi_rresp,
     output      logic                      s_axi_rvalid,
-    input  wire logic                      s_axi_rready{{ ',' if c.ports }}
+    input  wire logic                      s_axi_rready{{ ',' if c.ports or c.mbox or c.time }}
+{% if c.mbox %}
+
+    // AXI4-Lite command mailbox interrupt (FPGA-XCVR)
+    output      logic                      irq{{ ',' if c.ports or c.time }}
+{% endif %}
+{% if c.time %}
+
+    // PL time (FPGA-XCVR, WINNF-TIME S13)
+    input  wire logic [63:0]               time_ns{{ ',' if c.ports }}
+{% endif %}
 {% for p in c.ports %}
 
 {% if p.role == 's' %}
@@ -68,6 +86,9 @@ module {{ c.id }}_wrapper
     // uses port '{{ p.id }}': AXI4-Stream master, message {{ p.message }}
     output      logic [STREAM_DATA_W-1:0]  {{ p.sig }}_tdata,
     output      logic [STREAM_KEEP_W-1:0]  {{ p.sig }}_tkeep,
+{% if p.stamp %}
+    output      logic [63:0]               {{ p.sig }}_tuser,      // time stamp of the packet
+{% endif %}
     output      logic                      {{ p.sig }}_tlast,
     output      logic                      {{ p.sig }}_tvalid,
     input  wire logic                      {{ p.sig }}_tready{{ ',' if not loop.last }}
@@ -82,6 +103,17 @@ module {{ c.id }}_wrapper
 {% for p in c.props %}
     logic {{ p.bits | rng(6) }} {{ p.sig }};
 {% endfor %}
+{% if c.mbox %}
+    // command mailbox: register-block side and core side (gated while the core is in reset)
+    logic        mbox_cmd_valid, mbox_cmd_ready, core_cmd_valid, core_cmd_ready;
+    logic [7:0]  mbox_cmd_op;
+    logic [15:0] mbox_cmd_len;
+    logic [{{ 32 * c.mbox.words - 1 }}:0] mbox_cmd_args;
+    logic        mbox_rep_valid, mbox_rep_ready, core_rep_valid, core_rep_ready;
+    logic [7:0]  core_rep_op;
+    logic [15:0] core_rep_len;
+    logic [{{ 32 * c.mbox.words - 1 }}:0] core_rep_data;
+{% endif %}
 
     {{ c.id }}_regs u_regs (
         .clk               (clk),
@@ -107,10 +139,23 @@ module {{ c.id }}_wrapper
         .s_axi_rready      (s_axi_rready),
         .ctrl_enable_o     (ctrl_enable),
         .ctrl_soft_reset_o (ctrl_soft_reset),
-        .status_i          (core_status){{ ',' if c.props }}
+        .status_i          (core_status){{ ',' if c.props or c.mbox }}
 {% for p in c.props %}
-        .{{ p.sig }}_{{ 'o' if p.rw else 'i' }} ({{ p.sig }}){{ ',' if not loop.last }}
+        .{{ p.sig }}_{{ 'o' if p.rw else 'i' }} ({{ p.sig }}){{ ',' if not loop.last or c.mbox }}
 {% endfor %}
+{% if c.mbox %}
+        .mbox_cmd_valid_o  (mbox_cmd_valid),
+        .mbox_cmd_ready_i  (mbox_cmd_ready),
+        .mbox_cmd_op_o     (mbox_cmd_op),
+        .mbox_cmd_len_o    (mbox_cmd_len),
+        .mbox_cmd_args_o   (mbox_cmd_args),
+        .mbox_rep_valid_i  (mbox_rep_valid),
+        .mbox_rep_ready_o  (mbox_rep_ready),
+        .mbox_rep_op_i     (core_rep_op),
+        .mbox_rep_len_i    (core_rep_len),
+        .mbox_rep_data_i   (core_rep_data),
+        .mbox_irq_o        (irq)
+{% endif %}
     );
 
     // ------------------------------------------------------------------ soft reset at packet boundaries
@@ -180,6 +225,17 @@ module {{ c.id }}_wrapper
 
     // rst_n and the applied soft reset act at once; the register only holds the core in reset.
     assign core_rst_n = core_rst_n_q && rst_n && !soft_hold_q;
+{% if c.mbox %}
+
+    // ------------------------------------------------------------------ command mailbox handshakes
+    // No command is taken and no reply is offered while the core is in reset. The mailbox is in
+    // the register block (reset by rst_n only), so a posted command or a held reply survives
+    // CONTROL.SOFT_RESET; the core takes the command after the reset.
+    assign core_cmd_valid = mbox_cmd_valid && core_rst_n;
+    assign mbox_cmd_ready = core_cmd_ready && core_rst_n;
+    assign mbox_rep_valid = core_rep_valid && core_rst_n;
+    assign core_rep_ready = mbox_rep_ready && core_rst_n;
+{% endif %}
 {% for p in c.ports %}
 
     // ------------------------------------------------------------------ {{ 'provides' if p.role == 's' else 'uses' }} port '{{ p.id }}'
@@ -244,6 +300,20 @@ module {{ c.id }}_wrapper
         .m_tready ({{ p.sig }}_tready)
 {% endif %}
     );
+{% if p.stamp %}
+
+    // TUSER time stamp (S13): time_ns of the cycle in which the packet's first beat is first
+    // offered on this port, held to TLAST (stable while TVALID waits for TREADY).
+    wf_axis_stamp u_stamp_{{ p.sig }} (
+        .clk     (clk),
+        .rst_n   (rst_n),
+        .time_ns (time_ns),
+        .tvalid  ({{ p.sig }}_tvalid),
+        .tready  ({{ p.sig }}_tready),
+        .tlast   ({{ p.sig }}_tlast),
+        .tuser   ({{ p.sig }}_tuser)
+    );
+{% endif %}
 {% endfor %}
 
     // ------------------------------------------------------------------ user core
@@ -253,10 +323,25 @@ module {{ c.id }}_wrapper
         .clk     (clk),
         .rst_n   (core_rst_n),
         .enable  (ctrl_enable),
-        .status  (core_status){{ ',' if c.props or c.ports }}
+        .status  (core_status){{ ',' if c.props or c.ports or c.mbox or c.time_input }}
+{% if c.time_input %}
+        .time_ns (time_ns){{ ',' if c.props or c.ports or c.mbox }}
+{% endif %}
 {% for p in c.props %}
-        .{{ p.sig }} ({{ p.sig }}){{ ',' if not loop.last or c.ports }}
+        .{{ p.sig }} ({{ p.sig }}){{ ',' if not loop.last or c.ports or c.mbox }}
 {% endfor %}
+{% if c.mbox %}
+        .cmd_valid (core_cmd_valid),
+        .cmd_ready (core_cmd_ready),
+        .cmd_op    (mbox_cmd_op),
+        .cmd_len   (mbox_cmd_len),
+        .cmd_args  (mbox_cmd_args),
+        .rep_valid (core_rep_valid),
+        .rep_ready (core_rep_ready),
+        .rep_op    (core_rep_op),
+        .rep_len   (core_rep_len),
+        .rep_data  (core_rep_data){{ ',' if c.ports }}
+{% endif %}
 {% for p in c.ports %}
         .{{ p.sig }}_tdata  (core_{{ p.sig }}_tdata),
         .{{ p.sig }}_tkeep  (core_{{ p.sig }}_tkeep),

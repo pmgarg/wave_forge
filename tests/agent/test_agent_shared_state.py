@@ -13,7 +13,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from agent_support import impl_of, load
+from agent_support import approve, impl_of, load
 
 from wf import cli
 from wf.agent import checks, sharedstate
@@ -140,6 +140,7 @@ def test_shared_state_proposal_is_refused_on_apply_without_acknowledgement(with_
     pid = make_kernel().call("set_handler_context", SPLIT)["id"]
     before = with_user.read_bytes()
     approving = make_kernel(allow_apply=True)
+    approve(approving, pid)
     with pytest.raises(ToolError) as err:
         approving.call("apply_proposal", {"id": pid, "approved_by": "Reviewer"})
     assert err.value.code == "needs_acknowledgement" and "state field 'tx'" in err.value.message
@@ -161,7 +162,9 @@ def test_shared_state_cleared_by_protecting_the_state_in_user_code(with_user: Pa
         text = text.replace(fn, fn + "    pthread_mutex_lock(&mac_lock);\n", 1)
     logic.write_text(text.replace("#include <string.h>\n", "#include <pthread.h>\n#include <string.h>\n"
                                   "static pthread_mutex_t mac_lock = PTHREAD_MUTEX_INITIALIZER;\n", 1))
-    result = make_kernel(allow_apply=True).call("apply_proposal", {"id": pid, "approved_by": "Reviewer"})
+    approving = make_kernel(allow_apply=True)
+    approve(approving, pid)
+    result = approving.call("apply_proposal", {"id": pid, "approved_by": "Reviewer"})
     assert result["status"] == "applied" and result["shared_state_accepted"] == []
 
 

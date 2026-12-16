@@ -77,12 +77,21 @@ if(WF_SIM_TESTS)
 endif()
 
 if(WF_PLATFORM STREQUAL "posix")
-    foreach(t test_shm_ring test_unix_socket test_sca_remote test_review02_transports test_peer_liveness)   # FIX-RT R20: test_peer_liveness
+    foreach(t test_shm_ring test_unix_socket test_sca_remote test_review02_transports test_peer_liveness test_log_console)   # FIX-RT: R20 test_peer_liveness, n5 test_log_console
         if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${t}.c)
             wf_test_target(${t} ${t}.c wf_platform_posix)
             wf_register_test(${t} ${t})
         endif()
     endforeach()
+
+    # WINNF-TIME2: time table shared between processes (fork), sync estimator, ns frame stamps.
+    # It looks into the private table layout (runtime/src/wf_time_internal.h).
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/test_time_shared.c)
+        wf_test_target(test_time_shared test_time_shared.c wf_platform_posix)
+        target_include_directories(test_time_shared PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+        wf_register_test(test_time_shared test_time_shared)
+        set_tests_properties(test_time_shared PROPERTIES RUN_SERIAL ON)
+    endif()
 
     # A program that ignores the first termination signal ends on a later one. The checks run
     # on Linux; the program they signal is this build and, when present, the simulator build.
@@ -118,8 +127,8 @@ if(WF_SANITIZE STREQUAL "" AND TARGET wf_platform_baremetal_sim)
     wf_test_target(test_baremetal test_baremetal.c wf_platform_baremetal_sim)
     wf_register_test(test_baremetal test_baremetal)
     set_tests_properties(test_baremetal PROPERTIES RUN_SERIAL ON)
-    # test_review02_local is left out: its handlers wait on a gate that wf_main opens, which needs
-    # two stacks (a context that blocks while the main program runs); rule E-BM-01 refuses that.
+    # test_review02_local is left out: its handlers wait on a gate that wf_main opens later. With
+    # one stack wf_main cannot go on while a handler waits above it, so that test needs threads.
     set(WF_BAREMETAL_PORTABLE_TESTS test_pool test_context test_conn test_ingress test_app test_sca
                                     test_time test_events test_ctl test_loan_tag)
     foreach(t IN LISTS WF_BAREMETAL_PORTABLE_TESTS)
@@ -129,4 +138,9 @@ if(WF_SANITIZE STREQUAL "" AND TARGET wf_platform_baremetal_sim)
             set_tests_properties(${t}_baremetal PROPERTIES RUN_SERIAL ON)
         endif()
     endforeach()
+    # Termination signals: the checks of test_signal (POSIX build) signal the bare-metal build.
+    if(TARGET test_signal)
+        wf_test_target(wf_test_signal_baremetal test_signal.c wf_platform_baremetal_sim)
+        wf_register_test(test_signal_baremetal test_signal $<TARGET_FILE:wf_test_signal_baremetal>)
+    endif()
 endif()

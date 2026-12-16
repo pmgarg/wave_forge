@@ -13,6 +13,7 @@
 #include "CF_base.hh"
 #include "CF_framework.hh"
 #include "CF_StandardEvent.hh"
+#include "CosEventChannelAdmin.hh"
 #include "CosEventComm.hh"
 #include "WFLog.hh"
 
@@ -29,12 +30,16 @@ namespace wf_corba {
 
 namespace fw = wf_sca::framework;
 
+std::mutex &facadeMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
 namespace {
 
 // ---------------------------------------------------------------------------- file services
-
-// The file services are not thread safe; ORB threads take this lock.
-std::mutex g_files;
+// The file services are not thread safe: every operation holds facadeMutex().
 
 CF::ErrorNumberType errorNumber(const WFCF::FileErrorInfo &e)
 {
@@ -88,12 +93,12 @@ public:
 
     char *fileName() override
     {
-        std::lock_guard<std::mutex> guard(g_files);
+        std::lock_guard<std::mutex> guard(facadeMutex());
         return CORBA::string_dup(open()->fileName());
     }
     CORBA::ULong filePointer() override
     {
-        std::lock_guard<std::mutex> guard(g_files);
+        std::lock_guard<std::mutex> guard(facadeMutex());
         return open()->filePointer();
     }
     void read(CF::OctetSequence_out data, CORBA::ULong length) override
@@ -102,7 +107,7 @@ public:
         const CORBA::ULong room = length < (1u << 20) ? length : (1u << 20);
         CF::OctetSequence_var out = new CF::OctetSequence(room);
         out->length(room);
-        std::lock_guard<std::mutex> guard(g_files);
+        std::lock_guard<std::mutex> guard(facadeMutex());
         WFCF::OctetSequence buffer = {room ? out->get_buffer() : nullptr, 0, room};
         WFCF::File *f = open();
         raise(f->read(buffer, length), *f);
@@ -111,14 +116,14 @@ public:
     }
     void write(const CF::OctetSequence &data) override
     {
-        std::lock_guard<std::mutex> guard(g_files);
+        std::lock_guard<std::mutex> guard(facadeMutex());
         WFCF::OctetSequence buffer = {const_cast<CORBA::Octet *>(data.get_buffer()), data.length(), data.length()};
         WFCF::File *f = open();
         raise(f->write(buffer), *f);
     }
     CORBA::ULong sizeOf() override
     {
-        std::lock_guard<std::mutex> guard(g_files);
+        std::lock_guard<std::mutex> guard(facadeMutex());
         std::uint32_t size = 0;
         WFCF::File *f = open();
         raise(f->sizeOf(size), *f);
@@ -127,7 +132,7 @@ public:
     void close() override
     {
         {
-            std::lock_guard<std::mutex> guard(g_files);
+            std::lock_guard<std::mutex> guard(facadeMutex());
             WFCF::File *f = open();
             raise(f->close(), *f);
             file_ = nullptr;
@@ -138,7 +143,7 @@ public:
     }
     void setFilePointer(CORBA::ULong filePointer) override
     {
-        std::lock_guard<std::mutex> guard(g_files);
+        std::lock_guard<std::mutex> guard(facadeMutex());
         WFCF::File *f = open();
         raise(f->setFilePointer(filePointer), *f);
     }
@@ -176,17 +181,17 @@ public:
 
     void remove(const char *fileName) override
     {
-        std::lock_guard<std::mutex> guard(g_files);
+        std::lock_guard<std::mutex> guard(facadeMutex());
         raise(fs_.remove(fileName), fs_);
     }
     void copy(const char *sourceFileName, const char *destinationFileName) override
     {
-        std::lock_guard<std::mutex> guard(g_files);
+        std::lock_guard<std::mutex> guard(facadeMutex());
         raise(fs_.copy(sourceFileName, destinationFileName), fs_);
     }
     CORBA::Boolean exists(const char *fileName) override
     {
-        std::lock_guard<std::mutex> guard(g_files);
+        std::lock_guard<std::mutex> guard(facadeMutex());
         bool result = false;
         raise(fs_.exists(fileName, result), fs_);
         return result;
@@ -196,7 +201,7 @@ public:
         std::vector<WFCF::FileSystem::FileInformationType> items(64);
         WFCF::FileSystem::FileInformationSequence found = {};
         {
-            std::lock_guard<std::mutex> guard(g_files);
+            std::lock_guard<std::mutex> guard(facadeMutex());
             for (;;) {
                 found = {items.data(), 0, items.size(), 0};
                 raise(fs_.list(pattern, found), fs_);
@@ -230,26 +235,26 @@ public:
     }
     CF::File_ptr create(const char *fileName) override
     {
-        std::lock_guard<std::mutex> guard(g_files);
+        std::lock_guard<std::mutex> guard(facadeMutex());
         WFCF::File *file = nullptr;
         raise(fs_.create(fileName, file), fs_);
         return activateFile(*file, poa_);
     }
     CF::File_ptr open(const char *fileName, CORBA::Boolean read_Only) override
     {
-        std::lock_guard<std::mutex> guard(g_files);
+        std::lock_guard<std::mutex> guard(facadeMutex());
         WFCF::File *file = nullptr;
         raise(fs_.open(fileName, read_Only, file), fs_);
         return activateFile(*file, poa_);
     }
     void mkdir(const char *directoryName) override
     {
-        std::lock_guard<std::mutex> guard(g_files);
+        std::lock_guard<std::mutex> guard(facadeMutex());
         raise(fs_.mkdir(directoryName), fs_);
     }
     void rmdir(const char *directoryName) override
     {
-        std::lock_guard<std::mutex> guard(g_files);
+        std::lock_guard<std::mutex> guard(facadeMutex());
         raise(fs_.rmdir(directoryName), fs_);
     }
     void query(CF::Properties &fileSystemProperties) override
@@ -264,7 +269,7 @@ public:
         WFCF::FrameworkStatus st;
         WFCF::FileErrorInfo error;
         {
-            std::lock_guard<std::mutex> guard(g_files);
+            std::lock_guard<std::mutex> guard(facadeMutex());
             st = fs_.query(props);
             error = fs_.lastFileError();
         }
@@ -292,60 +297,109 @@ protected:
 
 using FileSystemServant = FileSystemOps<POA_CF::FileSystem>;
 
-// CF::FileManager over the facade's MountFileManager. mount() accepts only the file system
-// objects of this process (a remote file system cannot be called from the static facade).
+// CF::FileManager over a MountFileManager of the facade. Every file system mounted in it is served
+// as a CF::FileSystem object, activated the first time it is seen; mount() accepts those objects
+// only (the static facade cannot call a file system that lives in another process).
 class FileManagerServant final : public FileSystemOps<POA_CF::FileManager> {
 public:
-    FileManagerServant(fw::DomainFileServices &services, PortableServer::POA_ptr poa)
-        : FileSystemOps<POA_CF::FileManager>(services.fileMgr(), poa), services_(services),
-          profile_(new FileSystemServant(services.profileFileSystem(), poa))
+    FileManagerServant(WFCF::FileManager &manager, PortableServer::POA_ptr poa)
+        : FileSystemOps<POA_CF::FileManager>(manager, poa), manager_(manager)
     {
-        PortableServer::ObjectId_var oid = poa->activate_object(profile_);
-        profile_ref_ = poa->id_to_reference(oid.in());
+        std::lock_guard<std::mutex> guard(facadeMutex());
+        const WFCF::FileManager::MountSequence mounts = mountsOf(manager_);
+        for (std::size_t i = 0; i < mounts.length; ++i) {
+            CORBA::Object_var ignored = reference(mounts.items[i].fs);
+        }
     }
-    ~FileManagerServant() override { profile_->_remove_ref(); }
+    ~FileManagerServant() override
+    {
+        for (Served &s : served_) {
+            s.servant->_remove_ref();
+        }
+    }
+
+    // The object of one file system of the facade. Lock held by the caller.
+    CORBA::Object_ptr reference(WFCF::FileSystem *fs)
+    {
+        if (fs == nullptr) {
+            return CORBA::Object::_nil();
+        }
+        for (Served &s : served_) {
+            if (s.fs == fs) {
+                return CORBA::Object::_duplicate(s.object.in());
+            }
+        }
+        Served s;
+        s.fs = fs;
+        s.servant = new FileSystemServant(*fs, poa_);
+        PortableServer::ObjectId_var oid = poa_->activate_object(s.servant);
+        s.object = poa_->id_to_reference(oid.in());
+        served_.push_back(s);
+        return CORBA::Object::_duplicate(served_.back().object.in());
+    }
 
     void mount(const char *mountPoint, CF::FileSystem_ptr file_System) override
     {
-        if (CORBA::is_nil(file_System) || !file_System->_is_equivalent(profile_ref_.in())) {
+        if (CORBA::is_nil(file_System)) {
             throw CF::FileManager::InvalidFileSystem();
         }
-        std::lock_guard<std::mutex> guard(g_files);
-        raise(services_.fileMgr().mount(mountPoint, &services_.profileFileSystem()), services_.fileMgr());
+        std::lock_guard<std::mutex> guard(facadeMutex());
+        WFCF::FileSystem *fs = nullptr;
+        for (Served &s : served_) {
+            if (file_System->_is_equivalent(s.object.in())) {
+                fs = s.fs;
+            }
+        }
+        if (fs == nullptr) {
+            throw CF::FileManager::InvalidFileSystem();
+        }
+        raise(manager_.mount(mountPoint, fs), manager_);
     }
     void unmount(const char *mountPoint) override
     {
-        std::lock_guard<std::mutex> guard(g_files);
-        raise(services_.fileMgr().unmount(mountPoint), services_.fileMgr());
+        std::lock_guard<std::mutex> guard(facadeMutex());
+        raise(manager_.unmount(mountPoint), manager_);
     }
     CF::FileManager::MountSequence *getMounts() override
     {
         CF::FileManager::MountSequence_var out = new CF::FileManager::MountSequence();
-        std::lock_guard<std::mutex> guard(g_files);
-        const WFCF::FileManager::MountSequence mounts = static_cast<WFCF::FileManager &>(services_.fileMgr()).getMounts();
+        std::lock_guard<std::mutex> guard(facadeMutex());
+        const WFCF::FileManager::MountSequence mounts = mountsOf(manager_);
         out->length(static_cast<CORBA::ULong>(mounts.length));
         for (std::size_t i = 0; i < mounts.length; ++i) {
             CF::FileManager::MountType &m = out[static_cast<CORBA::ULong>(i)];
             m.mountPoint = CORBA::string_dup(mounts.items[i].mountPoint);
-            m.fs = mounts.items[i].fs == &services_.profileFileSystem() ? CF::FileSystem::_narrow(profile_ref_.in())
-                                                                        : CF::FileSystem::_nil();
+            CORBA::Object_var object = reference(mounts.items[i].fs);
+            m.fs = CF::FileSystem::_narrow(object.in());
         }
         return out._retn();
     }
 
 private:
-    fw::DomainFileServices &services_;
-    FileSystemServant *profile_;
-    CORBA::Object_var profile_ref_;
+    struct Served {
+        WFCF::FileSystem *fs = nullptr;
+        FileSystemServant *servant = nullptr;
+        CORBA::Object_var object;
+    };
+
+    static WFCF::FileManager::MountSequence mountsOf(WFCF::FileManager &manager)
+    {
+        return static_cast<const WFCF::FileManager &>(manager).getMounts();
+    }
+
+    WFCF::FileManager &manager_;
+    std::vector<Served> served_;
 };
 
 // ---------------------------------------------------------------------------- event channels
 
-constexpr std::size_t k_slots = 16;      // remote consumers
-constexpr std::size_t k_pending = 64;    // events waiting for the dispatcher
+constexpr std::size_t k_slots = 16;         // remote consumers
+constexpr std::size_t k_pending = 64;       // events waiting for the dispatcher
+constexpr std::size_t k_max_proxies = 64;   // CosEventChannelAdmin proxies alive at one time
 
 struct Slot {
     bool used = false;
+    bool via_proxy = false;   // connected through a ProxyPushSupplier
     std::uint32_t generation = 0;
     std::string id;
     std::string channel;
@@ -358,15 +412,25 @@ struct Pending {
     wf_std_event event;
 };
 
+// What the end of the server needs from a CosEventChannelAdmin proxy.
+class Proxy {
+public:
+    virtual ~Proxy() = default;
+    // Leave the runtime channel and tell the remote side (OMG: the channel disconnects its
+    // consumers and suppliers when it goes away). Best effort: a peer that does not answer is skipped.
+    virtual void end() = 0;
+    virtual PortableServer::ServantBase *servant() = 0;
+};
+
 }  // namespace
 
 struct FrameworkServices::Impl {
     CORBA::ORB_var orb;
     PortableServer::POA_var poa;
-    fw::DomainFileServices files;
+    fw::DomainFileServices files;                // served unless useFileManager() named another manager
+    WFCF::FileManager *external_files = nullptr;
     FileManagerServant *file_manager = nullptr;
-    PortableServer::ServantBase *registry = nullptr;
-    PortableServer::ServantBase *log = nullptr;
+    std::vector<PortableServer::ServantBase *> servants;   // registry, log, channels, admins
 
     // Remote consumers (ORB threads, dispatcher) and the ring of events (any thread).
     std::mutex slots_mutex;
@@ -379,10 +443,25 @@ struct FrameworkServices::Impl {
     std::thread dispatcher;
     unsigned long pushed = 0, failed = 0, dropped = 0;
 
+    // The proxies alive; each entry holds one reference to its servant.
+    std::mutex proxies_mutex;
+    std::vector<Proxy *> proxies;
+    unsigned long next_proxy = 0;
+
     // The runtime's consumer callback: runs in the producer's thread. No heap, no CORBA call.
     static void onEvent(void *context, const char *, const wf_std_event *event);
     void dispatch();
     static CORBA::Any toAny(const wf_std_event &event);
+
+    // A remote PushConsumer joins / leaves a runtime channel (wf_event_connect_consumer statuses;
+    // WF_EXHAUSTED also when every slot is taken).
+    wf_status connectRemote(const char *channel, const char *id, CosEventComm::PushConsumer_ptr consumer,
+                            bool via_proxy);
+    wf_status disconnectRemote(const char *channel, const char *id);
+    // The consumer connected under `id` on `channel`, or nil.
+    CosEventComm::PushConsumer_ptr consumerOf(const char *channel, const char *id);
+    // Forget a proxy: deactivate its object and drop the reference held here.
+    void retire(Proxy *proxy);
 };
 
 namespace {
@@ -482,6 +561,90 @@ void FrameworkServices::Impl::dispatch()
     }
 }
 
+wf_status FrameworkServices::Impl::connectRemote(const char *channel, const char *id,
+                                                 CosEventComm::PushConsumer_ptr consumer, bool via_proxy)
+{
+    std::size_t index = k_slots;
+    {
+        std::lock_guard<std::mutex> guard(slots_mutex);
+        for (std::size_t i = 0; i < k_slots; ++i) {
+            if (!slots[i].used) {
+                index = i;
+                break;
+            }
+        }
+        if (index == k_slots) {
+            return WF_EXHAUSTED;
+        }
+        Slot &s = slots[index];
+        s.used = true;
+        s.via_proxy = via_proxy;
+        s.generation++;
+        s.id = id;
+        s.channel = channel;
+        s.consumer = CosEventComm::PushConsumer::_duplicate(consumer);
+    }
+    const wf_status st = wf_event_connect_consumer(channel, id, &FrameworkServices::Impl::onEvent, &g_slot_refs[index]);
+    if (st != WF_OK) {
+        std::lock_guard<std::mutex> guard(slots_mutex);
+        slots[index].used = false;
+        slots[index].consumer = CosEventComm::PushConsumer::_nil();
+    }
+    return st;
+}
+
+wf_status FrameworkServices::Impl::disconnectRemote(const char *channel, const char *id)
+{
+    const wf_status st = wf_event_disconnect_consumer(channel, id);
+    if (st != WF_OK) {
+        return st;
+    }
+    std::lock_guard<std::mutex> guard(slots_mutex);
+    for (Slot &s : slots) {
+        if (s.used && s.id == id && s.channel == channel) {
+            s.used = false;
+            s.consumer = CosEventComm::PushConsumer::_nil();
+        }
+    }
+    return WF_OK;
+}
+
+CosEventComm::PushConsumer_ptr FrameworkServices::Impl::consumerOf(const char *channel, const char *id)
+{
+    std::lock_guard<std::mutex> guard(slots_mutex);
+    for (Slot &s : slots) {
+        if (s.used && s.id == id && s.channel == channel) {
+            return CosEventComm::PushConsumer::_duplicate(s.consumer.in());
+        }
+    }
+    return CosEventComm::PushConsumer::_nil();
+}
+
+void FrameworkServices::Impl::retire(Proxy *proxy)
+{
+    {
+        std::lock_guard<std::mutex> guard(proxies_mutex);
+        bool listed = false;
+        for (std::size_t i = 0; i < proxies.size(); ++i) {
+            if (proxies[i] == proxy) {
+                proxies.erase(proxies.begin() + static_cast<std::ptrdiff_t>(i));
+                listed = true;
+                break;
+            }
+        }
+        if (!listed) {
+            return;   // already retired
+        }
+    }
+    try {
+        PortableServer::ObjectId_var oid = poa->servant_to_id(proxy->servant());
+        poa->deactivate_object(oid.in());   // the POA lets go of the servant after the current call
+    } catch (const CORBA::Exception &) {
+        // the POA is going away: nothing to deactivate
+    }
+    proxy->servant()->_remove_ref();
+}
+
 namespace {
 
 // ---------------------------------------------------------------------------- log service
@@ -564,6 +727,22 @@ private:
     }
 };
 
+}  // namespace
+
+namespace {
+
+// Copies an id of an event into the runtime's fixed field; false when it does not fit.
+bool copyEventId(char *dst, const char *src)
+{
+    const std::size_t n = src != nullptr ? std::strlen(src) : 0u;
+    if (n >= WF_EVENT_ID_BYTES) {
+        return false;
+    }
+    std::memcpy(dst, src != nullptr ? src : "", n);
+    dst[n] = '\0';
+    return true;
+}
+
 class EventChannelRegistryServant final : public POA_CF::EventChannelRegistry {
 public:
     explicit EventChannelRegistryServant(FrameworkServices::Impl &impl) : impl_(impl) {}
@@ -583,67 +762,292 @@ public:
         }
         // A consumer that stops answering must not hold the dispatcher (or the server's end) for long.
         omniORB::setClientCallTimeout(consumer.in(), 2000);
-        std::size_t index = k_slots;
-        {
-            std::lock_guard<std::mutex> guard(impl_.slots_mutex);
-            for (std::size_t i = 0; i < k_slots; ++i) {
-                if (!impl_.slots[i].used) {
-                    index = i;
-                    break;
-                }
-            }
-            if (index == k_slots) {
-                throw CORBA::NO_RESOURCES(0, CORBA::COMPLETED_NO);
-            }
-            Slot &s = impl_.slots[index];
-            s.used = true;
-            s.generation++;
-            s.id = registeringId != nullptr ? registeringId : "";
-            s.channel = eventChannelName;
-            s.consumer = consumer._retn();
+        const wf_status st = impl_.connectRemote(eventChannelName, registeringId != nullptr ? registeringId : "",
+                                                 consumer.in(), false);
+        if (st == WF_STATE) {
+            throw CF::EventChannelRegistry::AlreadyConnected();             // SCA139
         }
-        const wf_status st = wf_event_connect_consumer(eventChannelName, registeringId, &FrameworkServices::Impl::onEvent,
-                                                       &g_slot_refs[index]);
+        if (st == WF_EXHAUSTED) {
+            throw CORBA::NO_RESOURCES(0, CORBA::COMPLETED_NO);
+        }
         if (st != WF_OK) {
-            release(index);
-            if (st == WF_STATE) {
-                throw CF::EventChannelRegistry::AlreadyConnected();         // SCA139
-            }
-            if (st == WF_EXHAUSTED) {
-                throw CORBA::NO_RESOURCES(0, CORBA::COMPLETED_NO);
-            }
             throw CORBA::BAD_PARAM(0, CORBA::COMPLETED_NO);                  // id empty or too long
         }
     }
 
     void unregisterFromEventChannel(const char *unregisteringId, const char *eventChannelName) override
     {
-        const wf_status st = wf_event_disconnect_consumer(eventChannelName, unregisteringId);
+        const wf_status st = impl_.disconnectRemote(eventChannelName, unregisteringId);
         if (st == WF_INVALID) {
             throw CF::EventChannelRegistry::InvalidEventChannelName();       // SCA141
         }
         if (st != WF_OK) {
             throw CF::EventChannelRegistry::NotConnected();                  // SCA142
         }
-        std::lock_guard<std::mutex> guard(impl_.slots_mutex);
-        for (std::size_t i = 0; i < k_slots; ++i) {
-            Slot &s = impl_.slots[i];
-            if (s.used && s.id == unregisteringId && s.channel == eventChannelName) {
-                s.used = false;
-                s.consumer = CosEventComm::PushConsumer::_nil();
-            }
-        }
     }
 
 private:
-    void release(std::size_t index)
+    FrameworkServices::Impl &impl_;
+};
+
+// ------------------------------------------------------- CosEventChannelAdmin, push model
+
+// Delivers the events of one runtime channel to one remote PushConsumer.
+class ProxyPushSupplierServant final : public POA_CosEventChannelAdmin::ProxyPushSupplier, public Proxy {
+public:
+    ProxyPushSupplierServant(FrameworkServices::Impl &impl, const std::string &channel, const std::string &id)
+        : impl_(impl), channel_(channel), id_(id) {}
+
+    void connect_push_consumer(CosEventComm::PushConsumer_ptr push_consumer) override
     {
-        std::lock_guard<std::mutex> guard(impl_.slots_mutex);
-        impl_.slots[index].used = false;
-        impl_.slots[index].consumer = CosEventComm::PushConsumer::_nil();
+        if (CORBA::is_nil(push_consumer)) {
+            throw CORBA::BAD_PARAM(0, CORBA::COMPLETED_NO);   // OMG: a nil consumer is refused
+        }
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (connected_) {
+            throw CosEventChannelAdmin::AlreadyConnected();
+        }
+        CosEventComm::PushConsumer_var consumer = CosEventComm::PushConsumer::_duplicate(push_consumer);
+        omniORB::setClientCallTimeout(consumer.in(), 2000);
+        const wf_status st = impl_.connectRemote(channel_.c_str(), id_.c_str(), consumer.in(), true);
+        if (st == WF_EXHAUSTED) {
+            throw CORBA::NO_RESOURCES(0, CORBA::COMPLETED_NO);
+        }
+        if (st != WF_OK) {
+            throw CORBA::INTERNAL(0, CORBA::COMPLETED_NO);
+        }
+        connected_ = true;
     }
 
+    void disconnect_push_supplier() override
+    {
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            if (connected_) {
+                (void)impl_.disconnectRemote(channel_.c_str(), id_.c_str());
+                connected_ = false;
+            }
+        }
+        impl_.retire(this);
+    }
+
+    void end() override
+    {
+        CosEventComm::PushConsumer_var consumer;
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            if (!connected_) {
+                return;
+            }
+            consumer = impl_.consumerOf(channel_.c_str(), id_.c_str());
+            (void)impl_.disconnectRemote(channel_.c_str(), id_.c_str());
+            connected_ = false;
+        }
+        try {
+            if (!CORBA::is_nil(consumer)) {
+                consumer->disconnect_push_consumer();
+            }
+        } catch (const CORBA::Exception &) {
+        }
+    }
+
+    PortableServer::ServantBase *servant() override { return this; }
+
+private:
     FrameworkServices::Impl &impl_;
+    const std::string channel_;
+    const std::string id_;
+    std::mutex mutex_;
+    bool connected_ = false;
+};
+
+// Takes the events of one remote PushSupplier into one runtime channel.
+class ProxyPushConsumerServant final : public POA_CosEventChannelAdmin::ProxyPushConsumer, public Proxy {
+public:
+    ProxyPushConsumerServant(const std::string &channel, const std::string &id, FrameworkServices::Impl &impl)
+        : impl_(impl), channel_(channel), id_(id) {}
+
+    void connect_push_supplier(CosEventComm::PushSupplier_ptr push_supplier) override
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (connected_) {
+            throw CosEventChannelAdmin::AlreadyConnected();
+        }
+        const wf_status st = wf_event_connect_supplier(channel_.c_str(), id_.c_str(), nullptr, nullptr);
+        if (st == WF_EXHAUSTED) {
+            throw CORBA::NO_RESOURCES(0, CORBA::COMPLETED_NO);
+        }
+        if (st != WF_OK) {
+            throw CORBA::INTERNAL(0, CORBA::COMPLETED_NO);
+        }
+        supplier_ = CosEventComm::PushSupplier::_duplicate(push_supplier);   // nil: not told at the end (OMG)
+        if (!CORBA::is_nil(supplier_)) {
+            omniORB::setClientCallTimeout(supplier_.in(), 2000);
+        }
+        connected_ = true;
+    }
+
+    // A StateChangeEventType, a ComponentChangeEventType or an unsigned long (a user event code);
+    // anything else raises BAD_PARAM, as does an id longer than the runtime's field.
+    void push(const CORBA::Any &data) override
+    {
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            if (!connected_) {
+                throw CosEventComm::Disconnected();
+            }
+        }
+        wf_std_event e;
+        std::memset(&e, 0, sizeof e);
+        const StandardEvent::StateChangeEventType *state = nullptr;
+        const StandardEvent::ComponentChangeEventType *change = nullptr;
+        CORBA::ULong code = 0;
+        bool fits = true;
+        if (data >>= state) {
+            e.kind = WF_EVENT_STATE_CHANGE;
+            fits = copyEventId(e.producer_id, state->producerId.in()) && copyEventId(e.source_id, state->sourceId.in());
+            e.state_category = static_cast<wf_state_category>(state->stateChangeCategory);
+            e.state_from = static_cast<wf_state_change>(state->stateChangeFrom);
+            e.state_to = static_cast<wf_state_change>(state->stateChangeTo);
+        } else if (data >>= change) {
+            e.kind = WF_EVENT_COMPONENT_CHANGE;
+            fits = copyEventId(e.producer_id, change->producerId.in())
+                   && copyEventId(e.source_id, change->producerId.in())
+                   && copyEventId(e.component_id, change->domainComponent.identifier.in())
+                   && copyEventId(e.component_profile, change->domainComponent.profile.in());
+            e.component_change = change->componentChange == StandardEvent::REMOVED ? WF_CC_REMOVED : WF_CC_ADDED;
+            e.component_type = static_cast<std::uint32_t>(change->domainComponent.type);
+        } else if (data >>= code) {
+            e.kind = WF_EVENT_USER;
+            e.user_code = code;
+        } else {
+            throw CORBA::BAD_PARAM(0, CORBA::COMPLETED_NO);   // not an event the runtime's channels carry
+        }
+        if (!fits) {
+            throw CORBA::BAD_PARAM(0, CORBA::COMPLETED_NO);
+        }
+        if (wf_event_push(channel_.c_str(), &e) != WF_OK) {
+            throw CORBA::INTERNAL(0, CORBA::COMPLETED_NO);
+        }
+    }
+
+    void disconnect_push_consumer() override
+    {
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            if (connected_) {
+                (void)wf_event_disconnect_supplier(channel_.c_str(), id_.c_str());
+                connected_ = false;
+                supplier_ = CosEventComm::PushSupplier::_nil();
+            }
+        }
+        impl_.retire(this);
+    }
+
+    void end() override
+    {
+        CosEventComm::PushSupplier_var supplier;
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            if (!connected_) {
+                return;
+            }
+            (void)wf_event_disconnect_supplier(channel_.c_str(), id_.c_str());
+            connected_ = false;
+            supplier = supplier_._retn();
+        }
+        try {
+            if (!CORBA::is_nil(supplier)) {
+                supplier->disconnect_push_supplier();
+            }
+        } catch (const CORBA::Exception &) {
+        }
+    }
+
+    PortableServer::ServantBase *servant() override { return this; }
+
+private:
+    FrameworkServices::Impl &impl_;
+    const std::string channel_;
+    const std::string id_;
+    std::mutex mutex_;
+    bool connected_ = false;
+    CosEventComm::PushSupplier_var supplier_;
+};
+
+// Activates a new proxy and keeps one reference to it in `impl`.
+template <class Servant>
+CORBA::Object_ptr adoptProxy(FrameworkServices::Impl &impl, Servant *proxy)
+{
+    {
+        std::lock_guard<std::mutex> guard(impl.proxies_mutex);
+        if (impl.proxies.size() >= k_max_proxies) {
+            proxy->_remove_ref();
+            throw CORBA::NO_RESOURCES(0, CORBA::COMPLETED_NO);
+        }
+        impl.proxies.push_back(proxy);
+    }
+    PortableServer::ObjectId_var oid = impl.poa->activate_object(proxy);
+    return impl.poa->id_to_reference(oid.in());
+}
+
+std::string proxyId(FrameworkServices::Impl &impl, const char *kind)
+{
+    std::lock_guard<std::mutex> guard(impl.proxies_mutex);
+    return std::string("CosEventChannelAdmin.") + kind + "." + std::to_string(++impl.next_proxy);
+}
+
+class ConsumerAdminServant final : public POA_CosEventChannelAdmin::ConsumerAdmin {
+public:
+    ConsumerAdminServant(FrameworkServices::Impl &impl, const char *channel) : impl_(impl), channel_(channel) {}
+
+    CosEventChannelAdmin::ProxyPushSupplier_ptr obtain_push_supplier() override
+    {
+        CORBA::Object_var object = adoptProxy(impl_, new ProxyPushSupplierServant(impl_, channel_, proxyId(impl_, "consumer")));
+        return CosEventChannelAdmin::ProxyPushSupplier::_narrow(object.in());
+    }
+
+private:
+    FrameworkServices::Impl &impl_;
+    const std::string channel_;
+};
+
+class SupplierAdminServant final : public POA_CosEventChannelAdmin::SupplierAdmin {
+public:
+    SupplierAdminServant(FrameworkServices::Impl &impl, const char *channel) : impl_(impl), channel_(channel) {}
+
+    CosEventChannelAdmin::ProxyPushConsumer_ptr obtain_push_consumer() override
+    {
+        CORBA::Object_var object = adoptProxy(impl_, new ProxyPushConsumerServant(channel_, proxyId(impl_, "supplier"), impl_));
+        return CosEventChannelAdmin::ProxyPushConsumer::_narrow(object.in());
+    }
+
+private:
+    FrameworkServices::Impl &impl_;
+    const std::string channel_;
+};
+
+// One runtime channel. Its admin objects are activated with it and live as long as the server.
+class EventChannelServant final : public POA_CosEventChannelAdmin::EventChannel {
+public:
+    EventChannelServant(CORBA::Object_ptr consumers, CORBA::Object_ptr suppliers)
+        : consumers_(CosEventChannelAdmin::ConsumerAdmin::_narrow(consumers)),
+          suppliers_(CosEventChannelAdmin::SupplierAdmin::_narrow(suppliers)) {}
+
+    CosEventChannelAdmin::ConsumerAdmin_ptr for_consumers() override
+    {
+        return CosEventChannelAdmin::ConsumerAdmin::_duplicate(consumers_.in());
+    }
+    CosEventChannelAdmin::SupplierAdmin_ptr for_suppliers() override
+    {
+        return CosEventChannelAdmin::SupplierAdmin::_duplicate(suppliers_.in());
+    }
+    // IDM_Channel and ODM_Channel exist as long as the process (SCA3).
+    void destroy() override { throw CORBA::NO_PERMISSION(0, CORBA::COMPLETED_NO); }
+
+private:
+    CosEventChannelAdmin::ConsumerAdmin_var consumers_;
+    CosEventChannelAdmin::SupplierAdmin_var suppliers_;
 };
 
 }  // namespace
@@ -664,32 +1068,63 @@ FrameworkServices::~FrameworkServices()
     if (impl_->file_manager != nullptr) {
         impl_->file_manager->_remove_ref();
     }
-    if (impl_->registry != nullptr) {
-        impl_->registry->_remove_ref();
+    for (PortableServer::ServantBase *servant : impl_->servants) {
+        servant->_remove_ref();
     }
-    if (impl_->log != nullptr) {
-        impl_->log->_remove_ref();
+    for (Proxy *proxy : impl_->proxies) {
+        proxy->servant()->_remove_ref();
     }
     delete impl_;
 }
 
+void FrameworkServices::useFileManager(WFCF::FileManager &manager)
+{
+    impl_->external_files = &manager;
+}
+
+namespace {
+CORBA::Object_ptr activated(FrameworkServices::Impl &impl, PortableServer::ServantBase *servant)
+{
+    impl.servants.push_back(servant);
+    PortableServer::ObjectId_var oid = impl.poa->activate_object(servant);
+    return impl.poa->id_to_reference(oid.in());
+}
+}  // namespace
+
 void FrameworkServices::activate(std::vector<std::pair<std::string, CORBA::Object_var>> &published)
 {
     g_impl = impl_;
-    impl_->file_manager = new FileManagerServant(impl_->files, impl_->poa);
+    WFCF::FileManager &files = impl_->external_files != nullptr ? *impl_->external_files : impl_->files.fileMgr();
+    impl_->file_manager = new FileManagerServant(files, impl_->poa);
     PortableServer::ObjectId_var fm = impl_->poa->activate_object(impl_->file_manager);
     published.emplace_back("fileManager", impl_->poa->id_to_reference(fm.in()));
-    impl_->registry = new EventChannelRegistryServant(*impl_);
-    PortableServer::ObjectId_var reg = impl_->poa->activate_object(impl_->registry);
-    published.emplace_back("eventChannelRegistry", impl_->poa->id_to_reference(reg.in()));
-    impl_->log = new LogConsumerServant();
-    PortableServer::ObjectId_var log = impl_->poa->activate_object(impl_->log);
-    published.emplace_back("logConsumer", impl_->poa->id_to_reference(log.in()));
+    published.emplace_back("eventChannelRegistry", activated(*impl_, new EventChannelRegistryServant(*impl_)));
+    published.emplace_back("logConsumer", activated(*impl_, new LogConsumerServant()));
+    for (const char *channel : {WF_EVENT_IDM_CHANNEL, WF_EVENT_ODM_CHANNEL}) {
+        CORBA::Object_var consumers = activated(*impl_, new ConsumerAdminServant(*impl_, channel));
+        CORBA::Object_var suppliers = activated(*impl_, new SupplierAdminServant(*impl_, channel));
+        published.emplace_back(channel, activated(*impl_, new EventChannelServant(consumers.in(), suppliers.in())));
+    }
     impl_->dispatcher = std::thread([this]() { impl_->dispatch(); });
+}
+
+CORBA::Object_ptr FrameworkServices::fileSystem(WFCF::FileSystem *fs)
+{
+    return impl_->file_manager != nullptr ? impl_->file_manager->reference(fs) : CORBA::Object::_nil();
 }
 
 void FrameworkServices::stop()
 {
+    {   // the proxies tell their consumers and suppliers first (OMG channel semantics)
+        std::vector<Proxy *> live;
+        {
+            std::lock_guard<std::mutex> guard(impl_->proxies_mutex);
+            live = impl_->proxies;
+        }
+        for (Proxy *proxy : live) {
+            proxy->end();
+        }
+    }
     {
         std::lock_guard<std::mutex> guard(impl_->slots_mutex);
         for (Slot &s : impl_->slots) {

@@ -147,6 +147,38 @@ void watchTraffic(fw::RemoteResource &remote) {
 }
 #endif
 
+// Every property of kind query at once (a zero-length query), as for a local component: the
+// first call names the properties and the room the non-scalar ones need, the second one, with
+// that room given (static storage), returns every value.
+CF::DataType g_all[fw::RemoteResource::MAX_QUERY_ALL];
+alignas(8) unsigned char g_all_bytes[4096];
+
+void queryEverything(fw::RemoteResource &remote) {
+    CF::Properties all = {g_all, 0, fw::RemoteResource::MAX_QUERY_ALL};
+    for (CF::DataType &e : g_all) {
+        e = {};
+    }
+    const CF::Status first = remote.query(all);
+    std::size_t used = 0;
+    for (std::size_t i = 0; i < all.length; i++) {
+        if (g_all[i].data == nullptr && g_all[i].bytes != 0 && used + g_all[i].bytes <= sizeof g_all_bytes) {
+            g_all[i].data = g_all_bytes + used;
+            used += (g_all[i].bytes + 7u) & ~static_cast<std::size_t>(7u);
+        }
+    }
+    all.length = 0;
+    const CF::Status status = remote.query(all);
+    bool written = false;
+    for (std::size_t i = 0; i < all.length; i++) {
+        written = written || (std::strcmp(g_all[i].id, "@PROP@") == 0 && !g_all[i].invalid
+                              && g_all[i].value.@PROP_FIELD@ == @PROP_VALUE@);
+    }
+    step(status == CF::Status::OK && all.length > 0 && written,
+         "RemoteResource(%s).query() every property -> %s (first %s: %u byte(s) of room asked), %u properties, "
+         "@PROP@ = @PROP_FMT@", remote.identifier(), CF::to_string(status), CF::to_string(first),
+         static_cast<unsigned>(used), static_cast<unsigned>(all.length), @PROP_PRINT@(@PROP_VALUE@));
+}
+
 // Between create() and start(): the proxy of the remote component, created and initialized by the
 // facade, is queried and configured over the link.
 void configureRemote(fw::RemoteResource &remote) {
@@ -172,6 +204,8 @@ void configureRemote(fw::RemoteResource &remote) {
     status = remote.configure(entry("no_such_property"));
     step(status == CF::Status::INVALID_CONFIGURATION && g_entry.invalid,
          "RemoteResource(%s).configure(no_such_property) refused -> %s", remote.identifier(), CF::to_string(status));
+
+    queryEverything(remote);
 }
 
 // One ApplicationManager.start for the components of both processes, the waveform across the

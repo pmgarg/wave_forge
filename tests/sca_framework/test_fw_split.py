@@ -11,13 +11,15 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
+import sys
 import time
 import uuid
 
 import pytest
 
-from fw_support import CASES, CASE_IDS, REF_MODEL, SHOWCASE_MODEL, has_split_demo, load_ir, need_build_tools, plan_files, steps, wf
+from fw_support import REPO, CASES, CASE_IDS, REF_MODEL, SHOWCASE_MODEL, has_split_demo, load_ir, need_build_tools, plan_files, steps, wf
 
 SPLIT_FILES = ("framework/include/wf_sca/RemoteResource.hpp", "framework/src/RemoteResource.cpp",
                "framework/demo/sca_split_demo.cpp")
@@ -143,6 +145,8 @@ def test_split_demo_drives_the_remote_component(built):
     assert any(t.startswith("ApplicationManager.releaseObject -> OK") and "released through its proxy" in t
                for t in titles)
     assert any("refused" in t and "configure(no_such_property)" in t for t in titles)
+    # a zero-length query: every property of kind query, the value written before among them
+    assert any(t.startswith("RemoteResource(") and ").query() every property -> OK" in t for t in titles)
     assert any("on rpu_main refused" in t for t in titles)
     assert any("shutdown of the remote run" in t for t in titles)
     assert any(t.startswith("DomainManager.unregisterComponent(DeviceManager") and "1 left" in t for t in titles)
@@ -221,3 +225,167 @@ def test_wf_run_sca_drives_the_remote_process_through_the_facade(built):
                                    "release": 1}, calls
     local = [k for k, v in calls.items() if not v.get("remote")]
     assert local and all(calls[k]["start"] == 1 and calls[k]["stop"] == 1 for k in local), calls
+
+
+# --------------------------------------------------------------------------- a process dies mid-run
+
+def _sca_main_of(out):
+    found = [p for p in (out / "build").rglob("wf_*_sca") if p.is_file() and os.access(p, os.X_OK)]
+    assert len(found) == 1, found
+    return found[0]
+
+
+def _wait_for(path, text, timeout_s=60.0):
+    limit = time.monotonic() + timeout_s
+    while time.monotonic() < limit:
+        if path.exists() and text in path.read_text(errors="replace"):
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _result(path):
+    lines = [ln for ln in path.read_text(errors="replace").splitlines() if ln.startswith("WF_RESULT ")]
+    assert len(lines) == 1, path.read_text(errors="replace")[-3000:]
+    return json.loads(lines[0][len("WF_RESULT "):])
+
+
+def _remove_shm(run_id):
+    shm = "/dev/shm"
+    if os.path.isdir(shm):
+        for name in os.listdir(shm):
+            if name.endswith("." + run_id):
+                try:
+                    os.unlink(os.path.join(shm, name))
+                except OSError:
+                    pass
+
+
+def _long_run(rpu):
+    """The showcase's modem ends the run after total_frames frames: a large total keeps it going."""
+    if "sca_showcase" not in str(rpu):
+        pytest.skip("the long-running set-up uses the showcase's modem.total_frames")
+    return ["--set", "modem.total_frames=100000000"]
+
+
+def _start_pair(tmp_path, built):
+    demo, rpu, out = built
+    run_id = f"wpfk{uuid.uuid4().hex[:10]}"
+    env = dict(os.environ, WF_RUN_ID=run_id)
+    files = {name: tmp_path / f"{name}.out" for name in ("rpu", "facade")}
+    handles = {name: open(path, "w") for name, path in files.items()}
+    remote = subprocess.Popen([str(rpu), "--control", *_long_run(rpu)], stdout=handles["rpu"],
+                              stderr=subprocess.STDOUT, env=env, cwd=tmp_path)
+    facade = subprocess.Popen([str(_sca_main_of(out))], stdout=handles["facade"], stderr=subprocess.STDOUT, env=env,
+                              cwd=tmp_path)
+    return run_id, remote, facade, files, handles
+
+
+def _end_pair(run_id, procs, handles):
+    for proc in procs:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    for handle in handles.values():
+        handle.close()
+    _remove_shm(run_id)
+
+
+def test_facade_fails_cleanly_when_the_remote_process_dies(built, tmp_path):
+    """The RTOS-simulator process is killed while the waveform runs: the facade's process notices it
+    (no heartbeat on the control link) within seconds, fails the run at the step `wait`, still stops and
+    releases its own components, and reports the lost link; no heap violation."""
+    run_id, remote, facade, files, handles = _start_pair(tmp_path, built)
+    try:
+        assert _wait_for(files["facade"], "SCA ApplicationManager.start: ok"), files["facade"].read_text()[-3000:]
+        time.sleep(0.3)
+        remote.kill()
+        remote.wait()
+        begin = time.monotonic()
+        code = facade.wait(timeout=60)
+        elapsed = time.monotonic() - begin
+    finally:
+        _end_pair(run_id, (remote, facade), handles)
+    log = files["facade"].read_text(errors="replace")
+    assert code == 1, log[-3000:]
+    assert elapsed < 15.0, elapsed   # the heartbeat (2 s) or one call timeout (2 s), not a hang
+    result = _result(files["facade"])
+    assert result["status"] == "failed" and result["failed_step"] == "wait" and result["error"] == "unavailable"
+    assert result["heap_guard"] is True and result["heap_violations"] == 0
+    assert "remote process is gone" in result["sca"]["reason"]
+    (link,) = result["sca"]["remote_processes"].values()
+    assert link["lost"] is True and link["peer_state"] == "peer_lost"
+    assert all(inst["state"] == "RELEASED" for inst in result["instances"].values())
+
+
+def test_remote_process_ends_its_run_when_the_facade_dies(built, tmp_path):
+    """The facade's process is killed while the waveform runs: the remote agent sees the framework's
+    heartbeat stop, ends the run after WF_CTL_ABANDON_MS, stops and releases its components itself and
+    reports the failure; no heap violation."""
+    run_id, remote, facade, files, handles = _start_pair(tmp_path, built)
+    try:
+        assert _wait_for(files["facade"], "SCA ApplicationManager.start: ok"), files["facade"].read_text()[-3000:]
+        time.sleep(0.3)
+        facade.kill()
+        facade.wait()
+        begin = time.monotonic()
+        code = remote.wait(timeout=60)
+        elapsed = time.monotonic() - begin
+    finally:
+        _end_pair(run_id, (remote, facade), handles)
+    log = files["rpu"].read_text(errors="replace")
+    assert code == 1, log[-3000:]
+    assert 9.0 <= elapsed < 30.0, elapsed   # WF_CTL_ABANDON_MS = 10 s after the last beat
+    assert "the framework's process is gone" in log
+    result = _result(files["rpu"])
+    assert result["status"] == "failed" and result["failed_step"] == "wait" and result["error"] == "unavailable"
+    assert result["heap_guard"] is True and result["heap_violations"] == 0
+    assert all(inst["state"] == "RELEASED" for inst in result["instances"].values())
+
+
+def test_wf_run_sca_reports_a_remote_process_killed_mid_run(built):
+    """`wf run --sca` on host_split, the RTOS-simulator process killed mid-run: the run fails, the facade's
+    process still ends in order within the stop grace (not killed), with no heap violation."""
+    demo, rpu, out = built
+    long_run = _long_run(rpu)
+    cmd = [sys.executable, "-m", "wf", "run", str(out), "--sca", "--json", "--timeout-s", "120", *long_run]
+    env = dict(os.environ, PYTHONPATH=str(REPO / "host"))
+    runner = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    killed = False
+    try:
+        limit = time.monotonic() + 60
+        while not killed and time.monotonic() < limit and runner.poll() is None:
+            for pid in _pids_of(rpu):
+                time.sleep(1.5)   # the facade attaches and starts the application meanwhile
+                os.kill(pid, signal.SIGKILL)
+                killed = True
+                break
+            time.sleep(0.05)
+        stdout, stderr = runner.communicate(timeout=120)
+    finally:
+        if runner.poll() is None:
+            runner.kill()
+            runner.communicate()
+    assert killed, "the RTOS-simulator process never appeared"
+    report = json.loads(stdout)
+    assert report["ok"] is False
+    remote = report["processes"]["rpu_main"]
+    assert remote["ok"] is False and remote["sca_control"] is True
+    (facade_pid,) = [pid for pid, p in report["processes"].items() if pid != "rpu_main" and p["primary"]]
+    facade = report["processes"][facade_pid]
+    assert facade["stopped_by"] != "kill" and "did not stop" not in str(facade["problem"]), facade["problem"]
+    result = facade["result"]
+    assert result is not None and result["status"] == "failed" and result["heap_violations"] == 0, result
+
+
+def _pids_of(exe):
+    """Processes running the executable `exe` (Linux /proc)."""
+    found = []
+    for entry in os.listdir("/proc"):
+        if entry.isdigit():
+            try:
+                if os.readlink(f"/proc/{entry}/exe") == str(exe):
+                    found.append(int(entry))
+            except OSError:
+                pass
+    return found

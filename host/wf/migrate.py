@@ -108,6 +108,25 @@ def _find_domain(pack: dict, kind: str, target: dict, where: str) -> str:
     return matches[0]
 
 
+def _default_transport(pack: dict, domains: tuple[str, str], same_target: bool, passive_receiver: bool,
+                       conn_class: str) -> str | None:
+    """The transport for a v0.1 connection that named no plugin, from the pack's link between the domains.
+
+    Same target (one process): 'direct' into a passive receiver (05-Metamodel section 6), else
+    'local_queue'. Different targets (different processes): the first transport of the link, in pack
+    order, that carries the class and is not limited to one process. None when the pack has none.
+    """
+    link = next((lk for lk in pack.get("links", []) if {lk["a"], lk["b"]} == set(domains)), None)
+    offered = [t for t in (link or {}).get("transports", []) if conn_class in t.get("classes", [])]
+    if same_target:
+        wanted = "direct" if passive_receiver else "local_queue"
+        if any(t["id"] == wanted for t in offered):
+            return wanted
+        return offered[0]["id"] if offered else None
+    remote = [t["id"] for t in offered if t.get("scope") != "same_process"]
+    return remote[0] if remote else None
+
+
 def migrate_model(old: dict, pack_dirs: list[Path] | None = None) -> tuple[dict, list[str]]:
     """(model in the current schema, one line per change). Raises MigrationError.
 
@@ -323,9 +342,14 @@ def migrate_model(old: dict, pack_dirs: list[Path] | None = None) -> tuple[dict,
         same_target = comp_target[ends[0]] == comp_target[ends[1]]
         plugin = conn.get("plugin")
         if plugin is None:
-            transport = ("direct" if ends[1] in passive else "local_queue") if same_target else "shm_ring"
-            changes.append(f"{where}: no plugin named; transport '{transport}' chosen "
-                           f"({'same target' if same_target else 'different targets'})")
+            domains = (targets[comp_target[ends[0]]]["domain"], targets[comp_target[ends[1]]]["domain"])
+            transport = _default_transport(pack, domains, same_target, ends[1] in passive, new_conn["class"])
+            if transport is None:
+                raise MigrationError(f"{where}: no plugin named, and board pack '{board}' offers no transport "
+                                     f"for a {new_conn['class']} connection between {domains[0]} and {domains[1]}; "
+                                     "name one with 'plugin'")
+            changes.append(f"{where}: no plugin named; transport '{transport}' chosen from board pack '{board}' "
+                           f"({'same target' if same_target else f'{domains[0]} to {domains[1]}'})")
         elif plugin in _PLUGIN:
             transport = _PLUGIN[plugin]
             changes.append(f"{where}: plugin '{plugin}' -> deployment binding, transport '{transport}'")

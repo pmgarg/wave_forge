@@ -53,7 +53,7 @@ struct Reg {
     unsigned wide;         // 0 = 32-bit register, 1 = LO word of a 64-bit property, 2 = HI word
 };
 const Reg kRegs[] = {
-{% for r in c.regs %}
+{% for r in c.regs if not r.mbox %}
     {"{{ r.name }}", 0x{{ '%03X' % r.offset }}u, 0x{{ '%08X' % r.mask }}u, {{ 'true' if r.access == 'rw' else 'false' }}, {{ 'true' if r.reset is not none else 'false' }}, 0x{{ '%08X' % (r.reset or 0) }}u, {{ {'lo': 1, 'hi': 2}.get(r.part, 0) }}u},
 {% endfor %}
 };
@@ -288,8 +288,31 @@ void test_registers(Bench &t) {
                 chk(v == r.reset, "%s is 0x%08X after the unmapped accesses, expected 0x%08X", r.name, v, r.reset);
             }
     }
-    // The two low address bits are ignored.
+    // The two low address bits are ignored (review 05, F-11; AXI4-Lite unaligned transfers): an
+    // unaligned address reaches the word that contains it, a read returns the whole word and
+    // WSTRB alone selects the bytes a write changes.
     chk(t.rd(0x000u + 3u) == kIdValue, "an unaligned read of ID does not return the ID");
+    for (const Reg &r : kRegs) {
+        if (!r.writable || r.wide != 0 || (std::strcmp(r.name, "CONTROL") != 0 && std::strncmp(r.name, "PROP_", 5) != 0))
+            continue;
+        for (unsigned lane = 0; lane < 4; lane++) {
+            const uint32_t lane_mask = 0xFFu << (8 * lane);
+            t.wr(r.offset, 0u);
+            t.wr(r.offset + 1u + t.rng.below(3u), 0xFFFFFFFFu, static_cast<uint8_t>(1u << lane));
+            const uint32_t v = t.rd(r.offset + 1u + t.rng.below(3u));
+            chk(v == (lane_mask & r.mask), "%s reads 0x%08X after an unaligned write of byte lane %u, expected 0x%08X",
+                r.name, v, lane, lane_mask & r.mask);
+        }
+        t.wr(r.offset, r.reset);
+    }
+    if (kHasUnmapped) {
+        uint8_t resp = 0;
+        (void)t.rd(kFirstUnmapped + 2u, &resp);
+        chk(resp == 2, "unaligned read of unmapped 0x%03X answered RRESP %u, expected SLVERR (2)", kFirstUnmapped + 2u, resp);
+        resp = 0;
+        t.wr(kFirstUnmapped + 1u, 0xFFFFFFFFu, 0xE, &resp);
+        chk(resp == 2, "unaligned write to unmapped 0x%03X answered BRESP %u, expected SLVERR (2)", kFirstUnmapped + 1u, resp);
+    }
 
     // Leave the core freshly reset and disabled.
     t.wr(kRegControl, kControlSoftReset);

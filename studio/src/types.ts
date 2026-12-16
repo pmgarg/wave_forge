@@ -4,7 +4,7 @@
 export type Scalar = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "bool" | "f32" | "f64";
 export type FieldType = Scalar | "bytes" | "array";
 export type ComponentKind = "application" | "device" | "service";
-export type TargetKind = "linux" | "rtos" | "fpga";
+export type TargetKind = "linux" | "rtos" | "fpga" | "baremetal";   // BAREMETAL: no OS, one superloop
 export type LinkClass = "control" | "data" | "event";
 export type Overflow = "return_full" | "drop_new" | "drop_oldest" | "keep_latest";
 export type Qualification = "illustrative" | "experimental" | "qualified";
@@ -30,7 +30,7 @@ export interface Property {
   kinds?: string[]; units?: string; range?: { min?: number; max?: number };
   max_length?: number; fields?: StructField[]; elem?: Scalar; max_count?: number;
 }
-export interface Context { id: string; priority: number; stack_bytes: number; affinity?: number[] }
+export interface Context { id: string; priority: number; stack_bytes: number; affinity?: number[]; blocking?: boolean }
 export interface Timer { id: string; period_us: number; overrun: "skip" | "coalesce"; context: string }
 export interface Handler { port: string; context: string }
 export interface Implementation {
@@ -41,7 +41,10 @@ export interface Implementation {
 export interface Component {
   id: string; kind: ComponentKind; description?: string;
   ports: Port[]; properties: Property[]; implementations: Implementation[];
+  /** Where the definition was copied from in the library (name, version, content hash); see `wf library check`. */
+  library?: LibraryRecord;
 }
+export interface LibraryRecord { name: string; version: string; hash: string }
 export interface Instance { id: string; component: string; properties?: Record<string, PropertyValue> }
 export interface Connection {
   id: string; from: string; to: string; class: LinkClass; queue_depth: number; overflow: Overflow; deadline_us?: number;
@@ -151,6 +154,8 @@ export interface ProposalSummary { id: string; status: string; kind?: string; su
 export interface SharedState { rule_id: string; message: string; what?: string; state?: string; contexts?: Record<string, string[]>; lines?: string[] }
 export interface Proposal extends ProposalSummary {
   diff: string;
+  /** sha256 of the proposal content (WF-SEC-06): Apply approves exactly this content. */
+  content_sha256?: string;
   /** Present when applying needs the person's explicit acknowledgement (`accept_shared_state`). */
   shared_state?: SharedState[]; needs_acknowledgement?: "shared_state"; warning?: string | null; operations?: { op: string; args: Record<string, unknown>; notes?: string[] }[];
   diagnostics_before?: Diagnostic[]; diagnostics_after?: Diagnostic[]; new_error_list?: Diagnostic[];

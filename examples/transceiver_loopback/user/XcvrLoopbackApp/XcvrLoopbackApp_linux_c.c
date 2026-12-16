@@ -12,7 +12,10 @@
  *   4. send the blocks of every accepted burst; every block must come back on rx0 stamped
  *      exactly at planned start + sample index / rate + loopback delay, with its content;
  *   5. radio silence on (a transmit burst is then refused), off, stop the receive burst,
- *      reset, and read the start time of the last burst.
+ *      reset (the channels must pass through the resetting state, seen as state change
+ *      events), and read the start time of the last burst;
+ *   6. a strobed transmit burst: created first, then started by an application strobe; it
+ *      must start exactly at the strobe time plus its delay.
  * The delay from a receive stamp to its delivery depends on host scheduling: it is reported
  * (max_rx_lag_us) but not judged.
  */
@@ -29,14 +32,16 @@
 #define RX_ID 500u
 #define SILENCED_ID 600u
 #define ABS_ID0 100u
+#define STROBED_ID 700u
+#define STROBE_DELAY_NS 2000000u
 #define RELATIVE_DELAY_NS 1000000u
 #define PHASE_TIMEOUT_NS 5000000000ull
 
-enum { KIND_ABS = 1, KIND_REL, KIND_LATE, KIND_PROBE, KIND_RX, KIND_SILENCED };
+enum { KIND_ABS = 1, KIND_REL, KIND_LATE, KIND_PROBE, KIND_RX, KIND_SILENCED, KIND_STROBED };
 
 enum {
     PH_TUNE, PH_WAIT_TUNE, PH_WAIT_PROBE, PH_WAIT_T0, PH_SCHEDULE, PH_RUN, PH_WAIT_SIL_ON, PH_WAIT_SILENCED,
-    PH_WAIT_SIL_OFF, PH_WAIT_STOP, PH_WAIT_RESET, PH_WAIT_T1, PH_DONE
+    PH_WAIT_SIL_OFF, PH_WAIT_STOP, PH_WAIT_RESET, PH_WAIT_T1, PH_WAIT_STROBED_ACK, PH_WAIT_STROBED_START, PH_DONE
 };
 
 static uint64_t now_ns(void)
@@ -180,6 +185,8 @@ static void publish(XcvrLoopbackApp *self)
     XcvrLoopbackApp_set_stamp_errors(self, s->stamp_errors);
     XcvrLoopbackApp_set_underflows_seen(self, s->underflows);
     XcvrLoopbackApp_set_events_seen(self, s->events);
+    XcvrLoopbackApp_set_state_events_seen(self, s->ev_state);
+    XcvrLoopbackApp_set_strobed_ok(self, s->strobed_ok);
     XcvrLoopbackApp_set_max_rx_lag_us(self, (uint32_t)(s->max_lag_ns / 1000u > UINT32_MAX ? UINT32_MAX : s->max_lag_ns / 1000u));
 }
 
@@ -199,6 +206,8 @@ static void finish(XcvrLoopbackApp *self)
         fail(self, "missing silence, reset or tuning events");
     }
     if (!s->gain_locked_seen) fail(self, "no gain report with the gain locked");
+    if (!s->resetting_seen) fail(self, "the reset did not pass through the resetting state");
+    if (!s->strobed_ok) fail(self, "the strobed burst did not start at the strobe time plus its delay");
     publish(self);
     XcvrLoopbackApp_set_done(self, true);
     wf_log("%s: %lu bursts accepted, %lu refused late, %lu underflow(s), %lu rx blocks, %lu stamp errors, "
@@ -406,6 +415,20 @@ void XcvrLoopbackApp_on_burst_create_reply(XcvrLoopbackApp *self, const XcvrBurs
         }
         b->planned_start_ns = msg->planned_start_ns;
         break;
+    case KIND_STROBED: {
+        XcvrStrobe strobe;
+        if (msg->status != 0 || msg->planned_start_ns != 0u) {
+            fail(self, "the strobed burst was refused or given a start before its strobe");
+        }
+        memset(&strobe, 0, sizeof strobe);
+        strobe.channel_mask = 0x01u;
+        strobe.time_ns = 0u;   /* now */
+        if (XcvrLoopbackApp_mgmt_strobe_send(self, &strobe) != WF_OK) {
+            fail(self, "strobe not sent");
+        }
+        go(self, PH_WAIT_STROBED_START);
+        break;
+    }
     case KIND_SILENCED: {
         XcvrSilence off;
         if (msg->status != -4) {
@@ -456,7 +479,9 @@ void XcvrLoopbackApp_on_time_call_reply(XcvrLoopbackApp *self, const XcvrTimeRep
         if (!msg->valid || rel == NULL || msg->time_ns != rel->planned_start_ns) {
             fail(self, "the last start time is not the start of the relative burst");
         }
-        finish(self);
+        add_burst(s, STROBED_ID, KIND_STROBED, BURST_SAMPLES, false);
+        send_create(self, STROBED_ID, 0u, 3u, 0u, STROBE_DELAY_NS, BURST_SAMPLES);
+        go(self, PH_WAIT_STROBED_ACK);
     } else {
         fail(self, "unexpected time reply");
     }
@@ -513,11 +538,29 @@ void XcvrLoopbackApp_on_events(XcvrLoopbackApp *self, const XcvrEvent *msg)
     XcvrLoopbackApp_state *s = XcvrLoopbackApp_state_of(self);
     s->events++;
     switch (msg->kind) {
-    case 1u: s->ev_tx_started++; break;
+    case 1u:
+        s->ev_tx_started++;
+        if (msg->burst_id == STROBED_ID && s->phase == PH_WAIT_STROBED_START) {
+            s->strobed_ok = s->strobe_seen && msg->time_ns == s->strobe_ns + STROBE_DELAY_NS;
+            finish(self);
+        }
+        break;
     case 2u: s->ev_tx_stopped++; break;
     case 3u: s->ev_rx_started++; break;
     case 4u: s->ev_rx_stopped++; break;
     case 8u: s->ev_tuned++; break;
+    case 9u:
+        s->ev_state++;
+        if (s->phase == PH_WAIT_RESET && msg->state == 3u) {
+            s->resetting_seen = true;
+        }
+        break;
+    case 10u:
+        if (s->phase == PH_WAIT_STROBED_START) {
+            s->strobe_seen = true;
+            s->strobe_ns = msg->time_ns;
+        }
+        break;
     case 5u:
         s->ev_silence_on++;
         if (s->phase == PH_WAIT_SIL_ON) {

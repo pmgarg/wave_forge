@@ -44,6 +44,11 @@ typedef struct {
     uint32_t ev_silence_off;
     uint32_t ev_reset;
     uint32_t ev_tuned;
+    uint32_t ev_state;        /* channel state change events */
+    bool resetting_seen;      /* a channel entered RESETTING after the reset request */
+    bool strobe_seen;
+    uint64_t strobe_ns;       /* capture time of the strobe, from its event */
+    bool strobed_ok;
     uint32_t unexpected;      /* replies, errors or events that should not have happened */
     uint32_t stamp_errors;
     uint32_t rx_blocks;

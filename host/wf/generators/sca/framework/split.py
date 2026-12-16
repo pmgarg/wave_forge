@@ -36,12 +36,13 @@ _SCALARS = {
 
 
 def remote_processes(fw) -> list[dict]:
-    """RTOS-simulator processes of the deployment that host components (they get the control agent)."""
+    """RTOS- and bare-metal-simulator processes of the deployment that host components (they get the control agent)."""
     if fw.single_process or fw.process is None or fw.process.get("execution") != "native_process":
         return []
     # Only the RTOS simulator on the build machine: on a board the link is RPMsg (hardware).
     return [p for p in fw.ir["processes"]
-            if p["kind"] == "rtos" and p.get("execution") == "freertos_posix_sim" and p["instances"]]
+            if p.get("execution") in ("freertos_posix_sim", "baremetal_host_sim")   # BAREMETAL: bare-metal node too
+            and p["instances"]]
 
 
 def _new_value(prop: dict):

@@ -1,12 +1,135 @@
 # FIX-RT: runtime review findings R14, R20, R11, F-27, n4, n5
 
-Status: in progress (20:27 UTC).
+Status: implemented; test results at the end of this file.
 
-## R14 loan ownership: implemented
-- Block state word now carries a 24-bit loan tag (`runtime/src/wf_internal.h`, `wf_pool.c`).
-- New tagged API `wf_loan`, `wf_pool_acquire_loan/release_loan`, `wf_conn_loan_tagged/commit_loan/cancel_loan`
-  (`runtime/include/wf/wf.h`); stale handles refused with WF_INVALID and counted in `stale_loan_refused`
-  (pool and connection stats, WF_RESULT connection entry).
-- Pointer API unchanged (source compatible). Generated components get `<comp>_<port>_loan_tagged`,
-  `_commit_loan`, `_cancel_loan`; the generated test harness holds tagged loans.
-- Test: `runtime/tests/test_loan_tag.c` (POSIX and FreeRTOS simulator).
+## R14 loan ownership (review 02): FIXED
+
+- Each pool block's state word now carries a 24-bit loan tag (`(tag << 8) | state code`), raised
+  every time the block is handed out: `wf_pool_acquire`, `wf_conn_loan`, and the reuse of an
+  evicted block by `drop_oldest` / `keep_latest` (`wf_pool_reloan_`). Commit, cancel and release
+  check the code and the tag in one compare-and-swap.
+- New tagged handle `wf_loan { void *msg; uint32_t tag; }` and calls `wf_pool_acquire_loan`,
+  `wf_pool_release_loan`, `wf_conn_loan_tagged`, `wf_conn_commit_loan`, `wf_conn_cancel_loan`.
+  A handle of an earlier loan (the block was committed or cancelled and handed out again) is
+  refused with `WF_INVALID`, changes nothing and counts `stale_loan_refused` (`wf_pool_stats`,
+  `wf_conn_stats`, appended fields; the WF_RESULT connection entry). A handle of a block that is
+  back in the pool and not handed out again is a double release (`invalid_release`).
+- Source compatibility: the pointer calls are unchanged (they still cannot tell one loan from the
+  next; documented). The handle type is new, so nothing existing breaks. Native generator
+  templates: generated components get `<comp>_<port>_loan_tagged`, `_commit_loan`, `_cancel_loan`
+  (component.h.j2, component_gen.c.j2); the generated test harness holds its blocks as tagged loans
+  (test_harness.c.j2). Examples are unchanged: their user code loans and commits in the same hook,
+  where the pointer calls are safe.
+- Limit: a handle exactly 2^24 loans of the same block old is not recognised (tested, documented).
+- Tests: `runtime/tests/test_loan_tag.c` (POSIX, FreeRTOS simulator, bare-metal simulator): late
+  release on the pool, late cancel and late commit after commit + re-loan on a DIRECT connection,
+  late cancel after cancel + re-loan, eviction by drop_oldest making the old handle stale (and the
+  waiting message still delivered), NULL / foreign handles (invalid, not stale), tag wrap, pointer
+  API unchanged. `tests/native/test_fix_rt.py::test_r14_generated_components_offer_tagged_loans`.
+
+## R20 peer liveness on remote links (review 02): FIXED (shm_ring); unix_socket reports "unsupported"
+
+- Transport op appended to `wf_transport_v1`: `heartbeat(state, &peer_beat)` (optional).
+  `shm_ring` implements it: two heartbeat counters in the ring header (`owner_beat`, `peer_beat`;
+  layout ABI 2 -> 3). The call runs on the `wf_app_wait` thread, so `shm_ring` now guards every
+  change of its mapping (`hdr`, `attached`) with a lock that `heartbeat` also takes; the data path
+  itself takes no lock.
+- `runtime/src/wf_liveness.c`: `wf_link_watch` per link (caller storage, no heap). It notes on its
+  own clock when the peer's counter last moved (no shared clock is needed). States `waiting`,
+  `alive`, `peer_lost` (attached but no beat for the timeout; counted once per loss, logged once),
+  `closed` (orderly stop: not a loss), `unsupported`; `peer_back` counts recoveries.
+  `wf_app_wait` ticks every registered watch on each pass (about every 10 ms).
+- Generated code (assembly.c.j2, wf_support.[ch].j2): one watch per link, registered when the link
+  starts, unregistered at unlink; WF_RESULT has `links: {<connection>: {peer, transport,
+  peer_state, peer_lost, peer_back, beats_seen, last_seen_ms, timeout_ms}}`. Timeout:
+  `WF_PEER_TIMEOUT_MS` from the environment (POSIX), else the build definition, else 2000 ms; an
+  invalid value keeps the default.
+- `wf run` (host/wf/buildsys.py, used by host/wf/commands/run.py): merges `links`, totals
+  `peer_lost`, gives a cross-process link whose peer was lost the reconciliation status
+  `peer_lost` (its gap is `lost_with_peer`, not `unaccounted`) and prints
+  "peer lost: N link(s): ... (liveness is detection of a dead or hung process, not security)".
+  A lost peer is reported, not judged: the run already fails when a process dies.
+- Trust model kept and extended in runtime/README.md: detection, not security.
+- Tests: `runtime/tests/test_peer_liveness.c` (hung peer lost then back, orderly close is
+  `closed`, a forked peer process killed with SIGKILL is lost, unsupported transport);
+  `tests/native/test_fix_rt.py`: SIGKILL of `wf_rpu_main` in a running `ref_waveform` host_split
+  -> `wf_apu_main` reports every link `peer_lost` 1; SIGSTOP/SIGCONT -> `peer_lost` 1, `peer_back`
+  1; healthy `wf run` -> 0 lost, timeout from the environment reaches the processes; invalid
+  timeout keeps 2000 ms; `wf run` reconciliation and text report of a lost peer.
+
+## R11 remainder (review 02): FIXED
+
+- WF_RESULT has `heap_calls_seen_by_guard` (`wf_heap_guard_calls()`); `heap_allocs` (same value)
+  and `heap_violations` stay. Both documented in runtime/README.md "Heap guard" and in the user
+  guide "Reading the run statistics".
+- `runtime/tools/wf_alloc_recorder.c`: optional LD_PRELOAD recorder (Linux/glibc). Counts malloc,
+  calloc, realloc, free per thread, before and after a marker; never allocates (fixed table), uses
+  the `__libc_*` entry points (no dlsym). The marker is `wf_heap_freeze()`, which calls
+  `wf_alloc_recorder_mark()` through a weak reference (`runtime/src/wf_heap.c`), so nothing changes
+  without the recorder. Writes `WF_ALLOC_RECORDER ...` / `WF_ALLOC_THREAD ...` lines at exit.
+- Evidence: `ref_waveform` host_linux `wf_apu_main` under the recorder: `marked=1 before=4
+  after=0` (the 4 are libc thread start-up), WF_RESULT `heap_calls_seen_by_guard: 0`,
+  `heap_violations: 0`.
+- Tests: `tests/native/test_fix_rt.py::test_r11_recorder_counts_calls_after_the_marker` (a probe
+  program: per-function and per-thread counts after the marker) and
+  `::test_r11_recorder_on_an_example_process` (example process: marker reached, after == 0, new
+  and old keys equal).
+
+## F-27 remainder (review 01): FIXED
+
+- docs/user-guide.md section 5, "Reading the run statistics": sent, delivered, dropped, full, the
+  invariant, the three-stage depth rule of remote links, reconciliation and liveness, heap keys.
+- Generated memory ledger (`gen/docs/memory.md`, host/wf/generators/docs/__init__.py): new section
+  "Queue depth and run statistics" with the same definitions; the three-stage depth rule and the
+  list of cross-process connections with their depth when the deployment has any.
+- Tests: `tests/docs/test_ledger_stats.py` (host_split has the rule and the connection list,
+  host_linux has the definitions but no remote rule).
+
+## n4 debugging (review 04): FIXED
+
+- docs/user-guide.md section 4, "Debugging your logic". Every command was run on a built
+  `ref_waveform` host_linux process: `set substitute-path` for the `wf_user` / `wf_gen` /
+  `wf_runtime` prefix maps, `break AppSource_on_rx if msg->seq == 3`, `bt` (hook <- generated
+  handler <- wf_mq_service_ <- context thread), `print *msg`, `print *AppSource_state_of(self)`,
+  `info threads` (threads named `<instance>.<context>`), stepping and `print total` in a Debug
+  build configured with the documented cmake line; the same line with `-DWF_SANITIZE=address`
+  and `-DWF_SANITIZE=thread` built and ran clean (status ok, no report), also combined with
+  `-DWF_STRICT=ON` (heap guard on, 0 violations).
+
+## n5 logging (review 04): FIXED (was PARTLY after WP-B)
+
+- After WP-B: levels exist (`wf_logl`, SCA levels 1..25, per-producer `PRODUCER_LOG_LEVEL`,
+  console filter `wf_log_set_level`, records keep `time_us`). Still missing then: a time stamp on
+  the printed line, and any way to set the console level of a generated process without code.
+- Added: `wf_logl` console lines start with `[<s>.<us>]` from `wf_now_us` (CLOCK_MONOTONIC on the
+  host, the same in every process); generated processes take `--log-level N` (0..25) and
+  `WF_LOG_LEVEL` in the environment (also through `wf run`), with an error for invalid values.
+  Plain `wf_log` (runtime messages) stays without a level, as one bounded line.
+- Tests: `runtime/tests/test_log_console.c` (format with time stamp, filtering, record kept in the
+  log service); `tests/native/test_fix_rt.py::test_n5_log_level_option_and_environment`.
+
+## Files changed
+
+Runtime: `runtime/include/wf/wf.h` (wf_loan + calls, stale_loan_refused fields, heartbeat op,
+liveness API), `runtime/src/wf_internal.h`, `runtime/src/wf_pool.c`, `runtime/src/wf_conn.c`,
+`runtime/src/wf_mq.c`, `runtime/src/wf_app.c` (one hook line), `runtime/src/wf_heap.c`,
+`runtime/src/wf_logsvc.c`, `runtime/transports/wf_shm_ring.c`, `runtime/CMakeLists.txt`,
+`runtime/README.md`; new `runtime/src/wf_liveness.c`, `runtime/tools/wf_alloc_recorder.c`.
+Runtime tests: new `runtime/tests/test_loan_tag.c`, `test_peer_liveness.c`, `test_log_console.c`;
+`runtime/tests/CMakeLists.txt`.
+Generators: `host/wf/generators/native/templates/{component.h.j2, component_gen.c.j2,
+test_harness.c.j2, assembly.c.j2, wf_support.c.j2, wf_support.h.j2, wf_main.c.j2}`,
+`host/wf/generators/docs/__init__.py`; `host/wf/buildsys.py`.
+Tests: new `tests/native/test_fix_rt.py`, `tests/docs/test_ledger_stats.py`.
+Docs: `docs/user-guide.md` (section 4 "Debugging your logic" and a hook rule on tagged loans,
+section 5 "Reading the run statistics").
+
+## Notes
+
+- `test_review02_local_baremetal` (bare-metal simulator, another package) timed out in my build:
+  the R7 case parks a handler in a sleep loop waiting for the test thread, which the
+  run-to-completion superloop cannot provide. It does not involve the code changed here.
+
+## Test results
+
+(filled in below)

@@ -129,8 +129,9 @@ bool wf_bm_poll(uint64_t *next_us)
     return false;
 }
 
-/* Runs the superloop until done(arg) is true, `until` (absolute us) has passed, or the host
- * asked the process to end. Returns done(arg). */
+/* Runs the superloop until done(arg) is true or `until` (absolute us) has passed. Returns
+ * done(arg). A termination request does not end a wait early (as on the POSIX platform, the
+ * callers poll wf_osal_termination_requested()); it only cuts the current idle short. */
 static bool run_until(bool (*done)(void *), void *arg, uint64_t until)
 {
     g_nesting++;
@@ -144,7 +145,7 @@ static bool run_until(bool (*done)(void *), void *arg, uint64_t until)
             break;
         }
         uint64_t now = wf_osal_now_us();
-        if (now >= until || wf_bm_port_termination_requested()) {
+        if (now >= until) {
             break;
         }
         uint64_t next = WF_OSAL_FOREVER;
@@ -260,8 +261,11 @@ wf_status wf_osal_thread_create(wf_osal_thread *thread, const wf_osal_thread_con
     }
     uint32_t index = WF_BM_MAX_TASKS;
     for (uint32_t i = 0; i < WF_BM_MAX_TASKS; i++) {
-        if (g_tasks[i].state != TASK_ACTIVE && !g_tasks[i].on_stack && g_tasks[i].ctx == arg) {
-            index = i;          /* a context started again keeps its slot */
+        if (g_tasks[i].ctx == arg) {
+            if (g_tasks[i].state == TASK_ACTIVE || g_tasks[i].on_stack) {
+                return WF_STATE;    /* already running */
+            }
+            index = i;          /* finished but not joined: started again in the same slot */
             break;
         }
     }
@@ -329,19 +333,19 @@ wf_status wf_osal_thread_join(wf_osal_thread *thread, uint64_t timeout_us)
     bm_task *t = &g_tasks[th->index];
     uint64_t now = wf_osal_now_us();
     uint64_t until = (timeout_us == WF_OSAL_FOREVER || timeout_us > UINT64_MAX - now) ? UINT64_MAX : now + timeout_us;
-    for (;;) {
-        if (run_until(task_done, t, until)) {
-            break;
-        }
-        if (wf_osal_now_us() >= until) {
-            return WF_TIMEOUT;
-        }
-        /* only a termination request ends run_until early: a stopping context still drains */
-        if (wf_bm_port_termination_requested() && !task_done(t)) {
-            uint64_t next = WF_OSAL_FOREVER;
-            (void)wf_bm_poll(&next);
-        }
+    if (!run_until(task_done, t, until)) {
+        return WF_TIMEOUT;      /* still running, or on the stack below the caller */
     }
+    /* joined: the slot is free for any context again */
+    uint32_t k = 0u;
+    while (k < g_order_count && g_order[k] != th->index) {
+        k++;
+    }
+    if (k < g_order_count) {
+        memmove(&g_order[k], &g_order[k + 1u], (g_order_count - k - 1u) * sizeof(g_order[0]));
+        g_order_count--;
+    }
+    memset(t, 0, sizeof(*t));   /* state TASK_FREE */
     th->joinable = false;
     return WF_OK;
 }

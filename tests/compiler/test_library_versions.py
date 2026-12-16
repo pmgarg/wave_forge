@@ -158,3 +158,70 @@ def test_stamp_text_keeps_the_file_layout() -> None:
     assert stamped.splitlines()[3] == f'  "hash": "sha256:{"a" * 64}",'
     again = library.stamp_text(stamped, "sha256:" + "b" * 64)
     assert json.loads(again)["hash"] == "sha256:" + "b" * 64 and again.count('"hash"') == 1
+
+
+def test_entry_names_that_cannot_be_recorded_are_refused() -> None:
+    doc = json.loads((LIB / "stats_sink.json").read_text())
+    with pytest.raises(ValueError, match="cannot be recorded"):
+        library.entry_record("bad name!", doc)
+    del doc["version"]
+    assert library.entry_record("ok_name", doc)["version"] == library.UNVERSIONED
+
+
+def test_broken_library_files_are_reported_not_fatal(tmp_path: Path, capsys) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "broken.json").write_text("{nope")
+    (lib / "no_component.json").write_text('{"version": "1.0.0"}')
+    shutil.copy(LIB / "stats_sink.json", lib / "stats_sink.json")
+    entries, problems = library.load_library([lib])
+    assert set(entries) == {"stats_sink"}
+    assert sorted(Path(p["file"]).name for p in problems) == ["broken.json", "no_component.json"]
+    assert main(["library", "list", "--library", str(lib), "--json"]) == 0
+    listing = json.loads(capsys.readouterr().out)
+    names = [e["name"] for e in listing["entries"]]
+    assert "stats_sink" in names and names == sorted(names) and len(listing["problems"]) == 2
+    assert all(e["stamped"] for e in listing["entries"])
+
+
+def test_first_library_directory_wins(tmp_path: Path) -> None:
+    lib = _changed_library(tmp_path, bump=True)
+    entries, _ = library.load_library([lib, LIB])
+    assert entries["stats_sink"]["record"]["version"] == "1.1.0"
+    assert entries["tdma_mac"]["path"].parent == LIB
+
+
+def test_check_refuses_an_unreadable_model(tmp_path: Path, capsys) -> None:
+    assert main(["library", "check", str(tmp_path / "missing.json")]) == 2
+    (tmp_path / "list.json").write_text("[]")
+    assert main(["library", "check", str(tmp_path / "list.json")]) == 2
+
+
+def test_stamp_needs_a_version_line_and_leaves_other_text_alone(tmp_path: Path, capsys) -> None:
+    with pytest.raises(ValueError, match="version"):
+        library.stamp_text('{\n  "title": "T",\n  "component": {"id": "X"}\n}\n', "sha256:" + "c" * 64)
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    text = (LIB / "stats_sink.json").read_text()
+    assert "Counts the PDUs it receives" in text
+    text = text.replace("Counts the PDUs it receives", "Counts every PDU it receives")
+    (lib / "stats_sink.json").write_text(text)
+    assert main(["library", "stamp", "--check", "--library", str(lib)]) == 1
+    assert main(["library", "stamp", "--library", str(lib)]) == 0
+    new = (lib / "stats_sink.json").read_text()
+    old_lines, new_lines = text.splitlines(), new.splitlines()
+    assert [i for i, (a, b) in enumerate(zip(old_lines, new_lines)) if a != b] == [3] and len(old_lines) == len(new_lines)
+    assert json.loads(new)["hash"] == library.entry_record("stats_sink", json.loads(new))["hash"] != json.loads(text)["hash"]
+
+
+def test_rejected_record_shapes_in_the_model(tmp_path: Path) -> None:
+    model = json.loads(REF.read_text())
+    model["components"][0]["library"] = {"name": "x", "version": "1", "hash": "sha256:" + "0" * 64}
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(model))
+    _, diags = compiler.validate_model_file(path)
+    assert any(d.rule_id == "E-SCHEMA-01" and "/library/version" in d.path for d in diags.items)
+    model["components"][0]["library"] = {"name": "x", "version": "1.0.0", "hash": "md5:abc"}
+    path.write_text(json.dumps(model))
+    _, diags = compiler.validate_model_file(path)
+    assert any(d.rule_id == "E-SCHEMA-01" and "/library/hash" in d.path for d in diags.items)

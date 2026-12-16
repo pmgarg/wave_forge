@@ -13,6 +13,9 @@
 //                core while it is low.
 //   enable       CONTROL.ENABLE (0 after reset). Do not start new work while it is 0.
 //   status       your 32-bit STATUS register (read-only for software); the layout is yours.
+{% if c.time_input %}
+//   time_ns      PL time in ns (wf_time_counter in the PL top; implementation key fpga_time.input).
+{% endif %}
 {% for p in c.props %}
 {% if p.rw %}
 //   {{ '%-12s' % p.sig }} read-write property '{{ p.id }}' ({{ p.type }}, {{ p.bits }} bit{{ 's' if p.bits != 1 }}): written by software, stable between writes.
@@ -24,8 +27,23 @@
 //   {{ '%-12s' % (p.sig ~ '_*') }} provides port '{{ p.id }}': AXI4-Stream slave, one packet per {{ p.message }} message (up to {{ p.max_bytes }} bytes).
 {% endfor %}
 {% for p in c.uses %}
-//   {{ '%-12s' % (p.sig ~ '_*') }} uses port '{{ p.id }}': AXI4-Stream master, one packet per {{ p.message }} message (up to {{ p.max_bytes }} bytes).
+//   {{ '%-12s' % (p.sig ~ '_*') }} uses port '{{ p.id }}': AXI4-Stream master, one packet per {{ p.message }} message (up to {{ p.max_bytes }} bytes).{{ ' The shell stamps TUSER.' if p.stamp }}
 {% endfor %}
+{% if c.mbox %}
+//   cmd_*        AXI4-Lite command mailbox, one command per message of a port bound to axi_lite:
+//                cmd_op says which ({{ c.id }}_regs_pkg::MBOX_OP_*), cmd_len its length in bytes,
+//                cmd_args the encoded message (byte i in bits 8*i+7:8*i). Hold cmd_ready low
+//                while busy; the mailbox keeps one command.
+{% for p in c.mbox.cmds %}
+//                  op {{ p.op }}: provides port '{{ p.id }}', message {{ p.message }} (<= {{ p.max_bytes }} bytes)
+{% endfor %}
+//   rep_*        replies and other messages to software (uses ports bound to axi_lite): offer
+//                rep_op ({{ c.id }}_regs_pkg::MBOX_REP_*), rep_len and rep_data with rep_valid;
+//                rep_ready is low while software has not taken the previous reply.
+{% for p in c.mbox.reps %}
+//                  reply {{ p.op }}: uses port '{{ p.id }}', message {{ p.message }} (<= {{ p.max_bytes }} bytes)
+{% endfor %}
+{% endif %}
 //
 {{ k.stream_contract('//', 'DATA_W', 'KEEP_W') }}
 //
@@ -49,17 +67,34 @@ module {{ c.id }}_core #(
     input  wire logic               clk,
     input  wire logic               rst_n,
     input  wire logic               enable,
-    output      logic [31:0]        status{{ ',' if c.props or c.ports }}
+    output      logic [31:0]        status{{ ',' if c.props or c.ports or c.mbox or c.time_input }}
+{% if c.time_input %}
+    input  wire logic [63:0]        time_ns{{ ',' if c.props or c.ports or c.mbox }}
+{% endif %}
 {% if c.props %}
 
     // properties
 {% for p in c.props %}
 {% if p.rw %}
-    input  wire logic {{ p.bits | rng(13) }} {{ p.sig }}{{ ',' if not loop.last or c.ports }}
+    input  wire logic {{ p.bits | rng(13) }} {{ p.sig }}{{ ',' if not loop.last or c.ports or c.mbox }}
 {% else %}
-    output      logic {{ p.bits | rng(13) }} {{ p.sig }}{{ ',' if not loop.last or c.ports }}
+    output      logic {{ p.bits | rng(13) }} {{ p.sig }}{{ ',' if not loop.last or c.ports or c.mbox }}
 {% endif %}
 {% endfor %}
+{% endif %}
+{% if c.mbox %}
+
+    // AXI4-Lite command mailbox
+    input  wire logic               cmd_valid,
+    output      logic               cmd_ready,
+    input  wire logic [7:0]         cmd_op,
+    input  wire logic [15:0]        cmd_len,
+    input  wire logic [{{ 32 * c.mbox.words - 1 }}:0]  cmd_args,
+    output      logic               rep_valid,
+    input  wire logic               rep_ready,
+    output      logic [7:0]         rep_op,
+    output      logic [15:0]        rep_len,
+    output      logic [{{ 32 * c.mbox.words - 1 }}:0]  rep_data{{ ',' if c.ports }}
 {% endif %}
 {% for p in c.ports %}
 
@@ -92,6 +127,13 @@ module {{ c.id }}_core #(
 {% for p in c.provides %}
     assign {{ p.sig }}_tready = 1'b0;
 {% endfor %}
+{% if c.mbox %}
+    assign cmd_ready = 1'b0;
+    assign rep_valid = 1'b0;
+    assign rep_op    = '0;
+    assign rep_len   = '0;
+    assign rep_data  = '0;
+{% endif %}
 {% for p in c.uses %}
     assign {{ p.sig }}_tdata  = '0;
     assign {{ p.sig }}_tkeep  = '0;
@@ -101,7 +143,9 @@ module {{ c.id }}_core #(
 
     // Inputs the default body does not use yet (keeps lint quiet; delete as you use them).
     logic unused_ok;
-    assign unused_ok = &{1'b0, clk, rst_n, enable{% for p in c.props if p.rw %}, {{ p.sig }}{% endfor %}
+    assign unused_ok = &{1'b0, clk, rst_n, enable{{ ', time_ns' if c.time_input }}{% for p in c.props if p.rw %}, {{ p.sig }}{% endfor %}
+{%- if c.mbox %},
+                         cmd_valid, cmd_op, cmd_len, cmd_args, rep_ready{% endif %}
 {%- for p in c.provides %},
                          {{ p.sig }}_tdata, {{ p.sig }}_tkeep, {{ p.sig }}_tlast, {{ p.sig }}_tvalid{% endfor %}
 {%- for p in c.uses %},

@@ -12,6 +12,7 @@
  * a token in the destination context's queue. A token whose message was evicted
  * finds nothing and returns. */
 #include "wf_internal.h"
+#include "wf_time_internal.h"   /* WINNF-TIME2: the tag may carry nanoseconds above bit 54 */
 
 wf_status wf_mq_init_(wf_mq *mq, void *storage, size_t storage_bytes, uint32_t msg_bytes, uint32_t depth,
                       wf_overflow overflow, uint64_t deadline_us, wf_context *dst_ctx,
@@ -116,18 +117,26 @@ void wf_mq_service_(void *instance, void *msg, uint64_t arg)
         mq->tokens--;
     }
     void *block = wf_mq_pop_locked_(mq);
+    /* FIX-SCA S-08: the destination is read with the message, under the lock, so that
+     * wf_conn_retarget can change it once nothing is queued. */
+    wf_handler_fn handler = mq->dst_handler;
+    void *dst_instance = mq->dst_instance;
     wf_osal_lock_release(&mq->lock);
     if (block == NULL) {
         return; /* its message was discarded by the overflow policy */
     }
-    uint64_t ref = wf_block_hdr_of(block)->tag;
+    const uint64_t tag = wf_block_hdr_of(block)->tag;
+    uint64_t ref = wf_tag_us_(tag);   /* WINNF-TIME2: microseconds, as before */
     if (mq->deadline_us != 0u) {
         uint64_t now = wf_osal_now_us();
         if (now > ref && now - ref > mq->deadline_us) {
             atomic_fetch_add_explicit(&mq->deadline_miss, 1u, memory_order_relaxed);
         }
     }
-    mq->dst_handler(mq->dst_instance, block, ref);
+    const uint64_t outer = wf_context_msg_tag_();   /* WINNF-TIME2: wf_time_msg_stamp in the handler */
+    wf_context_set_msg_tag_(tag);
+    handler(dst_instance, block, ref);
+    wf_context_set_msg_tag_(outer);
     wf_pool_release_any_(&mq->pool, block);
     atomic_fetch_add_explicit(&mq->delivered, 1u, memory_order_relaxed);
 }
@@ -183,7 +192,9 @@ wf_status wf_mq_enqueue_(wf_mq *mq, void *block, uint64_t ref_time_us)
     void *replaced = NULL;
     wf_status st = WF_OK;
     bool wake = false;
+    wf_context *dst_ctx = NULL;   /* FIX-SCA S-08: read under the lock (wf_conn_retarget) */
     wf_osal_lock_acquire(&mq->lock);
+    dst_ctx = mq->dst_ctx;
     if (mq->overflow == WF_OVF_KEEP_LATEST && mq->count > 0u) {
         replaced = wf_mq_pop_locked_(mq); /* at most one undelivered message */
     }
@@ -196,7 +207,7 @@ wf_status wf_mq_enqueue_(wf_mq *mq, void *block, uint64_t ref_time_us)
          * only the context's own short lock; the wake-up, which may switch tasks, is
          * made after both locks are released. */
         wf_event token = { .fn = wf_mq_service_, .instance = mq, .msg = NULL, .msg_pool = NULL, .arg = 0u };
-        st = wf_context_post_nowake_(mq->dst_ctx, &token, &wake);
+        st = wf_context_post_nowake_(dst_ctx, &token, &wake);
         if (st == WF_OK) {
             mq->tokens++;
         } else {
@@ -205,7 +216,7 @@ wf_status wf_mq_enqueue_(wf_mq *mq, void *block, uint64_t ref_time_us)
     }
     wf_osal_lock_release(&mq->lock);
     if (wake) {
-        wf_context_wake_(mq->dst_ctx);
+        wf_context_wake_(dst_ctx);
     }
     if (replaced != NULL) {
         wf_pool_release_any_(&mq->pool, replaced);

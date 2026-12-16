@@ -669,7 +669,7 @@ export function Canvas() {
           {minimap ? (
             <MiniMap<StudioNode>
               position="bottom-left" pannable zoomable style={{ width: 150, height: 96 }}
-              nodeColor={(node) => (node.type === "lane" ? "transparent" : ({ linux: "#7cc4ee", rtos: "#f3b660", fpga: "#74c69d" } as Record<string, string>)[String(node.data.domainKind)] ?? "#b9c1cc")}
+              nodeColor={(node) => (node.type === "lane" ? "transparent" : ({ linux: "#7cc4ee", rtos: "#f3b660", fpga: "#74c69d", baremetal: "#b39ddb" } as Record<string, string>)[String(node.data.domainKind)] ?? "#b9c1cc")}
               nodeStrokeWidth={0} maskColor="rgba(244,245,247,0.7)"
             />
           ) : null}

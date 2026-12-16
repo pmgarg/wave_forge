@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 
 import pytest
-from agent_support import by_rule, impl_of, load, new_shapes, rule_ids
+from agent_support import approve, by_rule, impl_of, load, new_shapes, rule_ids
 
 from wf import cli
 from wf.agent import assistant, checks, tools
@@ -102,6 +102,7 @@ def test_set_handler_context_result_is_checked_by_the_compiler(kernel: ToolKerne
     assert [e["rule_id"] for e in p["new_errors"]] == ["E-EXEC-02"] and "unknown port" in p["new_errors"][0]["message"]
     # Such a proposal is refused on apply unless the person accepts the errors, like any other.
     approving = ToolKernel(kernel.project.model_path, allow_apply=True, approval_source="cli", cppcheck="off")
+    approve(approving, p["id"])
     with pytest.raises(ToolError) as err:
         approving.call("apply_proposal", {"id": p["id"], "approved_by": "Reviewer"})
     assert err.value.code == "validation_failed"
@@ -134,6 +135,7 @@ def test_add_context_set_handler_context_set_timer_context_and_remove_context_co
     assert refused(kernel, "set_timer_context", {**MAC, "timer": "nope", "context": "fast",
                                                  "proposal_id": pid}).code == "not_found"
     # Applied with approval, the file changes only in the lines of that implementation.
+    approve(kernel, pid)
     result = kernel.call("apply_proposal", {"id": pid, "approved_by": "Reviewer"})
     after = project.read_text(encoding="utf-8")
     assert result["layout_kept"] is True and result["lines_changed"] == {"removed": 3, "added": 3}

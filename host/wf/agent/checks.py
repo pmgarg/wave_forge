@@ -187,6 +187,11 @@ COMPILER_RULES: dict[str, tuple[str, str]] = {
     "E-EXEC-04": ("An FPGA implementation declares contexts, timers or handlers.", "Remove them; they are software concepts."),
     "E-EXEC-05": ("Language sv and target_kind fpga must be used together.", "Fix the implementation's language or target kind."),
     "E-EXEC-06": ("A software implementation has no execution context.", "Declare at least one context."),
+    # PMR (REQ-07)
+    "E-EXEC-07": ("cpp_api or memory is set on an implementation that is not C++, or memory without cpp_api class.",
+                  "Use them on language cpp implementations; memory needs cpp_api class."),
+    "E-EXEC-08": ("fpga_time is set on a software implementation, or a stamp port is not a uses port of a push "
+                  "interface.", "Use fpga_time on the fpga implementation and name uses ports of push interfaces."),
     # FIX-SCA S-09: model-declared tests of a component
     "E-TEST-01": ("A component declares the same test id or label twice.", "Give each test its own id and label."),
     "E-TEST-02": ("A test input or result is not a property of the component, or an input is read-only.",
@@ -206,11 +211,15 @@ COMPILER_RULES: dict[str, tuple[str, str]] = {
                   "Use local_queue or direct inside a process, shm_ring between processes, AXI to the FPGA."),
     "E-LINK-03": ("The message is larger than the transport's payload limit.", "Shrink the message or change transport."),
     "W-LINK-01": ("RPMsg is bound to a data link.", "Bind data links to shm_ring."),
-    "W-LINK-02": ("A message connection is bound to axi_lite, which carries properties only; it is carried as a stream.",
-                  "Bind data connections to axi_stream."),
+    "W-LINK-02": ("A connection bound to axi_lite carries a message larger than the AXI4-Lite command mailbox "
+                  "(256 bytes); it is carried as an AXI4-Stream packet instead.",
+                  "Bind large messages to axi_stream; keep axi_lite for small control messages."),
     "W-TIME-01": ("A connection with a deadline crosses domains that share no timebase in the board pack, so the "
                   "sender's stamp and the receiver's clock are unrelated (WINNF-TIME).",
                   "Declare a timebase readable from both domains in the pack's timebases[], or drop the deadline."),
+    "E-TIME-02": ("A deployment asks for a shared time table (time.shared) but a process runs on a target; the table "
+                  "lives in host shared memory and exists only in host simulation (WINNF-TIME2).",
+                  "Remove time.shared from this deployment; on a board every domain reads the PL time counter."),
     "E-PROP-03": ("A property declaration has a key that its type needs and lacks, or a key that does not apply "
                   "(max_length, fields, elem, max_count, range, default).",
                   "A string needs max_length, a sequence elem and max_count, a struct fields; scalars need default."),

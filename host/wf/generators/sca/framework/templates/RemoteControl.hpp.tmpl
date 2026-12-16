@@ -50,6 +50,21 @@ wf_status remoteLifecycle(const char *identifier, LifecycleOp op) noexcept;
 bool remoteRunning(const char *identifier) noexcept;
 // True when a component of a remote process asked to stop (asked over the link; false without one).
 bool remoteStopRequested() noexcept;
+// True when an attached remote process is gone: its heartbeat on the control link stopped (it
+// died or hangs), it closed the link, or a request got no reply. Its components cannot be
+// stopped or released from here any more; the facade's calls on them fail at once.
+bool remoteProcessLost() noexcept;
+
+// One remote process as the run report shows it.
+struct RemoteLinkInfo {
+    const char *process;
+    const char *domain;
+    const char *peerState;   // wf_peer_state_str: alive, peer_lost, closed, waiting, unsupported
+    bool open;
+    bool lost;
+    std::uint64_t sent, received, malformed, stale, timeouts, refused;
+};
+bool remoteLinkInfo(std::size_t i, RemoteLinkInfo &info) noexcept;   // false: no such process
 // The proxy's call counts; false (all zero) when there is no proxy for the component.
 bool remoteCalls(const char *identifier, std::uint32_t &initialize, std::uint32_t &start, std::uint32_t &stop,
                  std::uint32_t &release) noexcept;
@@ -69,7 +84,8 @@ wf_status stopAcrossProcesses(wf_app &app, const Deployment &deployment) noexcep
 // Releases the remote components (reverse start order); create()'s rollback and releaseObject.
 wf_status releaseRemoteComponents(const Deployment &deployment) noexcept;
 // wf_app_wait for the facade's process that also ends when a remote component asked to stop
-// (polled over the link every 10 ms). WF_TIMEOUT when duration_ms (0: none) elapsed.
+// (polled over the link every 10 ms). WF_TIMEOUT when duration_ms (0: none) elapsed;
+// WF_UNAVAILABLE when a remote process is lost (remoteProcessLost).
 wf_status waitAcrossProcesses(wf_app &app, std::uint64_t duration_ms) noexcept;
 
 }  // namespace framework

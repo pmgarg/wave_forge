@@ -751,6 +751,9 @@ def process_view(ir: dict, proc: dict, variants: dict) -> dict:
         "time_rate_ppb": next((tb["rate_uncertainty_ppb"] for tb in ir["board"].get("timebases", [])
                                if tb["kind"] == "terminal" and proc["domain"] in tb["readable_from"]
                                and tb.get("rate_uncertainty_ppb") is not None), None),
+        # WINNF-TIME2: the deployment's shared time table; None, "owner" or "peer"
+        "time_shared": (None if not ir.get("time", {}).get("shared") else
+                        "owner" if ir["time"]["owner_process"] == pid else "peer"),
         "links": links, "connections": table, "instances": inst_views, "start_order": start_order, "variants": used_variants,
         "messages": messages, "external_transports": externals,
         "strict_any": any(c["strict"] for c in contexts),

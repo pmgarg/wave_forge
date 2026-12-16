@@ -352,6 +352,15 @@ def test_showcase_live_switch(showcase):
     assert any(re.search(r"disconnect\(\w+\) -> OK: \d+ sent, \d+ refused in 50 ms", line) for line in lines)
 
 
+@pytest.mark.parametrize("which", ["ref", "showcase"])
+def test_no_event_channel_connection_step(which, request):
+    """SCA-REST: a model without event_channel connections says so in a step (SCA88 has nothing to make)."""
+    code, lines, result = run_demo(request.getfixturevalue(which)["exe"], "--quiet")
+    assert code == 0 and result["status"] == "ok", "\n".join(lines[-40:])
+    assert any(ok and title.startswith("create: no event-channel connection in the SAD or DCDs")
+               for _n, title, ok in steps(lines))
+
+
 # ---- WP-D: deployment plan checks of create() (SCA68, SCA71, SCA575) and the plan verifier ----
 def plan_step_lines(built) -> tuple[list[str], dict]:
     code, lines, result = run_demo(built["exe"], "--quiet")

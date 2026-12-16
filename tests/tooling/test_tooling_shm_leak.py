@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import time
 from pathlib import Path
 
@@ -44,11 +45,11 @@ def test_leak_rule() -> None:
     assert leaked_shm(["a"], set(), [0, None]) == []        # never started
 
 
-def _start(out: Path, *extra: str):
-    """Start a run; return (process, run id) once its shared-memory ring exists."""
+def _start(out: Path, *extra: str, command: str = "run"):
+    """Start `wf run` (or `wf test`); return (process, run id) once the run's shared-memory ring exists."""
     known = {p.name for p in (out / "run").iterdir()} if (out / "run").is_dir() else set()
-    tool = wf_popen("run", out, *extra)
-    deadline = time.monotonic() + 120
+    tool = wf_popen(command, out, *extra)
+    deadline = time.monotonic() + 300
     while time.monotonic() < deadline:
         assert tool.poll() is None, f"wf run ended early:\n{tool.stdout.read()}\n{tool.stderr.read()}"
         new = sorted({p.name for p in (out / "run").iterdir()} - known) if (out / "run").is_dir() else []
@@ -89,3 +90,26 @@ def test_an_object_left_by_cleanly_ended_processes_fails_the_run(relay_split) ->
     assert report["ok"] is False and tool.returncode == 1
     assert "SHARED MEMORY LEAK" in stdout and planted in stdout
     assert not os.path.exists(f"/dev/shm/{planted}")        # still removed
+
+
+def test_wf_test_fails_and_names_the_leak(relay_split) -> None:
+    tool, run_id = _start(relay_split, "--strict", *LONG, "--duration-ms", "3000", command="test")
+    planted = f"wf_{run_id}_leaked_by_test"
+    os.close(os.open(f"/dev/shm/{planted}", os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+    stdout, stderr = tool.communicate(timeout=300)
+    assert tool.returncode != 0, stdout
+    assert "shared memory" in stdout and "LEAK" in stdout and planted in stdout, stdout
+    assert not os.path.exists(f"/dev/shm/{planted}")
+
+
+def test_a_killed_process_is_not_called_a_leak(relay_split) -> None:
+    """SIGKILL to one process: its objects stay behind, wf removes them, and that is not a leak."""
+    tool, run_id = _start(relay_split, *LONG, "--duration-ms", "4000")
+    kids = subprocess.run(["pgrep", "-P", str(tool.pid)], capture_output=True, text=True).stdout.split()
+    assert kids
+    os.kill(int(kids[0]), signal.SIGKILL)
+    stdout, _ = tool.communicate(timeout=120)
+    report = json.loads((relay_split / "run" / run_id / "report.json").read_text())
+    assert report["shm_leaked"] == [] and report["ok"] is False
+    assert "SHARED MEMORY LEAK" not in stdout
+    assert [n for n in os.listdir("/dev/shm") if run_id in n] == []

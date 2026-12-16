@@ -101,6 +101,13 @@ void wf_mq_push_locked_(wf_mq *mq, void *block, uint64_t ref_time_us);
 void *wf_mq_peek_locked_(wf_mq *mq);
 void *wf_mq_pop_locked_(wf_mq *mq);
 
+/* ---- FIX-SCA S-08: connections made at run time (wf_conn.c, used by wf_app.c) ---- */
+/* The connection carries a connection made at run time (wf_app_connect_ports). */
+void wf_conn_set_external_(wf_conn *conn, bool external);
+bool wf_conn_external_(const wf_conn *conn);
+/* The instance its handler is called with now (NULL for REMOTE). */
+void *wf_conn_dst_instance_(const wf_conn *conn);
+
 /* ---- context internals -------------------------------------------------- */
 struct wf_conn_impl;
 /* wf_context_post without the wake-up: *wake tells whether the caller must call

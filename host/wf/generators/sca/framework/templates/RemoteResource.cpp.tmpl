@@ -38,6 +38,7 @@ wf_status ControlLink::open(const char *model, const char *process, std::uint64_
         used += n;
     }
     prefix[used] = '\0';
+    lost_ = false;
     wf_status st = wf_ctl_client_init(&client_);
     if (st == WF_OK) {
         st = wf_ctl_link_open(&client_.link, &wf_transport_shm_ring, prefix, false, nullptr, timeout_ms);
@@ -50,7 +51,13 @@ void ControlLink::close() noexcept {
 }
 
 wf_status ControlLink::call(wf_ctl_msg &request, wf_ctl_msg &reply) noexcept {
-    return wf_ctl_client_call(&client_, &request, &reply, timeout_us_);
+    if (lost_) {
+        reply = {};
+        return WF_UNAVAILABLE;
+    }
+    const wf_status st = wf_ctl_client_call(&client_, &request, &reply, timeout_us_);
+    lost_ = st == WF_TIMEOUT || st == WF_UNAVAILABLE;
+    return st;
 }
 
 wf_status ControlLink::hello() noexcept {
@@ -173,9 +180,33 @@ CF::Status RemoteResource::configure(CF::Properties &configProperties) noexcept 
     return applied == 0 ? CF::Status::INVALID_CONFIGURATION : CF::Status::PARTIAL_CONFIGURATION;
 }
 
+// The value of reply_ into entry, whose type is set. false: the reply does not fit the type.
+bool RemoteResource::fill(CF::DataType &entry, bool &small) noexcept {
+    const std::size_t scalar = scalarBytes(entry.type);
+    if (scalar != 0) {
+        if (reply_.value_len != scalar) {
+            return false;   // not the type the caller named
+        }
+        std::memset(&entry.value, 0, sizeof entry.value);
+        std::memcpy(&entry.value, reply_.value, scalar);
+    } else if (entry.data == nullptr || entry.bytes < reply_.value_len) {
+        entry.bytes = reply_.value_len;   // the room the caller must provide
+        small = true;
+    } else {
+        std::memcpy(entry.data, reply_.value, reply_.value_len);
+        entry.bytes = reply_.value_len;
+    }
+    return true;
+}
+
 CF::Status RemoteResource::query(CF::Properties &configProperties) noexcept {
+    if (configProperties.length > configProperties.capacity ||
+        (configProperties.capacity > 0 && configProperties.items == nullptr)) {
+        remote_ = WF_INVALID;
+        return CF::Status::UNKNOWN_PROPERTIES;
+    }
     if (configProperties.length == 0) {
-        return CF::Status::UNKNOWN_PROPERTIES;   // "every property" would need the remote PRF here
+        return queryAll(configProperties);
     }
     bool unknown = false;
     bool small = false;
@@ -188,27 +219,57 @@ CF::Status RemoteResource::query(CF::Properties &configProperties) noexcept {
             link_status_ = link_->call(request_, reply_);
         }
         remote_ = link_status_ == WF_OK ? static_cast<wf_status>(reply_.status) : link_status_;
-        if (remote_ != WF_OK) {
+        if (remote_ != WF_OK || !fill(entry, small)) {
             entry.invalid = true;
             unknown = true;
-            continue;
-        }
-        const std::size_t scalar = scalarBytes(entry.type);
-        if (scalar != 0) {
-            if (reply_.value_len != scalar) {
-                entry.invalid = true;   // not the type the caller named
-                unknown = true;
-                continue;
-            }
-            std::memcpy(&entry.value, reply_.value, scalar);
-        } else if (entry.data == nullptr || entry.bytes < reply_.value_len) {
-            entry.bytes = reply_.value_len;
-            small = true;
-        } else {
-            std::memcpy(entry.data, reply_.value, reply_.value_len);
-            entry.bytes = reply_.value_len;
         }
     }
+    if (unknown) {
+        return CF::Status::UNKNOWN_PROPERTIES;
+    }
+    return small ? CF::Status::INSUFFICIENT_CAPACITY : CF::Status::OK;
+}
+
+CF::Status RemoteResource::queryAll(CF::Properties &configProperties) noexcept {
+    bool unknown = false;
+    bool small = false;
+    std::size_t count = 0;
+    for (std::uint32_t index = 0;; index++) {
+        requests_++;
+        link_status_ = wf_ctl_request(&request_, WF_CTL_QUERY, identifier_, nullptr, nullptr, 0);
+        request_.aux = index;
+        if (link_status_ == WF_OK) {
+            link_status_ = link_->call(request_, reply_);
+        }
+        if (link_status_ != WF_OK) {
+            remote_ = link_status_;
+            configProperties.length = count;
+            return CF::Status::UNKNOWN_PROPERTIES;   // the link failed: what came is kept
+        }
+        remote_ = static_cast<wf_status>(reply_.status);
+        const std::uint32_t total = WF_CTL_QUERY_COUNT(reply_.aux);
+        if (remote_ == WF_UNAVAILABLE && index >= total) {
+            remote_ = WF_OK;
+            break;   // past the last property
+        }
+        if (remote_ == WF_INVALID && reply_.prop[0] == '\0' && total == 0) {
+            configProperties.length = 0;
+            return CF::Status::INVALID_OBJECT_REFERENCE;   // the remote process does not host it
+        }
+        if (count == configProperties.capacity || count == MAX_QUERY_ALL) {
+            configProperties.length = count;
+            remote_ = WF_TOO_SMALL;
+            return CF::Status::INSUFFICIENT_CAPACITY;
+        }
+        CF::DataType &entry = configProperties.items[count];
+        std::memcpy(property_ids_[count], reply_.prop, sizeof property_ids_[count]);
+        entry.id = property_ids_[count];
+        entry.type = static_cast<CF::PropertyType>(WF_CTL_QUERY_TYPE(reply_.aux));
+        entry.invalid = remote_ != WF_OK || reply_.prop[0] == '\0' || !fill(entry, small);
+        unknown = unknown || entry.invalid;
+        count++;
+    }
+    configProperties.length = count;
     if (unknown) {
         return CF::Status::UNKNOWN_PROPERTIES;
     }

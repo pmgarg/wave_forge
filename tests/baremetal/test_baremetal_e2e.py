@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -62,13 +63,15 @@ def test_runtime_baremetal_ctest(tmp_path):
     out = proc.stdout + proc.stderr
     assert proc.returncode == 0, out_text(proc, 200)
     passed = set(re.findall(r"Test\s+#\d+:\s+(\S+)\s+\.+\s+Passed", out))
-    expected = {"test_baremetal"} | {f"{t}_baremetal" for t in ("test_pool", "test_context", "test_conn",
-                                                                 "test_ingress", "test_app", "test_sca", "test_time")}
+    expected = {"test_baremetal", "test_signal_baremetal"} | {
+        f"{t}_baremetal" for t in ("test_pool", "test_context", "test_conn", "test_ingress", "test_app", "test_sca",
+                                   "test_time", "test_events", "test_ctl", "test_loan_tag")}
     assert expected <= passed, f"missing: {sorted(expected - passed)}"
     detail = run([build / "tests" / "test_baremetal"])
     assert detail.returncode == 0, out_text(detail)
     for name in ("test_scheduler_order", "test_run_to_completion", "test_queue_full", "test_timers",
-                 "test_nested_wait", "test_no_threads", "test_stop"):
+                 "test_nested_wait", "test_no_threads", "test_stop", "test_event_wait", "test_overrun_coalesce",
+                 "test_stop_from_handler", "test_task_table_full"):
         assert f"ok   {name}" in detail.stdout, detail.stdout
 
 
@@ -159,6 +162,117 @@ def test_zcu102_baremetal_cross_build(tmp_path):
     proc = wf("build", out, "-j", "2", "--json")
     assert proc.returncode in (0, 3), out_text(proc)
     report = json.loads(proc.stdout)
-    steps = {s["unit"]: s for s in report.get("steps", [])}
-    assert steps["rpu_bm"]["status"] == "checked", steps["rpu_bm"]
-    assert "compile check only" in steps["rpu_bm"]["message"]
+    units = {u["unit"]: u for u in report["units"]}
+    assert units["rpu_bm"]["kind"] == "compile_check"
+    assert units["rpu_bm"]["status"] == "checked", units["rpu_bm"]
+    assert "compile check only" in units["rpu_bm"]["message"]
+    log = Path(units["rpu_bm"]["log_file"]).read_text() if units["rpu_bm"].get("log_file") else ""
+    assert "error" not in log.lower(), log[-3000:]
+    checked = (out / "build" / "rpu_bm" / "check")
+    names = {p.name.split("_", 1)[1] for p in checked.glob("*.o")}
+    assert {"wf_osal_baremetal.o", "wf_bm_port_target.o", "wf_main_baremetal.o"} <= names, sorted(names)
+
+
+def _dtd_dir() -> Path | None:
+    official = os.environ.get("WF_SCA_OFFICIAL_DIR")
+    candidates = [Path(official) / "dtd", Path(official)] if official else []
+    if os.environ.get("WF_SCA_DTD_DIR"):
+        candidates.append(Path(os.environ["WF_SCA_DTD_DIR"]))
+    candidates += [REPO / "third_party" / "sca41-official" / "dtd"]
+    return next((c for c in candidates if (c / "softpkg.4.1.dtd").is_file()), None)
+
+
+def test_sca_descriptors_of_the_baremetal_deployment_are_dtd_valid(host_baremetal):
+    """The SCA backend describes the bare-metal node too; its descriptors stay valid (rule 8)."""
+    etree = pytest.importorskip("lxml.etree")
+    import io
+    directory = _dtd_dir()
+    if directory is None:
+        pytest.skip("no SCA 4.1 DTD directory (third_party/sca41-official/dtd or WF_SCA_OFFICIAL_DIR)")
+    checked = 0
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
+    for path in sorted((host_baremetal / "gen" / "sca").glob("*.xml")):
+        root = etree.fromstring(path.read_bytes(), parser)
+        dtd_file = directory / f"{root.tag}.4.1.dtd"
+        if not dtd_file.is_file():
+            continue
+        text = "\n".join(line for line in dtd_file.read_text(encoding="utf-8", errors="replace").splitlines()
+                         if not re.match(r"\s*(\S+\.4\.1\.dtd\s+)?(UNCLASSIFIED|Distribution Statement)", line))
+        dtd = etree.DTD(io.StringIO(text + "\n"))
+        assert dtd.validate(root), f"{path.name}: {[str(e) for e in dtd.error_log][:5]}"
+        checked += 1
+    assert checked >= 3, "expected the SAD, the DCD and the SPDs of the deployment"
+
+
+# --------------------------------------------------------------------------- SCA control of the bare-metal node
+
+@pytest.fixture(scope="module")
+def built_bm(host_baremetal):
+    proc = wf("build", host_baremetal, "--strict", "-j", "2")
+    assert proc.returncode == 0, out_text(proc)
+    build = host_baremetal / "build"
+    demo = [p for p in build.rglob("sca_split_demo") if p.is_file() and os.access(p, os.X_OK)]
+    assert len(demo) == 1, demo
+    return host_baremetal, demo[0], build / "wf_rpu_bm_main"
+
+
+def test_control_agent_is_generated_for_the_baremetal_process(host_baremetal):
+    main = (host_baremetal / "gen" / "processes" / "rpu_bm_main" / "wf_main.c").read_text()
+    assert '"--control"' in main and "wf_ctl_agent_poll" in main and '"rpu_bm"' in main
+    linux = (host_baremetal / "gen" / "processes" / "apu_main" / "wf_main.c").read_text()
+    assert '"--control"' not in linux
+
+
+def test_split_demo_drives_the_baremetal_component(built_bm):
+    """The SCA facade of the Linux side registers the bare-metal node's DeviceManager and drives its
+    component through RemoteResource over the control link (shm_ring)."""
+    _, demo, rpu = built_bm
+    env = dict(os.environ, WF_RUN_ID=f"bm-{os.getpid()}-{time.time_ns() % 10**9}")
+    remote = subprocess.Popen([str(rpu), "--control"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              env=env, cwd=rpu.parent)
+    try:
+        time.sleep(0.2)
+        proc = subprocess.run([str(demo)], capture_output=True, text=True, timeout=120, env=env, cwd=demo.parent)
+        remote_out, _ = remote.communicate(timeout=60)
+    finally:
+        if remote.poll() is None:
+            remote.kill()
+            remote.communicate()
+    lines = (proc.stdout + proc.stderr).splitlines()
+    results = [ln for ln in lines if ln.startswith("SCA_SPLIT_DEMO_RESULT ")]
+    assert proc.returncode == 0 and len(results) == 1, "\n".join(lines[-40:])
+    result = json.loads(results[0].split(" ", 1)[1])
+    assert result["status"] == "ok" and result["failed"] == 0 and result["heap_violations"] == 0
+    assert result["device_managers"] == 2 and result["remote_processes"] == 1
+    text = "\n".join(lines)
+    assert "registration over the control link: process rpu_bm_main, domain rpu_bm" in text
+    assert "RemoteResource(" in text and "through its proxy" in text
+    remote_results = [ln for ln in remote_out.splitlines() if ln.startswith("WF_RESULT ")]
+    assert remote.returncode == 0 and len(remote_results) == 1, remote_out[-3000:]
+    rres = json.loads(remote_results[0].split(" ", 1)[1])
+    assert rres["status"] == "ok" and rres["heap_violations"] == 0 and rres["heap_guard"] is True
+    assert rres["instances"]["mac"]["state"] == "RELEASED"
+
+
+def test_split_demo_fails_cleanly_without_the_baremetal_node(built_bm):
+    _, demo, _ = built_bm
+    env = dict(os.environ, WF_RUN_ID=f"bm-none-{os.getpid()}-{time.time_ns() % 10**9}")
+    proc = subprocess.run([str(demo)], capture_output=True, text=True, timeout=120, env=env, cwd=demo.parent)
+    assert proc.returncode == 1
+    results = [ln for ln in (proc.stdout + proc.stderr).splitlines() if ln.startswith("SCA_SPLIT_DEMO_RESULT ")]
+    assert len(results) == 1 and json.loads(results[0].split(" ", 1)[1])["status"] == "failed"
+
+
+def test_wf_run_sca_controls_the_baremetal_process(built_bm):
+    out, _, _ = built_bm
+    proc = wf("run", out, "--sca", "--json", timeout=300)
+    assert proc.returncode == 0, out_text(proc)
+    report = json.loads(proc.stdout)
+    assert report["ok"]
+    remote = report["processes"]["rpu_bm_main"]
+    assert remote["sca_control"] is True and remote["ok"] and remote["exit_code"] == 0
+    assert remote["result"]["heap_violations"] == 0
+    assert all(i["state"] == "RELEASED" for i in remote["result"]["instances"].values())
+    facade = next(p for p in report["processes"].values() if p["result"] and "sca" in p["result"])
+    calls = facade["result"]["sca"]["adapter_calls"]
+    assert calls["mac"] == {"adapter": True, "remote": True, "initialize": 1, "start": 1, "stop": 1, "release": 1}

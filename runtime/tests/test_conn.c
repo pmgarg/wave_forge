@@ -329,7 +329,9 @@ static void expect_frame(uint32_t wire_seq, uint32_t msg_seq)
     CHECK_EQ(wf_rd_u32le(frame), TEST_MSG_HASH);
     CHECK_EQ(wf_rd_u32le(frame + 4), wire_seq);
     CHECK_EQ(wf_rd_u32le(frame + 8), TEST_MSG_WIRE);
-    CHECK_EQ(wf_rd_u32le(frame + 12), 0);
+    /* WINNF-TIME2: flags carry only the ns-stamp flag and the sub-microsecond rest */
+    CHECK_EQ(wf_rd_u32le(frame + 12) & ~(0x80000000u | 0x3FFu), 0);
+    CHECK((wf_rd_u32le(frame + 12) & 0x80000000u) != 0u && (wf_rd_u32le(frame + 12) & 0x3FFu) <= 999u);
     uint64_t sent_at = wf_rd_u64le(frame + 16), now = wf_now_us();
     CHECK(sent_at <= now && now - sent_at < 60u * 1000000u);
     test_msg m;

@@ -3,6 +3,9 @@
 // they do not judge whether the result is valid: that is the service's job.
 import type { Component, Connection, Deployment, Implementation, Instance, Interface, LibraryEntry, Model, Operation, PackSummary, Placement, Port, Positions, Scalar, TargetKind } from "./types";
 
+/** BAREMETAL: targets with small static stacks and RTOS-scale priorities (an RTOS, or bare metal without an OS). */
+export const smallTarget = (kind: string): boolean => kind === "rtos" || kind === "baremetal";
+
 export const INT_RANGES: Record<string, [number, number]> = {
   u8: [0, 255], u16: [0, 65535], u32: [0, 4294967295], u64: [0, Number.MAX_SAFE_INTEGER],
   i8: [-128, 127], i16: [-32768, 32767], i32: [-2147483648, 2147483647],
@@ -321,7 +324,8 @@ export function mergeLibrary(model: Model, entry: LibraryEntry): { componentId: 
   }
   const existing = model.components.find((c) => c.id === entry.component.id);
   if (!existing) model.components.push(structuredClone(entry.component));
-  else if (!same(existing, entry.component)) conflicts.push(`component '${entry.component.id}' already exists in the model; the model's definition is used`);
+  // The library record (name, version, hash) is provenance, not part of the definition.
+  else if (!same({ ...existing, library: undefined }, { ...entry.component, library: undefined })) conflicts.push(`component '${entry.component.id}' already exists in the model; the model's definition is used`);
   return { componentId: entry.component.id, conflicts };
 }
 
@@ -421,17 +425,21 @@ export function addImplementation(comp: Component, kind: TargetKind, interfaces:
     ? { ...structuredClone(donor), id: uniqueId(`${kind}_${donor.language === "cpp" ? "cpp" : "c"}`, ids), target_kind: kind }
     : {
       id: uniqueId(`${kind}_c`, ids), target_kind: kind, language: "c", memory_profile: "NO_HEAP",
-      contexts: [{ id: "main", priority: kind === "rtos" ? 5 : 40, stack_bytes: kind === "rtos" ? 4096 : 65536 }],
+      contexts: [{ id: "main", priority: smallTarget(kind) ? 5 : 40, stack_bytes: smallTarget(kind) ? 4096 : 65536 }],
       timers: [], handlers: receiving.map((p) => ({ port: p.id, context: "main" })),
     };
-  if (donor && donor.target_kind !== kind) {
-    // Stack sizes and priorities follow the usual scale of the target (small stacks and 1..7 on the RTOS).
+  if (donor && smallTarget(donor.target_kind) !== smallTarget(kind)) {
+    // Stack sizes and priorities follow the usual scale of the target (small stacks and 1..7 on the RTOS
+    // and on bare metal).
     for (const ctx of impl.contexts ?? []) {
-      ctx.stack_bytes = kind === "rtos" ? Math.min(ctx.stack_bytes, 8192) : Math.max(ctx.stack_bytes, 65536);
-      ctx.priority = kind === "rtos" ? Math.max(1, Math.min(7, Math.round(ctx.priority / 10))) : Math.min(90, ctx.priority * 10);
+      ctx.stack_bytes = smallTarget(kind) ? Math.min(ctx.stack_bytes, 8192) : Math.max(ctx.stack_bytes, 65536);
+      ctx.priority = smallTarget(kind) ? Math.max(1, Math.min(7, Math.round(ctx.priority / 10))) : Math.min(90, ctx.priority * 10);
       delete ctx.affinity;
     }
-    if (impl.memory_profile === "MANAGED" || (kind === "rtos" && impl.memory_profile === "INIT_ONLY")) impl.memory_profile = "NO_HEAP";
+  }
+  if (donor && donor.target_kind !== kind) {
+    if (kind === "baremetal") for (const ctx of impl.contexts ?? []) { delete ctx.affinity; delete ctx.blocking; }   // BAREMETAL: one core
+    if (impl.memory_profile === "MANAGED" || (smallTarget(kind) && impl.memory_profile === "INIT_ONLY")) impl.memory_profile = "NO_HEAP";
   }
   comp.implementations.push(impl);
   return impl;

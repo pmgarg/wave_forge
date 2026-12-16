@@ -151,6 +151,41 @@ bool remoteStopRequested() noexcept {
 ControlLink *remoteLink(std::size_t i) noexcept { return i < WF_SCA_REMOTE_PROCESSES ? &g_links[i] : nullptr; }
 RemoteResource *remoteProxy(const char *identifier) noexcept { return proxyOf(identifier); }
 
+bool remoteProcessLost() noexcept {
+    for (std::size_t i = 0; g_attached && i < WF_SCA_REMOTE_PROCESSES; i++) {
+        if (g_links[i].lost()) {
+            return true;
+        }
+        const wf_peer_state peer = g_links[i].peer();
+        if (peer == WF_PEER_LOST || peer == WF_PEER_CLOSED) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool remoteLinkInfo(std::size_t i, RemoteLinkInfo &info) noexcept {
+    if (i >= WF_SCA_REMOTE_PROCESSES) {
+        return false;
+    }
+    ControlLink &link = g_links[i];
+    const wf_ctl_link &l = link.link();
+    wf_link_watch_stats stats = {};
+    wf_link_watch_get_stats(&l.watch, wf_osal_now_us(), &stats);
+    info.process = k_remote[i].process;
+    info.domain = k_remote[i].domain;
+    info.peerState = wf_peer_state_str(stats.state);
+    info.open = link.isOpen();
+    info.lost = link.lost();
+    info.sent = l.sent;
+    info.received = l.received;
+    info.malformed = l.malformed;
+    info.stale = l.stale;
+    info.timeouts = l.timeouts;
+    info.refused = l.refused;
+    return true;
+}
+
 bool remoteCalls(const char *identifier, std::uint32_t &initialize, std::uint32_t &start, std::uint32_t &stop,
                  std::uint32_t &release) noexcept {
     const RemoteResource *proxy = proxyOf(identifier);
@@ -176,6 +211,8 @@ bool remoteHosts(const char *) noexcept { return false; }
 wf_status remoteLifecycle(const char *, LifecycleOp) noexcept { return WF_INVALID; }
 bool remoteRunning(const char *) noexcept { return false; }
 bool remoteStopRequested() noexcept { return false; }
+bool remoteProcessLost() noexcept { return false; }
+bool remoteLinkInfo(std::size_t, RemoteLinkInfo &) noexcept { return false; }
 ControlLink *remoteLink(std::size_t) noexcept { return nullptr; }
 RemoteResource *remoteProxy(const char *) noexcept { return nullptr; }
 bool remoteCalls(const char *, std::uint32_t &initialize, std::uint32_t &start, std::uint32_t &stop,
@@ -264,6 +301,9 @@ wf_status waitAcrossProcesses(wf_app &app, std::uint64_t duration_ms) noexcept {
         }
         if (remoteStopRequested()) {
             return WF_OK;
+        }
+        if (remoteProcessLost()) {
+            return WF_UNAVAILABLE;   // a remote process died or hangs: the run cannot go on as deployed
         }
     }
 }

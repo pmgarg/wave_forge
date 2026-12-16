@@ -62,7 +62,7 @@ export function ProposalCard({ proposal, onDone }: { proposal: Card; onDone: (ou
     setWorking(true);
     setError(null);
     try {
-      const result = await api.agentApply(proposal.id, needsAck && accepted);
+      const result = await api.agentApply(proposal.id, needsAck && accepted, proposal.content_sha256);
       if (!result.applied) {
         setError(result.message ?? "The proposal was not applied.");
         return;

@@ -22,13 +22,35 @@
 //
 // AXI4-Stream ports that cross to a CPU domain:
 {% for c in d.ext_in %}
-//   {{ '%-20s' % (c.sig ~ '_*') }} slave   connection {{ c.id }}: {{ c.from }} -> {{ c.to }}, message {{ c.message }} (<= {{ c.max_bytes }} bytes){{ '  [bound to axi_lite: no bridge generated]' if c.no_stream_bridge }}
+//   {{ '%-20s' % (c.sig ~ '_*') }} slave   connection {{ c.id }}: {{ c.from }} -> {{ c.to }}, message {{ c.message }} (<= {{ c.max_bytes }} bytes){{ '  [axi_lite, too large for the mailbox: carried as a stream]' if c.no_stream_bridge }}
 {% endfor %}
 {% for c in d.ext_out %}
-//   {{ '%-20s' % (c.sig ~ '_*') }} master  connection {{ c.id }}: {{ c.from }} -> {{ c.to }}, message {{ c.message }} (<= {{ c.max_bytes }} bytes){{ '  [bound to axi_lite: no bridge generated]' if c.no_stream_bridge }}
+//   {{ '%-20s' % (c.sig ~ '_*') }} master  connection {{ c.id }}: {{ c.from }} -> {{ c.to }}, message {{ c.message }} (<= {{ c.max_bytes }} bytes){{ '  [axi_lite, too large for the mailbox: carried as a stream]' if c.no_stream_bridge }}{{ '  TUSER = time stamp' if c.stamp }}
 {% endfor %}
 {% if not d.ext_in and not d.ext_out %}
 //   (none)
+{% endif %}
+{% if d.mbox_in or d.mbox_out %}
+//
+// Connections bound to axi_lite, carried by the AXI4-Lite command mailbox of the instance's
+// register block (MBOX_* registers; {{ '{instance}' }}_irq is the mailbox interrupt):
+{% for c in d.mbox_in %}
+//   {{ '%-20s' % c.instance }} command op {{ c.op }}   connection {{ c.id }}: {{ c.from }} -> {{ c.to }}, message {{ c.message }} (<= {{ c.max_bytes }} bytes)
+{% endfor %}
+{% for c in d.mbox_out %}
+//   {{ '%-20s' % c.instance }} reply {{ c.op }}        connection {{ c.id }}: {{ c.from }} -> {{ c.to }}, message {{ c.message }} (<= {{ c.max_bytes }} bytes)
+{% endfor %}
+{% endif %}
+{% if d.time %}
+//
+// PL time (WINNF-TIME S13): u_time is hdl/wf_time_counter.sv behind the AXI4-Lite slave time_s_axi_*
+// (registers TIME_LO 0x00 ... VERSION 0x34, {{ d.window_bytes }}-byte window); time_ns goes to the cores
+// that ask for it (implementation key fpga_time). Reset increment {{ '%.3f' % d.time_ns_per_cycle }} ns per
+// cycle (board fpga.clock_hz). time_pps is the PPS pin, time_alarm the one-cycle alarm pulse.
+{% if d.verilated %}
+// Host simulation: the counter is coupled to the host terminal time; time_adv_ns is the number of
+// ns the Verilated process adds in each cycle (HOST_COUPLED = 1). Hardware builds count TIME_INCR.
+{% endif %}
 {% endif %}
 {% if d.internal %}
 // FPGA-to-FPGA connections (wired directly):
@@ -61,6 +83,59 @@ module {{ d.top }} (
     logic        {{ c.sig }}_tvalid;
     logic        {{ c.sig }}_tready;
 {% endfor %}
+{% endif %}
+{% if d.time %}
+
+    // PL time counter
+    logic [63:0] time_ns;
+    logic        time_running;
+
+    wf_axil_time_counter #(
+        .ADDR_W       ({{ d.addr_bits }}),
+        .RESET_INCR   (32'h{{ '%08X' % d.time_incr }}),
+        .HOST_COUPLED ({{ 1 if d.verilated else 0 }})
+    ) u_time (
+        .clk           (clk),
+        .rst_n         (rst_n),
+        .s_axi_awaddr  (time_s_axi_awaddr),
+        .s_axi_awprot  (time_s_axi_awprot),
+        .s_axi_awvalid (time_s_axi_awvalid),
+        .s_axi_awready (time_s_axi_awready),
+        .s_axi_wdata   (time_s_axi_wdata),
+        .s_axi_wstrb   (time_s_axi_wstrb),
+        .s_axi_wvalid  (time_s_axi_wvalid),
+        .s_axi_wready  (time_s_axi_wready),
+        .s_axi_bresp   (time_s_axi_bresp),
+        .s_axi_bvalid  (time_s_axi_bvalid),
+        .s_axi_bready  (time_s_axi_bready),
+        .s_axi_araddr  (time_s_axi_araddr),
+        .s_axi_arprot  (time_s_axi_arprot),
+        .s_axi_arvalid (time_s_axi_arvalid),
+        .s_axi_arready (time_s_axi_arready),
+        .s_axi_rdata   (time_s_axi_rdata),
+        .s_axi_rresp   (time_s_axi_rresp),
+        .s_axi_rvalid  (time_s_axi_rvalid),
+        .s_axi_rready  (time_s_axi_rready),
+        .time_ns       (time_ns),
+        .time_running  (time_running),
+        .pps_in        (time_pps),
+        .strobe_in     (1'b0),
+        .alarm         (time_alarm),
+        .adv_ns        ({{ 'time_adv_ns' if d.verilated else "32'd0" }})
+    );
+{% endif %}
+{% set stamped_nets = [] %}
+{% for c in d.internal if c.stamp %}{% set _ = stamped_nets.append(c.sig) %}{% endfor %}
+{% for i in d.instances %}{% for bnd in i.bindings if bnd.conn is none and bnd.port.stamp %}{% set _ = stamped_nets.append(bnd.open_net) %}{% endfor %}{% endfor %}
+{% if stamped_nets or d.time %}
+
+    // Signals this top does not use: time stamps of streams that stay in the FPGA or end at an
+    // open port, and the counter's running flag.
+{% for n in stamped_nets %}
+    logic [63:0] {{ n }}_tuser;
+{% endfor %}
+    logic unused_time_ok;
+    assign unused_time_ok = &{1'b0{% if d.time %}, time_running{% endif %}{% for n in stamped_nets %}, {{ n }}_tuser{% endfor %}};
 {% endif %}
 {% if open_ports %}
 
@@ -109,12 +184,21 @@ module {{ d.top }} (
         .s_axi_rdata   ({{ i.axil }}_rdata),
         .s_axi_rresp   ({{ i.axil }}_rresp),
         .s_axi_rvalid  ({{ i.axil }}_rvalid),
-        .s_axi_rready  ({{ i.axil }}_rready){{ ',' if i.bindings }}
+        .s_axi_rready  ({{ i.axil }}_rready){{ ',' if i.bindings or i.irq or i.component.time }}
+{% if i.irq %}
+        .irq           ({{ i.irq }}){{ ',' if i.bindings or i.component.time }}
+{% endif %}
+{% if i.component.time %}
+        .time_ns       (time_ns){{ ',' if i.bindings }}
+{% endif %}
 {% for bnd in i.bindings %}
 {% set p = bnd.port %}
 {% if bnd.conn %}
         // port '{{ p.id }}' <-> connection {{ bnd.conn.id }}
         .{{ p.sig }}_tdata  ({{ bnd.net }}_tdata),
+{% if p.stamp %}
+        .{{ p.sig }}_tuser  ({{ bnd.net }}_tuser),
+{% endif %}
         .{{ p.sig }}_tkeep  ({{ bnd.net }}_tkeep),
         .{{ p.sig }}_tlast  ({{ bnd.net }}_tlast),
         .{{ p.sig }}_tvalid ({{ bnd.net }}_tvalid),
@@ -129,6 +213,9 @@ module {{ d.top }} (
 {% else %}
         // port '{{ p.id }}' is not connected
         .{{ p.sig }}_tdata  ({{ bnd.open_net }}_tdata),
+{% if p.stamp %}
+        .{{ p.sig }}_tuser  ({{ bnd.open_net }}_tuser),
+{% endif %}
         .{{ p.sig }}_tkeep  ({{ bnd.open_net }}_tkeep),
         .{{ p.sig }}_tlast  ({{ bnd.open_net }}_tlast),
         .{{ p.sig }}_tvalid ({{ bnd.open_net }}_tvalid),

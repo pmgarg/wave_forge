@@ -15,6 +15,10 @@ Rules
   E-BM-03  a connection of a bare-metal process bound to a transport the bare-metal runtime does
            not have (it has direct and local_queue inside the process and shm_ring between
            processes; no sockets, no RPMsg/OpenAMP, no AXI bridge)
+  E-BM-04  more tasks in a bare-metal process than the executive's static task table holds
+           (its contexts plus the generated wf_io poller when the process receives from another)
+  I-BM-01  the contexts of a bare-metal process share one stack: their stack_bytes are not
+           per-context stacks; the main stack must hold the deepest handler and nested waits
 """
 from __future__ import annotations
 
@@ -22,6 +26,8 @@ from wf.diagnostics import Diagnostics
 
 KIND = "baremetal"
 SUPPORTED_TRANSPORTS = ("direct", "local_queue", "shm_ring")
+#: WF_BM_MAX_TASKS of runtime/platform/baremetal/wf_bm_port.h
+MAX_TASKS = 64
 
 
 def _paths(dep: dict, dpath: str, key: str, field: str) -> dict[str, str]:
@@ -59,6 +65,26 @@ def check(dep: dict, dpath: str, placed: dict, connections: list[dict], diags: D
                             "keep \"blocking\": true on one context and make the others run to completion (no "
                             "wf_sleep_us, no busy wait in their handlers), or place the instance on an rtos or "
                             "linux domain")
+
+        # E-BM-04 and I-BM-01 ---------------------------------------------------------------
+        contexts = [(inst_id, ctx) for inst_id in members for ctx in bm[inst_id]["impl"].get("contexts", [])]
+        receives = any(c["to"]["instance"] in members and c["from"]["instance"] not in members
+                       and c["scope"] != "intra_process" for c in connections)
+        tasks = len(contexts) + (1 if receives else 0)
+        if tasks > MAX_TASKS:
+            diags.error("E-BM-04", ppaths.get(members[0], dpath),
+                        f"process '{pid}' on bare-metal domain '{domain}' needs {tasks} tasks ({len(contexts)} "
+                        f"contexts{' and the wf_io poller of its incoming links' if receives else ''}), but the "
+                        f"executive's static task table holds {MAX_TASKS}",
+                        "merge contexts (one context per component is usual on bare metal), or split the "
+                        "instances over two bare-metal processes or domains")
+        if contexts:
+            largest = max(ctx["stack_bytes"] for _, ctx in contexts)
+            diags.info("I-BM-01", ppaths.get(members[0], dpath),
+                       f"process '{pid}' on bare-metal domain '{domain}': its {len(contexts)} context(s) run as "
+                       "cooperative run-to-completion tasks on one stack; stack_bytes is not a stack per context. "
+                       f"Size the main stack of the image for the largest context ({largest} bytes) plus the "
+                       "handlers that run nested in a blocking context's waits")
 
         # E-BM-02 -------------------------------------------------------------------------
         cpus: dict[int, str] = {}

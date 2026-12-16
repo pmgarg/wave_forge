@@ -34,13 +34,23 @@ extern "C" {
 #define WF_CTL_VALUE_MAX 192u             /* bytes of a property value (wf_app_configure / query) */
 #define WF_CTL_WIRE_MAX (WF_CTL_HEADER_BYTES + 2u * WF_CTL_NAME_MAX + WF_CTL_VALUE_MAX)
 #define WF_CTL_FLAG_REPLY 1u
+#define WF_CTL_QUERY_COUNT(aux) ((aux) & 0xFFFFu)          /* reply aux of a query by index */
+#define WF_CTL_QUERY_TYPE(aux) (((aux) >> 16) & 0xFFu)
+/* The agent ends its run when the framework's heartbeat on the link has stopped this long
+ * (the framework's process died or hangs); the framework's side refuses calls as soon as the
+ * agent's heartbeat is lost (WF_PEER_TIMEOUT_MS_DEFAULT). */
+#define WF_CTL_ABANDON_MS 10000u
 
 typedef enum {
     WF_CTL_HELLO = 1,      /* registration: reply target = process, prop = CPU domain,
                             * aux = component count, value = component ids, NUL separated */
     WF_CTL_INITIALIZE,     /* LifeCycle::initialize (OK when already INITIALIZED at boot) */
     WF_CTL_CONFIGURE,      /* PropertySet::configure: target, prop, value = raw bytes */
-    WF_CTL_QUERY,          /* PropertySet::query: reply value = raw bytes */
+    WF_CTL_QUERY,          /* PropertySet::query: reply value = raw bytes. With no prop: entry `aux`
+                            * (0, 1, ...) of the component's properties of kind query, in table
+                            * order: reply prop = its id, value = raw bytes, aux = the number of
+                            * such properties | its wf_prop_type << 16; WF_UNAVAILABLE past the
+                            * last one (reply aux = the number, type 0) */
     WF_CTL_START,          /* ControllableInterface::start */
     WF_CTL_STOP,           /* ControllableInterface::stop */
     WF_CTL_RELEASE,        /* LifeCycle::releaseObject */
@@ -95,6 +105,10 @@ typedef struct {
     uint8_t tx_buf[WF_CTL_WIRE_MAX], rx_buf[WF_CTL_WIRE_MAX];
     bool open;
     uint64_t sent, received, malformed, stale, timeouts;
+    uint64_t refused;   /* calls refused without sending: the peer was lost or had closed the link */
+    /* Peer liveness (R20 heartbeat) on the request transport, ticked by the link's own calls
+     * and polls (not registered with wf_app_wait). */
+    wf_link_watch watch;
 } wf_ctl_link;
 
 /* Init both transports and wait (at most timeout_ms) until both are ready. Call before the
@@ -102,6 +116,10 @@ typedef struct {
 wf_status wf_ctl_link_open(wf_ctl_link *link, const wf_transport_v1 *transport, const char *prefix, bool agent,
                            const void *plugin_config, uint64_t timeout_ms);
 void wf_ctl_link_close(wf_ctl_link *link);
+/* Ticks the link's heartbeat and returns the peer's state: WF_PEER_UNSUPPORTED for a
+ * transport without heartbeat, WF_PEER_LOST for a peer that died or hangs, WF_PEER_CLOSED for
+ * one that closed its end. */
+wf_peer_state wf_ctl_link_peer(wf_ctl_link *link);
 
 /* The remote side: answers requests by calling the wf_app of its process. */
 typedef struct {
@@ -121,6 +139,9 @@ void wf_ctl_agent_dispatch(wf_ctl_agent *agent, const wf_ctl_msg *msg, wf_ctl_ms
 /* Receive, answer and send up to max requests; nonblocking. *done (may be NULL) counts the
  * requests answered. A malformed frame is counted (link.malformed) and not answered. */
 wf_status wf_ctl_agent_poll(wf_ctl_agent *agent, uint32_t max, uint32_t *done);
+/* True when the framework's side was seen and its heartbeat has then stopped for at least
+ * after_ms (or it closed the link without SHUTDOWN): nobody controls this process any more. */
+bool wf_ctl_agent_abandoned(wf_ctl_agent *agent, uint64_t after_ms);
 
 /* The framework side: one request at a time, from one control thread. */
 typedef void (*wf_ctl_idle_fn)(void *ctx);   /* called between polls while waiting (may be NULL) */
@@ -134,7 +155,8 @@ typedef struct {
 wf_status wf_ctl_client_init(wf_ctl_client *client);
 /* Send `req` (its seq is set here) and wait for the reply with the same seq. WF_OK: *reply
  * holds the reply (its status is the remote operation's). WF_TIMEOUT: no reply in time.
- * Replies of earlier requests are counted (link.stale) and skipped. */
+ * WF_UNAVAILABLE: the agent's heartbeat is lost or it closed the link (refused at once, or
+ * while waiting). Replies of earlier requests are counted (link.stale) and skipped. */
 wf_status wf_ctl_client_call(wf_ctl_client *client, wf_ctl_msg *req, wf_ctl_msg *reply, uint64_t timeout_us);
 
 #ifdef __cplusplus

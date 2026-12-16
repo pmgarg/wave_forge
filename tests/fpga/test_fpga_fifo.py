@@ -116,3 +116,26 @@ def test_fifo_ram_mapping_with_yosys(tmp_path, depth, reg_read, primitive):
     assert primitive in cells, cells
     if primitive.startswith("RAMB"):
         assert not re.search(r"RAM(32|64|128|256)[MX]", cells), cells
+
+
+@pytest.mark.parametrize("tool", ["verilator", "iverilog", "yosys"])
+def test_fifo_reg_read_guard_stops_every_tool(tmp_path, tool):
+    """REG_READ other than -1, 0 or 1 is refused by every tool (same guard style as DEPTH, review 05 F-05)."""
+    if shutil.which(tool) is None:
+        pytest.skip(f"{tool} is not installed")
+    src = HDL / "wf_sync_fifo.sv"
+    for value in (-1, 0, 1, 2, -2, 7):
+        if tool == "verilator":
+            proc = run(["verilator", "--lint-only", "-Wall", f"-GREG_READ={value}", "--top-module", "wf_sync_fifo", src])
+        elif tool == "iverilog":
+            proc = run(["iverilog", "-g2012", "-o", tmp_path / "a.out", "-s", "wf_sync_fifo", f"-Pwf_sync_fifo.REG_READ={value}", src])
+        else:
+            # Yosys chparam cannot decode a negative literal: -1 is the default (left unset), -2 is skipped.
+            if value < -1:
+                continue
+            setp = f"chparam -set REG_READ {value} wf_sync_fifo; " if value >= 0 else ""
+            proc = run(["yosys", "-q", "-p", f"read_verilog -sv {src}; {setp}hierarchy -check -top wf_sync_fifo"])
+        ok = value in (-1, 0, 1)
+        assert (proc.returncode == 0) == ok, f"{tool} REG_READ={value}: {proc.stdout[-500:]}{proc.stderr[-500:]}"
+        if tool == "verilator" and not ok:
+            assert "REG_READ must be -1 (automatic), 0 (combinational) or 1 (registered)" in proc.stderr

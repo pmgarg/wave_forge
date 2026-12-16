@@ -183,6 +183,114 @@ static inline void {{ c.id }}_regs_set_{{ p.id }}(const wf_reg_io *io, {{ ct }} 
 {% endif %}
 {% endfor %}
 {% endif %}
+{% if c.mbox %}
+
+/* ---- AXI4-Lite command mailbox (FPGA-XCVR; hdl/wf_cmd_mailbox.sv) ----
+ * Messages of the ports bound to axi_lite travel through these registers instead of an
+ * AXI4-Stream port each. A command: write MBOX_CMD_OP, MBOX_CMD_LEN and the argument words
+ * (the encoded message, byte i in bits 8*(i%4)+7:8*(i%4) of word i/4), then MBOX_DOORBELL.
+ * One command is held at a time: a doorbell while MBOX_STATUS.CMD_BUSY is refused and sets
+ * CMD_OVERFLOW. A reply (or any message to software): MBOX_STATUS.REP_VALID, then MBOX_REP_OP,
+ * MBOX_REP_LEN and the data words; write REP_VALID to MBOX_STATUS to free the registers. The
+ * core waits while a reply is held. The functions below assume one software master for the
+ * mailbox (or WF_REG_LOCK serialising the masters). */
+#define {{ U }}_MBOX_WORDS             {{ c.mbox.words }}u
+#define {{ U }}_MBOX_MAX_BYTES         {{ 4 * c.mbox.words }}u
+#define {{ U }}_MBOX_STATUS_CMD_BUSY   0x1u
+#define {{ U }}_MBOX_STATUS_OVERFLOW   0x2u
+#define {{ U }}_MBOX_STATUS_REP_VALID  0x4u
+#define {{ U }}_MBOX_STATUS_IRQ        0x8u
+#define {{ U }}_MBOX_IRQ_EN_REPLY      0x1u
+#define {{ U }}_MBOX_IRQ_EN_OVERFLOW   0x2u
+{% for p in c.mbox.cmds %}
+#define {{ U }}_MBOX_OP_{{ p.upper }}  {{ p.op }}u   /* provides port '{{ p.id }}', message {{ p.message }} (<= {{ p.max_bytes }} bytes) */
+{% endfor %}
+{% for p in c.mbox.reps %}
+#define {{ U }}_MBOX_REP_{{ p.upper }}  {{ p.op }}u   /* uses port '{{ p.id }}', message {{ p.message }} (<= {{ p.max_bytes }} bytes) */
+{% endfor %}
+
+static inline uint32_t {{ c.id }}_mbox_status(const wf_reg_io *io)
+{
+    return {{ c.id }}_regs_read(io, {{ U }}_REG_MBOX_STATUS_OFFSET);
+}
+
+/* Post a command. Returns 0 when posted, 1 when the previous command is still held (nothing is
+ * written; try again later), -1 when len is 0 or larger than {{ U }}_MBOX_MAX_BYTES. */
+static inline int {{ c.id }}_mbox_post(const wf_reg_io *io, uint8_t op, const void *data, uint32_t len)
+{
+    const uint8_t *bytes = (const uint8_t *)data;
+    if (len == 0u || len > {{ U }}_MBOX_MAX_BYTES || data == NULL) {
+        return -1;
+    }
+    WF_REG_LOCK(io);
+    if (({{ c.id }}_mbox_status(io) & {{ U }}_MBOX_STATUS_CMD_BUSY) != 0u) {
+        WF_REG_UNLOCK(io);
+        return 1;
+    }
+    {{ c.id }}_regs_write(io, {{ U }}_REG_MBOX_CMD_OP_OFFSET, op);
+    {{ c.id }}_regs_write(io, {{ U }}_REG_MBOX_CMD_LEN_OFFSET, len);
+    for (uint32_t w = 0; 4u * w < len; w++) {
+        uint32_t word = 0u;
+        for (uint32_t b = 0; b < 4u && 4u * w + b < len; b++) {
+            word |= (uint32_t)bytes[4u * w + b] << (8u * b);
+        }
+        {{ c.id }}_regs_write(io, {{ U }}_REG_MBOX_CMD_ARG0_OFFSET + 4u * w, word);
+    }
+    {{ c.id }}_regs_write(io, {{ U }}_REG_MBOX_DOORBELL_OFFSET, 1u);
+    WF_REG_UNLOCK(io);
+    return 0;
+}
+
+/* Take the held reply. Returns 0 and fills *op, *len and data[0..*len) when a reply was held
+ * (the reply registers are then freed), 1 when none is held, -1 when it is longer than cap or
+ * than the mailbox (it stays held; *op and *len say what it is). */
+static inline int {{ c.id }}_mbox_take_reply(const wf_reg_io *io, uint8_t *op, void *data, uint32_t cap, uint32_t *len)
+{
+    uint8_t *bytes = (uint8_t *)data;
+    WF_REG_LOCK(io);
+    if (({{ c.id }}_mbox_status(io) & {{ U }}_MBOX_STATUS_REP_VALID) == 0u) {
+        WF_REG_UNLOCK(io);
+        return 1;
+    }
+    *op = (uint8_t){{ c.id }}_regs_read(io, {{ U }}_REG_MBOX_REP_OP_OFFSET);
+    *len = {{ c.id }}_regs_read(io, {{ U }}_REG_MBOX_REP_LEN_OFFSET) & 0xFFFFu;
+    if (*len > cap || *len > {{ U }}_MBOX_MAX_BYTES || (*len != 0u && data == NULL)) {
+        WF_REG_UNLOCK(io);
+        return -1;
+    }
+    for (uint32_t w = 0; 4u * w < *len; w++) {
+        const uint32_t word = {{ c.id }}_regs_read(io, {{ U }}_REG_MBOX_REP_DATA0_OFFSET + 4u * w);
+        for (uint32_t b = 0; b < 4u && 4u * w + b < *len; b++) {
+            bytes[4u * w + b] = (uint8_t)(word >> (8u * b));
+        }
+    }
+    {{ c.id }}_regs_write(io, {{ U }}_REG_MBOX_STATUS_OFFSET, {{ U }}_MBOX_STATUS_REP_VALID);
+    WF_REG_UNLOCK(io);
+    return 0;
+}
+
+/* Free the reply registers without reading the reply (for a reply software cannot use). */
+static inline void {{ c.id }}_mbox_free_reply(const wf_reg_io *io)
+{
+    {{ c.id }}_regs_write(io, {{ U }}_REG_MBOX_STATUS_OFFSET, {{ U }}_MBOX_STATUS_REP_VALID);
+}
+
+/* Clear the sticky CMD_OVERFLOW flag; returns whether it was set. */
+static inline bool {{ c.id }}_mbox_clear_overflow(const wf_reg_io *io)
+{
+    WF_REG_LOCK(io);
+    const bool was = ({{ c.id }}_mbox_status(io) & {{ U }}_MBOX_STATUS_OVERFLOW) != 0u;
+    {{ c.id }}_regs_write(io, {{ U }}_REG_MBOX_STATUS_OFFSET, {{ U }}_MBOX_STATUS_OVERFLOW);
+    WF_REG_UNLOCK(io);
+    return was;
+}
+
+/* Interrupt enables ({{ U }}_MBOX_IRQ_EN_*); the shell's irq output is a level. */
+static inline void {{ c.id }}_mbox_irq_enable(const wf_reg_io *io, uint32_t mask)
+{
+    {{ c.id }}_regs_write(io, {{ U }}_REG_MBOX_IRQ_EN_OFFSET, mask & 0x3u);
+}
+{% endif %}
 
 #ifdef __cplusplus
 }

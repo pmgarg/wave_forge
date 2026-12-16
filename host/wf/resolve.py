@@ -25,6 +25,9 @@ INT_RANGES = {"u8": (0, 2**8 - 1), "u16": (0, 2**16 - 1), "u32": (0, 2**32 - 1),
 KIND_ORDER = {"device": 0, "service": 1, "application": 2}
 IN_PROCESS_TRANSPORTS = {"direct", "local_queue"}
 FPGA_TRANSPORTS = {"axi_lite", "axi_stream"}
+# Largest message the AXI4-Lite command mailbox carries (64 argument words); the FPGA backend uses
+# the same value (wf.generators.fpga.model.MBOX_MAX_BYTES).
+AXI_LITE_MAILBOX_MAX_BYTES = 256
 FRAME_HEADER_BYTES = 24
 
 
@@ -413,6 +416,21 @@ def _check_components(model: dict, interfaces: dict, diags: Diagnostics) -> dict
             if impl["language"] != "cpp" and ("cpp_api" in impl or "memory" in impl):
                 diags.error("E-EXEC-07", ipath, "cpp_api and memory apply to language 'cpp' implementations only",
                             "set language to cpp or remove cpp_api / memory")
+            elif "memory" in impl and impl.get("cpp_api", "hooks") != "class":
+                diags.error("E-EXEC-07", ipath, "memory (the pmr arena) applies to cpp_api 'class' only",
+                            "set cpp_api to class, or remove memory")
+            # FPGA-XCVR hook: fpga_time (PL time input and TUSER stamps), FPGA implementations only.
+            if "fpga_time" in impl:
+                if not is_fpga:
+                    diags.error("E-EXEC-08", f"{ipath}/fpga_time", "fpga_time applies to target_kind 'fpga' implementations only",
+                                "remove fpga_time or use it on the fpga implementation")
+                for si, sp in enumerate(impl["fpga_time"].get("stamp_ports", [])):
+                    port = ports.get(sp)
+                    if port is None or port["direction"] != "uses" or \
+                            interfaces.get(port["interface"], {}).get("style", "push") != "push":
+                        diags.error("E-EXEC-08", f"{ipath}/fpga_time/stamp_ports/{si}",
+                                    f"'{sp}' is not a uses port of a push interface; only such streams leave the core "
+                                    "with a time stamp", "name a uses port of a push interface")
             if is_fpga:
                 if impl.get("contexts") or impl.get("timers") or impl.get("handlers"):
                     diags.error("E-EXEC-04", ipath, "an FPGA implementation has no contexts, timers or handlers")
@@ -698,11 +716,15 @@ def _resolve_lowered(model: dict, deployment_id: str, pack: dict, diags: Diagnos
         if (tid in FPGA_TRANSPORTS) != (fpga_sides > 0):
             diags.error("E-LINK-02", bpath, "AXI transports are used exactly when an endpoint is on the FPGA")
             continue
-        if tid == "axi_lite":
+        # FPGA-XCVR: an axi_lite binding is carried by the AXI4-Lite command mailbox of the FPGA
+        # component (hdl/wf_cmd_mailbox.sv); only a message too large for its registers falls back
+        # to an AXI4-Stream packet.
+        if tid == "axi_lite" and layout["max_wire_bytes"] > AXI_LITE_MAILBOX_MAX_BYTES:
             diags.warning("W-LINK-02", bpath,
-                          "v0.2 has no AXI4-Lite register mailbox: this message connection is carried as an "
-                          "AXI4-Stream packet; AXI4-Lite carries the component's properties only",
-                          "bind data connections to axi_stream; treat this binding as a stream")
+                          f"message '{message['id']}' needs up to {layout['max_wire_bytes']} bytes, more than the "
+                          f"AXI4-Lite command mailbox carries ({AXI_LITE_MAILBOX_MAX_BYTES}): this connection is "
+                          "carried as an AXI4-Stream packet",
+                          "bind large messages to axi_stream; keep axi_lite for small control messages")
         limit = offered.get("max_payload_bytes")
         # Links between processes carry the 24-byte frame header in front of the encoded message;
         # in-process links and AXI streams carry the message alone.
@@ -790,6 +812,10 @@ def _resolve_lowered(model: dict, deployment_id: str, pack: dict, diags: Diagnos
             # so the IR of every other model is unchanged.
             **({"cpp_api": impl["cpp_api"]} if "cpp_api" in impl else {}),
             **({"memory": dict(impl["memory"])} if "memory" in impl else {}),
+            # FPGA-XCVR hook: PL time input and TUSER stamps of an FPGA implementation.
+            **({"fpga_time": {"input": bool(impl["fpga_time"].get("input", False)),
+                              "stamp_ports": list(impl["fpga_time"].get("stamp_ports", []))}}
+               if "fpga_time" in impl else {}),
         })
         stack = sum(c["stack_bytes"] for c in contexts)
         pools = 0
@@ -811,6 +837,20 @@ def _resolve_lowered(model: dict, deployment_id: str, pack: dict, diags: Diagnos
         if proc["domain"] != dom["id"]:
             diags.error("E-DEP-06", dpath, f"process '{inst['process']}' spans domains '{proc['domain']}' and '{dom['id']}'")
         proc["instances"].append(inst["id"])
+    # WINNF-TIME2: one time table for the processes of the deployment, in host shared memory.
+    time_ir = None
+    if dep.get("time", {}).get("shared"):
+        soft = sorted((p for p in processes.values() if p["kind"] != "fpga"), key=lambda p: p["id"])
+        foreign = [p["id"] for p in soft if p["execution"] not in ("native_process", "freertos_posix_sim",
+                                                                    "baremetal_host_sim")]   # BAREMETAL
+        if foreign:
+            diags.error("E-TIME-02", f"{dpath}/time/shared",
+                        f"a shared time table exists only in host simulation; process(es) {', '.join(foreign)} "
+                        "run on a target", "on a board every domain reads the PL time counter (hardware); "
+                        "remove time.shared from this deployment")
+        elif soft:
+            owner = next((p for p in soft if p["kind"] == "linux"), soft[0])
+            time_ir = {"shared": True, "owner_process": owner["id"]}
     if diags.has_errors:
         return None
     ir_domains = []
@@ -863,6 +903,8 @@ def _resolve_lowered(model: dict, deployment_id: str, pack: dict, diags: Diagnos
     source_interfaces = source_interfaces_ir(model, {i["id"] for i in ir["interfaces"]})
     if source_interfaces:                   # absent for push-only models: their IR is unchanged
         ir["source_interfaces"] = source_interfaces
+    if time_ir is not None:                 # WINNF-TIME2: absent unless the deployment asks for it
+        ir["time"] = time_ir
     ir["ir_digest"] = digest(ir)
     return ir
 

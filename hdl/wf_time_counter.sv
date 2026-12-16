@@ -40,8 +40,15 @@
 // a bounded latency is a board question (see docs/review/07-winnf-facilities-gap-analysis.md).
 `default_nettype none
 
+// FPGA-XCVR hook (host simulation only): with HOST_COUPLED = 1 the running count advances by
+// adv_ns whole nanoseconds per cycle instead of TIME_INCR. The Verilated PL process drives adv_ns
+// with the host terminal time that elapsed since the previous cycle, so the PL time equals the
+// host's terminal time (time coupling "equal to platform terminal time") although a simulated
+// clock cycle takes far longer than a real one. Hardware builds keep HOST_COUPLED = 0, which
+// ignores adv_ns.
 module wf_time_counter #(
-    parameter logic [31:0] RESET_INCR = 32'h0400_0000   // 4.0 ns per cycle (250 MHz)
+    parameter logic [31:0] RESET_INCR   = 32'h0400_0000,   // 4.0 ns per cycle (250 MHz)
+    parameter int unsigned HOST_COUPLED = 0
 ) (
     input  wire logic        clk,
     input  wire logic        rst_n,
@@ -57,7 +64,9 @@ module wf_time_counter #(
     input  wire logic        reg_wr,
     input  wire logic [31:0] reg_wdata,
     input  wire logic        reg_rd,
-    output      logic [31:0] reg_rdata
+    output      logic [31:0] reg_rdata,
+    // host-simulation coupling (FPGA-XCVR): ns to add this cycle; ignored unless HOST_COUPLED
+    input  wire logic [31:0] adv_ns
 );
 
     localparam logic [31:0] VERSION = 32'h5754_0001;
@@ -98,7 +107,13 @@ module wf_time_counter #(
     assign pps_edge  = pps_en_q && pps_sync_q[1] && !pps_prev_q;
     assign stb_edge  = strobe_in && !stb_prev_q;
     assign alarm_hit = alarm_arm_q && enable_q && (time_q >= alarm_q);
-    assign next_acc  = {time_q, frac_q} + {56'd0, incr_q};
+    if (HOST_COUPLED != 0) begin : g_host_coupled
+        assign next_acc = {time_q, frac_q} + {32'd0, adv_ns, 24'd0};
+    end else begin : g_incr
+        assign next_acc = {time_q, frac_q} + {56'd0, incr_q};
+        logic unused_adv;
+        assign unused_adv = &{1'b0, adv_ns};
+    end
 
     assign time_ns      = time_q;
     assign time_running = enable_q;

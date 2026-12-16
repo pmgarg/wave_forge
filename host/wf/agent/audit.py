@@ -47,7 +47,8 @@ SECRET_PATTERNS = [
     re.compile(r"xox[abpr]-[A-Za-z0-9\-]{10,}"),                  # Slack tokens
     re.compile(r"(?i)(api[_-]?key|access[_-]?token|secret|password)\s*[=:]\s*[^\s,;\"']{6,}"),
 ]
-SECRET_KEY_NAMES = re.compile(r"(?i)(api[_-]?key|authorization|token|secret|password|cookie)")
+SECRET_KEY_NAMES = re.compile(r"(?i)^(x-)?(api[_-]?key|authorization|proxy-authorization|(access|refresh|auth|bearer|id)?"
+                              r"[_-]?token|(client[_-]?)?secret|password|passwd|cookie|set-cookie|private[_-]?key)$")
 SECRET_ENV_NAMES = re.compile(r"(?i)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)")
 
 

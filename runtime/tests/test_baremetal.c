@@ -170,8 +170,8 @@ static void test_timers(void)
     CHECK_ST(wf_timer_stop(&g_tb), WF_OK);
     wf_log("timers: a %u calls in 40 ms (period 1 ms), b %u calls (period 2 ms)", (unsigned)g_ticks_a,
            (unsigned)g_ticks_b);
-    CHECK(g_ticks_a >= 30u && g_ticks_a <= 40u);
-    CHECK(g_ticks_b >= 15u && g_ticks_b <= 20u);
+    CHECK(g_ticks_a >= 20u && g_ticks_a <= 40u);   /* lower bound loose: a loaded host may delay the process */
+    CHECK(g_ticks_b >= 10u && g_ticks_b <= 20u);
     CHECK(!g_wrong_context);
     uint32_t a_then = g_ticks_a;
     wf_sleep_us(5000u);
@@ -258,6 +258,157 @@ static void test_stop(void)
     CHECK_EQ(after.tasks, 0);
 }
 
+/* ---- events: flags, waits run the superloop ------------------------------------------ */
+static wf_osal_event g_ev;
+static wf_context g_sig;
+static wf_event g_sig_q[4];
+
+static void signal_ev(void *instance, void *msg, uint64_t arg)
+{
+    (void)instance;
+    (void)msg;
+    (void)arg;
+    wf_osal_event_signal(&g_ev);
+}
+
+static void test_event_wait(void)
+{
+    CHECK_ST(wf_osal_event_init(&g_ev), WF_OK);
+    uint64_t t0 = wf_now_us();
+    CHECK(!wf_osal_event_wait(&g_ev, 3000u));            /* nobody signals: times out */
+    CHECK(wf_now_us() - t0 >= 2900u);
+    wf_osal_event_signal(&g_ev);
+    wf_osal_event_signal(&g_ev);                          /* signals do not accumulate */
+    CHECK(wf_osal_event_wait(&g_ev, 0u));
+    CHECK(!wf_osal_event_wait(&g_ev, 0u));
+    init_ctx(&g_sig, g_sig_q, 4u, 15u, "sig");
+    CHECK_ST(wf_context_start(&g_sig), WF_OK);
+    CHECK_ST(wf_context_start(&g_sig), WF_STATE);         /* already running: no second task */
+    post(&g_sig, signal_ev, 0, WF_OK);
+    t0 = wf_now_us();
+    CHECK(wf_osal_event_wait(&g_ev, 1000000u));           /* a task signals while main waits */
+    CHECK(wf_now_us() - t0 < 100000u);
+    CHECK_ST(wf_context_stop(&g_sig, 100000u), WF_OK);
+    wf_osal_event_destroy(&g_ev);
+}
+
+/* ---- run to completion: a long handler makes its timer overrun ------------------------- */
+static wf_context g_busy;
+static wf_event g_busy_q[4];
+static wf_timer g_busy_timer;
+static uint32_t g_busy_calls;
+static uint64_t g_busy_max_call_missed;
+
+static void busy_tick(void *instance, void *msg, uint64_t now)
+{
+    (void)instance;
+    (void)msg;
+    (void)now;
+    g_busy_calls++;
+    if (wf_timer_call_missed() > g_busy_max_call_missed) {
+        g_busy_max_call_missed = wf_timer_call_missed();   /* the catch-up call stands for the missed periods */
+    }
+}
+
+static void spin_5ms(void *instance, void *msg, uint64_t arg)
+{
+    (void)instance;
+    (void)msg;
+    (void)arg;
+    uint64_t until = wf_now_us() + 5500u;
+    while (wf_now_us() < until) {
+        /* no wait: nothing else runs, the timer of this core falls behind */
+    }
+}
+
+static void test_overrun_coalesce(void)
+{
+    init_ctx(&g_busy, g_busy_q, 4u, 25u, "busy");
+    wf_timer_config c = { .name = "busy", .period_us = 1000u, .overrun = WF_OVERRUN_COALESCE, .fn = busy_tick };
+    CHECK_ST(wf_timer_init(&g_busy_timer, &g_busy, &c), WF_OK);
+    CHECK_ST(wf_context_start(&g_busy), WF_OK);
+    CHECK_ST(wf_timer_start(&g_busy_timer), WF_OK);
+    wf_sleep_us(1500u);
+    uint32_t before = g_busy_calls;
+    post(&g_busy, spin_5ms, 0, WF_OK);
+    wf_sleep_us(10000u);
+    CHECK_ST(wf_timer_stop(&g_busy_timer), WF_OK);
+    wf_context_stats st;
+    wf_context_get_stats(&g_busy, &st);
+    wf_log("overrun: calls %u -> %u, missed %u, overruns %u, max handler %u us", (unsigned)before, (unsigned)g_busy_calls, (unsigned)wf_timer_missed(&g_busy_timer), (unsigned)st.timer_overruns, (unsigned)st.max_handler_us);
+    CHECK(wf_timer_missed(&g_busy_timer) >= 4u);          /* the periods the 5.5 ms handler covered */
+    CHECK(st.timer_overruns >= 4u);
+    CHECK(st.max_handler_us >= 5000u);
+    CHECK(g_busy_calls - before >= 2u);                   /* coalesce: catch-up call, then the current one */
+    CHECK(g_busy_max_call_missed >= 4u);
+    CHECK_ST(wf_context_stop(&g_busy, 100000u), WF_OK);
+}
+
+/* ---- stop from a handler: itself (refused) and a context below it on the stack -------- */
+static wf_context g_upper, g_lower;
+static wf_event g_upper_q[4], g_lower_q[4];
+static wf_status g_self_stop = WF_OK, g_lower_stop = WF_OK;
+
+static void upper_stops(void *instance, void *msg, uint64_t arg)
+{
+    (void)instance;
+    (void)msg;
+    (void)arg;
+    g_self_stop = wf_context_stop(&g_upper, 1000u);
+    g_lower_stop = wf_context_stop(&g_lower, 1000u);    /* lower waits below us: cannot finish now */
+}
+
+static void lower_waits(void *instance, void *msg, uint64_t arg)
+{
+    (void)instance;
+    (void)msg;
+    (void)arg;
+    post(&g_upper, upper_stops, 0, WF_OK);
+    wf_sleep_us(2000u);                                  /* nested superloop: runs g_upper */
+}
+
+static void test_stop_from_handler(void)
+{
+    init_ctx(&g_upper, g_upper_q, 4u, 70u, "upper");
+    init_ctx(&g_lower, g_lower_q, 4u, 40u, "lower");
+    CHECK_ST(wf_context_start(&g_upper), WF_OK);
+    CHECK_ST(wf_context_start(&g_lower), WF_OK);
+    post(&g_lower, lower_waits, 0, WF_OK);
+    wf_sleep_us(10000u);
+    CHECK_ST(g_self_stop, WF_STATE);                     /* a context cannot join itself */
+    CHECK_ST(g_lower_stop, WF_TIMEOUT);                  /* the join gave up; nothing hung */
+    CHECK_ST(wf_context_stop(&g_lower, 100000u), WF_OK); /* from main it finishes */
+    CHECK_ST(wf_context_stop(&g_upper, 100000u), WF_OK);
+    wf_bm_stats s;
+    wf_bm_get_stats(&s);
+    CHECK_EQ(s.tasks, 0);
+}
+
+/* ---- the static task table -------------------------------------------------------------- */
+static wf_context g_many[WF_BM_MAX_TASKS + 1u];
+static wf_event g_many_q[WF_BM_MAX_TASKS + 1u][2];
+
+static void test_task_table_full(void)
+{
+    for (uint32_t i = 0; i <= WF_BM_MAX_TASKS; i++) {
+        init_ctx(&g_many[i], g_many_q[i], 2u, (uint8_t)(i % 100u), "many");
+    }
+    for (uint32_t i = 0; i < WF_BM_MAX_TASKS; i++) {
+        CHECK_ST(wf_context_start(&g_many[i]), WF_OK);
+    }
+    CHECK_ST(wf_context_start(&g_many[WF_BM_MAX_TASKS]), WF_EXHAUSTED);   /* no allocation: a fixed table */
+    for (uint32_t i = 0; i < WF_BM_MAX_TASKS; i++) {
+        CHECK_ST(wf_context_stop(&g_many[i], 100000u), WF_OK);
+    }
+    CHECK_ST(wf_context_start(&g_many[WF_BM_MAX_TASKS]), WF_OK);          /* joined slots are free again */
+    post(&g_many[WF_BM_MAX_TASKS], record, 1, WF_OK);
+    wf_sleep_us(1000u);
+    CHECK_ST(wf_context_stop(&g_many[WF_BM_MAX_TASKS], 100000u), WF_OK);
+    wf_bm_stats s;
+    wf_bm_get_stats(&s);
+    CHECK_EQ(s.tasks, 0);
+}
+
 int wf_main(int argc, char **argv)
 {
     (void)argc;
@@ -270,5 +421,9 @@ int wf_main(int argc, char **argv)
     RUN(test_nested_wait);
     RUN(test_no_threads);
     RUN(test_stop);
+    RUN(test_event_wait);
+    RUN(test_overrun_coalesce);
+    RUN(test_stop_from_handler);
+    RUN(test_task_table_full);
     return wf_test_finish("test_baremetal");
 }

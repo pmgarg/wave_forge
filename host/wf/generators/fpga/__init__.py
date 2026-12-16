@@ -117,6 +117,39 @@ def _top_port_groups(design: dict) -> tuple[list[dict], list[dict]]:
                 f"output      logic         {p}_rvalid",
                 f"input  wire logic         {p}_rready",
             ]})
+    for inst in design["instances"]:
+        if inst["irq"]:
+            groups.append({
+                "comment": f"AXI4-Lite command mailbox interrupt of instance '{inst['id']}' (level)",
+                "lines": [f"output      logic         {inst['irq']}"]})
+    if design["time"]:
+        p = "time_s_axi"
+        groups.append({
+            "comment": "AXI4-Lite slave: PL time counter (hdl/wf_time_counter.sv), PPS input, alarm output",
+            "lines": [
+                f"input  wire logic [{aw - 1}:0]  {p}_awaddr",
+                f"input  wire logic [2:0]   {p}_awprot",
+                f"input  wire logic         {p}_awvalid",
+                f"output      logic         {p}_awready",
+                f"input  wire logic [31:0]  {p}_wdata",
+                f"input  wire logic [3:0]   {p}_wstrb",
+                f"input  wire logic         {p}_wvalid",
+                f"output      logic         {p}_wready",
+                f"output      logic [1:0]   {p}_bresp",
+                f"output      logic         {p}_bvalid",
+                f"input  wire logic         {p}_bready",
+                f"input  wire logic [{aw - 1}:0]  {p}_araddr",
+                f"input  wire logic [2:0]   {p}_arprot",
+                f"input  wire logic         {p}_arvalid",
+                f"output      logic         {p}_arready",
+                f"output      logic [31:0]  {p}_rdata",
+                f"output      logic [1:0]   {p}_rresp",
+                f"output      logic         {p}_rvalid",
+                f"input  wire logic         {p}_rready",
+                "input  wire logic         time_pps",
+                "output      logic         time_alarm",
+            ] + (["input  wire logic [31:0]  time_adv_ns"]
+                 if design["verilated"] else [])})
     for conn in design["ext_in"]:
         s = conn["sig"]
         groups.append({
@@ -135,6 +168,7 @@ def _top_port_groups(design: dict) -> tuple[list[dict], list[dict]]:
             "lines": [
                 f"output      logic [{dw - 1}:0]  {s}_tdata",
                 f"output      logic [{kw - 1}:0]   {s}_tkeep",
+            ] + ([f"output      logic [63:0]  {s}_tuser"] if conn["stamp"] else []) + [
                 f"output      logic         {s}_tlast",
                 f"output      logic         {s}_tvalid",
                 f"input  wire logic         {s}_tready",

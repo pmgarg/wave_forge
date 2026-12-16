@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -98,16 +99,58 @@ def test_r20_killed_peer_process_is_reported_lost(ref_split):
     assert res["heap_violations"] == 0
 
 
+def test_r20_hung_peer_is_lost_then_back(ref_split):
+    """SIGSTOP holds the peer (hung, still attached); SIGCONT lets it beat again."""
+    exe = ref_split / "build"
+    run_id = f"fixrtstop{os.getpid()}"
+    env = dict(os.environ, WF_RUN_ID=run_id, WF_PEER_TIMEOUT_MS="300")
+    rpu = subprocess.Popen([exe / "wf_rpu_main", "--duration-ms", "20000"], env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        apu = subprocess.Popen([exe / "wf_apu_main", "--duration-ms", "4000", "--set", "app.total_pdus=100000000"],
+                               env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        time.sleep(1.2)
+        rpu.send_signal(signal.SIGSTOP)
+        time.sleep(1.0)
+        rpu.send_signal(signal.SIGCONT)
+        out, _ = apu.communicate(timeout=60)
+    finally:
+        rpu.kill()
+        rpu.wait()
+        remove_shm(run_id)
+    for lid, link in result_line(out)["links"].items():
+        assert link["peer_lost"] == 1, (lid, link)
+        assert link["peer_back"] == 1, (lid, link)
+        assert link["peer_state"] in ("alive", "closed"), (lid, link)
+
+
 def test_r20_healthy_run_reports_alive_peers(ref_split):
-    proc = wf("run", ref_split, "--json", timeout=300)
+    proc = wf("run", ref_split, "--json", timeout=300, env=dict(os.environ, WF_PEER_TIMEOUT_MS="750"))
     report = json.loads(proc.stdout)
     assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
     summary = report["summary"]
     assert summary["peer_lost"] == 0
     assert summary["links"], "both processes report their links"
+    assert {link["process"] for link in summary["links"].values()} == {"apu_main", "rpu_main"}
     for key, link in summary["links"].items():
         assert link["peer_state"] in ("alive", "closed"), (key, link)
         assert link["beats_seen"] > 0
+        assert link["timeout_ms"] == 750   # WF_PEER_TIMEOUT_MS reaches the processes through wf run
+    assert "peer lost" not in proc.stdout
+    # the text report names a lost peer (here forced into the report of the healthy run)
+    key = next(iter(summary["links"]))
+    summary["links"][key].update(peer_lost=1, peer_state="peer_lost")
+    text = io.StringIO()
+    buildsys.print_run(report, stream=text)
+    assert "peer lost: 1 link(s)" in text.getvalue()
+    assert "not security" in text.getvalue()
+
+
+def test_r20_bad_timeout_setting_keeps_the_default(ref_split):
+    proc = wf("run", ref_split, "--json", timeout=300, env=dict(os.environ, WF_PEER_TIMEOUT_MS="soon"))
+    summary = json.loads(proc.stdout)["summary"]
+    assert summary["links"]
+    assert all(link["timeout_ms"] == 2000 for link in summary["links"].values())
 
 
 def test_r20_wf_run_reconciles_a_lost_peer():
@@ -204,3 +247,56 @@ def test_r14_generated_components_offer_tagged_loans(ref_linux):
     assert "AppSource_tx_loan_tagged(AppSource *self, wf_loan *loan)" in text
     assert "AppSource_tx_commit_loan(AppSource *self, wf_loan loan)" in text
     assert "AppSource_tx_cancel_loan(AppSource *self, wf_loan loan)" in text
+
+
+def run_process(out: Path, *args: str, env_extra: dict | None = None) -> subprocess.CompletedProcess:
+    run_id = f"fixrtlog{os.getpid()}"
+    env = dict(os.environ, WF_RUN_ID=run_id, **(env_extra or {}))
+    try:
+        return subprocess.run([str(out / "build" / "wf_apu_main"), *args], env=env, capture_output=True, text=True,
+                              timeout=120)
+    finally:
+        remove_shm(run_id)
+
+
+def test_n5_log_level_option_and_environment(ref_linux):
+    short = ("--duration-ms", "5000", "--set", "app.total_pdus=10")   # the app completes and stops early
+    ok = run_process(ref_linux, *short, "--log-level", "0")
+    assert result_line(ok.stdout)["status"] == "ok", ok.stdout[-2000:]
+    ok = run_process(ref_linux, *short, env_extra={"WF_LOG_LEVEL": "25"})
+    assert result_line(ok.stdout)["status"] == "ok", ok.stdout[-2000:]
+    bad = run_process(ref_linux, "--log-level", "26")
+    assert bad.returncode == 1 and "--log-level needs a level from 0 to 25" in bad.stdout + bad.stderr
+    bad = run_process(ref_linux, "--log-level", "loud")
+    assert bad.returncode == 1 and "--log-level needs a level" in bad.stdout + bad.stderr
+    bad = run_process(ref_linux, *short, env_extra={"WF_LOG_LEVEL": "x"})
+    assert bad.returncode == 1 and "WF_LOG_LEVEL needs a level from 0 to 25" in bad.stdout + bad.stderr
+    usage = run_process(ref_linux, "--help")
+    assert "--log-level N" in usage.stdout + usage.stderr
+
+
+def test_r20_lingering_and_stopping_process_is_not_reported_lost(ref_split):
+    """A process that finished its work keeps beating while it lingers (`wf run --linger-ms`) and
+    while it shuts down, and closes its links in order: its peer reports no loss."""
+    exe = ref_split / "build"
+    run_id = f"fixrtlinger{os.getpid()}"
+    env = dict(os.environ, WF_RUN_ID=run_id, WF_PEER_TIMEOUT_MS="300")
+    rpu = subprocess.Popen([exe / "wf_rpu_main", "--duration-ms", "30000"], env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        apu = subprocess.run([exe / "wf_apu_main", "--duration-ms", "20000", "--set", "app.total_pdus=10",
+                              "--linger-ms", "1500"], env=env, capture_output=True, text=True, timeout=60)
+        assert "WF_STOP_REQUESTED" in apu.stdout, apu.stdout[-2000:]
+        time.sleep(0.5)                  # the peer goes on watching after the orderly close
+        rpu.send_signal(signal.SIGTERM)
+        out, _ = rpu.communicate(timeout=60)
+    finally:
+        if rpu.poll() is None:
+            rpu.kill()
+            rpu.wait()
+        remove_shm(run_id)
+    for lid, link in result_line(apu.stdout)["links"].items():
+        assert link["peer_lost"] == 0, (lid, link)
+    for lid, link in result_line(out)["links"].items():
+        assert link["peer_lost"] == 0, (lid, link)
+        assert link["peer_state"] == "closed", (lid, link)

@@ -16,8 +16,21 @@
 //   logConsumer           WFLog::LogConsumer (idl/WFLog.idl, WaveForge-specific): the query side of
 //                         the runtime's lightweight log service (wf_logsvc_*): retrieve records by
 //                         id, level or producer id, and the record counts.
+//   IDM_Channel,          CosEventChannelAdmin::EventChannel (idl/CosEventChannelAdmin.idl, push
+//   ODM_Channel           model) over the runtime channel of the same name: for_consumers ->
+//                         obtain_push_supplier -> connect_push_consumer delivers the channel's events
+//                         to a PushConsumer, as the registry does; for_suppliers -> obtain_push_consumer
+//                         -> push puts a StateChangeEventType, ComponentChangeEventType or unsigned
+//                         long (user event) into the runtime channel. destroy raises NO_PERMISSION:
+//                         the channels exist as long as the process (SCA3).
 //
-// The IDL is gen/sca/framework/idl (CF_framework.idl, CF_StandardEvent.idl, CosEventComm.idl).
+// The IDL is gen/sca/framework/idl (CF_framework.idl, CF_StandardEvent.idl, CosEventComm.idl) and
+// idl/CosEventChannelAdmin.idl.
+//
+// The file manager serves the facade's MountFileManager: its own (the domain profile at /domain)
+// or, after useFileManager(), the DomainManager's of the facade, with the file systems of the
+// DeviceManagers mounted at /<label> (include/wf_corba/domain.hpp). Each mounted file system is
+// served as a CF::FileSystem object (getMounts, fileSystem()); mount accepts those objects only.
 //
 // Memory and threads: the runtime calls the channel's consumer in the thread of the producer,
 // which may be a strict execution context of the waveform. That callback only copies the event
@@ -30,9 +43,20 @@
 #include <utility>
 #include <vector>
 
+#include <mutex>
+
 #include <omniORB4/CORBA.h>
 
+namespace WFCF {   // the facade's lightweight CF namespace, renamed (wf_corba/lightweight.hpp)
+class FileManager;
+class FileSystem;
+}  // namespace WFCF
+
 namespace wf_corba {
+
+// The facade is not thread safe (wf_sca/Framework.hpp): every ORB thread that calls into it,
+// its file services included, holds this lock for the duration of the call.
+std::mutex &facadeMutex();
 
 class FrameworkServices {
 public:
@@ -41,9 +65,16 @@ public:
     FrameworkServices(const FrameworkServices &) = delete;
     FrameworkServices &operator=(const FrameworkServices &) = delete;
 
+    // Serve `manager` (it must outlive this object) instead of a file manager of this layer with
+    // the domain profile only. Call before activate().
+    void useFileManager(WFCF::FileManager &manager);
     // Activates the objects and starts the dispatcher. Appends {name, reference} for the
-    // reference file: "fileManager", "eventChannelRegistry", "logConsumer".
+    // reference file: "fileManager", "eventChannelRegistry", "logConsumer", "IDM_Channel",
+    // "ODM_Channel".
     void activate(std::vector<std::pair<std::string, CORBA::Object_var>> &published);
+    // The CF::FileSystem object of a file system of the facade (activated on first use); nil for
+    // a null pointer. Call after activate(), with facadeMutex() held.
+    CORBA::Object_ptr fileSystem(WFCF::FileSystem *fs);
     // Disconnects the remote consumers from the runtime's channels and ends the dispatcher.
     // Events not yet pushed are dropped. Call before the ORB is shut down.
     void stop();

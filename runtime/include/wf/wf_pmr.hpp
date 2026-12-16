@@ -11,8 +11,9 @@
  * terminal (upstream) resource never calls the global heap: with exceptions enabled it
  * throws std::bad_alloc (like std::pmr::null_memory_resource); with -fno-exceptions (the
  * default for WaveForge C++ components, as for the SCA adapters) it calls the exhaustion
- * handler and then aborts the process. The handler can be replaced with
- * wf::pmr::set_exhausted_handler(); it must not return normally (if it does, abort()).
+ * handler, which logs a line with wf_log(), and then aborts the process. The handler can be
+ * replaced with wf::pmr::set_exhausted_handler() (to record the event, flush a log, reset a
+ * board); abort() follows when it returns.
  *
  * Header-only, C++17. Needs <memory_resource> (libstdc++ 9+, also newlib-based
  * arm-none-eabi toolchains). Nothing here allocates from the global heap. */
@@ -22,25 +23,27 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <memory_resource>
 #include <new>
 
+#include "wf/wf.h"
+
 namespace wf {
 namespace pmr {
 
-/* Called when an arena cannot serve a request. owner: the instance (or arena) name. */
-using exhausted_handler = void (*)(const char *owner, std::size_t bytes, std::size_t align);
+/* Called when a request cannot be served. owner: the instance id (or resource name); reason:
+ * what to do about it. With exceptions off the process aborts when the handler returns. */
+using exhausted_handler = void (*)(const char *owner, const char *reason, std::size_t bytes, std::size_t align);
 
 namespace detail {
 
-inline void default_exhausted(const char *owner, std::size_t bytes, std::size_t align)
+/* wf_log: one static line, no allocation (stdio may allocate its buffers on a target). */
+inline void default_exhausted(const char *owner, const char *reason, std::size_t bytes, std::size_t align)
 {
-    std::fprintf(stderr, "wf: pmr arena of %s exhausted (request of %zu bytes, alignment %zu); "
-                         "raise memory.pmr_bytes in the model\n",
-                 owner != nullptr ? owner : "?", bytes, align);
-    std::fflush(stderr);
+    wf_log("wf: pmr: %s refused a request of %lu bytes (alignment %lu): %s",
+           owner != nullptr ? owner : "?", static_cast<unsigned long>(bytes), static_cast<unsigned long>(align),
+           reason != nullptr ? reason : "no memory");
 }
 
 inline std::atomic<exhausted_handler> &handler_slot()
@@ -69,8 +72,10 @@ inline std::uint32_t exhaustion_count() noexcept { return detail::exhaustion_cou
 /* Upstream of every arena: refuses every request and never touches the global heap. */
 class exhausted_resource final : public std::pmr::memory_resource {
 public:
-    explicit exhausted_resource(const char *owner = nullptr) noexcept : owner_(owner) {}
-    void set_owner(const char *owner) noexcept { owner_ = owner; }
+    explicit exhausted_resource(const char *owner = nullptr, const char *reason = nullptr) noexcept
+        : owner_(owner), reason_(reason)
+    {
+    }
 
 private:
     void *do_allocate(std::size_t bytes, std::size_t align) override
@@ -81,7 +86,7 @@ private:
         (void)align;
         throw std::bad_alloc();
 #else
-        detail::handler_slot().load()(owner_, bytes, align);
+        detail::handler_slot().load()(owner_, reason_, bytes, align);
         std::abort();
 #endif
     }
@@ -89,13 +94,47 @@ private:
     bool do_is_equal(const std::pmr::memory_resource &other) const noexcept override { return this == &other; }
 
     const char *owner_;
+    const char *reason_;
 };
+
+/* Make std::pmr::get_default_resource() refuse every request, so that a std::pmr container
+ * built without a resource (std::pmr::vector<int> v;) fails at once, like an exhausted arena,
+ * instead of quietly using the global heap through new_delete_resource(). Process-wide; called
+ * by the generated glue when the first C++ (class API) component initializes. Idempotent. */
+inline void forbid_default_resource() noexcept
+{
+    /* placement new into static storage: never destroyed, so no exit-time registration */
+    alignas(exhausted_resource) static unsigned char storage[sizeof(exhausted_resource)];
+    static exhausted_resource *const refuse =
+        new (storage) exhausted_resource("std::pmr default resource",
+                                         "a std::pmr container was built without a resource: give it mr()");
+    std::pmr::set_default_resource(refuse);
+}
 
 /* Which resource serves the containers of a component. */
 enum class arena_kind {
     monotonic,   // monotonic_buffer_resource: fastest; freed memory is reused only after release()
     pool         // unsynchronized_pool_resource over the monotonic arena: freed blocks are reused
 };
+
+/* Pool options that fit an arena of `bytes`: the pool resource asks its upstream for chunks of
+ * up to largest_required_pool_block * max_blocks_per_chunk bytes, and the library defaults
+ * (tens of KiB for the first chunk) would not fit a small static arena. Blocks larger than
+ * largest_required_pool_block bypass the pools and come from the monotonic arena directly, so
+ * memory of such large blocks is not reused after deallocation: reserve big containers once. */
+inline std::pmr::pool_options pool_options_for(std::size_t bytes) noexcept
+{
+    std::size_t largest = 256u;
+    while (largest < 4096u && largest * 32u <= bytes) {
+        largest *= 2u;
+    }
+    std::size_t blocks = bytes / (8u * largest);
+    blocks = blocks < 1u ? 1u : (blocks > 16u ? 16u : blocks);
+    std::pmr::pool_options opts;
+    opts.max_blocks_per_chunk = blocks;
+    opts.largest_required_pool_block = largest;
+    return opts;
+}
 
 /* The memory of one component instance: a static buffer, a monotonic resource over it and,
  * optionally, a pool resource on top. Counts what the component asked for. Not thread-safe:
@@ -104,10 +143,11 @@ enum class arena_kind {
 class arena_resource final : public std::pmr::memory_resource {
 public:
     arena_resource(void *buffer, std::size_t bytes, arena_kind kind, const char *owner) noexcept
-        : terminal_(owner), mono_(buffer, bytes, &terminal_), kind_(kind), capacity_(bytes)
+        : terminal_(owner, "the arena of this instance is exhausted: raise memory.pmr_bytes in the model"),
+          mono_(buffer, bytes, &terminal_), kind_(kind), capacity_(bytes)
     {
         if (kind_ == arena_kind::pool) {
-            pool_ = new (pool_storage_) std::pmr::unsynchronized_pool_resource(&mono_);
+            pool_ = new (pool_storage_) std::pmr::unsynchronized_pool_resource(pool_options_for(bytes), &mono_);
         }
     }
     ~arena_resource() override

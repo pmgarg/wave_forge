@@ -24,7 +24,7 @@
     {
       "id": "XcvrBurstReq",
       "version": "0.1.0",
-      "description": "Create a burst. direction: 0 transmit, 1 receive. when: 0 now (after the minimum lead time), 1 relative (end of the previous burst plus delay_ns), 2 absolute (at transceiver time start_ns), 3 strobed (not supported by the host model). length_samples 0 keeps the burst open until stop. tuning_preset 65535 keeps the current tuning",
+      "description": "Create a burst on the channels of channel_mask (bit c: channel c). direction: 0 transmit, 1 receive. when: 0 now (after the minimum lead time), 1 relative (end of the previous burst of that direction plus delay_ns), 2 absolute (at transceiver time start_ns), 3 strobed (at the next strobe on one of its channels plus delay_ns; dropped with error 10 when no strobe comes within strobe_timeout_ns). length_samples 0 keeps the burst open until stop. tuning_preset 65535 keeps the current tuning",
       "fields": [
         {"id": "burst_id", "type": "u32"},
         {"id": "direction", "type": "u8"},
@@ -48,7 +48,7 @@
     {
       "id": "XcvrBurstAck",
       "version": "0.1.0",
-      "description": "Answer to create or stop. status: 0 accepted, negative refused (-1 bad parameter, -2 late, -3 overlap, -4 silenced, -5 unknown burst, -6 not supported, -7 no room). planned_start_ns: transceiver time of the first sample (create) or of the end (stop)",
+      "description": "Answer to create or stop. status: 0 accepted, negative refused (-1 bad parameter, -2 late, -3 overlap, -4 silenced, -5 unknown burst, -6 not supported, -7 no room, -8 busy: a channel is resetting). planned_start_ns: transceiver time of the first sample (create; 0 for a strobed burst, whose start is known at the strobe) or of the end (stop)",
       "fields": [
         {"id": "burst_id", "type": "u32"},
         {"id": "status", "type": "i32"},
@@ -112,7 +112,7 @@
     {
       "id": "XcvrTimeQuery",
       "version": "0.1.0",
-      "description": "Which transceiver time to read: 0 now, 1 start of the last burst that started",
+      "description": "Which transceiver time to read: 0 now, 1 start of the last burst that started, 2 time of the last strobe",
       "fields": [
         {"id": "which", "type": "u8"}
       ]
@@ -131,18 +131,20 @@
     {
       "id": "XcvrEvent",
       "version": "0.1.0",
-      "description": "Something happened at transceiver time time_ns. kind: 1 transmit started, 2 transmit stopped, 3 receive started, 4 receive stopped, 5 silence on, 6 silence off, 7 reset done, 8 tuning applied",
+      "description": "Something happened at transceiver time time_ns. kind: 1 transmit started, 2 transmit stopped, 3 receive started, 4 receive stopped, 5 silence on, 6 silence off, 7 reset done, 8 tuning applied, 9 channel state changed (direction 0 transmit or 1 receive, the channel in channel_mask, the new state: 0 idle, 1 tuning, 2 processing, 3 resetting), 10 strobe (time_ns: its capture time)",
       "fields": [
         {"id": "kind", "type": "u8"},
         {"id": "channel_mask", "type": "u8"},
         {"id": "burst_id", "type": "u32"},
-        {"id": "time_ns", "type": "u64"}
+        {"id": "time_ns", "type": "u64"},
+        {"id": "direction", "type": "u8"},
+        {"id": "state", "type": "u8"}
       ]
     },
     {
       "id": "XcvrError",
       "version": "0.1.0",
-      "description": "A fault at transceiver time time_ns. code: 1 late start, 2 transmit underflow, 3 receive overflow, 4 burst overlap, 5 late tuning, 6 unknown burst, 7 not supported, 8 bad parameter, 9 transmit while silenced. detail: how late in ns (saturated), the id of the overlapped burst, or a count",
+      "description": "A fault at transceiver time time_ns. code: 1 late start, 2 transmit underflow, 3 receive overflow, 4 burst overlap, 5 late tuning, 6 unknown burst, 7 not supported, 8 bad parameter, 9 transmit while silenced, 10 no strobe before the timeout, 11 busy (a channel is resetting). detail: how late in ns (saturated), the id of the overlapped burst, the timeout in ns, or a count",
       "fields": [
         {"id": "code", "type": "u16"},
         {"id": "channel_mask", "type": "u8"},
@@ -152,9 +154,18 @@
       ]
     },
     {
+      "id": "XcvrStrobe",
+      "version": "0.1.0",
+      "description": "An application strobe on the channels of channel_mask (0: every channel). time_ns 0: now; otherwise the transceiver time at which an external strobe was captured (not in the future). Starts the strobed bursts waiting on those channels",
+      "fields": [
+        {"id": "channel_mask", "type": "u8"},
+        {"id": "time_ns", "type": "u64"}
+      ]
+    },
+    {
       "id": "XcvrGainReport",
       "version": "0.1.0",
-      "description": "Receive gain in use from transceiver time from_ns, and whether the automatic gain control is locked",
+      "description": "Receive gain of a channel in use from transceiver time from_ns (after a tuning, a lock change or an automatic gain control step), and whether its automatic gain control is locked",
       "fields": [
         {"id": "channel", "type": "u8"},
         {"id": "gain_mdb", "type": "i32"},
@@ -167,7 +178,7 @@
     {"id": "XcvrSamples", "version": "0.1.0", "style": "push", "message": "XcvrSampleBlock",
      "description": "Baseband sample blocks, one connection per channel and direction"},
     {"id": "XcvrBurstControl", "version": "0.1.0", "style": "operations",
-     "description": "Create and terminate bursts (now, relative, absolute)",
+     "description": "Create and terminate bursts (now, relative, absolute, strobed)",
      "operations": [
        {"id": "create", "request": "XcvrBurstReq", "reply": "XcvrBurstAck"},
        {"id": "stop", "request": "XcvrBurstStop", "reply": "XcvrBurstAck"}
@@ -179,24 +190,25 @@
        {"id": "lock_gain", "request": "XcvrGainLock"}
      ]},
     {"id": "XcvrManagement", "version": "0.1.0", "style": "operations",
-     "description": "Reset and radio silence",
+     "description": "Reset, radio silence and application strobe",
      "operations": [
        {"id": "reset", "request": "XcvrReset"},
-       {"id": "silence", "request": "XcvrSilence"}
+       {"id": "silence", "request": "XcvrSilence"},
+       {"id": "strobe", "request": "XcvrStrobe"}
      ]},
     {"id": "XcvrTime", "version": "0.1.0", "style": "request_reply", "request": "XcvrTimeQuery", "reply": "XcvrTimeReply",
      "description": "Read the transceiver time"},
     {"id": "XcvrEvents", "version": "0.1.0", "style": "push", "message": "XcvrEvent",
-     "description": "Time-stamped notifications: processing started or stopped, silence, reset, tuning"},
+     "description": "Time-stamped notifications: processing started or stopped, silence, reset, tuning, channel state changes, strobes"},
     {"id": "XcvrErrors", "version": "0.1.0", "style": "push", "message": "XcvrError",
-     "description": "Time-stamped faults: late start, underflow, overflow, overlap, late tuning"},
+     "description": "Time-stamped faults: late start, underflow, overflow, overlap, late tuning, strobe timeout"},
     {"id": "XcvrGain", "version": "0.1.0", "style": "push", "message": "XcvrGainReport",
-     "description": "Receive gain changes stamped in transceiver time"}
+     "description": "Receive gain changes per channel stamped in transceiver time"}
   ],
   "component": {
     "id": "Transceiver",
     "kind": "device",
-    "description": "Transceiver device with one transmit and one receive channel. The software models are a digital loopback for host runs: a transmit block is held until its air time (burst start plus sample index over the sample rate) and returned on rx0 stamped with that time plus loopback_delay_ns. Transceiver time is the platform terminal time in ns. No RF hardware is driven.",
+    "description": "Transceiver device with tx_channels transmit and rx_channels receive channels (1 to 4 each; tx0 and rx0 carry the blocks of every channel, each block names its channel). The software models are a digital loopback for host runs: a transmit block is held until its air time (burst start plus sample index over the sample rate) and returned on rx0, on the receive channel of the same number, stamped with that time plus loopback_delay_ns. Per channel state machine (idle, tuning, processing, resetting) with state change events, strobed bursts, an error reaction policy and a simulated automatic gain control. Transceiver time is the platform terminal time in ns. No RF hardware is driven.",
     "ports": [
       {"id": "tx0", "direction": "provides", "interface": "XcvrSamples"},
       {"id": "rx0", "direction": "uses", "interface": "XcvrSamples"},
@@ -209,8 +221,8 @@
       {"id": "gain", "direction": "uses", "interface": "XcvrGain", "optional": true}
     ],
     "properties": [
-      {"id": "tx_channels", "type": "u8", "default": 1, "access": "readonly", "description": "Transmit channels", "kinds": ["allocation", "query"]},
-      {"id": "rx_channels", "type": "u8", "default": 1, "access": "readonly", "description": "Receive channels", "kinds": ["allocation", "query"]},
+      {"id": "tx_channels", "type": "u8", "default": 1, "access": "readwrite", "description": "Transmit channels (channel numbers 0 to tx_channels - 1)", "range": {"min": 1, "max": 4}, "kinds": ["configure", "allocation", "query"]},
+      {"id": "rx_channels", "type": "u8", "default": 1, "access": "readwrite", "description": "Receive channels (channel numbers 0 to rx_channels - 1)", "range": {"min": 1, "max": 4}, "kinds": ["configure", "allocation", "query"]},
       {"id": "full_duplex", "type": "bool", "default": true, "access": "readonly", "description": "Transmit and receive may overlap in time", "kinds": ["query"]},
       {"id": "min_carrier_hz", "type": "u64", "default": 70000000, "access": "readonly", "description": "Lowest carrier frequency", "units": "Hz", "kinds": ["allocation", "query"]},
       {"id": "max_carrier_hz", "type": "u64", "default": 6000000000, "access": "readonly", "description": "Highest carrier frequency", "units": "Hz", "kinds": ["allocation", "query"]},
@@ -222,8 +234,17 @@
       {"id": "time_uncertainty_ns", "type": "u32", "default": 1000, "access": "readonly", "description": "Stamping uncertainty of the transceiver time (host model value)", "units": "ns", "kinds": ["query"]},
       {"id": "min_lead_time_ns", "type": "u32", "default": 1000000, "access": "readwrite", "description": "Shortest lead time accepted for a burst; earlier absolute starts are refused as late. A parameter of the host model", "units": "ns", "range": {"min": 0, "max": 1000000000}, "kinds": ["configure", "query"]},
       {"id": "loopback_delay_ns", "type": "u32", "default": 20000, "access": "readwrite", "description": "Delay from transmit air time to the receive stamp of the loopback model", "units": "ns", "range": {"min": 0, "max": 100000000}, "kinds": ["configure", "query"]},
-      {"id": "tx_state", "type": "u8", "default": 0, "access": "readonly", "description": "Transmit channel group: 0 idle, 1 tuning (front end settling), 2 processing (a burst is on)", "kinds": ["query"]},
-      {"id": "rx_state", "type": "u8", "default": 0, "access": "readonly", "description": "Receive channel group: 0 idle, 1 tuning (front end settling), 2 processing (a burst is on)", "kinds": ["query"]},
+      {"id": "reset_duration_ns", "type": "u32", "default": 10000, "access": "readwrite", "description": "How long a reset keeps its channels in the resetting state (host model parameter); 0 resets at once", "units": "ns", "range": {"min": 0, "max": 100000000}, "kinds": ["configure", "query"]},
+      {"id": "strobe_timeout_ns", "type": "u32", "default": 100000000, "access": "readwrite", "description": "A strobed burst with no strobe within this time after its creation is dropped and reported (error 10)", "units": "ns", "range": {"min": 1000, "max": 4000000000}, "kinds": ["configure", "query"]},
+      {"id": "strobe_period_ns", "type": "u32", "default": 0, "access": "readwrite", "description": "Host simulation of an external strobe line: a strobe at every multiple of this period of transceiver time; 0 off (strobes then come from mgmt.strobe only)", "units": "ns", "range": {"min": 0, "max": 1000000000}, "kinds": ["configure", "query"]},
+      {"id": "error_policy", "type": "u32", "default": 0, "access": "readwrite", "description": "Reaction to errors while processing, 2 bits per error code c at bit 2*(c-1): 0 report only, 1 stop the burst, 2 reset its channels. Applies to codes 2 underflow, 3 overflow and 10 strobe timeout", "range": {"min": 0, "max": 4194303}, "kinds": ["configure", "query"]},
+      {"id": "agc_enabled", "type": "bool", "default": false, "access": "readwrite", "description": "Simulated automatic gain control of the receive channels (a locked channel keeps its gain)", "kinds": ["configure", "query"]},
+      {"id": "agc_target_mdbfs", "type": "i32", "default": -12000, "access": "readwrite", "description": "AGC target: the converter level, block peak level + gain - 30 dB", "units": "mdBFS", "range": {"min": -60000, "max": 0}, "kinds": ["configure", "query"]},
+      {"id": "agc_attack_mdb", "type": "u32", "default": 3000, "access": "readwrite", "description": "Largest AGC gain decrease per received block (signal above the target)", "units": "mdB", "range": {"min": 0, "max": 30000}, "kinds": ["configure", "query"]},
+      {"id": "agc_decay_mdb", "type": "u32", "default": 500, "access": "readwrite", "description": "Largest AGC gain increase per received block (signal below the target)", "units": "mdB", "range": {"min": 0, "max": 30000}, "kinds": ["configure", "query"]},
+      {"id": "tx_state", "type": "u8", "default": 0, "access": "readonly", "description": "Transmit channel group: 0 idle, 1 tuning (front end settling), 2 processing (a burst is on), 3 resetting; the most active state of its channels", "kinds": ["query"]},
+      {"id": "rx_state", "type": "u8", "default": 0, "access": "readonly", "description": "Receive channel group: 0 idle, 1 tuning (front end settling), 2 processing (a burst is on), 3 resetting; the most active state of its channels", "kinds": ["query"]},
+      {"id": "channel_states", "type": "u32", "default": 0, "access": "readonly", "description": "State of every channel, 4 bits each: transmit channel c at bit 4c, receive channel c at bit 16 + 4c (0 idle, 1 tuning, 2 processing, 3 resetting)", "kinds": ["query"]},
       {"id": "bursts_started", "type": "u32", "default": 0, "access": "readonly", "description": "Bursts whose first sample went on air"},
       {"id": "bursts_done", "type": "u32", "default": 0, "access": "readonly", "description": "Bursts that ended (length reached or stopped)"},
       {"id": "late_requests", "type": "u32", "default": 0, "access": "readonly", "description": "Burst or tuning requests refused because their time had passed"},
@@ -231,7 +252,11 @@
       {"id": "rx_blocks", "type": "u32", "default": 0, "access": "readonly", "description": "Receive blocks delivered on rx0"},
       {"id": "tx_underflows", "type": "u32", "default": 0, "access": "readonly", "description": "Transmit blocks that arrived after their air time"},
       {"id": "rx_overflows", "type": "u32", "default": 0, "access": "readonly", "description": "Blocks lost because rx0 or the transmit hold queue was full"},
-      {"id": "tx_discarded", "type": "u32", "default": 0, "access": "readonly", "description": "Transmit blocks discarded: radio silence, reset, stop, unknown burst or bad block"}
+      {"id": "tx_discarded", "type": "u32", "default": 0, "access": "readonly", "description": "Transmit blocks discarded: radio silence, reset, stop, unknown burst or bad block"},
+      {"id": "strobes", "type": "u32", "default": 0, "access": "readonly", "description": "Strobes received (mgmt.strobe and the periodic source)"},
+      {"id": "strobe_timeouts", "type": "u32", "default": 0, "access": "readonly", "description": "Strobed bursts dropped because no strobe came in time"},
+      {"id": "policy_actions", "type": "u32", "default": 0, "access": "readonly", "description": "Bursts stopped or channels reset by the error reaction policy"},
+      {"id": "agc_changes", "type": "u32", "default": 0, "access": "readonly", "description": "Gain changes made by the simulated automatic gain control"}
     ],
     "implementations": [
       {
@@ -254,6 +279,7 @@
           {"port": "tuning_lock_gain", "context": "xcvr"},
           {"port": "mgmt_reset", "context": "xcvr"},
           {"port": "mgmt_silence", "context": "xcvr"},
+          {"port": "mgmt_strobe", "context": "xcvr"},
           {"port": "time_call", "context": "xcvr"}
         ]
       },
@@ -277,6 +303,7 @@
           {"port": "tuning_lock_gain", "context": "xcvr"},
           {"port": "mgmt_reset", "context": "xcvr"},
           {"port": "mgmt_silence", "context": "xcvr"},
+          {"port": "mgmt_strobe", "context": "xcvr"},
           {"port": "time_call", "context": "xcvr"}
         ]
       }

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
-from agent_support import binding_of, conn_of, dep_of, load
+from agent_support import approve, binding_of, conn_of, dep_of, load
 from jsonschema import Draft202012Validator
 
 from wf.agent import tools
@@ -379,6 +379,7 @@ def test_apply_writes_model_backup_and_audit(make_kernel, project: Path) -> None
     with pytest.raises(ToolError) as err:
         k.call("apply_proposal", {"id": p["id"], "approved_by": "   "})
     assert err.value.code == "not_permitted" and project.read_bytes() == original
+    approve(k, p["id"], "Reviewer One")
     result = k.call("apply_proposal", {"id": p["id"], "approved_by": "Reviewer One"})
     assert result["status"] == "applied" and result["approved_by"] == "Reviewer One"
     assert conn_of(load(project), "c_app_mac")["queue_depth"] == 128
@@ -396,6 +397,7 @@ def test_apply_revalidates_and_refuses_new_errors(make_kernel, project: Path) ->
     k = make_kernel(allow_apply=True)
     original = project.read_bytes()
     p = k.call("bind_transport", {"deployment": "zcu102", "connection_id": "c_app_mac", "transport": "rpmsg"})
+    approve(k, p["id"])
     with pytest.raises(ToolError) as err:
         k.call("apply_proposal", {"id": p["id"], "approved_by": "me"})
     assert err.value.code == "validation_failed" and "E-LINK-01" in err.value.message
@@ -412,6 +414,7 @@ def test_stale_proposal_is_refused(make_kernel, project: Path) -> None:
     conn_of(model, "c_mac_app")["queue_depth"] = 7           # someone edits the model after the proposal
     project.write_text(json.dumps(model, indent=2), encoding="utf-8")
     edited = project.read_bytes()
+    approve(k, p["id"])
     with pytest.raises(ToolError) as err:
         k.call("apply_proposal", {"id": p["id"], "approved_by": "me"})
     assert err.value.code == "stale_proposal"
@@ -426,6 +429,7 @@ def test_whitespace_only_edit_does_not_make_a_proposal_stale(make_kernel, projec
     k = make_kernel(allow_apply=True)
     p = k.call("set_connection_qos", {"connection_id": "c_app_mac", "queue_depth": 128})
     project.write_text(json.dumps(load(project), indent=4), encoding="utf-8")      # same content, other layout
+    approve(k, p["id"])
     assert k.call("apply_proposal", {"id": p["id"], "approved_by": "me"})["status"] == "applied"
 
 
@@ -437,6 +441,7 @@ def test_tampered_proposal_file_is_refused(make_kernel, project: Path) -> None:
     stored["resulting_model"]["id"] = "Hijacked"
     path.write_text(json.dumps(stored), encoding="utf-8")
     original = project.read_bytes()
+    approve(k, p["id"])
     with pytest.raises(ToolError) as err:
         k.call("apply_proposal", {"id": p["id"], "approved_by": "me"})
     assert err.value.code == "conflict" and project.read_bytes() == original
@@ -447,11 +452,13 @@ def test_apply_user_patch_and_stale_file(make_kernel, user_file: Path) -> None:
     args = {"component": "MacScheduler", "file": "MacScheduler_linux_c.c", "unified_diff": PATCH}
     p = k.call("propose_user_patch", args)
     user_file.write_text(USER_C + "\n/* edited */\n", encoding="utf-8")
+    approve(k, p["id"])
     with pytest.raises(ToolError) as err:
         k.call("apply_proposal", {"id": p["id"], "approved_by": "me"})
     assert err.value.code == "stale_proposal"
     user_file.write_text(USER_C, encoding="utf-8")
     p2 = k.call("propose_user_patch", args)
+    approve(k, p2["id"])
     done = k.call("apply_proposal", {"id": p2["id"], "approved_by": "me"})
     assert "malloc(16)" in user_file.read_text(encoding="utf-8")
     assert (user_file.parents[2] / done["backup"]).read_text(encoding="utf-8") == USER_C
@@ -716,6 +723,7 @@ def test_kernel_never_writes_outside_the_project(make_kernel, project: Path, tmp
     before = {p for p in tmp_path.rglob("*") if project.parent not in p.parents and p != project.parent}
     k = make_kernel(allow_apply=True)
     p = k.call("set_connection_qos", {"connection_id": "c_app_mac", "queue_depth": 128})
+    approve(k, p["id"])
     k.call("apply_proposal", {"id": p["id"], "approved_by": "me"})
     k.call("run_checks")
     after = {p for p in tmp_path.rglob("*") if project.parent not in p.parents and p != project.parent}

@@ -11,7 +11,7 @@ import random
 from pathlib import Path
 
 import pytest
-from agent_support import REF_MODEL
+from agent_support import REF_MODEL, approve
 
 import wf.cli as cli
 from wf.agent import jsonfmt
@@ -44,6 +44,7 @@ def test_one_value_change_is_a_one_line_diff_of_the_hand_formatted_model(project
         "the reference model is expected to keep short objects on one line"
     kernel = make_kernel(allow_apply=True)
     pid = kernel.call("set_property", {"instance_id": "app", "property": "total_pdus", "value": 3000})["id"]
+    approve(kernel, pid)
     result = kernel.call("apply_proposal", {"id": pid, "approved_by": "Reviewer"})
     after = project.read_text(encoding="utf-8")
     assert result["layout_kept"] is True and result["lines_changed"] == {"removed": 1, "added": 1}
@@ -73,6 +74,7 @@ def test_structural_edits_touch_only_their_own_lines(project: Path, make_kernel)
     pid = kernel.call("add_instance", {"instance_id": "app2", "component": "AppSource"})["id"]
     pid = kernel.call("connect_ports", {"from": "app2.tx", "to": "mac.from_app", "connection_id": "c_app2_mac",
                                         "proposal_id": pid})["id"]
+    approve(kernel, pid)
     result = kernel.call("apply_proposal", {"id": pid, "approved_by": "Reviewer", "accept_new_errors": True})
     after = project.read_text(encoding="utf-8")
     changed = diff_lines(before, after)
@@ -97,6 +99,7 @@ def test_removing_an_element_removes_its_lines_only(project: Path, make_kernel) 
     before = project.read_text(encoding="utf-8")
     kernel = make_kernel(allow_apply=True)
     pid = kernel.call("disconnect", {"connection_id": "c_mac_phy"})["id"]
+    approve(kernel, pid)
     kernel.call("apply_proposal", {"id": pid, "approved_by": "Reviewer", "accept_new_errors": True})
     changed = diff_lines(before, project.read_text(encoding="utf-8"))
     assert changed and all(line.startswith("-") and "c_mac_phy" in line for line in changed), changed

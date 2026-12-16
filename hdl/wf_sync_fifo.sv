@@ -51,6 +51,12 @@ module wf_sync_fifo #(
         wf_sync_fifo__DEPTH_must_be_a_power_of_two_at_least_2 u_bad_parameter ();
 `endif
     end
+    if (REG_READ < -1 || REG_READ > 1) begin : g_bad_reg_read
+        $error("wf_sync_fifo: REG_READ must be -1 (automatic), 0 (combinational) or 1 (registered)");
+`ifndef VERILATOR
+        wf_sync_fifo__REG_READ_must_be_minus_1_0_or_1 u_bad_parameter ();
+`endif
+    end
 
     logic [WIDTH-1:0] mem [DEPTH];
     logic [ADDR_W:0]  wr_ptr_q;

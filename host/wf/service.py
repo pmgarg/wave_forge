@@ -1085,6 +1085,22 @@ class StudioService:
     def agent_proposal(self, body: dict) -> dict:
         return {"proposal": self._proposal_card(self._load_proposal(self._proposal_id(body)), self._current_digest())}
 
+    def _agent_grant(self, pid: str, approved_by: str, expected: str | None) -> None:
+        """Record the Studio user's approval of proposal ``pid`` (WF-SEC-06). Raises ``ApiError``."""
+        from wf.agent import approvals
+        from wf.agent.project import PathRejected
+        kernel, _assistant = self._agent_kernels()
+        try:
+            proposal = self._load_proposal(pid)
+        except ApiError as exc:
+            raise ApiError(exc.status, f"agent_{exc.code}", exc.message) from None
+        try:
+            approvals.grant(kernel.project, proposal, approved_by, "studio", expected)
+        except approvals.ApprovalError as exc:
+            raise ApiError(409, f"agent_{exc.code}", exc.message) from None
+        except (OSError, PathRejected) as exc:
+            raise ApiError(409, "agent_approval_failed", f"the approval could not be recorded: {exc}") from None
+
     def agent_apply(self, body: dict) -> dict:
         """Apply one proposal. The click in the Studio is the approval: it must arrive as approved=true."""
         pid = self._proposal_id(body)
@@ -1098,19 +1114,15 @@ class StudioService:
         if expected is not None and (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)):
             raise ApiError(400, "bad_request", "'content_sha256' must be the sha256 shown on the proposal card")
         args = {"id": pid, "approved_by": "studio user"}
-        # AGENT-SEC hook (WF-SEC-06): the click is recorded as a human approval bound to the proposal content
-        # (to the content the card showed when the browser sends content_sha256); apply refuses without it.
-        kernel, _assistant = self._agent_kernels()
-        from wf.agent import approvals
-        try:
-            approvals.grant(kernel.project, self._load_proposal(pid), args["approved_by"], "studio", expected)
-        except approvals.ApprovalError as exc:
-            return {"applied": False, "message": exc.message, "code": f"agent_{exc.code}"}
         if accept:
             # The user ticked "I have made this state safe or accept the risk" for a proposal that needs it.
             args["accept_shared_state"] = True
         with self._save_lock:
             try:
+                # AGENT-SEC hook (WF-SEC-06): the click is recorded as a human approval bound to the proposal
+                # content (exactly the content the card showed when the browser sends content_sha256); the
+                # kernel refuses to apply without it.
+                self._agent_grant(pid, args["approved_by"], expected)
                 result = self._agent_call("apply_proposal", args)
             except ApiError as exc:
                 if exc.status == 400:
@@ -1311,7 +1323,7 @@ class StudioService:
                 "id": str(doc.get("id") or path.stem)[:64], "file": path.name,
                 "title": str(doc.get("title", model.get("id", path.stem)))[:120],
                 "description": str(doc.get("description", model.get("description", "")))[:800],
-                "thumbnail": {"domains": [str(d) for d in thumb.get("domains", []) if d in ("linux", "rtos", "fpga")],
+                "thumbnail": {"domains": [str(d) for d in thumb.get("domains", []) if d in ("linux", "rtos", "fpga", "baremetal")],
                               "chain": [str(c)[:40] for c in thumb.get("chain", [])][:12] if isinstance(thumb.get("chain", []), list) else []},
                 "keywords": [str(k)[:32].lower() for k in doc.get("keywords", [])][:24] if isinstance(doc.get("keywords", []), list) else [],
                 "counts": {"components": len(model["components"]), "instances": len(model["assembly"]["instances"]),

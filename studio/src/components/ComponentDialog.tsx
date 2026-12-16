@@ -10,7 +10,7 @@ import type { Component, ComponentKind, Diagnostic, Implementation, Interface, M
 
 interface Draft { comp: Component; portOrigin: (string | null)[]; implOrigin: (string | null)[] }
 
-const softwareDefaults = (kind: TargetKind) => (kind === "rtos"
+const softwareDefaults = (kind: TargetKind) => (kind === "rtos" || kind === "baremetal"
   ? { priority: 5, stack_bytes: 8192, memory_profile: "NO_HEAP" as const }
   : { priority: 20, stack_bytes: 65536, memory_profile: "NO_HEAP" as const });
 
@@ -159,7 +159,7 @@ function ImplementationCard({ impl, comp, interfaces, onChange, onRemove, canRem
           <TextField value={impl.id} mono check={idCheck(comp.implementations.filter((i) => i !== impl).map((i) => i.id), "implementation")}
             onCommit={(next) => onChange((i) => { i.id = next; })} /></label>
         <label className="stack"><span className="cap">target</span>
-          <Select value={impl.target_kind} testId="impl-target" options={[{ value: "linux" }, { value: "rtos" }, { value: "fpga" }]}
+          <Select value={impl.target_kind} testId="impl-target" options={[{ value: "linux" }, { value: "rtos" }, { value: "baremetal" }, { value: "fpga" }]}
             onChange={(next) => onChange((i) => {
               const kind = next as TargetKind;
               const wasFpga = i.target_kind === "fpga";
@@ -205,7 +205,8 @@ function ImplementationCard({ impl, comp, interfaces, onChange, onRemove, canRem
                 (i.contexts ??= []).push({ id: uniqueId("ctx", (i.contexts ?? []).map((c) => c.id)), priority: defaults.priority, stack_bytes: defaults.stack_bytes });
               })}>Add context</button></div>
             <table className="table edit-table">
-              <thead><tr><th>id</th><th>priority</th><th>stack bytes</th><th /></tr></thead>
+              <thead><tr><th>id</th><th>priority</th><th>stack bytes</th>
+                <th title="handlers of this context may wait (wf_sleep_us); on bare metal at most one context per process (E-BM-01)">blocking</th><th /></tr></thead>
               <tbody>
                 {contexts.map((ctx, index) => (
                   <tr key={index}>
@@ -218,10 +219,12 @@ function ImplementationCard({ impl, comp, interfaces, onChange, onRemove, canRem
                       })} /></td>
                     <td><NumberField value={ctx.priority} min={0} max={99} onCommit={(next) => onChange((i) => { if (next !== undefined) i.contexts![index].priority = next; })} /></td>
                     <td><NumberField value={ctx.stack_bytes} min={1024} max={16777216} onCommit={(next) => onChange((i) => { if (next !== undefined) i.contexts![index].stack_bytes = next; })} /></td>
+                    <td><input type="checkbox" data-testid="ctx-blocking" checked={ctx.blocking === true} title="blocking"
+                      onChange={(e) => { const on = e.target.checked; onChange((i) => { if (on) i.contexts![index].blocking = true; else delete i.contexts![index].blocking; }); }} /></td>
                     <td><RemoveButton title="remove context" onClick={() => onChange((i) => { i.contexts!.splice(index, 1); })} /></td>
                   </tr>
                 ))}
-                {contexts.length === 0 ? <tr><td colSpan={4} className="muted">A software implementation needs at least one context.</td></tr> : null}
+                {contexts.length === 0 ? <tr><td colSpan={5} className="muted">A software implementation needs at least one context.</td></tr> : null}
               </tbody>
             </table>
             <div className="sub-head"><span title="A push port has one handler. A request/reply or operations port has one per operation: <port>_<operation> where the component serves it, <port>_<operation>_reply where it calls.">Port handlers (which context runs each receiving port)</span></div>
@@ -475,7 +478,7 @@ export function ComponentDialog({ componentId }: { componentId: string | null })
 
           <div className="sub-head impl-title"><span>Implementations</span>
             <span className="inline">
-              {(["linux", "rtos", "fpga"] as TargetKind[]).map((kind) => (
+              {(["linux", "rtos", "baremetal", "fpga"] as TargetKind[]).map((kind) => (
                 <button type="button" className="link-btn" key={kind} data-testid={`add-impl-${kind}`} onClick={() => change((d) => {
                   d.comp.implementations.push(newImplementation(kind, d.comp, model.interfaces));
                   d.implOrigin.push(null);

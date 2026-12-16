@@ -4,6 +4,8 @@
  * header, decodes into a block of the ingress pool and queues the block for
  * the destination context under the connection's overflow policy. */
 #include "wf_internal.h"
+#include "wf/wf_time_ext.h"   /* WINNF-TIME2: ns frame stamps */
+#include "wf_time_internal.h"
 
 #define WF_INGRESS_MAGIC 0x5746494Eu /* "WFIN" */
 
@@ -139,7 +141,18 @@ static wf_status poll_locked(wf_ingress_impl *g, uint32_t max_msgs, uint32_t *do
             continue;
         }
         (void)wf_pool_mark_committed_(&g->mq.pool, block);
-        st = wf_mq_enqueue_(&g->mq, block, wf_rd_u64le(frame + 16));
+        /* WINNF-TIME2: the sender's stamp, with nanoseconds when the header carries them
+         * (WF_FRAME_F_STAMP_NS); else microseconds as before (a value above the tag's 54 bits
+         * of microseconds, 570 years, is held at the largest). */
+        uint64_t tag = wf_rd_u64le(frame + 16);
+        wf_time stamp;
+        if ((wf_rd_u32le(frame + 12) & WF_FRAME_F_STAMP_NS) != 0u &&
+            wf_frame_stamp_read(frame, len, &stamp) == WF_OK && stamp.ns >= 0) {
+            tag = wf_tag_from_ns_((uint64_t)stamp.ns);
+        } else if (tag > WF_TAG_US_MASK) {
+            tag = WF_TAG_US_MASK;
+        }
+        st = wf_mq_enqueue_(&g->mq, block, tag);
         if (st == WF_OK) {
             if (done != NULL) {
                 (*done)++;

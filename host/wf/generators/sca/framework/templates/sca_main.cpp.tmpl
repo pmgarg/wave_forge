@@ -177,6 +177,38 @@ void report_adapters(wfgen_json &json) {
     wfgen_json_close(&json);
 }
 
+// WP-F: the control link to each remote process (none: no member).
+void report_remote_processes(wfgen_json &json) {
+    if (fw::remoteProcessCount() == 0) {
+        return;
+    }
+    wfgen_json_key(&json, "remote_processes");
+    wfgen_json_open(&json);
+    fw::RemoteLinkInfo info = {};
+    for (std::size_t i = 0; fw::remoteLinkInfo(i, info); i++) {
+        wfgen_json_key(&json, info.process);
+        wfgen_json_open(&json);
+        wfgen_json_key(&json, "domain");
+        wfgen_json_string(&json, info.domain);
+        wfgen_json_key(&json, "peer_state");
+        wfgen_json_string(&json, info.peerState);
+        wfgen_json_key(&json, "lost");
+        wfgen_json_bool(&json, info.lost);
+        wfgen_json_key(&json, "sent");
+        wfgen_json_u64(&json, info.sent);
+        wfgen_json_key(&json, "received");
+        wfgen_json_u64(&json, info.received);
+        wfgen_json_key(&json, "malformed");
+        wfgen_json_u64(&json, info.malformed);
+        wfgen_json_key(&json, "timeouts");
+        wfgen_json_u64(&json, info.timeouts);
+        wfgen_json_key(&json, "refused");
+        wfgen_json_u64(&json, info.refused);
+        wfgen_json_close(&json);
+    }
+    wfgen_json_close(&json);
+}
+
 bool report(const char *run_id, const char *application_name) {
     const std::uint64_t violations = wf_heap_violations();
     char reason[WF_RESULT_REASON_MAX] = "";
@@ -225,6 +257,7 @@ bool report(const char *run_id, const char *application_name) {
         wfgen_json_string(&json, g_failed_reason);
     }
     report_adapters(json);
+    report_remote_processes(json);   // WP-F hook
     wfgen_json_close(&json);
     wf_assembly_report(&json);
     wfgen_json_close(&json);
@@ -320,7 +353,9 @@ int run(const Options &opt, const char *run_id) {
     if (ok) {
         // WP-F hook: also returns when a component of a remote process requests stop.
         const wf_status st = fw::waitAcrossProcesses(wf_assembly_app, opt.duration_ms);
-        (void)step("wait", st == WF_OK || st == WF_TIMEOUT, st, "wf_app_wait");
+        (void)step("wait", st == WF_OK || st == WF_TIMEOUT, st,
+                   fw::remoteProcessLost() ? "a remote process is gone (no heartbeat or no reply on its control link)"
+                                           : "wf_app_wait");
         // Orderly stop under `wf run` (--linger-ms N), as wf_@PROCESS@ does it. Not with remote components:
         // their process stays up until this one stops and releases them in order (WP-F hook).
         if (opt.linger_ms != 0 && wf_app_wait_reason() != WF_WAIT_SIGNAL && !fw::remoteControlActive()) {

@@ -392,6 +392,8 @@ static wf_status shm_init(void *state, const wf_transport_config *cfg)
                    s->name, (unsigned long)holder_pid);
         }
         s->magic = 0u;
+        s->map_lock_ready = false;   /* R20: nothing else holds the lock of a failed init */
+        wf_osal_lock_destroy(&s->map_lock);
     }
     return st;
 }

@@ -169,3 +169,25 @@ def test_rules_do_not_touch_other_kinds(tmp_path):
     for dep in ("host_linux", "host_split", "host_full", "zcu102"):
         _, diags = compiler.validate_model_file(ref, dep)
         assert not [d for d in diags.items if d.rule_id.startswith("E-BM-")]
+
+
+# --------------------------------------------------------------------------- E-BM-04 / I-BM-01
+
+def _with_contexts(total: int) -> dict:
+    m = model()
+    impl = mac_impl(m)
+    impl["contexts"] += [{"id": f"aux{i}", "priority": 3, "stack_bytes": 4096} for i in range(total - 1)]
+    return m
+
+
+def test_task_table_limit_counts_the_io_poller(tmp_path):
+    # 64 contexts plus the wf_io poller of the shm_ring links into the MAC: 65 tasks.
+    found = errors(check(tmp_path, _with_contexts(64)), "E-BM-04")
+    assert len(found) == 1 and "65 tasks (64 contexts and the wf_io poller" in found[0].message
+    assert not errors(check(tmp_path, _with_contexts(63)), "E-BM-04")
+
+
+def test_one_stack_note(tmp_path):
+    notes = [d for d in check(tmp_path, model()) if d.rule_id == "I-BM-01"]
+    assert len(notes) == 1 and notes[0].severity == "info"
+    assert "one stack" in notes[0].message and "8192 bytes" in notes[0].message

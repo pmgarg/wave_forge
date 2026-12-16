@@ -54,8 +54,14 @@ public:
     const char *remoteComponent(std::size_t i) const noexcept { return i < count_ ? ids_[i] : nullptr; }
     bool hosts(const char *identifier) const noexcept;
 
-    // One request and its reply; the status of the link (WF_TIMEOUT when nothing came back).
+    // One request and its reply; the status of the link: WF_TIMEOUT when nothing came back,
+    // WF_UNAVAILABLE when the remote process is gone (its heartbeat on the link stopped, or it
+    // closed its end). Either marks the link lost: later calls are refused at once
+    // (WF_UNAVAILABLE), so a dead remote process costs one timeout at most.
     wf_status call(wf_ctl_msg &request, wf_ctl_msg &reply) noexcept;
+    bool lost() const noexcept { return lost_; }
+    // Ticks the link's heartbeat: the remote process's liveness (wf_peer_state).
+    wf_peer_state peer() noexcept { return isOpen() ? wf_ctl_link_peer(&client_.link) : WF_PEER_UNSUPPORTED; }
     // Asks the remote process to end its run (wf_app_request_stop there).
     wf_status shutdown() noexcept;
 
@@ -65,6 +71,7 @@ public:
 private:
     wf_ctl_client client_ = {};
     std::uint64_t timeout_us_ = 2000000u;
+    bool lost_ = false;
     char process_[WF_CTL_NAME_MAX + 1] = {};
     char domain_[WF_CTL_NAME_MAX + 1] = {};
     char names_[WF_CTL_VALUE_MAX] = {};
@@ -89,7 +96,11 @@ public:
     // configure: each entry is one request; an entry the remote side refuses gets `invalid`.
     // None applied: INVALID_CONFIGURATION; some: PARTIAL_CONFIGURATION.
     CF::Status configure(CF::Properties &configProperties) noexcept override;
-    // query: each entry is one request (a zero-length query is not offered: UNKNOWN_PROPERTIES).
+    // query: each entry is one request. A zero-length query asks for every property of kind
+    // query, as the local adapters do: one request per property (by index), entries filled in
+    // table order up to the capacity (more: INSUFFICIENT_CAPACITY), each with its id, type and
+    // value. The ids point into this proxy's storage, valid until its next zero-length query.
+    // A value larger than WF_CTL_VALUE_MAX cannot cross the link: that entry is `invalid`.
     CF::Status query(CF::Properties &configProperties) noexcept override;
     CF::Status runTest(std::uint32_t testid, CF::Properties &testValues) noexcept override;
 
@@ -106,8 +117,12 @@ public:
     };
     const LifecycleCalls &lifecycleCalls() const noexcept { return calls_; }
 
+    static constexpr std::size_t MAX_QUERY_ALL = 32;   // ids a zero-length query can return
+
 private:
     wf_status lifecycle(wf_ctl_op op) noexcept;
+    CF::Status queryAll(CF::Properties &configProperties) noexcept;
+    bool fill(CF::DataType &entry, bool &small) noexcept;   // entry <- reply_ (type set by the caller)
 
     ControlLink *link_;
     const char *identifier_;
@@ -118,6 +133,7 @@ private:
     LifecycleCalls calls_ = {0, 0, 0, 0};
     wf_ctl_msg request_ = {};
     wf_ctl_msg reply_ = {};
+    char property_ids_[MAX_QUERY_ALL][WF_CTL_NAME_MAX + 1] = {};
 };
 
 }  // namespace framework

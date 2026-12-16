@@ -61,7 +61,9 @@ def register(subparsers) -> None:
     p.add_argument("--sca", action="store_true",
                    help="run the process that has one under the SCA framework facade (wf_<process>_sca, built "
                         "with the sca backend): DomainManager, ApplicationFactory.create, ApplicationManager "
-                        "start, stop and releaseObject drive the components through their SCA adapters")
+                        "start, stop and releaseObject drive the components through their SCA adapters; an "
+                        "RTOS-simulator process of the deployment runs with --control and its components are "
+                        "driven over the control link (WP-F)")
     p.add_argument("--json", action="store_true", help="print the full merged report as JSON")
     p.add_argument("--verbose", action="store_true", help="do not pass --quiet to the processes")
     p.set_defaults(func=cmd_run)

@@ -8,7 +8,7 @@ import { Button } from "../widgets";
 import type { Component, ComponentKind, TargetKind } from "../types";
 
 const KINDS: ComponentKind[] = ["application", "device", "service"];
-const TARGETS: TargetKind[] = ["linux", "rtos", "fpga"];
+const TARGETS: TargetKind[] = ["linux", "rtos", "baremetal", "fpga"];   // BAREMETAL
 
 function PaletteItem({ component, source, title, onAdd, onEdit, onRemove }: {
   component: Component; source: "model" | "library"; title?: string; onAdd: () => void; onEdit?: () => void; onRemove?: () => void;

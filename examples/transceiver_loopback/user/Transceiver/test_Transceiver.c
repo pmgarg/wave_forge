@@ -63,6 +63,18 @@ static uint32_t events_of(uint8_t kind)
     return hits;
 }
 
+static const XcvrEvent *last_event_of(uint8_t kind)
+{
+    for (uint32_t i = Transceiver_harness_events_count(); i > 0u; i--) {
+        const XcvrEvent *ev = Transceiver_harness_events_at(i - 1u);
+        if (ev != NULL && ev->kind == kind) {
+            return ev;
+        }
+    }
+    static const XcvrEvent none;   /* a zero event, so a failed check does not crash the test */
+    return &none;
+}
+
 static void send_block(uint32_t burst_id, uint32_t index)
 {
     static XcvrSampleBlock blk;   /* static: large, and the harness runs in one thread */
@@ -175,8 +187,8 @@ static void test_now_relative_and_absolute_bursts(void)
     WF_TEST_CHECK(last_error()->code == XCVR_ERR_OVERLAP && last_error()->detail == 3u);
     create(5u, 1u, XCVR_WHEN_ABSOLUTE, T0 + 10 * MS + 100 * US, 0u, 512u);   /* receive: other direction */
     WF_TEST_CHECK(last_create_ack()->status == 0);
-    create(6u, 0u, XCVR_WHEN_STROBED, 0u, 0u, 512u);
-    WF_TEST_CHECK(last_create_ack()->status == XCVR_ST_UNSUPPORTED && last_error()->code == XCVR_ERR_UNSUPPORTED);
+    create(6u, 0u, XCVR_WHEN_STROBED, 0u, 0u, 512u);                    /* start known at the strobe */
+    WF_TEST_CHECK(last_create_ack()->status == 0 && last_create_ack()->planned_start_ns == 0u);
     create(3u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 50 * MS, 0u, 512u);           /* id already live */
     WF_TEST_CHECK(last_create_ack()->status == XCVR_ST_BAD_PARAM);
 }
@@ -285,8 +297,20 @@ static void test_reset_aborts_everything(void)
     WF_TEST_CHECK(events_of(XCVR_EV_TX_STARTED) == 1u);
     memset(&rst, 0, sizeof rst);
     Transceiver_harness_inject_mgmt_reset(&rst);
-    WF_TEST_CHECK(events_of(XCVR_EV_RESET) == 1u && events_of(XCVR_EV_TX_STOPPED) == 1u);
+    WF_TEST_CHECK(events_of(XCVR_EV_TX_STOPPED) == 1u);
+    WF_TEST_CHECK(events_of(XCVR_EV_RESET) == 0u);                        /* RESETTING for 10 us */
+    WF_TEST_CHECK(Transceiver_get_tx_state(Transceiver_harness_self()) == XCVR_STATE_RESETTING);
+    WF_TEST_CHECK(Transceiver_get_rx_state(Transceiver_harness_self()) == XCVR_STATE_RESETTING);
     WF_TEST_CHECK(Transceiver_get_tx_discarded(Transceiver_harness_self()) == 1u);
+    create(25u, 1u, XCVR_WHEN_ABSOLUTE, T0 + 50 * MS, 0u, 512u);          /* refused while resetting */
+    WF_TEST_CHECK(last_create_ack()->status == XCVR_ST_BUSY && last_error()->code == XCVR_ERR_BUSY);
+    tick(T0 + 2 * MS + 10 * US);
+    WF_TEST_CHECK(events_of(XCVR_EV_RESET) == 0u);
+    tick(T0 + 2 * MS + 11 * US);                                          /* reset done */
+    WF_TEST_CHECK(events_of(XCVR_EV_RESET) == 1u);
+    WF_TEST_CHECK(last_event_of(XCVR_EV_RESET)->time_ns == T0 + 2 * MS + 11 * US);
+    WF_TEST_CHECK(last_event_of(XCVR_EV_RESET)->channel_mask == 0x01u);
+    WF_TEST_CHECK(Transceiver_get_tx_state(Transceiver_harness_self()) == XCVR_STATE_IDLE);
     tick(T0 + 3 * MS);
     WF_TEST_CHECK(Transceiver_harness_rx0_count() == 0u);
     create(16u, 0u, XCVR_WHEN_RELATIVE, 0u, 0u, 512u);                    /* no previous burst after reset */
@@ -377,6 +401,488 @@ static void test_channel_group_state(void)
     WF_TEST_CHECK(Transceiver_get_tx_state(self) == XCVR_STATE_IDLE);
 }
 
+/* ---- second slice: strobes, channels, state machine, error policy, AGC ------------------- */
+static void create_on(uint32_t id, uint8_t direction, uint8_t mask, uint8_t when, uint64_t start_ns,
+                      uint64_t delay_ns, uint32_t length)
+{
+    XcvrBurstReq req;
+    memset(&req, 0, sizeof req);
+    req.burst_id = id;
+    req.direction = direction;
+    req.channel_mask = mask;
+    req.when = when;
+    req.start_ns = start_ns;
+    req.delay_ns = delay_ns;
+    req.length_samples = length;
+    req.tuning_preset = XCVR_NO_PRESET;
+    Transceiver_harness_inject_burst_create(&req);
+}
+
+static void strobe(uint8_t mask, uint64_t time_ns)
+{
+    XcvrStrobe st;
+    memset(&st, 0, sizeof st);
+    st.channel_mask = mask;
+    st.time_ns = time_ns;
+    Transceiver_harness_inject_mgmt_strobe(&st);
+}
+
+/* A block of channel ch whose every I and Q sample is +-peak (the level the AGC sees). */
+static void send_block_on(uint32_t burst_id, uint8_t ch, uint32_t index, int16_t peak)
+{
+    static XcvrSampleBlock blk;
+    memset(&blk, 0, sizeof blk);
+    blk.channel = ch;
+    blk.burst_id = burst_id;
+    blk.block_seq = index;
+    blk.first_sample = (uint64_t)index * 256u;
+    blk.count = 256u;
+    for (uint32_t i = 0; i < 512u; i++) {
+        blk.iq[i] = (int16_t)((i & 1u) != 0u ? -peak : peak);
+    }
+    blk.iq[0] = (int16_t)(1000 + ch);   /* marks the channel (below the peak) */
+    Transceiver_harness_inject_tx0(&blk);
+}
+
+static uint32_t errors_of(uint16_t code)
+{
+    uint32_t hits = 0u;
+    for (uint32_t i = 0; i < Transceiver_harness_errors_count(); i++) {
+        if (Transceiver_harness_errors_at(i)->code == code) {
+            hits++;
+        }
+    }
+    return hits;
+}
+
+static void test_strobed_burst_starts_at_strobe_plus_delay(void)
+{
+    XcvrTimeQuery q;
+    up();
+    create(40u, 0u, XCVR_WHEN_STROBED, 0u, 2 * MS, 512u);
+    WF_TEST_CHECK(last_create_ack()->status == 0 && last_create_ack()->planned_start_ns == 0u);
+    send_block(40u, 0u);                                                  /* no start yet: not accepted */
+    WF_TEST_CHECK(last_error()->code == XCVR_ERR_UNKNOWN_BURST);
+    tick(T0 + 1 * MS);
+    WF_TEST_CHECK(events_of(XCVR_EV_TX_STARTED) == 0u);
+    strobe(0x01u, 0u);                                                    /* now: T0 + 1 ms */
+    WF_TEST_CHECK(events_of(XCVR_EV_STROBE) == 1u && last_event_of(XCVR_EV_STROBE)->time_ns == T0 + 1 * MS);
+    WF_TEST_CHECK(Transceiver_get_strobes(Transceiver_harness_self()) == 1u);
+    send_block(40u, 0u);
+    send_block(40u, 1u);
+    tick(T0 + 3 * MS - 1u);
+    WF_TEST_CHECK(events_of(XCVR_EV_TX_STARTED) == 0u);
+    tick(T0 + 3 * MS);
+    WF_TEST_CHECK(events_of(XCVR_EV_TX_STARTED) == 1u && last_event_of(XCVR_EV_TX_STARTED)->time_ns == T0 + 3 * MS);
+    tick(T0 + 3 * MS + 20 * US);
+    WF_TEST_CHECK(Transceiver_harness_rx0_count() == 1u && Transceiver_harness_rx0_at(0)->time_ns == T0 + 3 * MS + 20 * US);
+    memset(&q, 0, sizeof q);
+    q.which = 2u;                                                         /* time of the last strobe */
+    Transceiver_harness_inject_time_call(&q);
+    WF_TEST_CHECK(Transceiver_harness_time_call_reply_at(0)->valid);
+    WF_TEST_CHECK(Transceiver_harness_time_call_reply_at(0)->time_ns == T0 + 1 * MS);
+    create(41u, 0u, XCVR_WHEN_RELATIVE, 0u, 2 * MS, 512u);                /* relative to the strobed one */
+    WF_TEST_CHECK(last_create_ack()->status == 0 && last_create_ack()->planned_start_ns == T0 + 5 * MS + 512 * US);
+}
+
+static void test_strobe_capture_time_late_and_future(void)
+{
+    up();
+    create(42u, 0u, XCVR_WHEN_STROBED, 0u, 2 * MS, 256u);
+    strobe(0x01u, T0 + 1u);                                               /* in the future: refused */
+    WF_TEST_CHECK(last_error()->code == XCVR_ERR_BAD_PARAM && last_error()->detail == 1u);
+    WF_TEST_CHECK(Transceiver_get_strobes(Transceiver_harness_self()) == 0u && events_of(XCVR_EV_STROBE) == 0u);
+    strobe(0x01u, T0 - 500 * US);                                         /* captured 500 us ago */
+    tick(T0 + 1500 * US);
+    WF_TEST_CHECK(events_of(XCVR_EV_TX_STARTED) == 1u && last_event_of(XCVR_EV_TX_STARTED)->time_ns == T0 + 1500 * US);
+
+    create(43u, 1u, XCVR_WHEN_STROBED, 0u, 10 * US, 256u);               /* receive, 10 us after the strobe */
+    set_clock(T0 + 2 * MS);
+    strobe(0x00u, T0 + 2 * MS - 20 * US);                                 /* captured 20 us ago: too late */
+    WF_TEST_CHECK(last_error()->code == XCVR_ERR_LATE_START && last_error()->burst_id == 43u);
+    WF_TEST_CHECK(last_error()->detail == 10 * US);
+    WF_TEST_CHECK(Transceiver_get_late_requests(Transceiver_harness_self()) == 1u);
+    tick(T0 + 3 * MS);
+    WF_TEST_CHECK(events_of(XCVR_EV_RX_STARTED) == 0u);
+}
+
+static void test_strobe_matches_channels_and_overlap(void)
+{
+    up();
+    WF_TEST_STATUS(Transceiver_harness_configure_tx_channels(2u), WF_OK);
+    create_on(44u, 0u, 0x02u, XCVR_WHEN_STROBED, 0u, 2 * MS, 512u);       /* waits on channel 1 */
+    strobe(0x01u, 0u);                                                    /* a strobe on channel 0 only */
+    tick(T0 + 5 * MS);
+    WF_TEST_CHECK(events_of(XCVR_EV_TX_STARTED) == 0u);
+    create_on(45u, 0u, 0x02u, XCVR_WHEN_ABSOLUTE, T0 + 7 * MS, 0u, 512u);
+    WF_TEST_CHECK(last_create_ack()->status == 0);
+    strobe(0x02u, 0u);                                                    /* 44 would start at 7 ms: overlap */
+    WF_TEST_CHECK(last_error()->code == XCVR_ERR_OVERLAP && last_error()->burst_id == 44u);
+    WF_TEST_CHECK(last_error()->detail == 45u);
+    tick(T0 + 8 * MS);
+    WF_TEST_CHECK(events_of(XCVR_EV_TX_STARTED) == 1u && last_event_of(XCVR_EV_TX_STARTED)->burst_id == 45u);
+}
+
+static void test_strobe_timeout_and_stop_while_waiting(void)
+{
+    XcvrBurstStop stop;
+    up();
+    WF_TEST_STATUS(Transceiver_harness_configure_strobe_timeout_ns(5000000u), WF_OK);
+    WF_TEST_STATUS(Transceiver_harness_configure_strobe_timeout_ns(999u), WF_INVALID);   /* below the range */
+    create(46u, 0u, XCVR_WHEN_STROBED, 0u, 1 * MS, 512u);
+    tick(T0 + 5 * MS - 1u);
+    WF_TEST_CHECK(errors_of(XCVR_ERR_STROBE_TIMEOUT) == 0u);
+    tick(T0 + 5 * MS);
+    WF_TEST_CHECK(errors_of(XCVR_ERR_STROBE_TIMEOUT) == 1u && last_error()->burst_id == 46u);
+    WF_TEST_CHECK(last_error()->time_ns == T0 + 5 * MS && last_error()->detail == 5 * MS);
+    WF_TEST_CHECK(Transceiver_get_strobe_timeouts(Transceiver_harness_self()) == 1u);
+    strobe(0x01u, 0u);                                                    /* too late for 46 */
+    tick(T0 + 10 * MS);
+    WF_TEST_CHECK(events_of(XCVR_EV_TX_STARTED) == 0u);
+    WF_TEST_CHECK(Transceiver_get_tx_state(Transceiver_harness_self()) == XCVR_STATE_IDLE);   /* report only */
+
+    create(47u, 0u, XCVR_WHEN_STROBED, 0u, 1 * MS, 512u);
+    memset(&stop, 0, sizeof stop);
+    stop.burst_id = 47u;
+    stop.after_samples = 100u;                                            /* any stop cancels a waiting burst */
+    Transceiver_harness_inject_burst_stop(&stop);
+    WF_TEST_CHECK(Transceiver_harness_burst_stop_reply_at(0)->status == 0);
+    strobe(0x01u, 0u);
+    tick(T0 + 20 * MS);
+    WF_TEST_CHECK(events_of(XCVR_EV_TX_STARTED) == 0u && errors_of(XCVR_ERR_STROBE_TIMEOUT) == 1u);
+}
+
+static void test_periodic_strobe_source(void)
+{
+    up();
+    WF_TEST_STATUS(Transceiver_harness_configure_strobe_period_ns(10000000u), WF_OK);   /* every 10 ms */
+    tick(T0);                                                             /* next strobe: T0 + 10 ms */
+    create(48u, 0u, XCVR_WHEN_STROBED, 0u, 1 * MS, 256u);
+    tick(T0 + 10 * MS - 1u);
+    WF_TEST_CHECK(Transceiver_get_strobes(Transceiver_harness_self()) == 0u);
+    tick(T0 + 10 * MS);
+    WF_TEST_CHECK(Transceiver_get_strobes(Transceiver_harness_self()) == 1u);
+    WF_TEST_CHECK(last_event_of(XCVR_EV_STROBE)->time_ns == T0 + 10 * MS);
+    tick(T0 + 11 * MS);
+    WF_TEST_CHECK(last_event_of(XCVR_EV_TX_STARTED)->time_ns == T0 + 11 * MS);
+    create(49u, 0u, XCVR_WHEN_STROBED, 0u, 1 * MS, 256u);
+    tick(T0 + 30 * MS + 500 * US);                                        /* serviced late: the strobe of 30 ms */
+    WF_TEST_CHECK(last_event_of(XCVR_EV_STROBE)->time_ns == T0 + 30 * MS);
+    WF_TEST_CHECK(Transceiver_get_strobes(Transceiver_harness_self()) == 2u);   /* the one of 20 ms was skipped */
+    tick(T0 + 31 * MS);
+    WF_TEST_CHECK(last_event_of(XCVR_EV_TX_STARTED)->burst_id == 49u);
+    WF_TEST_CHECK(last_event_of(XCVR_EV_TX_STARTED)->time_ns == T0 + 31 * MS);
+    WF_TEST_CHECK(events_of(XCVR_EV_STROBE) == 2u);
+    create(59u, 0u, XCVR_WHEN_STROBED, 0u, 1 * MS, 256u);
+    tick(T0 + 45 * MS);                                                   /* serviced 5 ms after the strobe of 40 ms */
+    WF_TEST_CHECK(last_error()->code == XCVR_ERR_LATE_START && last_error()->burst_id == 59u);
+    WF_TEST_CHECK(last_error()->detail == 4 * MS && events_of(XCVR_EV_STROBE) == 2u);   /* started nothing: no event */
+    WF_TEST_STATUS(Transceiver_harness_configure_strobe_period_ns(0u), WF_OK);           /* off */
+    create(69u, 0u, XCVR_WHEN_STROBED, 0u, 1 * MS, 256u);
+    tick(T0 + 60 * MS);
+    WF_TEST_CHECK(Transceiver_get_strobes(Transceiver_harness_self()) == 3u);
+}
+
+static void test_two_by_two_channels(void)
+{
+    Transceiver *self;
+    up();
+    self = Transceiver_harness_self();
+    WF_TEST_STATUS(Transceiver_harness_configure_tx_channels(5u), WF_INVALID);   /* range 1..4, generated check */
+    WF_TEST_STATUS(Transceiver_harness_configure_rx_channels(0u), WF_INVALID);
+    WF_TEST_STATUS(Transceiver_harness_configure_tx_channels(2u), WF_OK);
+    WF_TEST_STATUS(Transceiver_harness_configure_rx_channels(2u), WF_OK);
+    create_on(50u, 0u, 0x01u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 512u);
+    WF_TEST_CHECK(last_create_ack()->status == 0);
+    create_on(51u, 0u, 0x02u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 512u);   /* same time, other channel */
+    WF_TEST_CHECK(last_create_ack()->status == 0);
+    create_on(52u, 0u, 0x03u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS + 100 * US, 0u, 512u);
+    WF_TEST_CHECK(last_create_ack()->status == XCVR_ST_OVERLAP && last_error()->detail == 50u);
+    create_on(53u, 0u, 0x04u, XCVR_WHEN_ABSOLUTE, T0 + 9 * MS, 0u, 512u);  /* channel 2 does not exist */
+    WF_TEST_CHECK(last_create_ack()->status == XCVR_ST_BAD_PARAM);
+    create_on(54u, 0u, 0x00u, XCVR_WHEN_ABSOLUTE, T0 + 9 * MS, 0u, 512u);  /* no channel */
+    WF_TEST_CHECK(last_create_ack()->status == XCVR_ST_BAD_PARAM);
+    create_on(55u, 1u, 0x03u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 512u);  /* receive on both */
+    WF_TEST_CHECK(last_create_ack()->status == 0);
+
+    send_block_on(50u, 1u, 0u, 2000);                                     /* burst 50 is on channel 0 only */
+    WF_TEST_CHECK(last_error()->code == XCVR_ERR_BAD_PARAM && last_error()->channel_mask == 0x02u);
+    send_block_on(50u, 0u, 0u, 2000);
+    send_block_on(51u, 1u, 0u, 2000);
+    tick(T0 + 2 * MS);
+    WF_TEST_CHECK(Transceiver_get_channel_states(self) == 0x00220022u);  /* tx 0,1 and rx 0,1 processing */
+    WF_TEST_CHECK(Transceiver_get_tx_state(self) == XCVR_STATE_PROCESSING);
+    tick(T0 + 2 * MS + 20 * US);
+    WF_TEST_CHECK(Transceiver_harness_rx0_count() == 2u);
+    const XcvrSampleBlock *a = Transceiver_harness_rx0_at(0);
+    const XcvrSampleBlock *b = Transceiver_harness_rx0_at(1);
+    WF_TEST_CHECK(a != NULL && b != NULL && a->channel != b->channel);
+    WF_TEST_CHECK(a != NULL && a->time_ns == T0 + 2 * MS + 20 * US && a->iq[0] == (int16_t)(1000 + a->channel));
+    WF_TEST_CHECK(b != NULL && b->time_ns == T0 + 2 * MS + 20 * US && b->iq[0] == (int16_t)(1000 + b->channel));
+    WF_TEST_CHECK(a != NULL && b != NULL && ((a->channel == 0u && a->burst_id == 50u) || (a->channel == 1u && a->burst_id == 51u)));
+    tick(T0 + 2 * MS + 512 * US);
+    WF_TEST_CHECK(Transceiver_get_channel_states(self) == 0x00000000u);
+}
+
+static void test_transmit_channel_without_receive_peer(void)
+{
+    up();
+    WF_TEST_STATUS(Transceiver_harness_configure_tx_channels(2u), WF_OK); /* rx_channels stays 1 */
+    create_on(56u, 0u, 0x02u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 256u);
+    send_block_on(56u, 1u, 0u, 2000);
+    tick(T0 + 3 * MS);
+    WF_TEST_CHECK(Transceiver_get_tx_blocks(Transceiver_harness_self()) == 1u);   /* on air */
+    WF_TEST_CHECK(Transceiver_harness_rx0_count() == 0u);                         /* not returned */
+    WF_TEST_CHECK(Transceiver_harness_errors_count() == 0u);
+}
+
+/* Kind 9 events of one direction and channel, in order. */
+static uint32_t state_trace(uint8_t direction, uint8_t mask, uint8_t *out, uint32_t max)
+{
+    uint32_t n = 0u;
+    for (uint32_t i = 0; i < Transceiver_harness_events_count() && n < max; i++) {
+        const XcvrEvent *ev = Transceiver_harness_events_at(i);
+        if (ev->kind == XCVR_EV_STATE && ev->direction == direction && ev->channel_mask == mask) {
+            out[n++] = ev->state;
+        }
+    }
+    return n;
+}
+
+static void test_channel_state_events(void)
+{
+    XcvrReset rst;
+    uint8_t tr[16];
+    up();
+    tune(1u, 0u, 100000000u, 0, 1000000u, 0u, 0u);                       /* TUNING until T0 + 100 us */
+    tick(T0 + 100 * US);
+    create(57u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 512u);
+    tick(T0 + 2 * MS);
+    WF_TEST_CHECK(last_event_of(XCVR_EV_STATE)->time_ns == T0 + 2 * MS);
+    tick(T0 + 2 * MS + 512 * US);
+    memset(&rst, 0, sizeof rst);
+    Transceiver_harness_inject_mgmt_reset(&rst);
+    tick(T0 + 2 * MS + 512 * US + 10 * US);
+    uint32_t n = state_trace(0u, 0x01u, tr, 16u);
+    WF_TEST_CHECK(n == 6u);
+    WF_TEST_CHECK(n == 6u && tr[0] == XCVR_STATE_TUNING && tr[1] == XCVR_STATE_IDLE && tr[2] == XCVR_STATE_PROCESSING &&
+                  tr[3] == XCVR_STATE_IDLE && tr[4] == XCVR_STATE_RESETTING && tr[5] == XCVR_STATE_IDLE);
+    n = state_trace(1u, 0x01u, tr, 16u);                                  /* receive: no burst */
+    WF_TEST_CHECK(n == 4u && tr[0] == XCVR_STATE_TUNING && tr[1] == XCVR_STATE_IDLE &&
+                  tr[2] == XCVR_STATE_RESETTING && tr[3] == XCVR_STATE_IDLE);
+    WF_TEST_CHECK(events_of(XCVR_EV_RESET) == 1u);
+}
+
+static void test_reset_without_duration_is_immediate(void)
+{
+    XcvrReset rst;
+    up();
+    WF_TEST_STATUS(Transceiver_harness_configure_reset_duration_ns(0u), WF_OK);
+    WF_TEST_STATUS(Transceiver_harness_configure_reset_duration_ns(100000001u), WF_INVALID);
+    memset(&rst, 0, sizeof rst);
+    Transceiver_harness_inject_mgmt_reset(&rst);
+    WF_TEST_CHECK(events_of(XCVR_EV_RESET) == 1u && last_event_of(XCVR_EV_RESET)->time_ns == T0);
+    WF_TEST_CHECK(events_of(XCVR_EV_STATE) == 0u);                        /* never RESETTING */
+    create(58u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 512u);
+    WF_TEST_CHECK(last_create_ack()->status == 0);
+}
+
+static void test_policy_report_only_by_default(void)
+{
+    up();
+    create(60u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 768u);
+    send_block(60u, 0u);
+    set_clock(T0 + 2 * MS + 300 * US);
+    send_block(60u, 1u);                                                  /* late: underflow */
+    WF_TEST_CHECK(last_error()->code == XCVR_ERR_UNDERFLOW);
+    send_block(60u, 2u);                                                  /* the burst goes on */
+    tick(T0 + 2 * MS + 300 * US);
+    WF_TEST_CHECK(Transceiver_get_policy_actions(Transceiver_harness_self()) == 0u);
+    WF_TEST_CHECK(Transceiver_get_tx_state(Transceiver_harness_self()) == XCVR_STATE_PROCESSING);
+    tick(T0 + 3 * MS);
+    WF_TEST_CHECK(Transceiver_harness_rx0_count() == 2u);
+    /* value 3 is not a reaction: treated as report only */
+    WF_TEST_STATUS(Transceiver_harness_configure_error_policy(3u << 2), WF_OK);
+    create(61u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 5 * MS, 0u, 512u);
+    set_clock(T0 + 5 * MS + 300 * US);
+    send_block(61u, 1u);
+    WF_TEST_CHECK(Transceiver_get_policy_actions(Transceiver_harness_self()) == 0u);
+    WF_TEST_STATUS(Transceiver_harness_configure_error_policy(4194304u), WF_INVALID);   /* above the range */
+}
+
+static void test_policy_stop_burst_on_underflow(void)
+{
+    up();
+    WF_TEST_STATUS(Transceiver_harness_configure_error_policy(XCVR_POLICY_STOP_BURST << 2), WF_OK);   /* code 2 */
+    create(62u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 768u);
+    send_block(62u, 2u);                                                  /* held, due at 2.512 ms */
+    tick(T0 + 2 * MS + 300 * US);
+    send_block(62u, 0u);                                                  /* late: underflow -> stop */
+    WF_TEST_CHECK(last_error()->code == XCVR_ERR_UNDERFLOW);
+    WF_TEST_CHECK(Transceiver_get_policy_actions(Transceiver_harness_self()) == 1u);
+    WF_TEST_CHECK(events_of(XCVR_EV_TX_STOPPED) == 1u && last_event_of(XCVR_EV_TX_STOPPED)->time_ns == T0 + 2 * MS + 300 * US);
+    WF_TEST_CHECK(Transceiver_get_tx_discarded(Transceiver_harness_self()) == 1u);   /* the held block */
+    WF_TEST_CHECK(Transceiver_get_tx_state(Transceiver_harness_self()) == XCVR_STATE_IDLE);
+    send_block(62u, 1u);                                                  /* the burst is gone */
+    WF_TEST_CHECK(last_error()->code == XCVR_ERR_UNKNOWN_BURST);
+    tick(T0 + 4 * MS);
+    WF_TEST_CHECK(Transceiver_harness_rx0_count() == 0u);
+}
+
+static void test_policy_reset_channel_on_underflow(void)
+{
+    up();
+    WF_TEST_STATUS(Transceiver_harness_configure_tx_channels(2u), WF_OK);
+    WF_TEST_STATUS(Transceiver_harness_configure_error_policy(XCVR_POLICY_RESET_CHANNEL << 2), WF_OK);
+    create_on(63u, 0u, 0x01u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 512u);
+    create_on(64u, 0u, 0x02u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 512u);
+    tick(T0 + 2 * MS + 300 * US);
+    send_block_on(63u, 0u, 0u, 2000);                                     /* underflow on channel 0 */
+    WF_TEST_CHECK(Transceiver_get_policy_actions(Transceiver_harness_self()) == 1u);
+    WF_TEST_CHECK((Transceiver_get_channel_states(Transceiver_harness_self()) & 0xFFu) == 0x23u);   /* ch1 on, ch0 resetting */
+    create_on(65u, 0u, 0x01u, XCVR_WHEN_ABSOLUTE, T0 + 9 * MS, 0u, 512u);
+    WF_TEST_CHECK(last_create_ack()->status == XCVR_ST_BUSY);
+    create_on(66u, 1u, 0x01u, XCVR_WHEN_ABSOLUTE, T0 + 9 * MS, 0u, 512u);  /* receive side is not reset */
+    WF_TEST_CHECK(last_create_ack()->status == 0);
+    tick(T0 + 2 * MS + 310 * US);
+    WF_TEST_CHECK(events_of(XCVR_EV_RESET) == 1u && last_event_of(XCVR_EV_RESET)->channel_mask == 0x01u);
+    create_on(65u, 0u, 0x01u, XCVR_WHEN_ABSOLUTE, T0 + 9 * MS, 0u, 512u);
+    WF_TEST_CHECK(last_create_ack()->status == 0);
+    WF_TEST_CHECK(events_of(XCVR_EV_TX_STOPPED) == 1u && last_event_of(XCVR_EV_TX_STOPPED)->burst_id == 63u);
+}
+
+static void test_policy_on_overflow_and_strobe_timeout(void)
+{
+    up();
+    /* code 3 (overflow) stops the burst, code 10 (strobe timeout) resets the channel */
+    WF_TEST_STATUS(Transceiver_harness_configure_error_policy((XCVR_POLICY_STOP_BURST << 4) |
+                                                              (XCVR_POLICY_RESET_CHANNEL << 18)), WF_OK);
+    create(67u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 512u);
+    send_block(67u, 0u);
+    send_block(67u, 1u);
+    Transceiver_harness_rx0_set_full(true);
+    tick(T0 + 2 * MS + 20 * US);
+    Transceiver_harness_rx0_set_full(false);
+    WF_TEST_CHECK(last_error()->code == XCVR_ERR_OVERFLOW || errors_of(XCVR_ERR_OVERFLOW) == 1u);
+    WF_TEST_CHECK(events_of(XCVR_EV_TX_STOPPED) == 1u && Transceiver_get_policy_actions(Transceiver_harness_self()) == 1u);
+    tick(T0 + 3 * MS);
+    WF_TEST_CHECK(Transceiver_harness_rx0_count() == 0u);                 /* the second block went with the burst */
+
+    WF_TEST_STATUS(Transceiver_harness_configure_strobe_timeout_ns(1000000u), WF_OK);
+    create(68u, 1u, XCVR_WHEN_STROBED, 0u, 0u, 512u);
+    tick(T0 + 4 * MS);                                                    /* timeout -> reset receive channel 0 */
+    WF_TEST_CHECK(errors_of(XCVR_ERR_STROBE_TIMEOUT) == 1u);
+    WF_TEST_CHECK(Transceiver_get_rx_state(Transceiver_harness_self()) == XCVR_STATE_RESETTING);
+    WF_TEST_CHECK(Transceiver_get_tx_state(Transceiver_harness_self()) == XCVR_STATE_IDLE);
+    WF_TEST_CHECK(Transceiver_get_policy_actions(Transceiver_harness_self()) == 2u);
+}
+
+static void test_block_level_arithmetic(void)
+{
+    static XcvrSampleBlock blk;
+    memset(&blk, 0, sizeof blk);
+    blk.count = 256u;
+    WF_TEST_CHECK(xcvr_block_level_mdbfs(&blk) == INT32_MIN);             /* silence */
+    blk.iq[7] = -32768;
+    WF_TEST_CHECK(xcvr_block_level_mdbfs(&blk) == 0);                     /* full scale */
+    blk.iq[7] = 16384;
+    WF_TEST_CHECK(xcvr_block_level_mdbfs(&blk) == -6020);                 /* -6.0206 dB */
+    blk.iq[7] = -8192;
+    WF_TEST_CHECK(xcvr_block_level_mdbfs(&blk) == -12041);
+    blk.iq[7] = 1;
+    WF_TEST_CHECK(xcvr_block_level_mdbfs(&blk) == -90309);
+    blk.iq[7] = 23170;                                                    /* about 1/sqrt(2) of full scale */
+    WF_TEST_CHECK(xcvr_block_level_mdbfs(&blk) >= -3011 && xcvr_block_level_mdbfs(&blk) <= -3009);
+    blk.iq[600 % 512] = 30000;                                            /* only count * 2 samples count */
+    blk.count = 1u;
+    WF_TEST_CHECK(xcvr_block_level_mdbfs(&blk) == INT32_MIN);
+    WF_TEST_CHECK(xcvr_log2_q16(1u) == 0 && xcvr_log2_q16(2u) == 65536 && xcvr_log2_q16(0x80000000u) == 31 * 65536);
+}
+
+static const XcvrGainReport *last_gain(void)
+{
+    uint32_t n = Transceiver_harness_gain_count();
+    return n == 0u ? NULL : Transceiver_harness_gain_at(n - 1u);
+}
+
+static void test_agc_attack_decay_and_lock(void)
+{
+    XcvrGainLock lock;
+    Transceiver *self;
+    up();
+    self = Transceiver_harness_self();
+    tune(1u, 0u, 100000000u, 30000, 1000000u, 0u, 0u);                   /* gain 30 dB */
+    WF_TEST_CHECK(Transceiver_harness_gain_count() == 1u && last_gain()->gain_mdb == 30000);
+    WF_TEST_STATUS(Transceiver_harness_configure_agc_enabled(true), WF_OK);
+    WF_TEST_STATUS(Transceiver_harness_configure_agc_target_mdbfs(1), WF_INVALID);
+    create(70u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 0u);             /* open burst */
+    send_block_on(70u, 0u, 0u, 16384);                                    /* -6.02 dBFS */
+    send_block_on(70u, 0u, 1u, 16384);
+    send_block_on(70u, 0u, 2u, 16384);
+    tick(T0 + 2 * MS + 20 * US);
+    /* level -6020 + 30000 - 30000 = -6020; target -12000: down by the attack (3000) */
+    WF_TEST_CHECK(Transceiver_harness_gain_count() == 2u && last_gain()->gain_mdb == 27000);
+    WF_TEST_CHECK(last_gain()->from_ns == T0 + 2 * MS + 20 * US && !last_gain()->locked && last_gain()->channel == 0u);
+    tick(T0 + 2 * MS + 276 * US);                                         /* -9020: down by the rest, 2980 */
+    WF_TEST_CHECK(Transceiver_harness_gain_count() == 3u && last_gain()->gain_mdb == 24020);
+    tick(T0 + 2 * MS + 532 * US);                                         /* on target: no change */
+    WF_TEST_CHECK(Transceiver_harness_gain_count() == 3u);
+    send_block_on(70u, 0u, 3u, 4096);                                     /* -18.06 dBFS: up by the decay */
+    tick(T0 + 2 * MS + 788 * US);
+    WF_TEST_CHECK(Transceiver_harness_gain_count() == 4u && last_gain()->gain_mdb == 24520);
+    WF_TEST_CHECK(Transceiver_get_agc_changes(self) == 3u);
+
+    memset(&lock, 0, sizeof lock);
+    lock.channel_mask = 0x01u;
+    lock.lock = true;                                                     /* the lock wins over the AGC */
+    Transceiver_harness_inject_tuning_lock_gain(&lock);
+    WF_TEST_CHECK(Transceiver_harness_gain_count() == 5u && last_gain()->locked && last_gain()->gain_mdb == 24520);
+    send_block_on(70u, 0u, 4u, 4096);
+    tick(T0 + 2 * MS + 1044 * US);
+    WF_TEST_CHECK(Transceiver_harness_gain_count() == 5u && Transceiver_get_agc_changes(self) == 3u);
+    tune(2u, 0u, 100000000u, 50000, 1000000u, 0u, 0u);                   /* tuning keeps a locked gain */
+    WF_TEST_CHECK(last_gain()->gain_mdb == 24520 && last_gain()->locked);
+    lock.lock = false;
+    Transceiver_harness_inject_tuning_lock_gain(&lock);
+    send_block_on(70u, 0u, 5u, 4096);
+    tick(T0 + 2 * MS + 1300 * US);
+    WF_TEST_CHECK(Transceiver_get_agc_changes(self) == 4u && last_gain()->gain_mdb == 25020);
+}
+
+static void test_agc_limits_disabled_and_per_channel(void)
+{
+    Transceiver *self;
+    up();
+    self = Transceiver_harness_self();
+    WF_TEST_STATUS(Transceiver_harness_configure_tx_channels(2u), WF_OK);
+    WF_TEST_STATUS(Transceiver_harness_configure_rx_channels(2u), WF_OK);
+    tune(1u, 0u, 100000000u, 1000, 1000000u, 0u, 0u);                    /* gain 1 dB on both channels */
+    WF_TEST_CHECK(Transceiver_harness_gain_count() == 2u);
+    create_on(71u, 0u, 0x03u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 0u);
+    send_block_on(71u, 1u, 0u, 32767);                                   /* AGC off: nothing changes */
+    tick(T0 + 2 * MS + 20 * US);
+    WF_TEST_CHECK(Transceiver_harness_gain_count() == 2u && Transceiver_get_agc_changes(self) == 0u);
+    WF_TEST_STATUS(Transceiver_harness_configure_agc_enabled(true), WF_OK);
+    WF_TEST_STATUS(Transceiver_harness_configure_agc_attack_mdb(30000u), WF_OK);
+    WF_TEST_STATUS(Transceiver_harness_configure_agc_target_mdbfs(-60000), WF_OK);
+    send_block_on(71u, 1u, 1u, 32767);                                    /* -29 dB is above -60: down, clamped at 0 */
+    tick(T0 + 2 * MS + 276 * US);
+    WF_TEST_CHECK(Transceiver_harness_gain_count() == 3u && last_gain()->channel == 1u && last_gain()->gain_mdb == 0);
+    send_block_on(71u, 1u, 2u, 32767);                                    /* already at the minimum */
+    tick(T0 + 2 * MS + 532 * US);
+    WF_TEST_CHECK(Transceiver_harness_gain_count() == 3u);
+    WF_TEST_STATUS(Transceiver_harness_configure_agc_decay_mdb(30000u), WF_OK);
+    WF_TEST_STATUS(Transceiver_harness_configure_agc_target_mdbfs(0), WF_OK);
+    send_block_on(71u, 0u, 3u, 1);                                        /* -90 dBFS on channel 0: up, max 73 dB */
+    tick(T0 + 2 * MS + 788 * US);
+    WF_TEST_CHECK(last_gain()->channel == 0u && last_gain()->gain_mdb == 31000);
+    send_block_on(71u, 0u, 4u, 1);
+    tick(T0 + 2 * MS + 1044 * US);
+    send_block_on(71u, 0u, 5u, 1);
+    tick(T0 + 2 * MS + 1300 * US);
+    WF_TEST_CHECK(last_gain()->gain_mdb == 73000);                        /* clamped at max_gain_mdb */
+}
+
 void Transceiver_user_tests(void)
 {
     Transceiver_harness_run("tune_quantises_and_applies", test_tune_quantises_and_applies);
@@ -394,4 +900,20 @@ void Transceiver_user_tests(void)
     Transceiver_harness_run("time_access", test_time_access);
     Transceiver_harness_run("receive_queue_full_is_an_overflow", test_receive_queue_full_is_an_overflow);
     Transceiver_harness_run("channel_group_state", test_channel_group_state);
+    Transceiver_harness_run("strobed_burst_starts_at_strobe_plus_delay", test_strobed_burst_starts_at_strobe_plus_delay);
+    Transceiver_harness_run("strobe_capture_time_late_and_future", test_strobe_capture_time_late_and_future);
+    Transceiver_harness_run("strobe_matches_channels_and_overlap", test_strobe_matches_channels_and_overlap);
+    Transceiver_harness_run("strobe_timeout_and_stop_while_waiting", test_strobe_timeout_and_stop_while_waiting);
+    Transceiver_harness_run("periodic_strobe_source", test_periodic_strobe_source);
+    Transceiver_harness_run("two_by_two_channels", test_two_by_two_channels);
+    Transceiver_harness_run("transmit_channel_without_receive_peer", test_transmit_channel_without_receive_peer);
+    Transceiver_harness_run("channel_state_events", test_channel_state_events);
+    Transceiver_harness_run("reset_without_duration_is_immediate", test_reset_without_duration_is_immediate);
+    Transceiver_harness_run("policy_report_only_by_default", test_policy_report_only_by_default);
+    Transceiver_harness_run("policy_stop_burst_on_underflow", test_policy_stop_burst_on_underflow);
+    Transceiver_harness_run("policy_reset_channel_on_underflow", test_policy_reset_channel_on_underflow);
+    Transceiver_harness_run("policy_on_overflow_and_strobe_timeout", test_policy_on_overflow_and_strobe_timeout);
+    Transceiver_harness_run("block_level_arithmetic", test_block_level_arithmetic);
+    Transceiver_harness_run("agc_attack_decay_and_lock", test_agc_attack_decay_and_lock);
+    Transceiver_harness_run("agc_limits_disabled_and_per_channel", test_agc_limits_disabled_and_per_channel);
 }

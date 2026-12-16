@@ -26,8 +26,8 @@ export interface LaneNodeData extends Record<string, unknown> {
 export type LaneFlowNode = Node<LaneNodeData, "lane">;
 export type StudioNode = InstanceFlowNode | LaneFlowNode;
 
-export const KIND_LABEL: Record<string, string> = { linux: "Linux", rtos: "RTOS", fpga: "FPGA", none: "Not placed" };
-const TARGETS: TargetKind[] = ["linux", "rtos", "fpga"];
+export const KIND_LABEL: Record<string, string> = { linux: "Linux", rtos: "RTOS", fpga: "FPGA", baremetal: "Bare metal", none: "Not placed" };
+const TARGETS: TargetKind[] = ["linux", "rtos", "baremetal", "fpga"];   // BAREMETAL
 
 export function KindIcon({ kind }: { kind: ComponentKind | "unknown" }) {
   const paths: Record<string, string> = {

@@ -254,7 +254,12 @@ wf_status wf_logl(uint16_t level, const char *producer_id, const char *fmt, ...)
     va_end(ap);
     wf_status st = wf_logsvc_write(producer_id, producer_id, level, text);
     if (st != WF_DROPPED && level <= atomic_load_explicit(&g_console_level, memory_order_relaxed)) {
-        wf_log("[%s] %s: %s", wf_log_level_str(level), producer_id != NULL ? producer_id : "-", text);
+        /* FIX-RT n5: a time stamp from wf_now_us (seconds.microseconds). On the host (POSIX and the
+         * FreeRTOS simulator) it is CLOCK_MONOTONIC, the same in every process, so the lines of
+         * several processes of one run can be merged in time order. */
+        uint64_t now = wf_now_us();
+        wf_log("[%lu.%06lu] [%s] %s: %s", (unsigned long)(now / 1000000u), (unsigned long)(now % 1000000u),
+               wf_log_level_str(level), producer_id != NULL ? producer_id : "-", text);
     }
     return st;
 }

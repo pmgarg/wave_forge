@@ -201,6 +201,14 @@ wf_status wf_time_sim_sample(uint32_t domain, wf_time_sync_sample *out)
 
 /* ---- nanosecond frame stamps -------------------------------------------------------- */
 
+/* A stamp in whole microseconds: truncated, so up to 1 us early, or the clock's resolution
+ * when that is coarser (an RTOS tick). */
+static uint32_t us_uncertainty(void)
+{
+    uint32_t res = wf_osal_time_resolution_ns();
+    return (res > 1000u) ? res : 1000u;
+}
+
 void wf_frame_stamp_write(uint8_t *frame, uint64_t terminal_ns)
 {
     uint32_t flags = wf_rd_u32le(frame + 12) & ~(WF_FRAME_F_STAMP_NS | WF_FRAME_STAMP_SUBUS_MASK);
@@ -217,7 +225,7 @@ wf_status wf_frame_stamp_read(const uint8_t *frame, size_t len, wf_time *out)
     uint32_t flags = wf_rd_u32le(frame + 12);
     uint64_t us = wf_rd_u64le(frame + 16);
     uint64_t ns = (us > (uint64_t)INT64_MAX / 1000u) ? (uint64_t)INT64_MAX : us * 1000u;
-    uint32_t unc = 1000u;
+    uint32_t unc = us_uncertainty();
     if ((flags & WF_FRAME_F_STAMP_NS) != 0u) {
         uint32_t rest = flags & WF_FRAME_STAMP_SUBUS_MASK;
         if (rest > 999u) {
@@ -239,7 +247,29 @@ wf_status wf_time_from_us(uint64_t us, wf_time *out)
         return WF_INVALID;
     }
     out->ns = (int64_t)(us * 1000u);
-    out->uncertainty_ns = 1000u;
+    out->uncertainty_ns = us_uncertainty();
+    out->tb = WF_TB_TERMINAL;
+    out->flags = WF_TIME_F_MONOTONIC;
+    return WF_OK;
+}
+
+wf_status wf_time_msg_stamp(wf_time *out)
+{
+    if (out == NULL) {
+        return WF_INVALID;
+    }
+    const uint64_t tag = wf_context_msg_tag_();
+    if (tag == 0u) {
+        out->ns = 0;
+        out->uncertainty_ns = WF_TIME_UNCERTAINTY_UNKNOWN;
+        out->tb = WF_TB_TERMINAL;
+        out->flags = 0u;
+        return WF_UNAVAILABLE;
+    }
+    uint64_t ns;
+    const bool precise = wf_tag_ns_(tag, &ns);
+    out->ns = (int64_t)ns;
+    out->uncertainty_ns = precise ? wf_osal_time_resolution_ns() : us_uncertainty();
     out->tb = WF_TB_TERMINAL;
     out->flags = WF_TIME_F_MONOTONIC;
     return WF_OK;

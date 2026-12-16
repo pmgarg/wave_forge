@@ -131,6 +131,97 @@ static void test_plain_pointer_api_unchanged(void)
     CHECK_EQ(g_last_value, 7);
 }
 
+/* drop_oldest hands the oldest waiting block out again as a new loan: the handle the first
+ * sender kept for it is stale from then on. The destination context is not started, so the
+ * committed messages stay queued. */
+TEST_STACK(g_stack, 1);
+static wf_event g_events[8];
+static WF_ALIGNAS(16) unsigned char g_q_storage[WF_POOL_STORAGE_BYTES(sizeof(msg_t), 2u)];
+
+static void test_evicted_block_reloaned_makes_old_handle_stale(void)
+{
+    wf_context ctx;
+    wf_context_config cc = { .name = "r14_dst", .priority = 20, .stack = g_stack[0],
+                             .stack_bytes = TEST_STACK_BYTES, .queue_storage = g_events, .queue_capacity = 8u };
+    CHECK_ST(wf_context_init(&ctx, &cc), WF_OK);
+    wf_conn conn;
+    wf_conn_config k = { .name = "r14q", .kind = WF_CONN_LOCAL_QUEUE, .overflow = WF_OVF_DROP_OLDEST,
+                         .msg_bytes = sizeof(msg_t), .queue_depth = 2u, .pool_storage = g_q_storage,
+                         .pool_storage_bytes = sizeof g_q_storage, .dst_ctx = &ctx, .dst_handler = on_msg };
+    CHECK_ST(wf_conn_init(&conn, &k), WF_OK);
+    wf_loan a, b, c;
+    CHECK_ST(wf_conn_loan_tagged(&conn, &a), WF_OK);
+    ((msg_t *)a.msg)->value = 1u;
+    CHECK_ST(wf_conn_commit_loan(&conn, a), WF_OK);
+    CHECK_ST(wf_conn_loan_tagged(&conn, &b), WF_OK);
+    ((msg_t *)b.msg)->value = 2u;
+    CHECK_ST(wf_conn_commit_loan(&conn, b), WF_OK);
+    CHECK_ST(wf_conn_loan_tagged(&conn, &c), WF_OK);   /* evicts the oldest: a's block */
+    CHECK(c.msg == a.msg);
+    CHECK(c.tag != a.tag);
+    CHECK_ST(wf_conn_cancel_loan(&conn, a), WF_INVALID);
+    CHECK_ST(wf_conn_commit_loan(&conn, a), WF_INVALID);
+    wf_conn_stats cs;
+    wf_conn_get_stats(&conn, &cs);
+    CHECK_EQ(cs.stale_loan_refused, 2);
+    CHECK_EQ(cs.dropped, 1);
+    CHECK_ST(wf_conn_cancel_loan(&conn, c), WF_OK);    /* the holder of the new loan still owns it */
+    CHECK_ST(wf_conn_cancel_loan(&conn, c), WF_INVALID);
+    wf_conn_get_stats(&conn, &cs);
+    CHECK_EQ(cs.stale_loan_refused, 2);
+    /* b is still waiting: start the context, let it be delivered, stop */
+    g_received = 0u;
+    CHECK_ST(wf_context_start(&ctx), WF_OK);
+    WAIT_FOR(g_received == 1u, 5000);
+    CHECK_EQ(g_received, 1);
+    CHECK_EQ(g_last_value, 2);
+    CHECK_ST(wf_context_stop(&ctx, 1000000u), WF_OK);
+}
+
+static void test_null_and_foreign_handles(void)
+{
+    wf_conn conn;
+    direct_conn(&conn);
+    wf_loan none = { NULL, 0u };
+    CHECK_ST(wf_conn_loan_tagged(&conn, NULL), WF_INVALID);
+    CHECK_ST(wf_conn_loan_tagged(NULL, &none), WF_INVALID);
+    CHECK_ST(wf_conn_commit_loan(&conn, none), WF_INVALID);
+    CHECK_ST(wf_conn_cancel_loan(&conn, none), WF_INVALID);
+    msg_t outside;
+    wf_loan foreign = { &outside, 1u };
+    CHECK_ST(wf_conn_cancel_loan(&conn, foreign), WF_INVALID);
+    CHECK_ST(wf_conn_commit_loan(&conn, foreign), WF_INVALID);
+    wf_conn_stats cs;
+    wf_conn_get_stats(&conn, &cs);
+    CHECK_EQ(cs.stale_loan_refused, 0);   /* foreign pointers are invalid, not stale */
+    CHECK_ST(wf_pool_acquire_loan(NULL, &none), WF_INVALID);
+    CHECK_ST(wf_pool_acquire_loan(&g_pool, NULL), WF_INVALID);
+    CHECK_ST(wf_pool_release_loan(NULL, none), WF_INVALID);
+}
+
+/* The tag is 24 bits: it wraps without disturbing the state of the block. */
+static void test_tag_wraps(void)
+{
+    CHECK_ST(wf_pool_init(&g_pool, g_storage, sizeof(g_storage), BLOCK, COUNT), WF_OK);
+    wf_loan first, l;
+    CHECK_ST(wf_pool_acquire_loan(&g_pool, &first), WF_OK);
+    CHECK_ST(wf_pool_release_loan(&g_pool, first), WF_OK);
+    for (uint32_t i = 0; i < (1u << 24) - 1u; i++) {
+        if (wf_pool_acquire_loan(&g_pool, &l) != WF_OK || wf_pool_release_loan(&g_pool, l) != WF_OK) {
+            CHECK(false);
+            break;
+        }
+    }
+    CHECK_ST(wf_pool_acquire_loan(&g_pool, &l), WF_OK);
+    CHECK(l.tag == first.tag);   /* 2^24 loans later: the documented limit */
+    CHECK(l.tag <= 0xFFFFFFu);
+    CHECK_ST(wf_pool_release_loan(&g_pool, l), WF_OK);
+    wf_pool_stats st;
+    wf_pool_get_stats(&g_pool, &st);
+    CHECK_EQ(st.in_use, 0);
+    CHECK_EQ(st.invalid_release, 0);
+}
+
 int wf_main(int argc, char **argv)
 {
     (void)argc;
@@ -140,6 +231,9 @@ int wf_main(int argc, char **argv)
     RUN(test_conn_late_cancel_after_commit);
     RUN(test_conn_late_cancel_after_cancel);
     RUN(test_plain_pointer_api_unchanged);
+    RUN(test_evicted_block_reloaned_makes_old_handle_stale);
+    RUN(test_null_and_foreign_handles);
+    RUN(test_tag_wraps);
     wf_runtime_shutdown();
     return wf_test_finish("test_loan_tag");
 }

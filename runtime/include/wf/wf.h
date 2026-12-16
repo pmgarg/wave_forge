@@ -496,6 +496,24 @@ typedef struct {
     bool connected;                 /* owned by the manager */
 } wf_connection;
 
+/* FIX-SCA S-08: one port of a component in this process (wf_app.ports, static, generated).
+ * A uses port with a local sending connection can be connected at run time to any provides
+ * port of the same interface in this process (wf_app_connect_ports below). */
+typedef struct {
+    const char *instance;           /* instance id */
+    const char *port;               /* runtime port id */
+    bool provides;                  /* true: provides port (a destination); false: uses port */
+    const char *interface_id;       /* interface in the model: same interface, same message type */
+    uint32_t msg_bytes;             /* sizeof the message struct */
+    /* uses ports: */
+    wf_conn *conn;                  /* the sending connection in this process; NULL: none here */
+    wf_conn_kind kind;              /* kind of `conn` */
+    /* provides ports: */
+    wf_context *ctx;                /* the context that runs the handler; NULL: none */
+    wf_handler_fn handler;
+    void *dst_instance;
+} wf_port_entry;
+
 typedef struct {
     const char *name;
     wf_component **components;     /* in start order: devices, services, applications */
@@ -507,6 +525,9 @@ typedef struct {
     /* owned by the manager: the verdict of the run, see wf_app_report_result */
     uint32_t result;
     char result_reason[WF_RESULT_REASON_MAX];
+    /* FIX-SCA S-08 (appended; zero = no table): the ports of this process's components */
+    const wf_port_entry *ports;
+    uint32_t port_count;
 } wf_app;
 
 wf_status wf_app_initialize(wf_app *app);  /* initialize all; on failure release what was initialized, in reverse */
@@ -601,13 +622,64 @@ bool wf_conn_enabled(const wf_conn *conn);
 /* Connection table of the application (wf_app.connections). wf_app_initialize connects
  * every entry, wf_app_release disconnects every entry; in between:
  *   wf_app_connect     WF_OK, also when already connected. WF_INVALID: unknown id.
- *                      WF_STATE: an end that lives in this process is not initialised.
+ *                      WF_STATE: an end that lives in this process is not initialised, or
+ *                      (FIX-SCA S-08) its sending connection is connected elsewhere at run
+ *                      time (wf_app_connect_ports); disconnect that first.
  *   wf_app_disconnect  WF_OK, also when already disconnected. WF_INVALID: unknown id.
  * With conn == NULL (only the receiving end is here) only `connected` is recorded:
  * the traffic is cut at the sending end, in the process that owns it. */
 wf_connection *wf_app_find_connection(wf_app *app, const char *connection_id);
 wf_status wf_app_connect(wf_app *app, const char *connection_id);
 wf_status wf_app_disconnect(wf_app *app, const char *connection_id);
+
+/* ---- FIX-SCA S-08: connections made at run time ------------------------- */
+/* A uses port that has a local sending connection (wf_port_entry.conn, kind LOCAL_QUEUE or
+ * DIRECT) can be pointed at another provides port of the same interface in this process.
+ * No storage is added: the uses port's own connection (its pool, its queue depth and
+ * overflow policy) carries the messages to the new destination. A uses port carries one
+ * connection at a time.
+ *
+ * wf_conn_retarget points a disabled connection at `dst` (NULL: back to the destination it
+ * was configured with). WF_OK also when it already points there. WF_INVALID: REMOTE, a
+ * message size that differs, a LOCAL_QUEUE connection and a destination without a context,
+ * or a DIRECT connection and any other destination than its own (a direct call runs the
+ * handler in the sender's thread; only the model chose that pairing). WF_STATE: the
+ * connection is enabled. WF_UNAVAILABLE: messages accepted earlier are still queued for, or
+ * being handled by, the previous destination: retry once they are delivered. Safe against
+ * concurrent senders and the destination contexts; control calls are serialised by the
+ * caller. A commit that passed the enabled check just before the disconnect may still be
+ * delivered to the new destination (same message type).
+ * wf_conn_retargeted: the connection points elsewhere than its configured destination.
+ * wf_conn_targets: it points at `dst` (NULL: its configured destination). */
+wf_status wf_conn_retarget(wf_conn *conn, const wf_port_entry *dst);
+bool wf_conn_retargeted(const wf_conn *conn);
+bool wf_conn_targets(const wf_conn *conn, const wf_port_entry *dst);
+
+/* The port `instance`.`port` of wf_app.ports; NULL when not there. */
+const wf_port_entry *wf_app_find_port(const wf_app *app, const char *instance, const char *port);
+/* Connect uses port from_instance.from_port to provides port to_instance.to_port.
+ *   WF_OK          connected: the uses port's connection points at the provides port and is
+ *                  enabled.
+ *   WF_INVALID     unknown port, not a uses / provides port, no local sending connection,
+ *                  another interface or message size, or the connection cannot point there
+ *                  (see wf_conn_retarget).
+ *   WF_STATE       an end is not initialised (or released), or the uses port already
+ *                  carries a connection (its model connection or one made here).
+ *   WF_TIMEOUT     messages for the previous destination were still waiting after
+ *                  drain_timeout_us; nothing changed.
+ * wf_app_disconnect_port ends the run-time connection of the uses port: its connection is
+ * disabled and pointed back at its configured destination (WF_TIMEOUT: disabled, not
+ * pointed back yet; call again). WF_OK also when the port carries no run-time connection;
+ * its model connection is not touched (that is wf_app_disconnect). WF_INVALID: unknown port.
+ * While a uses port carries a run-time connection, wf_app_connect and wf_app_disconnect of
+ * its model connection leave the sending connection alone. Not from a handler of a context
+ * the call may wait for. Releasing a component ends the run-time connections from and to it
+ * (without waiting: one whose earlier messages are still queued stays disabled until
+ * wf_app_disconnect_port succeeds). */
+wf_status wf_app_connect_ports(wf_app *app, const char *from_instance, const char *from_port,
+                               const char *to_instance, const char *to_port, uint64_t drain_timeout_us);
+wf_status wf_app_disconnect_port(wf_app *app, const char *from_instance, const char *from_port,
+                                 uint64_t drain_timeout_us);
 
 /* ---- SCA completion: per-component life cycle ------------------------- */
 /* The same operations and state rules as the whole-application functions, for one

@@ -240,8 +240,20 @@ wf_status wf_ctl_link_open(wf_ctl_link *link, const wf_transport_v1 *transport, 
         (void)transport->release(&link->tx_state);
         return st;
     }
+    /* Both ends watch the request transport: each advances its own beat there and reads the other's. */
+    (void)wf_link_watch_init(&link->watch, agent ? link->rx_endpoint : link->tx_endpoint, transport,
+                             agent ? (void *)&link->rx_state : (void *)&link->tx_state,
+                             (uint64_t)WF_PEER_TIMEOUT_MS_DEFAULT * 1000u);
     link->open = true;
     return WF_OK;
+}
+
+wf_peer_state wf_ctl_link_peer(wf_ctl_link *link)
+{
+    if (link == NULL || !link->open) {
+        return WF_PEER_UNSUPPORTED;
+    }
+    return wf_link_watch_tick(&link->watch, wf_osal_now_us());
 }
 
 void wf_ctl_link_close(wf_ctl_link *link)
@@ -288,6 +300,41 @@ static wf_status link_recv(wf_ctl_link *link, wf_ctl_msg *msg)
 }
 
 /* ---- agent -------------------------------------------------------------------------- */
+
+/* QUERY with no property: entry `index` of the component's properties of kind query (the
+ * adapters' rule: kinds 0 means configure and query). */
+static wf_status query_entry(wf_app *app, const wf_component *component, uint32_t index, wf_ctl_msg *reply)
+{
+    const wf_property_desc *found = NULL;
+    uint32_t count = 0;
+
+    for (uint32_t i = 0; i < component->property_count; i++) {
+        const wf_property_desc *desc = &component->properties[i];
+        const uint32_t kinds = desc->kinds != 0u ? desc->kinds : (WF_PK_CONFIGURE | WF_PK_QUERY);
+        if ((kinds & WF_PK_QUERY) == 0u) {
+            continue;
+        }
+        if (count == index) {
+            found = desc;
+        }
+        count++;
+    }
+    reply->aux = count > 0xFFFFu ? 0xFFFFu : count;
+    if (found == NULL) {
+        return WF_UNAVAILABLE;   /* past the last one */
+    }
+    reply->aux |= ((uint32_t)found->type & 0xFFu) << 16;
+    const size_t n = bounded_len(found->id, WF_CTL_NAME_MAX);
+    if (n > WF_CTL_NAME_MAX) {
+        return WF_TOO_SMALL;     /* an id the message cannot carry */
+    }
+    memcpy(reply->prop, found->id, n);
+    reply->prop[n] = '\0';
+    size_t bytes = 0;
+    const wf_status st = wf_app_query(app, component->identifier, found->id, reply->value, WF_CTL_VALUE_MAX, &bytes);
+    reply->value_len = (st == WF_OK && bytes <= WF_CTL_VALUE_MAX) ? (uint16_t)bytes : 0u;
+    return st;
+}
 
 wf_status wf_ctl_agent_init(wf_ctl_agent *agent, wf_app *app, const char *process, const char *domain)
 {
@@ -373,6 +420,10 @@ void wf_ctl_agent_dispatch(wf_ctl_agent *agent, const wf_ctl_msg *msg, wf_ctl_ms
         st = wf_app_configure(agent->app, msg->target, msg->prop, msg->value, msg->value_len);
         break;
     case WF_CTL_QUERY: {
+        if (msg->prop[0] == '\0') {
+            st = query_entry(agent->app, component, msg->aux, reply);
+            break;
+        }
         size_t bytes = 0;
         st = wf_app_query(agent->app, msg->target, msg->prop, reply->value, WF_CTL_VALUE_MAX, &bytes);
         reply->value_len = (st == WF_OK && bytes <= WF_CTL_VALUE_MAX) ? (uint16_t)bytes : 0u;
@@ -412,6 +463,7 @@ wf_status wf_ctl_agent_poll(wf_ctl_agent *agent, uint32_t max, uint32_t *done)
     if (agent == NULL || !agent->link.open) {
         return WF_INVALID;
     }
+    (void)wf_ctl_link_peer(&agent->link);   /* advance this end's beat, follow the framework's */
     while (count < max) {
         wf_status st = link_recv(&agent->link, &agent->request);
         if (st == WF_INVALID) {
@@ -437,7 +489,32 @@ wf_status wf_ctl_agent_poll(wf_ctl_agent *agent, uint32_t max, uint32_t *done)
     return result;
 }
 
+bool wf_ctl_agent_abandoned(wf_ctl_agent *agent, uint64_t after_ms)
+{
+    if (agent == NULL || !agent->link.open || agent->shutdown_requested) {
+        return false;
+    }
+    const uint64_t now = wf_osal_now_us();
+    const wf_peer_state st = wf_link_watch_tick(&agent->link.watch, now);
+    if (st == WF_PEER_CLOSED) {
+        return true;
+    }
+    if (st != WF_PEER_LOST) {
+        return false;
+    }
+    wf_link_watch_stats stats;
+    wf_link_watch_get_stats(&agent->link.watch, now, &stats);
+    return stats.last_seen_age_us >= after_ms * 1000u;
+}
+
 /* ---- client ------------------------------------------------------------------------- */
+
+/* The agent died, hangs or closed its end: no request can be answered. */
+static bool peer_gone(wf_ctl_link *link)
+{
+    const wf_peer_state st = wf_ctl_link_peer(link);
+    return st == WF_PEER_LOST || st == WF_PEER_CLOSED;
+}
 
 wf_status wf_ctl_client_init(wf_ctl_client *client)
 {
@@ -457,6 +534,11 @@ wf_status wf_ctl_client_call(wf_ctl_client *client, wf_ctl_msg *req, wf_ctl_msg 
     }
     req->seq = client->next_seq++;
     req->flags = 0u;
+    if (peer_gone(&client->link)) {
+        client->link.refused++;
+        memset(reply, 0, sizeof *reply);
+        return WF_UNAVAILABLE;
+    }
     const uint64_t deadline = wf_osal_now_us() + timeout_us;
     wf_status st;
     for (;;) {
@@ -488,6 +570,10 @@ wf_status wf_ctl_client_call(wf_ctl_client *client, wf_ctl_msg *req, wf_ctl_msg 
         }
         if (st == WF_INVALID) {
             continue;
+        }
+        if (peer_gone(&client->link)) {
+            memset(reply, 0, sizeof *reply);
+            return WF_UNAVAILABLE;
         }
         if (wf_osal_now_us() >= deadline) {
             client->link.timeouts++;

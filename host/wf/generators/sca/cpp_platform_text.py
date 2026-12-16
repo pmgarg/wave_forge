@@ -152,9 +152,16 @@ public:
     // The children of a parent (SCA313); null for a device that is not an aggregate.
     AggregateDevice *aggregate() noexcept { return kind_ == Kind::AGGREGATE ? &children_ : nullptr; }
     const AggregateDevice *aggregate() const noexcept { return kind_ == Kind::AGGREGATE ? &children_ : nullptr; }
-    // Child device: `parent` stands for COMPOSITE_DEVICE_IOR, identifier() for DEVICE_ID
-    // (SCA299); the device adds itself to the parent (SCA458).
+    // Child device: the device adds itself to `parent` and records it as compositeDevice
+    // (SCA458, SCA299). wf_sca::applyExecParams (wf_sca/ExecParams.hpp) calls it with the parent
+    // that the COMPOSITE_DEVICE_IOR execute parameter names.
     CF::Status joinComposite(CF::AggregateDevice &parent) noexcept;
+    // SCA-REST: the identifier attribute from the DEVICE_ID execute parameter (SCA299). The value is
+    // copied (at most IDENTIFIER_MAX - 1 characters). Refused (false) when empty or too long, after
+    // releaseObject, or while the device is a child of a parent or registered with a registry.
+    static constexpr std::size_t IDENTIFIER_MAX = 64;
+    bool setIdentifier(const char *identifier) noexcept;
+    bool registered() const noexcept { return registry_ != nullptr; }
     // The registry whose unregister operation releaseObject calls (SCA241).
     using UnregisterFn = void (*)(void *context, const char *identifier);
     void setRegistry(UnregisterFn fn, void *context) noexcept;
@@ -190,6 +197,7 @@ private:
     void *registry_context_;
     CF::ErrorNumberType last_errno_;
     AggregateDevice children_;
+    char identifier_buffer_[IDENTIFIER_MAX];   // SCA-REST: DEVICE_ID (SCA299)
 
     void setAdmin(CF::AdministratableInterface::AdminType state) noexcept;
 };
@@ -312,7 +320,23 @@ PlatformDevice::PlatformDevice(Kind kind, const char *identifier, const char *pr
     : kind_(kind), identifier_(identifier), profile_(profile), properties_(properties),
       property_count_(propertyCount), operational_(CF::DeviceAttributes::DISABLED),
       admin_(CF::AdministratableInterface::LOCKED), started_(false), released_(false), composite_(nullptr),
-      registry_(nullptr), registry_context_(nullptr), last_errno_(CF::CF_NOTSET), children_() {}
+      registry_(nullptr), registry_context_(nullptr), last_errno_(CF::CF_NOTSET), children_(),
+      identifier_buffer_{} {}
+
+bool PlatformDevice::setIdentifier(const char *identifier) noexcept {   // SCA-REST: DEVICE_ID (SCA299)
+    if (emptyName(identifier) || released_ || composite_ != nullptr || registry_ != nullptr) {
+        return false;
+    }
+    const std::size_t length = std::strlen(identifier);
+    if (length >= IDENTIFIER_MAX) {
+        return false;
+    }
+    if (identifier != identifier_buffer_) {
+        std::memcpy(identifier_buffer_, identifier, length + 1);
+    }
+    identifier_ = identifier_buffer_;
+    return true;
+}
 
 const PlatformProperty *PlatformDevice::findProperty(const char *idOrName) const noexcept {
     for (std::size_t i = 0; i < property_count_; ++i) {

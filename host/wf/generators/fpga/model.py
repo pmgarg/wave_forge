@@ -122,7 +122,8 @@ def ro_write_response_of(board_id: str, fpga: dict) -> str:
     return value
 
 
-def build_component(comp: dict, ir: dict, instances: list[str], mbox_ports: frozenset = frozenset()) -> dict:
+def build_component(comp: dict, ir: dict, instances: list[str], mbox_ports: frozenset = frozenset(),
+                    fpga_time: dict | None = None) -> dict:
     fpga = ir["board"].get("fpga") or {}
     for key in ("axi_lite_addr_bits", "axi_stream_data_bits"):
         if key not in fpga:
@@ -233,9 +234,13 @@ def build_component(comp: dict, ir: dict, instances: list[str], mbox_ports: froz
             f"each AXI4-Lite slave {1 << addr_bits} bytes (fpga.axi_lite_addr_bits = {addr_bits})")
     for reg in regs:
         reg["index"] = reg["offset"] // REG_BYTES
+        reg.setdefault("mbox", False)
         reg["mask"] = (1 << reg["bits"]) - 1
+    time_input = bool((fpga_time or {}).get("input"))
+    stamp_ports = set((fpga_time or {}).get("stamp_ports", []))
     for p in all_ports:
         p["mbox"] = p["id"] in mbox_ports
+        p["stamp"] = p["id"] in stamp_ports and not p["mbox"]
     ports = [p for p in all_ports if not p["mbox"]]          # AXI4-Stream ports of the shell and core
     return {
         "id": cid, "upper": cid.upper(), "kind": comp["kind"], "description": comp.get("description", ""),
@@ -247,6 +252,8 @@ def build_component(comp: dict, ir: dict, instances: list[str], mbox_ports: froz
         # Review 05, F-11: BRESP of a write to a read-only register (OKAY unless the pack asks for SLVERR).
         "ro_write_response": ro_write_response, "ro_write_slverr": ro_write_response == "slverr",
         "ports": ports, "all_ports": all_ports, "mbox": mbox,
+        # FPGA-XCVR / WINNF-TIME S13: time_ns into the shell (core input and/or TUSER stamps)
+        "time_input": time_input, "time": time_input or any(p["stamp"] for p in ports),
         "provides": [p for p in ports if p["direction"] == "provides"],
         "uses": [p for p in ports if p["direction"] == "uses"],
     }
@@ -281,6 +288,21 @@ def _mailbox_view(all_ports: list[dict], mbox_ports: frozenset, base: int, regs:
         "cmds": [dict(p, op=n) for n, p in enumerate(cmds)],
         "reps": [dict(p, op=n) for n, p in enumerate(reps)],
     }
+
+
+DEFAULT_TIME_INCR = 0x0400_0000      # 4 ns per cycle, the library default (250 MHz)
+
+
+def time_increment(board_id: str, fpga: dict) -> int:
+    """Reset increment of the PL time counter, Q8.24 ns per cycle, from the pack's fpga.clock_hz."""
+    hz = fpga.get("clock_hz")
+    if not hz:
+        return DEFAULT_TIME_INCR
+    incr = round((1e9 / float(hz)) * (1 << 24))
+    if not 1 <= incr <= 0xFFFF_FFFF:
+        raise FpgaBackendError(f"board '{board_id}': fpga.clock_hz {hz} gives a clock period the PL time counter "
+                               "cannot count (Q8.24 ns per cycle: between 3.92 MHz and 16.7 PHz)")
+    return incr
 
 
 def mailbox_bound(conn: dict, messages: dict) -> bool:
@@ -320,8 +342,16 @@ def build(ir: dict) -> dict | None:
                 "to an AXI4-Stream in another; the shell is generated once per component, so bind it the same way")
     mbox_of = {cid: frozenset(pid for (c, pid), modes in port_mode.items() if c == cid and True in modes)
                for cid in used}
+    time_of: dict[str, dict | None] = {}
+    for inst in fpga_instances:
+        mine = inst.get("fpga_time")
+        if inst["component"] in time_of and time_of[inst["component"]] != mine:
+            raise FpgaBackendError(
+                f"component '{inst['component']}': its FPGA instances use implementations with different fpga_time "
+                "settings; the shell is generated once per component")
+        time_of[inst["component"]] = mine
     components = {cid: build_component(comp_defs[cid], ir, [i["id"] for i in fpga_instances if i["component"] == cid],
-                                       mbox_of[cid])
+                                       mbox_of[cid], time_of[cid])
                   for cid in used}
     conns = {c["id"]: c for c in ir["connections"]}
 
@@ -344,6 +374,7 @@ def build(ir: dict) -> dict | None:
             "from_domain": conn["from"]["domain"], "to_domain": conn["to"]["domain"],
             "from_process": conn["from"]["process"], "to_process": conn["to"]["process"],
             "no_stream_bridge": conn["transport"]["id"] == AXI_LITE_TRANSPORT,
+            "stamp": False,          # set below when the source port is stamped (TUSER)
         }
         if mailbox_bound(conn, messages) and not (src_fpga and dst_fpga):
             # FPGA-XCVR task 1: carried by the AXI4-Lite command mailbox of the FPGA instance.
@@ -367,6 +398,8 @@ def build(ir: dict) -> dict | None:
             ext_out.append(view)
     by_id = {v["id"]: v for v in ext_in + ext_out + internal}
 
+    time_incr = time_increment(ir["board"]["id"], ir["board"].get("fpga") or {})
+
     instances = []
     window = 1 << next(iter(components.values()))["addr_bits"]
     for n, inst in enumerate(fpga_instances):
@@ -381,6 +414,8 @@ def build(ir: dict) -> dict | None:
                     f"({', '.join(mine)}). Fan-in to an FPGA port needs an explicit AXI4-Stream merger "
                     "component; the backend does not generate one")
             conn = by_id[mine[0]] if mine else None
+            if conn is not None and pview["stamp"]:
+                conn["stamp"] = True
             bindings.append({"port": pview, "conn": conn, "net": conn["sig"] if conn else None,
                              "open_net": None if conn else f"nc_{inst['id']}_{port['id']}"})
         values = []
@@ -404,6 +439,9 @@ def build(ir: dict) -> dict | None:
         "instances": instances,
         "ext_in": ext_in, "ext_out": ext_out, "internal": internal,
         "mbox_in": mbox_in, "mbox_out": mbox_out,
+        # WINNF-TIME S13: one PL time counter in the top when any core wants the time
+        "time": any(c["time"] for c in components.values()),
+        "time_incr": time_incr, "time_ns_per_cycle": time_incr / float(1 << 24),
         "addr_bits": next(iter(components.values()))["addr_bits"],
         "data_bits": next(iter(components.values()))["data_bits"],
         "keep_bits": next(iter(components.values()))["keep_bits"],

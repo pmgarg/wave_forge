@@ -26,12 +26,14 @@ public:
     }
 {% if c.has_rw %}
 
-    /* Asked before a read-write property changes; WF_OK accepts, WF_INVALID refuses. */
-    wf_status on_configure(uint32_t prop_index) noexcept
+    /* Asked before a read-write property changes: next.get_<property>() is the new value,
+     * get_<property>() still the current one. WF_OK accepts, WF_INVALID refuses. */
+    wf_status on_configure(uint32_t prop_index, const wf_gen::{{ c.id }}_view &next) noexcept
     {
+        (void)next;
         switch (prop_index) {
 {% for p in c.properties if not p.readonly %}
-        case {{ p.macro }}:   /* get_{{ p.id }}() */
+        case {{ p.macro }}:   /* next.get_{{ p.id }}() */
             return WF_OK;
 {% endfor %}
         default:

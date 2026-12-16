@@ -178,6 +178,10 @@ def architecture(ir: dict) -> Artifact:
         "one context. Priority is 0 to 99, higher runs first, mapped per operating system.",
         "",
     ]
+    if any(p["kind"] == "baremetal" for p in ir["processes"]):     # BAREMETAL hook
+        lines += ["On a bare-metal domain (no operating system) a context is a cooperative run-to-completion "
+                  "task of one superloop, run by priority when it has a due timer or a queued event; all "
+                  "contexts of the process share one stack.", ""]
     rows = []
     for proc in ir["processes"]:
         for iid in proc["instances"]:
@@ -516,6 +520,9 @@ def memory(ir: dict) -> Artifact:
     if any(p["execution"] == "freertos_posix_sim" for p in ir["processes"]):
         lines.append("- An RTOS domain that runs on the host simulator is a Linux process: the simulator port and "
                      "the host C library allocate, so a host run does not show the no-heap property of the target image.")
+    if any(p["execution"] == "baremetal_host_sim" for p in ir["processes"]):     # BAREMETAL hook
+        lines.append("- A bare-metal domain that runs on the host is a Linux process with one thread: the host C library "
+                     "and the shared-memory transport use the host system, so a host run is functional evidence only.")
     lines += [
         "- The stack sizes are the configured sizes, not measured high-water marks. On Linux a stack may be "
         "provided by the thread library instead of static storage.",
