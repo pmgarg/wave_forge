@@ -2391,6 +2391,46 @@
      ]
     }
    ]
+  },
+  {
+   "id": "SCA-14",
+   "group": "SCA",
+   "title": "Generated descriptors validated against the OFFICIAL SCA 4.1 DTDs (owner-supplied release, kept out of the repository); differences to the third-party copy recorded",
+   "source": "user request",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "third_party/import_sca41_official.sh"
+     ]
+    },
+    {
+     "type": "grep",
+     "patterns": [
+      {
+       "file": "docs/review/sca41-official-check.md",
+       "pattern": "(?i)official"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "DEL-11",
+   "group": "DEL",
+   "title": "Gap analysis: SCA 4.1 facilities, and the WInnForum Transceiver and Time Service facilities, against WaveForge, with priorities",
+   "source": "user request",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "docs/review/06-sca41-gap-analysis.md",
+      "docs/review/07-winnf-facilities-gap-analysis.md"
+     ]
+    }
+   ]
   }
  ]
 }

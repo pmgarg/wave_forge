@@ -1059,8 +1059,9 @@ static size_t r11_stack_of(uint32_t stack_bytes)
 
 static void test_r11_stack_bytes_is_the_real_stack(void)
 {
-    size_t big = r11_stack_of(192u * 1024u);
+    /* small first: glibc hands a cached, larger stack to a later thread that asks for less */
     size_t small = r11_stack_of(8192u);
+    size_t big = r11_stack_of(192u * 1024u);
     CHECK(big >= 192u * 1024u);
     CHECK(small >= (size_t)PTHREAD_STACK_MIN);
     if (!R11_SANITIZED) {

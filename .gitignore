@@ -11,3 +11,4 @@ third_party/sca41/
 .DS_Store
 .wf/
 *.bak
+third_party/sca41-official/

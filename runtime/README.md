@@ -636,9 +636,13 @@ malformed frame); they are not a security boundary against a hostile local proce
 ### POSIX / Linux
 
 - `wf_context_config.stack` is used as the thread stack when it is at least
-  `PTHREAD_STACK_MIN` + 48 KiB; otherwise (NULL or too small) the thread gets a 256 KiB
-  stack from `pthread_create`. Small model stack sizes meant for an RTOS therefore still work
-  on Linux.
+  `PTHREAD_STACK_MIN` + 48 KiB. Otherwise (NULL, which is what generated Linux processes pass,
+  or too small) `pthread_create` maps a stack of `stack_bytes`, raised to that same floor
+  (64 KiB with glibc on x86-64) and rounded up to a page: the model's `stack_bytes` is the real
+  stack, so a context that needs more than the model declares crashes on Linux as it would on
+  a target (R11 of review 02). Small sizes meant for an RTOS (8 KiB) get the floor. Builds with
+  AddressSanitizer or ThreadSanitizer keep at least 256 KiB, because the instrumentation
+  multiplies stack use.
 - Locks are priority-inheritance mutexes. Events are a mutex and a condition variable on
   `CLOCK_MONOTONIC`.
 - SIGINT and SIGTERM are caught by `wf_runtime_init`. The first one only sets a flag;
