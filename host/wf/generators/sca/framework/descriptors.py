@@ -224,6 +224,11 @@ def manager_spd(fw: FwView, role: str) -> str:
         "DomainManager": "CF::DomainManager, CF::DomainInstallation, CF::FullComponentRegistry and "
                          "CF::EventChannelRegistry (the last one declared, not supported)",
         "DeviceManager": "CF::FullComponentRegistry, CF::DeploymentAttributes and CF::ReleasableManager",
+        "ExecutableDevice": "the executable device of the processor that runs the process: "
+                            "CF::DeviceAttributes and CF::CapacityManagement; load and execute are declared "
+                            "and answer NOT_SUPPORTED because every component is linked in",
+        "ComponentFactory": "CF::ComponentFactory: createComponent returns the component of the given "
+                            "identifier, which is already linked into the process; nothing is loaded",
     }[role]
     root.add("description", text=(
         f"Class {cls} (framework/include/wf_sca/Framework.hpp): {interfaces}, as a static in-process facade "
