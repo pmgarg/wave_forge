@@ -79,6 +79,7 @@ export interface Studio {
   select: (selection: Selection) => void;
   setDeploymentId: (id: string) => void;
   setNodePositions: (positions: Record<string, { x: number; y: number }>) => void;
+  adoptPositions: (positions: Record<string, { x: number; y: number }>) => void;
   renameLayoutNode: (oldId: string, newId: string) => void;
   setBottomTab: (tab: BottomTab) => void;
   setInspectorTab: (tab: InspectorTab) => void;
@@ -186,6 +187,10 @@ export function StudioProvider({ session: initialSession, children }: { session:
     setLayout((prev) => ({ version: 1, nodes: { ...prev.nodes, ...positions } }));
     scheduleLayoutSave();
   }, [scheduleLayoutSave]);
+  /** Remember automatic positions for this session without writing the sidecar. */
+  const adoptPositions = useCallback((positions: Record<string, { x: number; y: number }>) => {
+    setLayout((prev) => ({ version: 1, nodes: { ...positions, ...prev.nodes } }));
+  }, []);
   const renameLayoutNode = useCallback((oldId: string, newId: string) => {
     setLayout((prev) => {
       if (!prev.nodes[oldId]) return prev;
@@ -425,7 +430,7 @@ export function StudioProvider({ session: initialSession, children }: { session:
     canUndo: history.past.length > 0, canRedo: history.future.length > 0,
     diagnostics, diagnosticsModel, validating, serviceError, transports, output, busy, externalChange,
     bottomTab, inspectorTab, leftTab, componentDialog, openFile, filesVersion,
-    edit, undo, redo, select, setDeploymentId, setNodePositions, renameLayoutNode,
+    edit, undo, redo, select, setDeploymentId, setNodePositions, adoptPositions, renameLayoutNode,
     setBottomTab, setInspectorTab, setLeftTab, setComponentDialog, setOpenFile, note,
     save, validateNow, generate, build, run, autoBind, reload,
   };

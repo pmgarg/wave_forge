@@ -1,4 +1,4 @@
-"""Shared helpers for the pack SDK tests.
+"""Fixtures for the pack SDK tests.
 
 The tests never write into packs/boards or examples/: packs are scaffolded or copied into
 pytest's temporary directory and found through the --packs mechanism.
@@ -6,9 +6,6 @@ pytest's temporary directory and found through the --packs mechanism.
 from __future__ import annotations
 
 import argparse
-import copy
-import hashlib
-import json
 import shutil
 from pathlib import Path
 
@@ -17,22 +14,15 @@ import pytest
 from wf import packsdk
 from wf.commands import pack as pack_cmd
 
-REPO = Path(__file__).resolve().parents[2]
-FIXTURES = Path(__file__).resolve().parent / "fixtures"
-REF_MODEL = REPO / "examples" / "ref_waveform" / "model.json"
-FROZEN = [REPO / "packs" / "boards" / "host_sim.json", REPO / "packs" / "boards" / "zcu102.json", REF_MODEL]
-
-
-def _digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+from packsupport import FROZEN, REPO, digest
 
 
 @pytest.fixture(scope="session", autouse=True)
 def frozen_inputs_untouched():
     """The frozen packs and the reference model must be byte-identical after the tests."""
-    before = {p: _digest(p) for p in FROZEN}
+    before = {p: digest(p) for p in FROZEN}
     yield
-    assert {p: _digest(p) for p in FROZEN} == before, "a test modified a frozen input"
+    assert {p: digest(p) for p in FROZEN} == before, "a test modified a frozen input"
 
 
 @pytest.fixture
@@ -78,34 +68,3 @@ def packs_tmp(tmp_path) -> Path:
     for path in (REPO / "packs" / "boards").glob("*.json"):
         shutil.copy(path, target / path.name)
     return target
-
-
-def write_pack(directory: Path, pack: dict, name: str | None = None) -> Path:
-    path = Path(directory) / f"{name or pack['id']}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(packsdk.format_pack(pack), encoding="utf-8")
-    return path
-
-
-def rule_ids(diags, severity: str | None = None) -> set[str]:
-    return {d.rule_id for d in diags.items if severity is None or d.severity == severity}
-
-
-def link_of(pack: dict, a: str, b: str) -> dict:
-    return next(link for link in pack["links"] if {link["a"], link["b"]} == {a, b})
-
-
-def transport_of(pack: dict, a: str, b: str, tid: str) -> dict:
-    return next(t for t in link_of(pack, a, b)["transports"] if t["id"] == tid)
-
-
-def retargeted_model(tmp_path: Path, deployment: str, board: str) -> Path:
-    """A temporary copy of the reference model in which one deployment targets another board."""
-    model = json.loads(REF_MODEL.read_text())
-    changed = copy.deepcopy(model)
-    next(d for d in changed["deployments"] if d["id"] == deployment)["board"] = board
-    # Only the board id differs from the reference model.
-    assert sum(1 for a, b in zip(model["deployments"], changed["deployments"]) if a != b) == 1
-    path = tmp_path / "model.json"
-    path.write_text(json.dumps(changed, indent=2))
-    return path

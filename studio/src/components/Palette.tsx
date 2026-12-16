@@ -93,7 +93,7 @@ export function Palette() {
           <div className="empty warn" key={problem.file}>Skipped {problem.file}: {problem.message}</div>
         ))}
       </div>
-      <div className="palette-foot">Drag a component onto the canvas to create an instance. Connect a uses port (right) to a provides port (left) of the same interface.</div>
+      <div className="palette-foot">Drag onto the canvas, or double-click, to create an instance.</div>
     </div>
   );
 }

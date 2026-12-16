@@ -43,7 +43,7 @@ function ConnectionEdgeView(props: EdgeProps<ConnectionFlowEdge>) {
   let labelY: number;
   if (targetX < sourceX + 40 && sourceNode && targetNode) {
     const bottom = (node: typeof sourceNode) => node.internals.positionAbsolute.y + (node.measured.height ?? 120);
-    const floor = Math.max(bottom(sourceNode), bottom(targetNode)) + 30 + ((data?.order ?? 0) % 4) * 18;
+    const floor = Math.max(bottom(sourceNode), bottom(targetNode)) + 34 + ((data?.order ?? 0) % 4) * 20;
     [path, labelX, labelY] = loopPath(sourceX, sourceY, targetX, targetY, floor);
   } else {
     [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition });
@@ -63,8 +63,10 @@ function ConnectionEdgeView(props: EdgeProps<ConnectionFlowEdge>) {
           style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
           data-testid={`edge-label-${id}`}
         >
-          <span className="edge-msg">{data?.message || "?"}</span>
-          <span className="edge-class">{linkClass}</span>
+          <span className="edge-line">
+            <span className="edge-msg">{data?.message || "?"}</span>
+            <span className="edge-class">{linkClass}</span>
+          </span>
           {data?.transport ? (
             <span className={"edge-transport" + (data.transportProblem ? " problem" : "")} title={data.transportProblem ?? "transport in the selected deployment"}>
               {data.transport}

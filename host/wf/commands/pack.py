@@ -28,6 +28,21 @@ def _fail(exc: Exception) -> int:
     return 2
 
 
+def _guarded(func):
+    """Turn file-system errors into a message and exit code 5 instead of a traceback."""
+    def wrapper(args) -> int:
+        try:
+            return func(args)
+        except packsdk.PackError as exc:
+            return _fail(exc)
+        except OSError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 5
+    wrapper.__name__ = func.__name__
+    wrapper.__doc__ = func.__doc__
+    return wrapper
+
+
 def _size(n: int) -> str:
     for unit, factor in (("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)):
         if n >= factor and n % factor == 0:
@@ -326,10 +341,11 @@ def cmd_test(args) -> int:
         print(f"  deployment '{item['deployment']}' re-targeted from board '{item['from_board']}' in a temporary "
               "copy of the model (only the board id was changed)")
     for dep in result["deployments"]:
-        print(f"deployment {dep['id']} ({'host execution' if dep['host_executed'] else 'target execution'})")
+        where = {True: " (host execution)", False: " (target execution)", None: ""}[dep["host_executed"]]
+        print(f"deployment {dep['id']}{where}")
         for step in dep["steps"]:
             reason = f"  ({step['reason']})" if step["reason"] else ""
-            print(f"  {step['step']:9} {step['status']:14}{reason}")
+            print(f"  {step['step']:9} {step['status']:14}{reason}".rstrip())
             output = step.get("detail", {}).get("output")
             if output and step["status"] == packsdk.FAIL:
                 for line in output.splitlines()[-15:]:
@@ -359,25 +375,25 @@ def register(subparsers) -> None:
 
     p = sub.add_parser("list", help="list board packs with their qualification and validation state")
     p.add_argument("--json", action="store_true")
-    p.set_defaults(func=cmd_list)
+    p.set_defaults(func=_guarded(cmd_list))
 
     p = sub.add_parser("families", help="list the SoC family templates `wf pack new` can scaffold from")
     p.add_argument("--json", action="store_true")
-    p.set_defaults(func=cmd_families)
+    p.set_defaults(func=_guarded(cmd_families))
 
     p = sub.add_parser("show", help="show domains, links, memory regions, FPGA facts and provenance of a pack")
     p.add_argument("pack", metavar="ID")
     p.add_argument("--json", action="store_true")
-    p.set_defaults(func=cmd_show)
+    p.set_defaults(func=_guarded(cmd_show))
 
     p = sub.add_parser("validate", help="check a pack against the schema and the P-xxx rules (exit 2 on errors)")
     p.add_argument("pack", metavar="FILE_OR_ID")
     p.add_argument("--json", action="store_true")
-    p.set_defaults(func=cmd_validate)
+    p.set_defaults(func=_guarded(cmd_validate))
 
     p = sub.add_parser("rules", help="list the P-xxx validation rules")
     p.add_argument("--json", action="store_true")
-    p.set_defaults(func=cmd_rules)
+    p.set_defaults(func=_guarded(cmd_rules))
 
     p = sub.add_parser("new", help="scaffold an illustrative pack from a SoC family template")
     p.add_argument("id", metavar="ID")
@@ -388,7 +404,7 @@ def register(subparsers) -> None:
     p.add_argument("--toolchain", action="append", metavar="DOMAIN=CC[,CXX]",
                    help="override the template's compiler for one software domain")
     p.add_argument("--out", metavar="DIR", help="directory for <ID>.json (default: packs/boards)")
-    p.set_defaults(func=cmd_new)
+    p.set_defaults(func=_guarded(cmd_new))
 
     p = sub.add_parser("import", help="fill hardware facts into a pack from a vendor export (dry run "
                                       "unless --write)",
@@ -405,7 +421,7 @@ def register(subparsers) -> None:
                    help="with --dts: bind a pack memory region to a reserved-memory node (label or name)")
     p.add_argument("--write", action="store_true", help="apply the changes (default: print the diff only)")
     p.add_argument("--json", action="store_true")
-    p.set_defaults(func=cmd_import)
+    p.set_defaults(func=_guarded(cmd_import))
 
     p = sub.add_parser("test", help="run the pack acceptance suite and state what the evidence supports")
     p.add_argument("pack", metavar="ID")
@@ -415,4 +431,4 @@ def register(subparsers) -> None:
     p.add_argument("--out", metavar="DIR", help="keep generated trees here (default: a temporary directory)")
     p.add_argument("--timeout", type=float, default=900.0, help="seconds allowed for each build or run step")
     p.add_argument("--json", action="store_true")
-    p.set_defaults(func=cmd_test)
+    p.set_defaults(func=_guarded(cmd_test))

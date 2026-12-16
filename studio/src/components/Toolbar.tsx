@@ -24,7 +24,7 @@ export function Toolbar() {
         <span className="brand-model mono" title={session.model_path}>{model.id}</span>
         <span className={"dirty" + (dirty ? " on" : "")} data-testid="dirty-indicator" data-dirty={dirty ? "true" : "false"}
           title={dirty ? "There are unsaved changes" : "All changes are saved"}>
-          {dirty ? "unsaved changes" : "saved"}
+          {dirty ? "unsaved" : "saved"}
         </span>
       </div>
       <div className="tool-group">

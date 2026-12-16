@@ -1,0 +1,73 @@
+# Runtime tests. Every test is an executable that defines wf_main() and gets main()
+# from a platform target, exactly like a generated process.
+#
+# Portable tests use only the wf API, so the same source also runs as FreeRTOS tasks on
+# the POSIX simulator ("<name>_freertos") when the kernel has been fetched.
+
+set(WF_TEST_TIMEOUT 180)
+
+function(wf_test_target target source platform)
+    add_executable(${target} ${source})
+    wf_runtime_private_settings(${target})
+    target_link_libraries(${target} PRIVATE wf_runtime ${platform} ${ARGN})
+endfunction()
+
+function(wf_register_test name target)
+    add_test(NAME ${name} COMMAND ${target} ${ARGN})
+    set_tests_properties(${name} PROPERTIES TIMEOUT ${WF_TEST_TIMEOUT}
+        ENVIRONMENT "WF_RUN_ID=ctest.${name}")
+endfunction()
+
+set(WF_SIM_TESTS OFF)
+if(WF_HAVE_FREERTOS AND WF_SANITIZE STREQUAL "")
+    set(WF_SIM_TESTS ON)   # the simulator port is third-party code; it is not run under sanitizers
+endif()
+
+# name, timing-sensitive?
+set(WF_PORTABLE_TESTS test_pool test_context test_conn test_ingress test_app)
+set(WF_TIMING_TESTS test_context test_conn)
+
+foreach(t IN LISTS WF_PORTABLE_TESTS)
+    if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${t}.c)
+        continue()
+    endif()
+    if(WF_PLATFORM STREQUAL "posix")
+        wf_test_target(${t} ${t}.c wf_platform_posix)
+        wf_register_test(${t} ${t})
+    endif()
+    if(WF_SIM_TESTS)
+        wf_test_target(${t}_freertos ${t}.c wf_platform_freertos_sim)
+        wf_register_test(${t}_freertos ${t}_freertos)
+    endif()
+    if(t IN_LIST WF_TIMING_TESTS)
+        foreach(n ${t} ${t}_freertos)
+            if(TEST ${n})
+                set_tests_properties(${n} PROPERTIES RUN_SERIAL ON)
+            endif()
+        endforeach()
+    endif()
+endforeach()
+
+if(WF_PLATFORM STREQUAL "posix")
+    foreach(t test_shm_ring test_unix_socket)
+        if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${t}.c)
+            wf_test_target(${t} ${t}.c wf_platform_posix)
+            wf_register_test(${t} ${t})
+        endif()
+    endforeach()
+
+    # Linked with the allocator wrappers.
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/test_heap_guard.c)
+        wf_test_target(test_heap_guard test_heap_guard.c wf_platform_posix wf_heap_guard)
+        wf_register_test(test_heap_guard test_heap_guard)
+    endif()
+
+    # A FreeRTOS-simulator process and a plain Linux process exchanging frames over shm_ring.
+    if(WF_SIM_TESTS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/test_freertos_sim.c)
+        wf_test_target(wf_test_freertos_node test_freertos_sim.c wf_platform_freertos_sim)
+        target_compile_definitions(wf_test_freertos_node PRIVATE WF_TEST_ROLE_NODE=1)
+        wf_test_target(test_freertos_sim test_freertos_sim.c wf_platform_posix)
+        wf_register_test(test_freertos_sim test_freertos_sim $<TARGET_FILE:wf_test_freertos_node>)
+        set_tests_properties(test_freertos_sim PROPERTIES RUN_SERIAL ON)
+    endif()
+endif()

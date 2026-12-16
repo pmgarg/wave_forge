@@ -1287,6 +1287,8 @@ class _DtsParser:
                 raise self.fail("expression value is too large")
 
     def unary(self, depth: int) -> int:
+        if depth > 32:
+            raise self.fail("expression nested too deeply")
         ch = self.peek()
         if ch == "(":
             self.pos += 1
@@ -1376,7 +1378,10 @@ def parse_dts(text: str) -> dict:
     if len(text.encode("utf-8", "replace")) > MAX_DTS_BYTES:
         raise DtsError(f"device tree source is larger than {MAX_DTS_BYTES} bytes")
     parser = _DtsParser(text)
-    root = parser.parse()
+    try:
+        root = parser.parse()
+    except RecursionError as exc:   # belt and braces: the depth limits should make this unreachable
+        raise DtsError("device tree is nested too deeply to read") from exc
     warnings = list(dict.fromkeys(parser.warnings))
     if not root.children and not root.props:
         raise DtsError("the device tree has no root node content")
@@ -1753,7 +1758,7 @@ def _deployment_steps(model_path: Path, dep: dict, user_src: Path, work: Path, p
     from wf import compiler, generators   # imported here: the suite is the only part that needs them
 
     steps: list[dict] = []
-    facts = {"exercised": [], "host_executed": False}
+    facts = {"exercised": [], "host_executed": None}   # None until the plan tells us
 
     def skip_rest(after: str, why: str) -> tuple[list[dict], dict]:
         for name in STEP_ORDER[STEP_ORDER.index(after) + 1:]:

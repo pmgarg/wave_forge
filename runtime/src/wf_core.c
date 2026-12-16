@@ -101,3 +101,14 @@ void wf_log(const char *fmt, ...)
     }
     wf_osal_console_unlock();
 }
+
+void wf_write_line(const char *text, size_t len)
+{
+    static const char newline = '\n';
+    wf_osal_console_lock();
+    if (text != NULL && len > 0u) {
+        wf_osal_console_write(text, len);
+    }
+    wf_osal_console_write(&newline, 1u);
+    wf_osal_console_unlock();
+}

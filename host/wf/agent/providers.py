@@ -1,0 +1,347 @@
+"""Chat providers for the optional assistant: mock, Anthropic and OpenAI-compatible.
+
+Importing this module opens no connection and imports no HTTP code: ``urllib.request`` is
+imported inside the one function that sends a request, and that function is reached only when
+``WF_AGENT_PROVIDER`` names a real provider.
+
+Configuration (environment):
+  WF_AGENT_PROVIDER   anthropic | openai_compatible | mock   (unset, "off" or "none": assistant off)
+  WF_AGENT_MODEL      model id (default for anthropic: claude-opus-5-5; required for openai_compatible)
+  WF_AGENT_BASE_URL   API base (required for openai_compatible, e.g. http://localhost:8000/v1 for vLLM)
+  WF_AGENT_EFFORT     anthropic output effort: low | medium | high | xhigh | max | off (default medium)
+  WF_AGENT_FALLBACKS  anthropic server-side refusal fallback: auto | on | off (default auto)
+  WF_AGENT_MOCK_SCRIPT  path of a JSON list of scripted steps for the mock provider
+  Keys come from the provider's usual variable: ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), OPENAI_API_KEY.
+
+The Anthropic and OpenAI-compatible providers have NOT been exercised against a live endpoint
+in this repository's tests (no key was available); the request and response shapes follow the
+published Messages API and Chat Completions API and are covered only by unit tests on the
+request builders and response parsers.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import time
+from dataclasses import dataclass, field
+
+ANTHROPIC_VERSION = "2026-10-21"
+ANTHROPIC_DEFAULT_MODEL = "claude-opus-5-5"
+ANTHROPIC_DEFAULT_BASE = "https://api.anthropic.com"
+ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# Models for which the server-side refusal fallback is enabled when WF_AGENT_FALLBACKS=auto.
+ANTHROPIC_FALLBACK_MODELS = ("claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2",
+                             "claude-fable-5-1")
+MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+RETRY_STATUS = (408, 409, 429, 500, 502, 503, 504, 529)
+
+
+class ProviderError(Exception):
+    """The provider is misconfigured or a request failed."""
+
+
+@dataclass
+class LLMResponse:
+    text: str
+    tool_calls: list[dict]            # [{"id", "name", "input"}]
+    stop_reason: str                  # end_turn | tool_use | max_tokens | refusal | other
+    usage: dict = field(default_factory=dict)   # input_tokens (cached included), output_tokens, cache_read_input_tokens
+    assistant_message: dict = field(default_factory=dict)   # provider-native, appended to history unchanged
+
+
+class Provider:
+    """Common interface. Conversation history is kept in the provider's own message format."""
+
+    name = "base"
+    model = ""
+
+    def user_message(self, text: str) -> dict:
+        return {"role": "user", "content": [{"type": "text", "text": text}]}
+
+    def tool_results(self, results: list[dict]) -> list[dict]:
+        """Messages that return tool results; each result is {"id", "name", "content", "is_error"}."""
+        return [{"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": r["id"], "content": r["content"],
+             **({"is_error": True} if r.get("is_error") else {})} for r in results]}]
+
+    def complete(self, system: str, tools: list[dict], messages: list[dict], max_tokens: int,
+                 json_schema: dict | None = None, timeout_s: float = 60.0) -> LLMResponse:
+        raise NotImplementedError
+
+
+# ---------------------------------------------------------------------------
+# HTTP (standard library only; imported lazily)
+# ---------------------------------------------------------------------------
+
+def _post_json(url: str, headers: dict, body: dict, timeout_s: float, retries: int = 2) -> dict:
+    import urllib.error
+    import urllib.request
+
+    if not url.lower().startswith(("https://", "http://")):
+        raise ProviderError("the provider base URL must start with http:// or https://")
+    data = json.dumps(body).encode("utf-8")
+    deadline = time.monotonic() + max(1.0, timeout_s)
+    attempt = 0
+    while True:
+        request = urllib.request.Request(url, data=data, method="POST",
+                                         headers={"Content-Type": "application/json", **headers})
+        try:
+            with urllib.request.urlopen(request, timeout=max(1.0, deadline - time.monotonic())) as response:  # noqa: S310
+                raw = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise ProviderError("the provider response is larger than 4 MiB")
+            parsed = json.loads(raw.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                raise ProviderError("the provider returned something other than a JSON object")
+            return parsed
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                payload = json.loads(exc.read(65536).decode("utf-8", errors="replace"))
+                err = payload.get("error", payload) if isinstance(payload, dict) else {}
+                detail = str(err.get("message", ""))[:300] if isinstance(err, dict) else str(err)[:300]
+            except (ValueError, OSError):
+                pass
+            if exc.code in RETRY_STATUS and attempt < retries and deadline - time.monotonic() > 2:
+                attempt += 1
+                time.sleep(min(2 ** attempt, max(0.0, deadline - time.monotonic() - 1)))
+                continue
+            raise ProviderError(f"provider returned HTTP {exc.code}: {detail or exc.reason}") from None
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if attempt < retries and deadline - time.monotonic() > 2:
+                attempt += 1
+                time.sleep(min(2 ** attempt, max(0.0, deadline - time.monotonic() - 1)))
+                continue
+            raise ProviderError(f"cannot reach the provider: {getattr(exc, 'reason', exc)}") from None
+        except ValueError as exc:
+            raise ProviderError(f"the provider returned invalid JSON: {exc}") from None
+
+
+# ---------------------------------------------------------------------------
+# Anthropic Messages API
+# ---------------------------------------------------------------------------
+
+class AnthropicProvider(Provider):
+    """Claude through ``POST /v1/messages``. Not exercised against a live endpoint here."""
+
+    name = "anthropic"
+
+    def __init__(self, model: str | None = None, api_key: str | None = None, auth_token: str | None = None,
+                 base_url: str | None = None, effort: str | None = "medium", fallbacks: str = "auto",
+                 transport=None) -> None:
+        self.model = model or ANTHROPIC_DEFAULT_MODEL
+        self.api_key = api_key
+        self.auth_token = auth_token
+        if not (api_key or auth_token):
+            raise ProviderError("no Anthropic credential: set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN)")
+        self.base_url = (base_url or ANTHROPIC_DEFAULT_BASE).rstrip("/")
+        self.effort = None if effort in (None, "", "off", "none") else effort
+        if fallbacks not in ("auto", "on", "off"):
+            raise ProviderError("WF_AGENT_FALLBACKS must be auto, on or off")
+        self.fallbacks = fallbacks == "on" or (fallbacks == "auto" and self.model in ANTHROPIC_FALLBACK_MODELS)
+        self._transport = transport or _post_json
+
+    def build_request(self, system: str, tools: list[dict], messages: list[dict], max_tokens: int,
+                      json_schema: dict | None = None) -> tuple[str, dict, dict]:
+        """(url, headers, body). The system prompt and tool list form the cached prefix: they are sent
+        byte-identically on every step, with one cache breakpoint on the system block (it covers the tools,
+        which render before it) and a moving one on the last block of the newest message."""
+        body: dict = {
+            "model": self.model,
+            "max_tokens": int(max_tokens),
+            "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            "messages": self._mark_last(messages),
+        }
+        if tools:
+            body["tools"] = [{"name": t["name"], "description": t["description"], "input_schema": t["input_schema"]}
+                             for t in tools]
+        output_config: dict = {}
+        if self.effort:
+            output_config["effort"] = self.effort
+        if json_schema is not None:
+            output_config["format"] = {"type": "json_schema", "schema": json_schema}
+        if output_config:
+            body["output_config"] = output_config
+        headers = {"anthropic-version": ANTHROPIC_VERSION}
+        if self.api_key:
+            headers["x-api-key"] = self.api_key
+        else:
+            headers["Authorization"] = f"Bearer {self.auth_token}"
+        if self.fallbacks:
+            # A request the safety classifiers decline is re-run on Anthropic's recommended fallback model.
+            body["fallbacks"] = "default"
+            headers["anthropic-beta"] = ANTHROPIC_FALLBACK_BETA
+        return f"{self.base_url}/v1/messages", headers, body
+
+    @staticmethod
+    def _mark_last(messages: list[dict]) -> list[dict]:
+        out = list(messages)
+        if out and out[-1].get("role") == "user" and isinstance(out[-1].get("content"), list) and out[-1]["content"]:
+            last = dict(out[-1])
+            blocks = list(last["content"])
+            blocks[-1] = {**blocks[-1], "cache_control": {"type": "ephemeral"}}
+            last["content"] = blocks
+            out[-1] = last
+        return out
+
+    @staticmethod
+    def parse_response(data: dict) -> LLMResponse:
+        if data.get("type") == "error":
+            raise ProviderError(f"provider error: {str(data.get('error', {}).get('message', ''))[:300]}")
+        content = data.get("content") or []
+        stop = data.get("stop_reason")
+        text = "".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+        calls = [{"id": b.get("id", ""), "name": b.get("name", ""), "input": b.get("input")}
+                 for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
+        usage = data.get("usage") or {}
+        cached = int(usage.get("cache_read_input_tokens") or 0)
+        total_in = int(usage.get("input_tokens") or 0) + cached + int(usage.get("cache_creation_input_tokens") or 0)
+        reason = {"end_turn": "end_turn", "stop_sequence": "end_turn", "tool_use": "tool_use",
+                  "max_tokens": "max_tokens", "refusal": "refusal"}.get(stop, "other")
+        if reason == "refusal":
+            # Check the stop reason before reading content: a declined turn has nothing to run.
+            calls = []
+        return LLMResponse(text=text, tool_calls=calls, stop_reason=reason,
+                           usage={"input_tokens": total_in, "output_tokens": int(usage.get("output_tokens") or 0),
+                                  "cache_read_input_tokens": cached},
+                           # Thinking and fallback blocks are passed back unchanged on the next request.
+                           assistant_message={"role": "assistant", "content": content})
+
+    def complete(self, system, tools, messages, max_tokens, json_schema=None, timeout_s=60.0) -> LLMResponse:
+        url, headers, body = self.build_request(system, tools, messages, max_tokens, json_schema)
+        return self.parse_response(self._transport(url, headers, body, timeout_s))
+
+
+# ---------------------------------------------------------------------------
+# OpenAI-compatible Chat Completions (for example a local vLLM server)
+# ---------------------------------------------------------------------------
+
+class OpenAICompatibleProvider(Provider):
+    """``POST {base}/chat/completions``. Not exercised against a live endpoint here."""
+
+    name = "openai_compatible"
+
+    def __init__(self, model: str | None, base_url: str | None, api_key: str | None = None, transport=None) -> None:
+        if not base_url:
+            raise ProviderError("WF_AGENT_BASE_URL is required for openai_compatible (for example http://localhost:8000/v1)")
+        if not model:
+            raise ProviderError("WF_AGENT_MODEL is required for openai_compatible")
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self._transport = transport or _post_json
+
+    def user_message(self, text: str) -> dict:
+        return {"role": "user", "content": text}
+
+    def tool_results(self, results: list[dict]) -> list[dict]:
+        return [{"role": "tool", "tool_call_id": r["id"], "content": r["content"]} for r in results]
+
+    def build_request(self, system, tools, messages, max_tokens, json_schema=None) -> tuple[str, dict, dict]:
+        body: dict = {"model": self.model, "max_tokens": int(max_tokens), "temperature": 0,
+                      "messages": [{"role": "system", "content": system}, *messages]}
+        if tools:
+            body["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
+                                                               "parameters": t["input_schema"]}} for t in tools]
+        if json_schema is not None:
+            body["response_format"] = {"type": "json_schema",
+                                       "json_schema": {"name": "wf_draft", "schema": json_schema, "strict": True}}
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        return f"{self.base_url}/chat/completions", headers, body
+
+    @staticmethod
+    def parse_response(data: dict) -> LLMResponse:
+        choices = data.get("choices") or []
+        if not choices:
+            raise ProviderError("the provider returned no choices")
+        choice = choices[0]
+        message = choice.get("message") or {}
+        calls = []
+        for tc in message.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            try:
+                arguments = json.loads(fn.get("arguments") or "{}")
+            except ValueError:
+                arguments = None      # the kernel rejects a non-object input and the model is told why
+            calls.append({"id": tc.get("id", ""), "name": fn.get("name", ""), "input": arguments})
+        finish = choice.get("finish_reason")
+        reason = "tool_use" if calls else {"stop": "end_turn", "length": "max_tokens",
+                                           "content_filter": "refusal"}.get(finish, "other")
+        usage = data.get("usage") or {}
+        assistant = {"role": "assistant", "content": message.get("content")}
+        if message.get("tool_calls"):
+            assistant["tool_calls"] = message["tool_calls"]
+        return LLMResponse(text=message.get("content") or "", tool_calls=calls, stop_reason=reason,
+                           usage={"input_tokens": int(usage.get("prompt_tokens") or 0),
+                                  "output_tokens": int(usage.get("completion_tokens") or 0)},
+                           assistant_message=assistant)
+
+    def complete(self, system, tools, messages, max_tokens, json_schema=None, timeout_s=60.0) -> LLMResponse:
+        url, headers, body = self.build_request(system, tools, messages, max_tokens, json_schema)
+        return self.parse_response(self._transport(url, headers, body, timeout_s))
+
+
+# ---------------------------------------------------------------------------
+# Mock (scripted; used by the tests and for dry runs)
+# ---------------------------------------------------------------------------
+
+class MockProvider(Provider):
+    """Replays a script. Each step: {"text": str, "tool_calls": [{"name", "input"}], "usage": {...}, "stop_reason": str}."""
+
+    name = "mock"
+    model = "mock"
+
+    def __init__(self, script: list[dict] | None = None) -> None:
+        self.script = list(script or [])
+        self.requests: list[dict] = []
+        self._n = 0
+
+    def complete(self, system, tools, messages, max_tokens, json_schema=None, timeout_s=60.0) -> LLMResponse:
+        self.requests.append({"system": system, "tools": copy.deepcopy(tools), "messages": copy.deepcopy(messages),
+                              "max_tokens": max_tokens, "json_schema": json_schema})
+        step = self.script[self._n] if self._n < len(self.script) else {"text": "(mock script exhausted)"}
+        self._n += 1
+        text = step.get("text", "")
+        if not isinstance(text, str):
+            text = json.dumps(text)
+        calls = [{"id": c.get("id") or f"mock_{self._n}_{i}", "name": c.get("name", ""), "input": c.get("input")}
+                 for i, c in enumerate(step.get("tool_calls", []))]
+        content = ([{"type": "text", "text": text}] if text else []) + [
+            {"type": "tool_use", "id": c["id"], "name": c["name"], "input": c["input"]} for c in calls]
+        return LLMResponse(text=text, tool_calls=calls,
+                           stop_reason=step.get("stop_reason") or ("tool_use" if calls else "end_turn"),
+                           usage=dict(step.get("usage", {})),
+                           assistant_message={"role": "assistant", "content": content})
+
+
+def provider_from_env(env: dict | None = None) -> Provider | None:
+    """The configured provider, or None when the assistant is off. Opens no connection."""
+    env = os.environ if env is None else env
+    kind = (env.get("WF_AGENT_PROVIDER") or "").strip().lower()
+    if kind in ("", "off", "none", "0", "false"):
+        return None
+    model = (env.get("WF_AGENT_MODEL") or "").strip() or None
+    base = (env.get("WF_AGENT_BASE_URL") or "").strip() or None
+    if kind == "mock":
+        script: list[dict] = []
+        path = env.get("WF_AGENT_MOCK_SCRIPT")
+        if path:
+            with open(path, encoding="utf-8") as handle:
+                script = json.load(handle)
+            if not isinstance(script, list):
+                raise ProviderError("WF_AGENT_MOCK_SCRIPT must hold a JSON list of steps")
+        return MockProvider(script)
+    if kind == "anthropic":
+        return AnthropicProvider(model=model, api_key=env.get("ANTHROPIC_API_KEY") or None,
+                                 auth_token=env.get("ANTHROPIC_AUTH_TOKEN") or None,
+                                 base_url=base or env.get("ANTHROPIC_BASE_URL") or None,
+                                 effort=env.get("WF_AGENT_EFFORT", "medium"),
+                                 fallbacks=(env.get("WF_AGENT_FALLBACKS") or "auto").strip().lower())
+    if kind == "openai_compatible":
+        return OpenAICompatibleProvider(model=model, base_url=base, api_key=env.get("OPENAI_API_KEY") or None)
+    raise ProviderError(f"unknown WF_AGENT_PROVIDER '{kind}' (use anthropic, openai_compatible or mock)")
+
+
+__all__ = ["Provider", "ProviderError", "LLMResponse", "AnthropicProvider", "OpenAICompatibleProvider",
+           "MockProvider", "provider_from_env", "ANTHROPIC_DEFAULT_MODEL", "ANTHROPIC_VERSION"]

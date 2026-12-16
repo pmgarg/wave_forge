@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:waveforge:board-pack:0.1.0",
+  "title": "WaveForge board pack v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["pack_version", "id", "name", "soc_family", "qualification", "domains", "links"],
+  "properties": {
+    "pack_version": {"const": "0.1.0"},
+    "id": {"$ref": "#/$defs/id"},
+    "name": {"type": "string", "maxLength": 200},
+    "description": {"type": "string", "maxLength": 2000},
+    "soc_family": {"$ref": "#/$defs/id"},
+    "qualification": {"enum": ["illustrative", "experimental", "qualified"]},
+    "provenance": {"type": "string", "maxLength": 1000},
+    "domains": {
+      "type": "array", "minItems": 1, "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "os"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "kind": {"enum": ["linux", "rtos", "fpga"]},
+          "os": {"enum": ["linux", "freertos", "zephyr", "none"]},
+          "cluster": {"type": "string", "maxLength": 64},
+          "arch": {"type": "string", "maxLength": 64},
+          "cores": {"type": "integer", "minimum": 0, "maximum": 256},
+          "execution": {"enum": ["native_process", "freertos_posix_sim", "verilated_process", "target"]},
+          "toolchain": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "cc": {"type": "string", "maxLength": 128},
+              "cxx": {"type": "string", "maxLength": 128},
+              "cflags": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 128}},
+              "runner": {"type": "array", "maxItems": 16, "items": {"type": "string", "maxLength": 128}}
+            }
+          }
+        }
+      }
+    },
+    "memory_regions": {
+      "type": "array", "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "size_bytes", "shared_by"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "size_bytes": {"type": "integer", "minimum": 4096, "maximum": 4294967296},
+          "base": {"type": ["string", "null"], "pattern": "^0x[0-9A-Fa-f]{1,16}$"},
+          "cache_policy": {"enum": ["noncached", "cached_flush", "host"]},
+          "shared_by": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/id"}}
+        }
+      }
+    },
+    "links": {
+      "type": "array", "minItems": 1, "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["a", "b", "transports"],
+        "properties": {
+          "a": {"$ref": "#/$defs/id"},
+          "b": {"$ref": "#/$defs/id"},
+          "transports": {
+            "type": "array", "minItems": 1, "maxItems": 16,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "classes", "qualification"],
+              "properties": {
+                "id": {"enum": ["direct", "local_queue", "shm_ring", "unix_socket", "rpmsg", "axi_lite", "axi_stream"]},
+                "classes": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["control", "data", "event"]}},
+                "qualification": {"enum": ["illustrative", "experimental", "qualified"]},
+                "max_payload_bytes": {"type": "integer", "minimum": 1, "maximum": 16777216},
+                "implementation": {"type": "string", "maxLength": 64},
+                "scope": {"enum": ["same_context", "same_process", "any"]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "fpga": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "part": {"type": "string", "maxLength": 64},
+        "clock_hz": {"type": "integer", "minimum": 1},
+        "axi_lite_addr_bits": {"type": "integer", "minimum": 4, "maximum": 32},
+        "axi_stream_data_bits": {"enum": [8, 16, 32, 64, 128, 256, 512]}
+      }
+    }
+  },
+  "$defs": {"id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"}}
+}

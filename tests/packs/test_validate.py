@@ -9,7 +9,7 @@ import pytest
 from wf import packsdk
 from wf.model import load_json
 
-from conftest import FIXTURES, REPO, link_of, rule_ids, transport_of, write_pack
+from packsupport import FIXTURES, REPO, link_of, rule_ids, transport_of, write_pack
 
 ALL = ["control", "data", "event"]
 

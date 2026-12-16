@@ -8,7 +8,7 @@ import pytest
 from wf import compiler, packsdk
 from wf.model import load_json
 
-from conftest import REF_MODEL, REPO, retargeted_model, rule_ids
+from packsupport import REF_MODEL, REPO, retargeted_model, rule_ids
 
 BOARDS = REPO / "packs" / "boards"
 
@@ -55,6 +55,13 @@ def test_new_rejects_bad_arguments(tmp_path, cli, argv, needle):
     code, _, err = cli(*argv, "--out", str(tmp_path))
     assert code == 2 and needle in err
     assert list(tmp_path.iterdir()) == []
+
+
+def test_new_into_an_unwritable_place_is_an_error_not_a_traceback(tmp_path, cli):
+    blocker = tmp_path / "file"
+    blocker.write_text("not a directory")
+    code, _, err = cli("new", "x", "--family", "zynqmp", "--name", "x", "--out", str(blocker / "sub"))
+    assert code == 5 and "error:" in err
 
 
 def test_new_without_part_marks_a_placeholder(tmp_path, cli):

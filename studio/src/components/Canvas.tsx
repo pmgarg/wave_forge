@@ -30,6 +30,12 @@ export function Canvas() {
     () => autoLayout(model.assembly.instances, model.assembly.connections, layout.nodes),
     [model.assembly.instances, model.assembly.connections, layout.nodes],
   );
+  // An automatic position is computed once per node and then kept, so that later edits
+  // (a deleted connection, say) never move the picture around.
+  useEffect(() => {
+    const missing = model.assembly.instances.filter((i) => !layout.nodes[i.id]);
+    if (missing.length > 0) studio.adoptPositions(Object.fromEntries(missing.map((i) => [i.id, positions[i.id]])));
+  }, [model.assembly.instances, layout.nodes, positions, studio.adoptPositions]);
   const errorInstances = useMemo(() => {
     const ids = new Set<string>();
     for (const diag of diagnostics) {
@@ -189,7 +195,9 @@ export function Canvas() {
   useEffect(() => {
     if (fitted.current || nodes.length === 0 || !nodes.every((n) => n.measured?.width)) return;
     fitted.current = true;
-    void flow.fitView({ padding: 0.18, maxZoom: 1 });
+    // Fit the nodes plus the room that return links need around and below them.
+    const bounds = flow.getNodesBounds(nodes);
+    void flow.fitBounds({ x: bounds.x - 48, y: bounds.y - 28, width: bounds.width + 96, height: bounds.height + 150 }, { padding: 0.02 });
   }, [nodes, flow]);
 
   const classesInUse = useMemo(() => new Set(model.assembly.connections.map((c) => c.class)), [model.assembly.connections]);

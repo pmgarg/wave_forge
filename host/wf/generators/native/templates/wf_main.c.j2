@@ -111,7 +111,7 @@ static bool report(const char *run_id, bool runtime_up)
     wfgen_json_close(&json);
 
     if (wfgen_json_ok(&json)) {
-        wf_log("%s", g_result);
+        wf_write_line(g_result, json.len);   /* unformatted: the line may be longer than WF_LOG_LINE_MAX */
     } else {
         /* Cannot happen for a buffer sized from the model; never print a truncated object. */
         wf_log("WF_RESULT {\"process\": \"%s\", \"status\": \"failed\", \"heap_guard\": %s, "

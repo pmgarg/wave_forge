@@ -14,7 +14,7 @@ if(NOT DEFINED WF_USER_DIR)
   message(FATAL_ERROR "Set WF_USER_DIR to the directory with the user-owned component code (wf build does this).")
 endif()
 option(WF_STRICT "Link the heap guard: allocator calls from strict contexts after start-up are violations" OFF)
-option(WF_BUILD_TESTS "Build the generated component tests" ON)
+option(WF_COMPONENT_TESTS "Build the generated component tests" ON)
 set(WF_DOMAIN "" CACHE STRING "Build only the processes of this domain (empty: every domain)")
 {% if m.target_transports %}
 set(WF_TARGET_TRANSPORTS "${CMAKE_CURRENT_SOURCE_DIR}/target_stubs/wf_target_transports.c" CACHE FILEPATH
@@ -74,7 +74,9 @@ target_link_libraries(wf_component_{{ c.id }}_{{ c.impl }} PUBLIC wf_gen_common)
 {% for p in m.processes %}
 {% if p.platform %}
 # {{ p.id }}: domain {{ p.domain }} ({{ p.os }}, {{ p.execution }}); instances: {{ p.instances | map(attribute="id") | join(", ") }}
-if(WF_DOMAIN STREQUAL "" OR WF_DOMAIN STREQUAL "{{ p.domain }}")
+if(NOT TARGET {{ p.platform }})
+  message(WARNING "Process {{ p.id }} is not built: the runtime has no target {{ p.platform }} here.")
+elseif(WF_DOMAIN STREQUAL "" OR WF_DOMAIN STREQUAL "{{ p.domain }}")
   add_executable({{ p.exe }}
     {{ p.cmake_dir }}/assembly.c
     {{ p.cmake_dir }}/wf_main.c
@@ -100,14 +102,14 @@ endif()
 # ---- component tests (ctest) ------------------------------------------------------
 # One executable per component: the generated checks in tests/<Component>/ plus your
 # tests in <user dir>/<Component>/test_<Component>.c when that file exists.
-if(WF_BUILD_TESTS)
+if(WF_COMPONENT_TESTS)
   add_library(wf_gen_test STATIC EXCLUDE_FROM_ALL tests/wf_test.c)
   target_include_directories(wf_gen_test PUBLIC tests)
   wf_generated(tests/wf_test.c)
   target_link_libraries(wf_gen_test PUBLIC wf_gen_common)
 {% for c in tests %}
 
-  if(WF_DOMAIN STREQUAL "" OR WF_DOMAIN STREQUAL "{{ c.domain }}")
+  if(TARGET {{ c.platform }} AND (WF_DOMAIN STREQUAL "" OR WF_DOMAIN STREQUAL "{{ c.domain }}"))
     add_executable({{ c.test_target }}
       {{ c.cmake_test_dir }}/test_{{ c.id }}_gen.c
       {{ c.cmake_test_dir }}/{{ c.id }}_harness.c

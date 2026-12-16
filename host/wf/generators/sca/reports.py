@@ -372,8 +372,8 @@ def platform(view: View) -> Artifact:
         else:
             role = "CPU domain; treated as one node"
             dcd = f"`{view.dcd_name(dom_id)}`" if dom_id in view.dcd_domains else "none (no platform component placed here)"
-        rows.append([f"`{dom_id}`", d["kind"], d.get("os", "none"), d.get("arch", ""), role, dcd,
-                     ", ".join(f"`{view.executable(p)}`" for p in d.get("processes", []))])
+        exes = "-" if d["kind"] == "fpga" else ", ".join(f"`{view.executable(p)}`" for p in d.get("processes", []))
+        rows.append([f"`{dom_id}`", d["kind"], d.get("os", "none"), d.get("arch", ""), role, dcd, exes])
     lines += md_table(["Domain", "Kind", "OS", "Arch", "Role towards SCA", "Device configuration descriptor",
                        "Executables"], rows)
     lines += [

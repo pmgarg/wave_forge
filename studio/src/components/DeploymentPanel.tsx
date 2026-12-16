@@ -117,9 +117,9 @@ export function DeploymentPanel() {
             }} />
         </Row>
         <Row label="board">
-          <span className="inline">
+          <span className="inline tight">
             <Select value={deployment.board} testId="deployment-board"
-              options={packs.map((p) => ({ value: p.id, label: `${p.id} (${p.qualification})`, title: p.name }))}
+              options={packs.map((p) => ({ value: p.id, label: p.id, title: `${p.name} (${p.qualification})` }))}
               onChange={(next) => withDeployment((dep) => {
                 const draftModel = { ...model, deployments: [dep] };
                 setBoard(draftModel, dep, next, session.packs);
@@ -181,7 +181,7 @@ export function DeploymentPanel() {
                       disabled={!placement}
                       testId={`placement-impl-${instance.id}`}
                       ariaLabel={`implementation of ${instance.id}`}
-                      options={offered.map((i) => ({ value: i.id, label: `${i.id} · ${i.language}`, title: `${i.target_kind}, ${i.memory_profile}` }))}
+                      options={offered.map((i) => ({ value: i.id, title: `${i.target_kind}, ${i.language}, ${i.memory_profile}` }))}
                       onChange={(next) => setPlacement(instance.id, (p) => { p.implementation = next; })}
                     />
                   </td>

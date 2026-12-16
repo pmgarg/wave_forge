@@ -13,7 +13,7 @@ import pytest
 from wf import packsdk
 from wf.model import load_json
 
-from conftest import FIXTURES, write_pack
+from packsupport import FIXTURES, write_pack
 
 HWH = FIXTURES / "synthetic_zynqmp.hwh"
 DTS2 = FIXTURES / "synthetic_2cell.dts"
@@ -376,10 +376,13 @@ def test_parse_dts_syntax_subset():
     ("/dts-v1/; / { a = <0x1ffffffff>; };", "does not fit in 32 bits"),
     ("/dts-v1/; / { a = <(1 / 0)>; };", "division by zero"),
     ("/dts-v1/; / { " + "n { " * 70 + "};" * 70 + " };", "nested deeper"),
+    ("/dts-v1/; / { a = <(" + "-" * 5000 + "1)>; };", "nested too deeply"),
+    ("/dts-v1/; / { a = <" + "(" * 5000 + "1" + ")" * 5000 + ">; };", "nested too deeply"),
     ("/dts-v1/; garbage", "top level"),
     ("/dts-v1/;", "no root node"),
 ], ids=["unclosed-node", "unclosed-cells", "unclosed-comment", "unclosed-string", "macro", "reg-length",
-        "three-cells", "cell-overflow", "div-zero", "too-deep", "garbage", "empty"])
+        "three-cells", "cell-overflow", "div-zero", "too-deep", "unary-chain", "paren-chain", "garbage",
+        "empty"])
 def test_parse_dts_rejects_bad_input(text, needle):
     with pytest.raises(packsdk.DtsError, match=needle):
         packsdk.parse_dts(text)

@@ -17,14 +17,11 @@ static bool bring_up(void)
            && WF_TEST_STATUS(AppSource_harness_configure_payload_len((uint16_t)LEN), WF_OK);
 }
 
-/* Fire `ticks` timer ticks one millisecond apart, starting at 1 ms. */
+/* Fire `ticks` timer ticks one millisecond apart. Time only moves forward. */
 static void tick(uint32_t ticks)
 {
     static uint64_t now_us;
 
-    if (AppSource_harness_tx_count() == 0u) {
-        now_us = 0u;
-    }
     for (uint32_t i = 0; i < ticks; i++) {
         now_us += 1000u;
         AppSource_harness_fire_tick(now_us);

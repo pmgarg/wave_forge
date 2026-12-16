@@ -17,8 +17,9 @@
 //
 // Process contract: WF_RUN_ID, --duration-ms N, --set <instance>.<property>=<value>,
 // --quiet, SIGTERM/SIGINT, exactly one "WF_RESULT {json}" line on stdout, exit code 0/1.
-// The clock is stepped continuously; when all rings are empty and the RTL has been idle for
-// a while the loop sleeps briefly between short bursts of cycles instead of spinning.
+// The clock is stepped continuously; when all rings are empty and no stream beat has moved
+// for a while the loop sleeps briefly (250 us, later 1 ms) between short bursts of cycles
+// instead of spinning, so an idle process costs a few percent of one CPU.
 // Simulated time is unrelated to wall-clock time: this proves function, not timing.
 //
 // Entry point: this file defines wf_main(); main() comes from the platform library
@@ -56,7 +57,9 @@ const unsigned kBytesPerBeat = {{ d.keep_bits }}u;
 const unsigned kRunIdMax = 32;
 const uint64_t kIdleCyclesBeforeSleep = 4096;    // cycles without any traffic before the loop starts to sleep
 const unsigned kIdleBurstCycles = 16;            // cycles stepped between two sleeps while idle
-const uint64_t kIdleSleepUs = 200;
+const uint64_t kIdleSleepUs = 250;               // sleep between bursts at first ...
+const uint64_t kLongIdleSleepUs = 1000;          // ... and after kLongIdleAfterSleeps sleeps in a row
+const uint64_t kLongIdleAfterSleeps = 2000;
 const uint64_t kDrainMaxCycles = 2000000;
 const uint64_t kDrainMaxUs = 2000000;
 
@@ -464,6 +467,7 @@ extern "C" int wf_main(int argc, char **argv) {
     // ---- reset, identify, configure, enable
     h.reset(16);
     h.run(4);
+    std::vector<bool> instance_failed(kInstances.size(), false);
     for (std::size_t n = 0; n < kInstances.size() && failed_step.empty(); n++) {
         const InstanceDesc &inst = kInstances[n];
         const uint32_t id = reg_io[n].read32(reg_io[n].ctx, 0x000u);
@@ -471,6 +475,7 @@ extern "C" int wf_main(int argc, char **argv) {
             char msg[160];
             std::snprintf(msg, sizeof msg, "instance %s: ID register is 0x%08X, expected 0x%08X (%s)", inst.id, id,
                           inst.id_value, inst.component);
+            instance_failed[n] = true;
             fail("identify", msg);
             break;
         }
@@ -507,7 +512,10 @@ extern "C" int wf_main(int argc, char **argv) {
 {% endfor %}
     }
     for (std::size_t n = 0; n < kInstances.size(); n++)
-        if (reg_ports[n].errors != 0) fail("configure", std::string("instance ") + kInstances[n].id + ": register access failed");
+        if (reg_ports[n].errors != 0) {
+            instance_failed[n] = true;
+            fail("configure", std::string("instance ") + kInstances[n].id + ": register access failed");
+        }
 
     // ---- run: step the clock, move frames
     auto beats_now = [&]() {
@@ -517,7 +525,7 @@ extern "C" int wf_main(int argc, char **argv) {
         return n;
     };
     const uint64_t t_start = wf_now_us();
-    uint64_t idle_cycles = 0, sleeps = 0, last_beats = beats_now();
+    uint64_t idle_cycles = 0, sleeps = 0, sleeps_in_a_row = 0, last_beats = beats_now();
     bool running = failed_step.empty();
     while (running && !g_stop) {
         bool moved = false;
@@ -530,13 +538,15 @@ extern "C" int wf_main(int argc, char **argv) {
         const uint64_t beats = beats_now();
         if (moved || beats != last_beats) {
             idle_cycles = 0;
+            sleeps_in_a_row = 0;
         } else {
             idle_cycles++;
         }
         last_beats = beats;
         if (idle_cycles >= kIdleCyclesBeforeSleep && (idle_cycles % kIdleBurstCycles) == 0) {
-            wf_sleep_us(kIdleSleepUs);
+            wf_sleep_us(sleeps_in_a_row < kLongIdleAfterSleeps ? kIdleSleepUs : kLongIdleSleepUs);
             sleeps++;
+            sleeps_in_a_row++;
         }
         if (duration_ms != 0 && (h.cycles & 0xFFu) == 0 && wf_now_us() - t_start >= duration_ms * 1000ull) running = false;
     }
@@ -570,11 +580,14 @@ extern "C" int wf_main(int argc, char **argv) {
         }
         const uint32_t status = reg_io[n].read32(reg_io[n].ctx, 0x00Cu);
         reg_io[n].write32(reg_io[n].ctx, 0x008u, 0u);
-        if (reg_ports[n].errors != 0) fail("registers", std::string("instance ") + inst.id + ": register access failed");
+        if (reg_ports[n].errors != 0 && !instance_failed[n]) {
+            instance_failed[n] = true;
+            fail("registers", std::string("instance ") + inst.id + ": register access failed");
+        }
         char status_text[32];
         std::snprintf(status_text, sizeof status_text, "%u", status);
         instances_json += (instances_json.empty() ? "" : ", ") + json_string(inst.id) + ": {\"component\": " +
-                          json_string(inst.component) + ", \"state\": " + (failed_step.empty() ? "\"RELEASED\"" : "\"FAILED\"") +
+                          json_string(inst.component) + ", \"state\": " + (instance_failed[n] ? "\"FAILED\"" : "\"RELEASED\"") +
                           ", \"status_register\": " + status_text + ", \"properties\": {" + props + "}}";
     }
     h.run(4);

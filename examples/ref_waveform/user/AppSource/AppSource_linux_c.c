@@ -141,7 +141,10 @@ void AppSource_on_rx(AppSource *self, const Pdu *msg)
         return;
     }
     if (msg->seq >= total || !app_pdu_intact(msg, AppSource_get_payload_len(self))) {
+        /* The sequence number of a damaged PDU cannot be trusted. Delivery is in order,
+         * so it stands in for the one that was expected. */
         atomic_fetch_add(&s->corrupted, 1u);
+        s->expected_seq++;
     } else if (msg->seq < s->expected_seq) {
         atomic_fetch_add(&s->duplicated, 1u);
     } else {
@@ -151,9 +154,7 @@ void AppSource_on_rx(AppSource *self, const Pdu *msg)
         s->expected_seq = msg->seq + 1u;
         AppSource_set_pdus_ok(self, (uint32_t)atomic_fetch_add(&s->ok, 1u) + 1u);
     }
-    /* Done when the last sequence number was seen, or every PDU is accounted for. */
-    if (s->expected_seq >= total
-        || atomic_load(&s->ok) + atomic_load(&s->lost) + atomic_load(&s->corrupted) >= total) {
-        finish(self);
+    if (s->expected_seq >= total) {
+        finish(self);   /* the last sequence number is accounted for */
     }
 }

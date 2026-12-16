@@ -59,15 +59,17 @@ async function main() {
   const nodes = () => page.locator(".react-flow__node");
   const edges = () => page.locator(".react-flow__edge");
   const count = async (id) => Number((await tid(id).innerText()).trim());
-  const waitCount = (id, predicate, what) => page.waitForFunction(
-    ([testId, source]) => {
+  // The page's CSP forbids eval, so the comparison is passed as data, not as code.
+  const waitCount = (id, op, value, what) => page.waitForFunction(
+    ([testId, operator, expected]) => {
       const el = document.querySelector(`[data-testid="${testId}"]`);
-      // eslint-disable-next-line no-new-func
-      return el ? new Function("n", `return (${source})(n)`)(Number(el.textContent.trim())) : false;
+      if (!el) return false;
+      const n = Number(el.textContent.trim());
+      return operator === ">=" ? n >= expected : n === expected;
     },
-    [id, predicate.toString()],
+    [id, op, value],
     { timeout: 10000 },
-  ).catch(() => { throw new Error(`timed out waiting for ${what}`); });
+  ).catch((err) => { throw new Error(`waiting for ${what}: ${err.message.split("\n")[0]}`); });
   const rules = () => page.locator('[data-testid="diagnostic"]').evaluateAll((rows) => rows.map((r) => r.getAttribute("data-rule")));
   const settle = () => page.waitForTimeout(700);   // debounce (250 ms) + validation round trip
 
@@ -88,7 +90,7 @@ async function main() {
     });
 
     await step("diagnostics panel shows 0 errors for the reference model", async () => {
-      await waitCount("count-notes", (n) => n === 5, "the five notes of the illustrative zcu102 deployment");
+      await waitCount("count-notes", "==", 5, "the five notes of the illustrative zcu102 deployment");
       expect((await count("count-errors")) === 0, "expected 0 errors");
       expect((await count("count-warnings")) === 0, "expected 0 warnings");
       expect((await tid("dirty-indicator").getAttribute("data-dirty")) === "false", "a freshly loaded model must not be dirty");
@@ -136,7 +138,7 @@ async function main() {
       expect((await tid("placement-domain-mac").inputValue()) === "rpu", "mac is placed on rpu in zcu102");
       // Only implementations whose target kind matches the domain are offered.
       const impls = await tid("placement-impl-mac").locator("option").allInnerTexts();
-      expect(impls.length === 1 && impls[0].startsWith("rtos_c"), `mac on rpu should offer only rtos_c, got ${JSON.stringify(impls)}`);
+      expect(impls.length === 1 && impls[0].trim() === "rtos_c", `mac on rpu should offer only rtos_c, got ${JSON.stringify(impls)}`);
       await page.waitForFunction(() => document.querySelectorAll('[data-testid="binding-transport-c_app_mac"] option').length >= 2);
       const options = await tid("binding-transport-c_app_mac").locator("option").evaluateAll((els) => els.map((o) => ({ value: o.value, disabled: o.disabled })));
       const rpmsg = options.find((o) => o.value === "rpmsg");
@@ -164,7 +166,7 @@ async function main() {
       expect((await tid("connection-id").inputValue()) === "c_app_mac", "clicking the edge should select c_app_mac");
       await page.keyboard.press("Delete");
       await page.waitForFunction(() => document.querySelectorAll(".react-flow__edge").length === 3, null, { timeout: 5000 });
-      await waitCount("count-errors", (n) => n >= 1, "an error after deleting the connection");
+      await waitCount("count-errors", ">=", 1, "an error after deleting the connection");
       await page.locator('[data-testid="diagnostic"][data-rule="E-PORT-04"]').first().waitFor({ timeout: 10000 });
       expect((await tid("dirty-indicator").getAttribute("data-dirty")) === "true", "the edit should mark the model dirty");
       const text = await page.locator('[data-testid="diagnostic"][data-rule="E-PORT-04"]').first().innerText();
@@ -178,14 +180,14 @@ async function main() {
     await step("undo removes the error again", async () => {
       await tid("btn-undo").click();
       await page.waitForFunction(() => document.querySelectorAll(".react-flow__edge").length === 4, null, { timeout: 5000 });
-      await waitCount("count-errors", (n) => n === 0, "0 errors after undo");
+      await waitCount("count-errors", "==", 0, "0 errors after undo");
       expect(!(await rules()).includes("E-PORT-04"), "E-PORT-04 should be gone after undo");
       expect((await tid("dirty-indicator").getAttribute("data-dirty")) === "false", "undo back to the saved state should clear the dirty mark");
       await tid("btn-redo").click();
       await page.waitForFunction(() => document.querySelectorAll(".react-flow__edge").length === 3);
       await tid("btn-undo").click();
       await page.waitForFunction(() => document.querySelectorAll(".react-flow__edge").length === 4);
-      await waitCount("count-errors", (n) => n === 0, "0 errors after redo and undo");
+      await waitCount("count-errors", "==", 0, "0 errors after redo and undo");
     });
 
     await step("dragging library components onto the canvas and wiring them", async () => {
@@ -207,7 +209,7 @@ async function main() {
       await page.mouse.up();
       await page.waitForFunction(() => document.querySelectorAll(".react-flow__edge").length === 5, null, { timeout: 5000 });
       // The new link is bound in every deployment through /api/transports, so the model resolves again.
-      await waitCount("count-errors", (n) => n === 0, "0 errors after wiring the new components (auto-bound transports)");
+      await waitCount("count-errors", "==", 0, "0 errors after wiring the new components (auto-bound transports)");
       const label = await tid("edge-label-c_traffic_generator_stats_sink").innerText();
       expect(label.includes("Pdu") && !label.includes("unbound"), `new edge should be bound, got '${label}'`);
       await tid("bottom-tab-json").click();

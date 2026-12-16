@@ -271,7 +271,7 @@ export function autoLayout(instances: Instance[], connections: Connection[], kno
     const r = rank.get(id) ?? 0;
     const row = perRank.get(r) ?? 0;
     perRank.set(r, row + 1);
-    positions[id] = { x: 40 + r * 340, y: 60 + row * 260 };
+    positions[id] = { x: 40 + r * 360, y: 60 + row * 270 };
   }
   return positions;
 }

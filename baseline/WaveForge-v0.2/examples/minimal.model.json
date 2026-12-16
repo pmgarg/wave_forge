@@ -1,0 +1,90 @@
+{
+  "schema_version": "0.2.0",
+  "id": "MinimalLoop",
+  "description": "Smallest useful model: a producer sends numbered samples to a sink in one Linux process.",
+  "standard": {"name": "sca", "version": "4.1", "profile": "lightweight"},
+  "messages": [
+    {
+      "id": "Sample",
+      "version": "1.0.0",
+      "description": "One numbered sample block",
+      "fields": [
+        {"id": "sample_id", "type": "u32"},
+        {"id": "data", "type": "bytes", "max_bytes": 64}
+      ]
+    }
+  ],
+  "interfaces": [
+    {"id": "SamplePush", "version": "1.0.0", "style": "push", "message": "Sample"}
+  ],
+  "components": [
+    {
+      "id": "Producer",
+      "kind": "application",
+      "description": "Sends one sample per timer tick.",
+      "ports": [
+        {"id": "out", "direction": "uses", "interface": "SamplePush"}
+      ],
+      "properties": [
+        {"id": "count", "type": "u32", "default": 100, "access": "readwrite", "description": "Samples to send"},
+        {"id": "sent", "type": "u32", "default": 0, "access": "readonly", "description": "Samples sent so far"}
+      ],
+      "implementations": [
+        {
+          "id": "linux_c",
+          "target_kind": "linux",
+          "language": "c",
+          "memory_profile": "STATIC_ONLY",
+          "contexts": [{"id": "main", "priority": 20, "stack_bytes": 65536}],
+          "timers": [{"id": "tick", "period_us": 1000, "overrun": "skip", "context": "main"}],
+          "handlers": []
+        }
+      ]
+    },
+    {
+      "id": "Sink",
+      "kind": "application",
+      "description": "Counts the samples it receives.",
+      "ports": [
+        {"id": "in", "direction": "provides", "interface": "SamplePush"}
+      ],
+      "properties": [
+        {"id": "received", "type": "u32", "default": 0, "access": "readonly", "description": "Samples received"}
+      ],
+      "implementations": [
+        {
+          "id": "linux_c",
+          "target_kind": "linux",
+          "language": "c",
+          "memory_profile": "STATIC_ONLY",
+          "contexts": [{"id": "main", "priority": 30, "stack_bytes": 65536}],
+          "timers": [],
+          "handlers": [{"port": "in", "context": "main"}]
+        }
+      ]
+    }
+  ],
+  "assembly": {
+    "instances": [
+      {"id": "producer", "component": "Producer", "properties": {"count": 100}},
+      {"id": "sink", "component": "Sink"}
+    ],
+    "connections": [
+      {"id": "c_samples", "from": "producer.out", "to": "sink.in", "class": "data", "queue_depth": 16, "overflow": "return_full"}
+    ]
+  },
+  "deployments": [
+    {
+      "id": "host_linux",
+      "board": "host_sim",
+      "description": "Both components in one Linux process, connected by an in-process queue.",
+      "placements": [
+        {"instance": "producer", "domain": "apu", "implementation": "linux_c"},
+        {"instance": "sink", "domain": "apu", "implementation": "linux_c"}
+      ],
+      "bindings": [
+        {"connection": "c_samples", "transport": "local_queue"}
+      ]
+    }
+  ]
+}
