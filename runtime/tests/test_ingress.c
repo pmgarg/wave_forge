@@ -235,6 +235,42 @@ static void test_seq_gaps(void)
     CHECK_EQ(st.seq_gaps, 0);
 }
 
+/* R13: backward jumps (replay, reordering, restarted peer) are counted on their own as
+ * seq_backwards; they stay part of seq_gaps and are still delivered (flagged, not rejected). */
+static void test_r13_seq_backwards(void)
+{
+    setup(WF_OVF_RETURN_FULL, 0u);
+    put_good(10u, 1u);
+    put_good(11u, 2u);
+    put_good(11u, 3u);  /* replay of the same number: backwards */
+    put_good(14u, 4u);  /* 12..13 lost: forward gap only */
+    uint32_t done = 0;
+    CHECK_ST(wf_ingress_poll(&g_in, 4u, &done), WF_OK);
+    CHECK_EQ(done, 4);
+    run_dst(4u);
+    put_good(5u, 5u);   /* older: backwards */
+    put_good(6u, 6u);   /* consecutive again */
+    put_good(0u, 7u);   /* restarted sender: backwards */
+    CHECK_ST(wf_ingress_poll(&g_in, 8u, &done), WF_OK);
+    CHECK_EQ(done, 3);
+    run_dst(3u);
+    wf_ingress_stats st;
+    wf_ingress_get_stats(&g_in, &st);
+    CHECK_EQ(st.received, 7);
+    CHECK_EQ(st.delivered, 7);      /* none of them rejected */
+    CHECK_EQ(st.seq_gaps, 4);
+    CHECK_EQ(st.seq_backwards, 3);
+    /* the wrap 0xFFFFFFFF -> 0 is consecutive, 0 -> 0xFFFFFFFF is one step back */
+    setup(WF_OVF_RETURN_FULL, 0u);
+    put_good(0xFFFFFFFFu, 1u);
+    put_good(0u, 2u);
+    put_good(0xFFFFFFFFu, 3u);
+    CHECK_ST(wf_ingress_poll(&g_in, 8u, &done), WF_OK);
+    wf_ingress_get_stats(&g_in, &st);
+    CHECK_EQ(st.seq_gaps, 1);
+    CHECK_EQ(st.seq_backwards, 1);
+}
+
 static void test_overflow_return_full(void)
 {
     setup(WF_OVF_RETURN_FULL, 0u);
@@ -375,6 +411,7 @@ int wf_main(int argc, char **argv)
     RUN(test_valid_frames);
     RUN(test_bad_frames);
     RUN(test_seq_gaps);
+    RUN(test_r13_seq_backwards);
     RUN(test_overflow_return_full);
     RUN(test_overflow_drop_new);
     RUN(test_overflow_drop_oldest);
