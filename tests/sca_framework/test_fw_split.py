@@ -205,7 +205,8 @@ def test_wf_run_sca_drives_the_remote_process_through_the_facade(built):
     assert report["ok"]
     procs = report["processes"]
     remote = procs["rpu_main"]
-    assert remote["sca_control"] is True and remote["ok"] and remote["stopped_by"] == "self"
+    # it ends on the facade's SHUTDOWN; wf run's SIGTERM after the facade's exit may still reach it
+    assert remote["sca_control"] is True and remote["ok"] and remote["exit_code"] == 0
     assert any("the framework drives the components" in ln for ln in remote["log"])
     rres = remote["result"]
     assert rres["status"] == "ok" and rres["heap_violations"] == 0
