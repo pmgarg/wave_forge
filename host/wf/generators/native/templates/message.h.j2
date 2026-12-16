@@ -49,7 +49,7 @@ wf_status {{ msg.name }}_decode(const uint8_t *buf, size_t len, void *msg);
  * provides port that carries {{ msg.name }} calls it before the user handler; a sender may call
  * it too. Ranges:
 {% for f in msg.fields if f.range_checks %}
- *   {{ f.id }}{{ "[]" if f.kind == "array" else "" }}: {{ f.range_min if f.range_min is not none else "-" }} .. {{ f.range_max if f.range_max is not none else "-" }}
+ *   {{ f.id }}{{ "[]" if f.kind == "array" else "" }}: {{ f.range_min if f.range_min is not none else "-" }} .. {{ f.range_max if f.range_max is not none else "-" }}{{ " (NaN is outside)" if f.nan_fix is not none else "" }}
 {% endfor %}
  */
 const char *{{ msg.name }}_range_violation(const {{ msg.name }} *m);
