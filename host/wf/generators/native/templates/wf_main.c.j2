@@ -152,6 +152,10 @@ int wf_main(int argc, char **argv)
     ok = ok && step("configure", wf_assembly_configure());
     ok = ok && step("overrides", apply_overrides(&opt));
 
+    /* Threads and tasks are created while the heap is still open. Their timers are not
+     * armed and nothing is polled, so no handler runs before on_start. */
+    ok = ok && step("contexts", wf_assembly_start_contexts());
+
     /* From here on an allocation in a strict context is a violation. */
     if (ok) {
         wf_heap_freeze();
@@ -165,9 +169,11 @@ int wf_main(int argc, char **argv)
         (void)step("wait", (st == WF_TIMEOUT) ? WF_OK : st);   /* the duration elapsing is a normal end */
     }
 
-    /* Shut down in reverse. Contexts stop first, so no handler runs during on_stop. */
-    if (started) {
+    /* Shut down in reverse. Timers and contexts stop first, so no handler runs during on_stop. */
+    if (runtime_up) {
         wf_assembly_deactivate();
+    }
+    if (started) {
         (void)step("stop", wf_app_stop(&wf_assembly_app));
     }
     if (initialized) {

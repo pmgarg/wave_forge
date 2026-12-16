@@ -276,3 +276,17 @@ def test_stale_generated_files_are_removed_on_remap(tmp_path):
     listed = {f["path"] for f in manifest["files"] if f["path"].startswith("gen/")}
     on_disk = {f"gen/{p}" for p in tree_digest(out / "gen")}
     assert on_disk == listed
+
+
+def test_process_lifecycle_order():
+    """Threads exist before the heap is frozen; handlers run only between on_start and on_stop."""
+    _, artifacts = native_plan(REF_MODEL, "host_split")
+    for process in ("apu_main", "rpu_main"):
+        main = next(a.content for a in artifacts if a.path == f"gen/processes/{process}/wf_main.c")
+        body = main[main.index("int wf_main("):]
+        order = ["wf_runtime_init()", "wf_assembly_wire()", "wf_assembly_link_up(", "wf_app_initialize(",
+                 "wf_assembly_configure()", "apply_overrides(", "wf_assembly_start_contexts()", "wf_heap_freeze()",
+                 "wf_app_start(", "wf_assembly_activate()", "wf_app_wait(", "wf_assembly_deactivate()", "wf_app_stop(",
+                 "wf_app_release(", "wf_assembly_unlink()", "wf_runtime_shutdown()"]
+        positions = [body.index(call) for call in order]
+        assert positions == sorted(positions), f"{process}: lifecycle calls out of order"

@@ -23,7 +23,10 @@ wf_status wf_assembly_link_up(uint64_t timeout_ms);
 wf_status wf_assembly_configure(void);
 /* --set overrides: instances of the model that live in other processes are ignored here. */
 wf_status wf_assembly_override(const char *spec);
-/* Start the execution contexts and the timers: from here on handlers run. */
+/* Create the threads or tasks of the execution contexts. Called before the heap is frozen;
+ * nothing is armed yet, so no handler runs. */
+wf_status wf_assembly_start_contexts(void);
+/* Start the timers, which also poll the links: from here on handlers run. */
 wf_status wf_assembly_activate(void);
 /* Stop the timers and the contexts (bounded drain). After this no handler runs. */
 void wf_assembly_deactivate(void);

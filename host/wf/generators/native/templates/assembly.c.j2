@@ -451,20 +451,25 @@ wf_status wf_assembly_override(const char *spec)
 {% endif %}
 }
 
-wf_status wf_assembly_activate(void)
+wf_status wf_assembly_start_contexts(void)
 {
-    wf_status st;
-
     for (size_t i = 0; i < COUNT_OF(k_contexts); i++) {
-        st = wf_context_start(k_contexts[i].ctx);
+        const wf_status st = wf_context_start(k_contexts[i].ctx);
+
         if (st != WF_OK) {
             return failed("context start", k_contexts[i].cfg->name, st);
         }
         context_started[i] = true;
     }
+    return WF_OK;
+}
+
+wf_status wf_assembly_activate(void)
+{
 {% if p.timers or p.io %}
     for (size_t i = 0; i < COUNT_OF(k_timers); i++) {
-        st = wf_timer_start(k_timers[i].timer);
+        const wf_status st = wf_timer_start(k_timers[i].timer);
+
         if (st != WF_OK) {
             return failed("timer start", k_timers[i].cfg->name, st);
         }
