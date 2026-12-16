@@ -40,7 +40,7 @@ Run at 18:33 UTC (first at 18:00 UTC), deployment `host_linux`:
 | Check | Command | Result |
 |---|---|---|
 | Strict test | `wf test OUT --strict` | PASS. 3 component test programs (62 tests, 1259 checks, 0 failed); system run with `modem.frames_ok=400`, dropped 0, heap violations 0 |
-| SCA life cycle in the running program | `OUT/build/sca/framework/sca_demo --quiet` | 42 of 42 steps OK; `SCA_DEMO_RESULT {"status": "ok", "steps": 42, "failed": 0, ...}`, heap violations 0 |
+| SCA life cycle in the running program | `OUT/build/sca/framework/sca_demo --quiet` | 45 of 45 steps OK at 19:20 UTC (42 before `runTest(99)` was added per component); `SCA_DEMO_RESULT {"status": "ok", "steps": 45, "failed": 0, ...}`, heap violations 0 |
 | CORBA server and client | see below | client `RESULT ok` after 24 steps; server `WF_RESULT` with `"status": "ok"`, `"transfer": "corba"`, heap violations 0 |
 
 `sca_demo` is built by `wf build` from `gen/sca/framework`, as a separate executable next to
@@ -49,14 +49,15 @@ the process executables. It links the framework facade (`wf_sca::framework`: `Do
 adapters into one process with the real waveform components and user code. Run at 18:33 UTC
 on the showcase, `host_linux`:
 
-- 42 of 42 steps OK, `SCA_DEMO_RESULT` status ok, heap violations 0.
+- 45 of 45 steps OK (rerun at 19:20 UTC), `SCA_DEMO_RESULT` status ok, heap violations 0.
 - The facade drives install, create, initialize, configure, start, run-time disconnect and
   connect, stop, release and uninstall. It calls the runtime's application manager (`wf_app`)
   directly for these.
 - After create and configure, and before the application starts, the adapters bound in
   `apu_main_ScaAssembly` are called through the CF base classes: for each component
   `identifier`, `query` of all properties, `configure` with the current value (read back
-  unchanged) and `runTest`; for `modem` also `start`, `stop`, `start` (ControllableInterface)
+  unchanged), `runTest(1)` (the generated self check declared in the PRF) and `runTest(99)`
+  (`UNKNOWN_TEST`); for `modem` also `start`, `stop`, `start` (ControllableInterface)
   and `disconnectPorts` / `connectUsesPorts` (PortAccessor). That stop and start is done before
   the traffic starts, not under live traffic. The life-cycle operations of the adapter
   `wf_sca::ApplicationManager` itself are not called (only `getComponents`).

@@ -248,18 +248,26 @@ static void test_r13_seq_backwards(void)
     CHECK_ST(wf_ingress_poll(&g_in, 4u, &done), WF_OK);
     CHECK_EQ(done, 4);
     run_dst(4u);
-    put_good(5u, 5u);   /* older: backwards */
-    put_good(6u, 6u);   /* consecutive again */
-    put_good(0u, 7u);   /* restarted sender: backwards */
-    CHECK_ST(wf_ingress_poll(&g_in, 8u, &done), WF_OK);
-    CHECK_EQ(done, 3);
-    run_dst(3u);
     wf_ingress_stats st;
     wf_ingress_get_stats(&g_in, &st);
-    CHECK_EQ(st.received, 7);
-    CHECK_EQ(st.delivered, 7);      /* none of them rejected */
-    CHECK_EQ(st.seq_gaps, 4);
-    CHECK_EQ(st.seq_backwards, 3);
+    CHECK_EQ(st.received, 4);
+    CHECK_EQ(st.delivered, 4);      /* the replayed frame is delivered: flagged, not rejected */
+    CHECK_EQ(st.seq_gaps, 2);
+    CHECK_EQ(st.seq_backwards, 1);
+
+    setup(WF_OVF_RETURN_FULL, 0u);
+    put_good(6u, 1u);
+    put_good(5u, 2u);   /* older: backwards */
+    put_good(6u, 3u);   /* consecutive to 5 */
+    put_good(0u, 4u);   /* restarted sender: backwards */
+    CHECK_ST(wf_ingress_poll(&g_in, 4u, &done), WF_OK);
+    CHECK_EQ(done, 4);
+    run_dst(4u);
+    wf_ingress_get_stats(&g_in, &st);
+    CHECK_EQ(st.delivered, 4);
+    CHECK_EQ(st.seq_gaps, 2);
+    CHECK_EQ(st.seq_backwards, 2);
+
     /* the wrap 0xFFFFFFFF -> 0 is consecutive, 0 -> 0xFFFFFFFF is one step back */
     setup(WF_OVF_RETURN_FULL, 0u);
     put_good(0xFFFFFFFFu, 1u);

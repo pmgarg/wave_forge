@@ -339,6 +339,9 @@ returned): the thread is still there and nothing is accounted.
   `max_wire_bytes`, decode failure, or a frame the transport itself rejected.
   `version_mismatch`: `type_hash32` differs. `seq_gaps`: the sequence number is not the
   previous one plus one (sender-side drops do not create gaps; lost or reordered frames do).
+  `seq_backwards`: the part of `seq_gaps` where the number is the same as or older than the
+  previous one (modulo 2^32): a replayed or reordered frame, or a sender that restarted. These
+  frames are counted and still delivered; `wf run` shows both counters per connection.
 - Deadline and handler argument use the sender's commit time carried in the frame
   (`send_time_us`). Sender and receiver must therefore share a clock, which holds for
   processes on one Linux host and does not hold across real processors.
@@ -604,8 +607,11 @@ malformed frame); they are not a security boundary against a hostile local proce
   payload above `max_wire_bytes`, a wrong type hash, a payload the decoder refuses. It does
   not reject a replayed frame, an older frame or a frame with `flags` other than 0: those are
   delivered. `seq_gaps` grows whenever `seq` is not the expected next value, forwards or
-  backwards, and the expected value follows every frame that was read, malformed ones
-  included. There is no checksum and no authentication: whoever can write to the ring or the
+  backwards; `seq_backwards` counts the backward ones (same or older number) on their own, so a
+  replay is visible in the stats and the `wf run` report. Replay is flagged, not rejected: the
+  header has no authentication that would tell a replay from a sender that restarted at 0, and
+  rejecting would cut that sender off. The expected value follows every frame that was read,
+  malformed ones included. There is no checksum and no authentication: whoever can write to the ring or the
   socket can deliver any well-formed message.
 - **Who can open the objects.** The ring object is created with mode 0600 in `/dev/shm`. The
   attaching end checks the size, geometry and epoch of whatever has the name, not its owner
