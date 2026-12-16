@@ -44,6 +44,13 @@
       <artifactId>jacorb-omgapi</artifactId>
       <version>${jacorb.version}</version>
     </dependency>
+    <!-- javax.rmi.CORBA left the JDK in Java 11; JacORB 3.9 loads javax.rmi.CORBA.Stub. This jar
+         holds only the javax.rmi API (the org.omg classes come from jacorb-omgapi). -->
+    <dependency>
+      <groupId>org.jboss.spec.javax.rmi</groupId>
+      <artifactId>jboss-rmi-api_1.0_spec</artifactId>
+      <version>1.0.6.Final</version>
+    </dependency>
     <!-- JacORB logs through SLF4J; a binding keeps it quiet and out of the step log. -->
     <dependency>
       <groupId>org.slf4j</groupId>
