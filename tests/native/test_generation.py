@@ -8,7 +8,7 @@ import shutil
 
 import pytest
 
-from conftest import REF_MODEL, REF_USER, RELAY_MODEL, RELAY_USER, REPO, generate, plan_ir, tree_digest, wf
+from native_support import REF_MODEL, REF_USER, RELAY_MODEL, RELAY_USER, REPO, generate, plan_ir, tree_digest, wf
 
 REF_DEPLOYMENTS = ["host_linux", "host_split", "host_full", "zcu102"]
 RELAY_DEPLOYMENTS = ["one", "split", "cpp"]

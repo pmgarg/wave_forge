@@ -19,7 +19,7 @@ import subprocess
 
 import pytest
 
-from conftest import GEN_FLAGS, REF_MODEL, RELAY_MODEL, RUNTIME, generate, need_tools, plan_ir
+from native_support import GEN_FLAGS, REF_MODEL, RELAY_MODEL, RUNTIME, generate, need_tools, plan_ir
 
 SCALARS = {   # wire type: (struct format, C type, bytes)
     "u8": ("<B", "uint8_t", 1), "u16": ("<H", "uint16_t", 2), "u32": ("<I", "uint32_t", 4), "u64": ("<Q", "uint64_t", 8),

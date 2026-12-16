@@ -1,4 +1,9 @@
-"""Shared helpers of the native backend tests."""
+"""Shared helpers and constants of the native backend tests.
+
+Deliberately not a conftest.py: when the whole repository is tested in one pytest run,
+`conftest` is whichever package's conftest was imported first, so helpers are imported
+from this uniquely named module instead.
+"""
 from __future__ import annotations
 
 import json

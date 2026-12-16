@@ -11,7 +11,8 @@ import subprocess
 
 import pytest
 
-from conftest import GEN_FLAGS, REF_MODEL, REF_USER, RELAY_MODEL, RELAY_USER, compile_jobs, generate, need_tools, plan_ir
+from native_support import (GEN_FLAGS, REF_MODEL, REF_USER, RELAY_MODEL, RELAY_USER, RUNTIME, compile_jobs, generate,
+                            need_tools, plan_ir)
 
 R5_FLAGS = ["-mcpu=cortex-r5", "-mfloat-abi=hard", "-mfpu=vfpv3-d16"]
 CASES = [
@@ -73,7 +74,6 @@ def test_generated_headers_are_valid_cpp(tmp_path):
     need_tools("g++")
     out, user = tmp_path / "out", tmp_path / "user"
     generate(REF_MODEL, "host_linux", out, user)
-    from conftest import RUNTIME
     for header in sorted((out / "gen" / "common").glob("*.h")) + sorted((out / "gen" / "components").rglob("*.h")):
         if header.name.endswith("_internal.h"):
             continue    # private to the generated C file (uses C11 atomics)

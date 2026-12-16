@@ -10,12 +10,13 @@ from __future__ import annotations
 import json
 import shutil
 import struct
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from conftest import (REF_MODEL, REF_USER, RELAY_MODEL, RELAY_USER, generate, need_freertos, need_runtime, need_tools,
-                      run_json, tree_digest, wf)
+from native_support import (REF_MODEL, REF_USER, RELAY_MODEL, RELAY_USER, RUNTIME, generate, need_freertos, need_runtime,
+                            need_tools, run_json, tree_digest, wf)
 
 
 def prepare(tmp: Path, model: Path, deployment: str, user_src: Path | None, strict: bool = True,
@@ -128,7 +129,6 @@ def test_override_that_names_nothing_is_refused_before_launch(ref_linux):
 
     # The process checks the same things itself when it is started by hand.
     exe = ref_linux["out"] / "build" / "wf_apu_main"
-    import subprocess
     for spec in ("app.pdus_ok=5", "app.nosuch=1", "app.total_pdus", "app.total_pdus=-1", "app.total_pdus=4294967296"):
         proc = subprocess.run([str(exe), "--set", spec], capture_output=True, text=True, timeout=30)
         assert proc.returncode == 1, f"--set {spec} accepted by the process"
@@ -212,7 +212,6 @@ def test_host_split_component_tests(ref_linux):
 def test_host_split_without_simulator_is_reported_not_faked(tmp_path):
     """While the FreeRTOS simulator is not available `wf build` must say so and `wf run` must refuse."""
     need_runtime()
-    from conftest import RUNTIME
     if (RUNTIME / "FREERTOS_READY").is_file():
         pytest.skip("the FreeRTOS simulator is available; the missing-simulator path cannot be shown here")
     out, user = tmp_path / "out", tmp_path / "user"
