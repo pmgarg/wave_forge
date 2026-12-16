@@ -38,13 +38,13 @@ Last update: 16 December 2026, 22:02 UTC (R11, R14, R25, F-27, n1, n4, n5, n6 an
 | Review | FIXED | PARTLY FIXED | OPEN | WONT FIX | OWNER DECISION | Total |
 |---|---|---|---|---|---|---|
 | 01 | 39 | 0 | 0 | 1 | 0 | 40 |
-| 02 | 29 | 2 | 0 | 1 | 0 | 32 |
+| 02 | 30 | 1 | 0 | 1 | 0 | 32 |
 | 04 (blockers and majors) | 8 | 1 | 2 | 0 | 1 | 12 |
 | 04 (minors) | 12 | 1 | 0 | 0 | 0 | 13 |
 | 04 (notes) | 4 | 0 | 0 | 5 | 0 | 9 |
 | 05 (sca) | 20 | 2 | 0 | 0 | 0 | 22 |
 | 05 (fpga) | 13 | 0 | 0 | 0 | 0 | 13 |
-| all | 125 | 6 | 2 | 7 | 1 | 141 |
+| all | 126 | 5 | 2 | 7 | 1 | 141 |
 <!-- /summary -->
 
 ## Review 01: new user walkthrough
@@ -121,7 +121,7 @@ tree, model evolution, Ctrl+C) is covered by F-08, F-11, F-35, F-36 and the guid
 | R17 | FIXED | The COALESCE comment describes the real behaviour (an extra call, missed count through `wf_timer_call_missed()`) | `runtime/include/wf/wf.h` lines 162 to 165 |
 | R18 | FIXED | Distinct endpoint names map to distinct objects | `test_review02_transports.c::test_r18_names_do_not_collide` |
 | R19 | FIXED | Per-component stop gates the component's handlers and timers (messages are refused and counted as `refused_while_stopped`); a failed stop leaves the component running and usable; component state is read atomically | REV-05-S01; `runtime/tests/test_component_stop.c::test_failed_stop_keeps_the_component_usable`, `test_stop_start_under_traffic`; `tests/native/test_component_stop.py` |
-| R20 | PARTLY FIXED | Trust model unchanged (one deployment, one user). Peer liveness is now detected on shm_ring links by heartbeat (`runtime/src/wf_liveness.c`, `WF_PEER_TIMEOUT_MS`, default 2000 ms), with `peer_lost` and `peer_back` counters and a links section in `WF_RESULT`. unix_socket links report liveness as unsupported (follow-up in progress) | `runtime/tests/test_peer_liveness.c`; `tests/native/test_fix_rt.py` (SIGKILL of `wf_rpu_main` in a running host_split deployment) |
+| R20 | FIXED | Trust model unchanged (one deployment, one user). Peer liveness is detected on every built-in link kind: shm_ring by heartbeat words, unix_socket by 8-byte control records in both directions with a goodbye on orderly close (`runtime/src/wf_liveness.c`, `runtime/transports/wf_unix_socket.c`, `WF_PEER_TIMEOUT_MS`, default 2000 ms). A killed peer is `peer_lost` at once (hang-up), a hung one after the timeout, a restarted one counts in `peer_back`; `WF_RESULT` has a links section. Only a plug-in transport without a heartbeat reports `unsupported`. Limits documented in `runtime/README.md` | `runtime/tests/test_peer_liveness.c` (9 tests, plain, ASan, TSan; SIGKILL of forked peers); `tests/native/test_fix_rt.py` (SIGKILL on shm_ring and unix_socket links of running deployments, restart counted) |
 | R21 | FIXED | The event mutex uses priority inheritance like the lock; the join time-out and a handler that never returns are documented | `runtime/platform/posix/wf_osal_posix.c` lines 120 to 121; `runtime/README.md` lines 163 and 636 |
 | R22 | FIXED | The free-list version is 48 bits or more; `wf_pool_init` checks the storage size by division, so a wrapped `WF_POOL_STORAGE_BYTES` is refused; uncleared blocks are documented | `runtime/README.md` lines 138 to 145; `runtime/tests/test_pool.c` |
 | R23 | FIXED | The result buffer size now includes the length of the ids (`result_bytes` in `host/wf/generators/native/view.py`); a too-small buffer is still reported cleanly | `host/wf/generators/native/view.py` line 719 |

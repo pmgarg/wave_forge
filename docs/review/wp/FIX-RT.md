@@ -169,23 +169,45 @@ on tagged loans; section 5 "Reading the run statistics"; the log line format and
 ## Notes
 
 - `tests/runtime/test_runtime.py` lists the test names each configuration may run. I added
-  `test_loan_tag` (portable), `test_peer_liveness` and `test_log_console` (POSIX). At the time of
-  the last run, `test_posix_only_configuration`, `test_address_and_undefined_sanitizers` and
-  `test_thread_sanitizer` still failed only on that list: `test_ctl` and `test_conn_retarget`
-  (from other packages) are not in it. Every ctest test in those builds passed, including mine
+  `test_loan_tag` (portable), `test_peer_liveness` and `test_log_console` (POSIX). In the first
+  round, `test_posix_only_configuration`, `test_address_and_undefined_sanitizers` and
+  `test_thread_sanitizer` failed only on that list (`test_ctl` and `test_conn_retarget` of other
+  packages were missing); in the latest run all of tests/runtime passed. Every ctest test in those builds passed, including mine
   under ASan/UBSan and TSan.
 - In one earlier run, `test_conn` failed on the frame `flags` word (work in progress on time
   stamps in another package) and `test_baremetal` failed once on a timing check under load. Both
   passed on later runs and do not involve this package's code.
 - During the work, the control-plane package also ticks the link watches from `ctl_serve`
   (wf_main.c.j2), using the liveness API added here.
+- unix_socket liveness, limits (also in runtime/README.md): while records wait unread on the
+  receiving end the watch gives no verdict (a hung sender behind a stalled receiver is reported
+  once the receiver reads again); a goodbye that cannot be sent because the peer's buffer is
+  full reads as a hang-up; a stopped owner still has its listening socket, so a receiver
+  reconnects into its backlog and stays `closed` until the owner starts again. `wf_ctl` links
+  watch their request transport with the same API: on unix_socket the client's beats go out
+  only while it ticks, as on shm_ring (generated code opens the control link on shm_ring).
 
 ## Test results (last runs)
 
+R20 unix_socket follow-up (latest):
+- Runtime ctest, full suite in my own builds: default 53/53, ASan/UBSan 23/23, TSan 23/23 passed
+  (`test_peer_liveness`, `test_unix_socket`, `test_sca_remote`, `test_review02_transports` in
+  all three; `test_peer_liveness` also 5 runs in a row in the default build).
+- `pytest tests/native/test_fix_rt.py tests/runtime tests/docs/test_ledger_stats.py`: 26 passed
+  (test_fix_rt.py now 13 tests; the three unix_socket cases also passed 3 runs in a row).
+- `pytest tests/native tests/tooling tests/docs`: 438 passed, 2 skipped, 13 failed in one run;
+  all 13 failed in the component test harness (`after == WF_STATE_RUNNING || after ==
+  WF_STATE_FAILED` in `<Comp>.handlers`), from another package's in-progress change to
+  test_harness.c.j2 (STOP-BUG), including the deployment "one" which has no unix_socket link.
+  Re-run once that work had settled: test_tooling_run.py, test_end_to_end.py,
+  test_field_ranges.py, test_streams.py 88 passed, 1 skipped; test_mutants.py 1 passed. The
+  tacnet split deployments (unix_socket and shm_ring links) passed 5 of 5 `wf test` attempts each.
+- `wf test --strict` on the relay fixture's split deployment: PASS, heap violations 0, 4 links
+  (2 unix_socket), 0 lost.
+
+Earlier (R14, R20 shm_ring, R11, F-27, n4, n5):
 - `pytest tests/native tests/tooling tests/docs -q`: 433 passed, 2 skipped (includes
   `tests/native/test_fix_rt.py`, 10 tests, and `tests/docs/test_ledger_stats.py`).
-- `pytest tests/runtime -q`: 8 passed, 3 failed only on the test-name list (see Notes); all ctest
-  tests passed in the default, ASan/UBSan and TSan builds.
 - Runtime ctest (own build, -Werror): `test_loan_tag` (+ `_freertos`, `_baremetal`),
   `test_peer_liveness`, `test_log_console`, `test_shm_ring`, `test_pool`, `test_conn`,
   `test_review02_*` passed; the ASan and TSan subsets of these passed with no report.
