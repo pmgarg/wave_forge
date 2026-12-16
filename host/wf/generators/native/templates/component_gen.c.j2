@@ -75,11 +75,13 @@ wf_status {{ c.id }}_{{ p.id }}_send({{ c.id }} *self, const {{ p.message }} *ms
  * terminator, count, range), then calls on_configure with a short-lived view of the instance
  * in which the getter of that one property returns the candidate, and publishes the value only
  * when the hook returns WF_OK. Every other context reads the previous value until then. */
+{% if c.has_rw %}
 
 static bool has_candidate(const {{ c.id }} *self, uint32_t prop_index)
 {
     return self->candidate != NULL && self->candidate_index == prop_index;
 }
+{% endif %}
 {% if c.needs_text_ok %}
 
 /* A string value must hold its terminator; what follows the terminator is cleared. */
