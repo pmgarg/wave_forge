@@ -66,6 +66,11 @@ def cmd_generate(args) -> int:
     except GenerationConflict as exc:
         print(f"generation conflict: {exc}", file=sys.stderr)
         return 4
+    except ValueError as exc:
+        # A backend refused the model (for example a name that cannot become a C identifier, or
+        # an FPGA register map that does not fit). Report it as an error, not as a traceback.
+        print(f"ERROR   E-GEN-01  backend refused the model: {exc}", file=sys.stderr)
+        return 2
     print(json.dumps(summary, indent=2) if args.json else
           f"generated {len(summary['written'])} file(s) with backends {summary['backends']}; "
           f"kept {len(summary['kept_user_files'])} user file(s); removed {len(summary['removed'])}")

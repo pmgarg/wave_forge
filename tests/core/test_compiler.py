@@ -287,3 +287,15 @@ def test_payload_limit_counts_the_frame_header(tmp_path: Path, ref: dict) -> Non
             dep["bindings"].append({"connection": "c_note", "transport": "shm_ring"})
     assert "E-LINK-03" in _check(tmp_path, ref, "zcu102")
     assert _check(tmp_path, ref, "host_linux") == []
+
+
+def test_axi_lite_message_binding_is_flagged(tmp_path: Path, ref: dict) -> None:
+    # A control connection to the FPGA may be bound to axi_lite; the compiler says how it is carried.
+    conn = next(c for c in ref["assembly"]["connections"] if c["id"] == "c_mac_phy")
+    conn["class"] = "control"
+    dep = _dep(ref, "host_full")
+    next(b for b in dep["bindings"] if b["connection"] == "c_mac_phy")["transport"] = "axi_lite"
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps(ref))
+    _, diags = compiler.validate_model_file(path, "host_full")
+    assert "W-LINK-02" in {d.rule_id for d in diags.items}

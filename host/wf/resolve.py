@@ -356,6 +356,11 @@ def resolve(model: dict, deployment_id: str, pack: dict, diags: Diagnostics) -> 
         if (tid in FPGA_TRANSPORTS) != (fpga_sides > 0):
             diags.error("E-LINK-02", bpath, "AXI transports are used exactly when an endpoint is on the FPGA")
             continue
+        if tid == "axi_lite":
+            diags.warning("W-LINK-02", bpath,
+                          "v0.2 has no AXI4-Lite register mailbox: this message connection is carried as an "
+                          "AXI4-Stream packet; AXI4-Lite carries the component's properties only",
+                          "bind data connections to axi_stream; treat this binding as a stream")
         limit = offered.get("max_payload_bytes")
         # Links between processes carry the 24-byte frame header in front of the encoded message;
         # in-process links and AXI streams carry the message alone.
