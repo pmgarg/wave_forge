@@ -119,6 +119,7 @@ static const link_entry k_links[] = {
 };
 static bool link_initialized[COUNT_OF(k_links)];
 static bool link_started[COUNT_OF(k_links)];
+static wf_link_watch link_watch[COUNT_OF(k_links)];   /* R20: peer liveness, ticked by wf_app_wait */
 {% endif %}
 {% if p.senders %}
 
@@ -423,6 +424,10 @@ wf_status wf_assembly_link_up(uint64_t timeout_ms)
             st = k_links[i].transport->start(k_links[i].state);
             if (st == WF_OK) {
                 link_started[i] = true;
+                if (wf_link_watch_init(&link_watch[i], k_links[i].id, k_links[i].transport, k_links[i].state,
+                                       wfgen_peer_timeout_us()) == WF_OK) {
+                    (void)wf_link_watch_register(&link_watch[i]);
+                }
             } else if (st == WF_UNAVAILABLE) {
                 waiting++;   /* the peer has not opened its end yet */
             } else {
@@ -552,6 +557,7 @@ void wf_assembly_unlink(void)
 {
 {% if p.links %}
     for (size_t i = COUNT_OF(k_links); i-- > 0u;) {
+        wf_link_watch_unregister(&link_watch[i]);   /* R20: the stats stay for the report */
         if (link_started[i]) {
             (void)k_links[i].transport->stop(k_links[i].state);
             link_started[i] = false;
@@ -602,6 +608,14 @@ void wf_assembly_report(wfgen_json *json)
 {% endif %}
     wfgen_json_close(json);
 
+{% if p.links %}
+    wfgen_json_key(json, "links");   /* R20: peer liveness per link to another process */
+    wfgen_json_open(json);
+    for (size_t i = 0; i < COUNT_OF(k_links); i++) {
+        wfgen_report_link(json, k_links[i].id, k_links[i].peer, k_links[i].transport->name, &link_watch[i]);
+    }
+    wfgen_json_close(json);
+{% endif %}
     wfgen_json_key(json, "contexts");
     wfgen_json_open(json);
     for (size_t i = 0; i < COUNT_OF(k_contexts); i++) {

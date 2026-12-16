@@ -752,6 +752,7 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
     instances: dict[str, dict] = {}
     connections: dict[str, dict] = {}
     contexts: dict[str, dict] = {}
+    links: dict[str, dict] = {}   # R20: peer liveness, "<process>:<connection id>"
     connection_test = None
     component_test = None
     violations = 0
@@ -771,6 +772,9 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
             instances[iid] = {**inst, "process": pid}
         for name, ctx in (res.get("contexts") or {}).items():
             contexts[f"{pid}:{name}"] = ctx
+        for lid, lnk in (res.get("links") or {}).items():
+            if isinstance(lnk, dict):
+                links[f"{pid}:{lid}"] = {**lnk, "process": pid, "connection": lid}
         for cid, conn in (res.get("connections") or {}).items():
             merged = connections.setdefault(cid, {"sent": 0, "delivered": 0, "full": 0, "dropped": 0,
                                                   "deadline_miss": 0, "sides": {}})
@@ -820,6 +824,9 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
         "instances": instances,
         "connections": connections,
         "contexts": contexts,
+        "links": links,
+        # R20: a peer whose heartbeat stopped while it was attached (killed or hung). Detection only.
+        "peer_lost": sum(int(lnk.get("peer_lost", 0) or 0) for lnk in links.values()),
         **({"connection_test": connection_test} if connection_test is not None else {}),
         **({"component_test": component_test} if component_test is not None else {}),
     }
@@ -863,14 +870,20 @@ def judge_link_balances(summary: dict, clean_stop: bool) -> None:
       On lossy links the figure is approximate: a drop_new sender counts its drops outside "sent".
     """
     summary["clean_stop"] = clean_stop
-    in_flight = unaccounted_reliable = unaccounted_lossy = 0
-    for conn in summary["connections"].values():
+    in_flight = unaccounted_reliable = unaccounted_lossy = lost_with_peer = 0
+    # R20: connections on which one end saw its peer lost; their gap is explained by that loss.
+    peer_lost_on = {lnk.get("connection") for lnk in (summary.get("links") or {}).values()
+                    if int(lnk.get("peer_lost", 0) or 0) > 0}
+    for cid, conn in summary["connections"].items():
         bal = conn.get("reconciliation")
         if bal is None:
             continue
         gap = bal["gap"]
         if gap == 0:
             bal["status"] = "balanced"
+        elif cid in peer_lost_on:
+            bal["status"] = "peer_lost"
+            lost_with_peer += abs(gap)
         elif not clean_stop:
             bal["status"] = "in_flight_at_stop"
             in_flight += gap
@@ -881,6 +894,7 @@ def judge_link_balances(summary: dict, clean_stop: bool) -> None:
             else:
                 unaccounted_reliable += abs(gap)
     summary["in_flight_at_stop"] = in_flight
+    summary["lost_with_peer"] = lost_with_peer               # R20: gap on links whose peer was lost
     summary["unaccounted_reliable"] = unaccounted_reliable   # return_full links, clean stop: fails the run
     summary["unaccounted_lossy"] = unaccounted_lossy         # lossy links: reported only
 
@@ -1417,6 +1431,12 @@ def print_run(report: dict, stream=None) -> None:
         print(f"  unaccounted: {s['unaccounted_reliable']} message(s) on return_full connections between processes "
               f"were sent and neither delivered nor counted as dropped after a clean stop (this fails the run): "
               + "; ".join(bad), file=stream)
+    lost = [f"{lnk.get('connection', key)} (process {lnk.get('process', '?')} lost {lnk.get('peer', '?')}: "
+            f"no heartbeat for more than {lnk.get('timeout_ms', '?')} ms)"
+            for key, lnk in (s.get("links") or {}).items() if int(lnk.get("peer_lost", 0) or 0) > 0]
+    if lost:
+        print(f"  peer lost: {len(lost)} link(s): " + "; ".join(lost)
+              + " (liveness is detection of a dead or hung process, not security)", file=stream)
     if report.get("nothing_moved"):
         print("  no message crossed any connection: this run shows that the processes start and stop, nothing more",
               file=stream)

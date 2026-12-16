@@ -44,6 +44,12 @@ void wfgen_report_component(wfgen_json *j, const wf_component *component, uint64
 void wfgen_report_conn(wfgen_json *j, const char *id, const char *role, const wf_conn *conn);
 /* "<id>": {"role": "rx", "received": n, "delivered": n, ...} for the receiving end of a link. */
 void wfgen_report_ingress(wfgen_json *j, const char *id, const wf_ingress *ingress);
+/* R20: peer liveness of one link to another process (WF_RESULT "links"). */
+void wfgen_report_link(wfgen_json *j, const char *id, const char *peer, const char *transport,
+                       const wf_link_watch *watch);
+/* R20: peer timeout in microseconds: WF_PEER_TIMEOUT_MS from the environment (POSIX), else
+   the WF_PEER_TIMEOUT_MS build definition, else the runtime default. */
+uint64_t wfgen_peer_timeout_us(void);
 /* "<name>": {"dispatched": n, "queue_high_water": n, "timer_overruns": n, ...} */
 void wfgen_report_context(wfgen_json *j, const char *name, const wf_context *ctx);
 
