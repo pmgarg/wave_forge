@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "waveforge"
+version = "0.2.0"
+description = "WaveForge: model-driven SCA-targeting waveform framework for heterogeneous SoCs"
+requires-python = ">=3.11"
+dependencies = ["jsonschema>=4.20", "jinja2>=3.1"]
+
+[project.scripts]
+wf = "wf.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "host"}
+
+[tool.setuptools.packages.find]
+where = ["host"]
+
+[tool.setuptools.package-data]
+wf = ["**/*.j2", "**/*.json", "**/*.tmpl"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

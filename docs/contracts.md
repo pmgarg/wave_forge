@@ -1,0 +1,208 @@
+# WaveForge v0.2: implementation contracts
+
+This file is the agreement between the work packages. If you need a contract changed, do not change
+it silently: write the request to `docs/contract-requests/<your-package>.md` (what, why, the exact
+change) and, where you can, work with the contract as written.
+
+## 1. Frozen inputs (owned by the integrator; read-only for work packages)
+
+| Path | What |
+|---|---|
+| `schemas/model.schema.json` | Model schema v0.2 |
+| `schemas/board-pack.schema.json` | Board pack schema v0.1 |
+| `packs/boards/host_sim.json`, `packs/boards/zcu102.json` | Board packs |
+| `examples/ref_waveform/model.json` | Reference waveform (three components, four deployments) |
+| `host/wf/{model,resolve,diagnostics,artifacts,compiler,cli,paths}.py`, `host/wf/generators/__init__.py`, `host/wf/commands/__init__.py` | Compiler core |
+| `runtime/include/wf/wf.h` | Runtime C API. The runtime package may change the `*_OPAQUE_BYTES` sizes and add declarations; it may not change or remove existing signatures |
+
+Useful commands: `wf validate MODEL`, `wf plan MODEL --deployment D` (prints the IR), `wf packs`,
+`wf deployments MODEL`. The tool is installed in editable mode (`pip install -e .` was run), so new
+modules under `host/wf/` are picked up immediately.
+
+## 2. Directory ownership
+
+| Package | Owns (may create and edit) |
+|---|---|
+| R runtime | `runtime/**` except the frozen header rule above; `third_party/**` |
+| K native generator | `host/wf/generators/native/**`, `host/wf/commands/{build,run,test}.py`, `host/wf/buildsys.py`, `examples/ref_waveform/user/**`, `tests/native/**` |
+| F FPGA backend | `host/wf/generators/fpga/**`, `hdl/**`, `tests/fpga/**` |
+| C SCA and docs backends | `host/wf/generators/sca/**`, `host/wf/generators/docs/**`, `tests/sca/**`, `tests/docs/**` |
+| S studio | `studio/**`, `host/wf/service.py`, `host/wf/commands/studio.py`, `library/**`, `tests/studio/**` |
+| M agent tools | `host/wf/agent/**`, `host/wf/commands/{mcp,agent}.py`, `tests/agent/**` |
+| P pack SDK | `host/wf/packsdk.py`, `host/wf/commands/pack.py`, `tests/packs/**`, `docs/board-packs.md` |
+
+Rules for every package:
+
+- Do not edit files outside your directories. Do not run `git add`, `git commit` or `git push`; the
+  integrator commits. Do not delete other packages' files.
+- Put scratch builds under `/tmp/claude-0/s/343991668916/scratchpad/<package>/`, never in the repository.
+- Python: 3.11+ compatible, standard library plus `jsonschema`, `jinja2`, `pytest` (and `mcp` for M,
+  `cocotb` optional for F). No new third-party Python dependency without a contract request.
+- Tests are `pytest` files under your `tests/<pkg>/` directory and must pass with
+  `python3 -m pytest tests/<pkg> -q` from the repository root. A test that needs a tool that is
+  missing must skip with a clear reason, not fail and not silently pass.
+- Report honestly: what you built, what you ran and its result, what does not work yet.
+
+## 3. The resolved IR
+
+`wf plan MODEL --deployment D` prints it; `host/wf/resolve.py` is the definition. Top-level keys:
+
+- `ir_version`, `tool_version`, `model_id`, `model_description`, `model_digest`, `pack_digest`, `ir_digest`
+- `deployment`, `deployment_description`, `standard` (`{name, version, profile}`)
+- `board`: `{id, name, soc_family, qualification, fpga, memory_regions}`
+- `messages[]`: `{id, version, c_name, fields[], max_wire_bytes, fixed_size, struct_bytes_estimate, type_hash, type_hash32}`;
+  each field is `{id, type, c_type, wire_max_bytes}` plus `max_bytes` (bytes) or `elem`, `count` (array)
+- `interfaces[]`: `{id, version, style: "push", message}`
+- `components[]` (definitions in use): `{id, kind, description, ports[], properties[] (with index)}`
+- `domains[]`: the pack's domains plus `processes[]`
+- `processes[]`: `{id, domain, kind, os, execution, instances[]}`. `execution` is `native_process`,
+  `freertos_posix_sim`, `verilated_process` or `target`
+- `instances[]`: `{id, component, kind, implementation, target_kind, language, memory_profile, domain, process,
+  properties[] ({id, index, type, c_type, access, value}), ports[] ({id, direction, interface, message, optional, connections[]}),
+  contexts[] ({id, priority, stack_bytes, affinity}), timers[] ({id, period_us, overrun, context}), handlers {port: context}}`
+- `connections[]`: `{id, class, queue_depth, overflow, deadline_us, interface, message, scope,
+  from {instance, port, domain, process}, to {instance, port, domain, process, context},
+  transport {id, config, qualification, implementation, max_payload_bytes}}`. `scope` is
+  `intra_process`, `inter_process` or `inter_domain`
+- `start_order[]` (devices, then services, then applications), `memory_ledger[]`
+
+Backends are pure functions of the IR: `def plan(ir: dict) -> list[wf.artifacts.Artifact]` in
+`host/wf/generators/<name>/__init__.py`. Same IR, same bytes out. No timestamps, no host paths,
+sorted iteration. Backends never write files.
+
+## 4. Wire format
+
+Fields are encoded in order, little endian, with no padding.
+
+- Scalars: their natural width; `bool` is one byte 0 or 1 (anything else is malformed); `f32`/`f64` IEEE 754.
+- `bytes`: `u16` length then that many bytes; a length above `max_bytes` is malformed.
+- `array`: `count` elements of `elem`, no length prefix.
+- Decoders reject truncated input and trailing bytes.
+
+Between processes and domains each message travels in a frame: a 24-byte header
+(`u32 type_hash32 | u32 seq | u32 payload_len | u32 flags | u64 send_time_us`) followed by the encoded message.
+
+C mapping of a message `Pdu {seq u32, dst u16, payload bytes(256)}`:
+
+```c
+typedef struct { uint32_t seq; uint16_t dst; uint16_t payload_len; uint8_t payload[256]; } Pdu;
+#define PDU_MAX_WIRE_BYTES 264u
+#define PDU_TYPE_HASH32 0x........u
+wf_status Pdu_encode(const void *msg, uint8_t *buf, size_t cap, size_t *len);   /* wf_encode_fn */
+wf_status Pdu_decode(const uint8_t *buf, size_t len, void *msg);                /* wf_decode_fn */
+```
+
+A `bytes` field `f` becomes `uint16_t f_len; uint8_t f[max_bytes];`. An `array` field becomes `c_type f[count];`.
+
+## 5. Output tree of `wf generate MODEL --deployment D --out OUT [--user-dir U]`
+
+```
+OUT/                              generated, disposable; never edited by hand
+  wf-manifest.json                written by the core (hashes, ownership)
+  gen/
+    CMakeLists.txt                top-level build: one executable per software process
+    common/                       message structs, codecs, model ids
+    components/<Component>/       <Component>.h (hook and API declarations), <Component>_gen.c
+    processes/<process>/          assembly.c (static objects and wiring), wf_main.c
+    fpga/                         FPGA backend output (RTL wrappers, register maps, C register headers, sim)
+    sca/                          SCA backend output (descriptors, traceability matrix)
+    docs/                         docs backend output
+U/                                user-owned; default <model dir>/user; created once, never overwritten
+  <Component>/<Component>_state.h         user state struct
+  <Component>/<Component>_<impl>.c        hook implementations for one implementation
+```
+
+Artifact paths are relative to OUT. User-owned artifacts have `ownership="user"` and a path
+starting with `user/` (for example `user/MacScheduler/MacScheduler_linux_c.c`); the core maps
+that prefix onto U. Everything else is `generated`.
+
+## 6. Generated component API (C), the contract with user code
+
+For component `MacScheduler` with provides port `from_app` (message `Pdu`), uses port `to_phy`
+(message `Burst`), timer `slot`, read-write property `slot_budget` (u32) and read-only property `slots`:
+
+```c
+#include "wf/wf.h"
+#include "Pdu.h"
+#include "Burst.h"
+#include "MacScheduler_state.h"       /* user file: typedef struct { ... } MacScheduler_state; */
+
+typedef struct MacScheduler MacScheduler;              /* generated instance; embeds MacScheduler_state by value */
+MacScheduler_state *MacScheduler_state_of(MacScheduler *self);
+const char *MacScheduler_instance_id(const MacScheduler *self);
+
+/* Hooks the user implements (U/MacScheduler/MacScheduler_<impl>.c). */
+wf_status MacScheduler_on_initialize(MacScheduler *self);
+wf_status MacScheduler_on_start(MacScheduler *self);
+wf_status MacScheduler_on_stop(MacScheduler *self);
+wf_status MacScheduler_on_release(MacScheduler *self);
+wf_status MacScheduler_on_configure(MacScheduler *self, uint32_t prop_index);  /* after a property was set */
+void MacScheduler_on_from_app(MacScheduler *self, const Pdu *msg);             /* one per provides port; msg valid during the call only */
+void MacScheduler_on_timer_slot(MacScheduler *self, uint64_t now_us);          /* one per timer */
+
+/* API generated for the user. */
+wf_status MacScheduler_to_phy_loan(MacScheduler *self, Burst **msg);           /* one set per uses port */
+wf_status MacScheduler_to_phy_commit(MacScheduler *self, Burst *msg);
+wf_status MacScheduler_to_phy_cancel(MacScheduler *self, Burst *msg);
+wf_status MacScheduler_to_phy_send(MacScheduler *self, const Burst *msg);
+uint32_t MacScheduler_get_slot_budget(const MacScheduler *self);               /* one getter per property */
+void MacScheduler_set_slots(MacScheduler *self, uint32_t value);               /* setter for read-only (status) properties */
+void MacScheduler_request_stop(MacScheduler *self);                            /* ask the application manager to stop the assembly */
+
+#define MACSCHEDULER_PROP_SLOT_BUDGET 0u                                       /* property indices */
+#define MACSCHEDULER_PROP_SLOTS 1u
+```
+
+Handlers and timers run in the execution context the model assigns; the runtime serialises
+everything that runs in one context. Hooks must not block, allocate or retain `msg`.
+The generated code implements `wf_component_ops` for each instance (initialize, configure, query,
+start, stop, release_object, run_test) by calling the hooks, and registers the instance with the
+application manager (`wf_app`) in `start_order`.
+
+Read-write properties are set through `configure` (from the model's instance values at start-up
+and later through `wf_app_configure`); read-only properties are status values the component sets.
+
+## 7. Process contract
+
+Each software process in the IR becomes one executable `wf_<process>` (for example `wf_apu_main`).
+
+- Entry: generated `int wf_main(int argc, char **argv)`; the platform library supplies `main`.
+- Arguments: `--duration-ms N` (stop after N ms; default 0 = until a component requests stop or SIGTERM),
+  `--set <instance>.<property>=<value>` (override a read-write property before start), `--quiet`.
+- Environment: `WF_RUN_ID` (string, default `"0"`) is appended to every cross-process endpoint name
+  so parallel test runs do not collide.
+- Sequence: `wf_runtime_init` -> static wiring -> `wf_app_initialize` -> configure properties ->
+  `wf_heap_freeze` -> `wf_app_start` -> `wf_app_wait` -> `wf_app_stop` -> `wf_app_release` -> print result.
+- Result: exactly one line on stdout starting with `WF_RESULT ` followed by a JSON object:
+  `{"process": "...", "status": "ok"|"failed", "heap_guard": bool, "heap_violations": n,
+  "instances": {id: {"state": "...", "properties": {id: value}}}, "connections": {id: {sent, delivered, full, dropped, deadline_miss}},
+  "contexts": {name: {dispatched, queue_high_water, timer_overruns}}}`.
+- Exit code 0 when status is ok and there are no heap violations in strict contexts, else 1.
+
+Multi-process deployments are started by `wf run OUT`, which launches every process with one
+`WF_RUN_ID`, waits for the process that hosts application components to exit (or a timeout), sends
+SIGTERM to the others, and aggregates the `WF_RESULT` lines into one JSON report.
+
+CLI owned by package K: `wf build OUT [--strict]`, `wf run OUT [--duration-ms N] [--json]`,
+`wf test OUT`. `--strict` links the heap-guard wrappers.
+
+## 8. Reference waveform acceptance (deployment `host_linux`)
+
+`AppSource` sends `total_pdus` PDUs (payload filled from the sequence number), `MacScheduler` queues
+them and releases at most `slot_budget` per slot tick as bursts, `PhyLoopback` returns each burst,
+`MacScheduler` turns it back into a PDU for the application, and `AppSource` checks sequence and
+content, counts `pdus_ok`, and requests stop when all have returned (or reports failure on a
+timeout). Pass: `pdus_ok == total_pdus`, no drops, no heap violations, exit code 0.
+
+## 9. Service API (package S) and agent tools (package M)
+
+Both call the compiler through `wf.compiler` (`validate_model_file`, `compile_file`, `plan_ir`,
+`generate`) and through the CLI for build and run. Neither re-implements validation.
+
+## 10. Honesty rules for generated output
+
+- Generated SCA descriptors and skeletons are "SCA-targeting". Nothing is labelled compliant,
+  conformant or certified. The official SCA 4.1 DTDs and requirement list could not be downloaded
+  in this environment; say so where it matters.
+- The `zcu102` pack is illustrative. Nothing generated for it has run on hardware.
+- Host simulation proves function, not timing.

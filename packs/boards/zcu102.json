@@ -1,0 +1,48 @@
+{
+  "pack_version": "0.1.0",
+  "id": "zcu102",
+  "name": "AMD ZCU102 (Zynq UltraScale+ MPSoC) - illustrative",
+  "description": "Illustrative pack: domain structure and link classes only. Memory bases are null because no hardware export has been imported; nothing here has run on a board. Use `wf pack import` with the vendor hardware export before any hardware build.",
+  "soc_family": "zynqmp",
+  "qualification": "illustrative",
+  "provenance": "Hand-written from public family structure (4x Cortex-A53, 2x Cortex-R5F, PL). No XSA or device tree imported.",
+  "domains": [
+    {"id": "apu", "kind": "linux", "os": "linux", "cluster": "cortex-a53", "arch": "aarch64", "cores": 4, "execution": "target",
+     "toolchain": {"cc": "aarch64-linux-gnu-gcc", "cxx": "aarch64-linux-gnu-g++", "cflags": [], "runner": ["qemu-aarch64", "-L", "/usr/aarch64-linux-gnu"]}},
+    {"id": "rpu", "kind": "rtos", "os": "freertos", "cluster": "cortex-r5f", "arch": "armv7-r", "cores": 2, "execution": "target",
+     "toolchain": {"cc": "arm-none-eabi-gcc", "cxx": "arm-none-eabi-g++", "cflags": ["-mcpu=cortex-r5", "-mfloat-abi=hard", "-mfpu=vfpv3-d16"], "runner": []}},
+    {"id": "pl", "kind": "fpga", "os": "none", "cluster": "pl", "arch": "xczu9eg", "cores": 0, "execution": "target",
+     "toolchain": {"cflags": [], "runner": []}}
+  ],
+  "memory_regions": [
+    {"id": "ipc_shm", "size_bytes": 4194304, "base": null, "cache_policy": "noncached", "shared_by": ["apu", "rpu"]}
+  ],
+  "links": [
+    {"a": "apu", "b": "apu", "transports": [
+      {"id": "direct", "classes": ["control", "data", "event"], "qualification": "illustrative", "scope": "same_process"},
+      {"id": "local_queue", "classes": ["control", "data", "event"], "qualification": "illustrative", "scope": "same_process"},
+      {"id": "shm_ring", "classes": ["control", "data", "event"], "qualification": "illustrative", "max_payload_bytes": 65536, "scope": "any"},
+      {"id": "unix_socket", "classes": ["control", "event"], "qualification": "illustrative", "max_payload_bytes": 65536, "scope": "any"}
+    ]},
+    {"a": "rpu", "b": "rpu", "transports": [
+      {"id": "direct", "classes": ["control", "data", "event"], "qualification": "illustrative", "scope": "same_process"},
+      {"id": "local_queue", "classes": ["control", "data", "event"], "qualification": "illustrative", "scope": "same_process"}
+    ]},
+    {"a": "apu", "b": "rpu", "transports": [
+      {"id": "rpmsg", "classes": ["control", "event"], "qualification": "illustrative", "max_payload_bytes": 496, "implementation": "openamp", "scope": "any"},
+      {"id": "shm_ring", "classes": ["data", "control", "event"], "qualification": "illustrative", "max_payload_bytes": 4096, "implementation": "reserved_ddr_ipi", "scope": "any"}
+    ]},
+    {"a": "apu", "b": "pl", "transports": [
+      {"id": "axi_lite", "classes": ["control"], "qualification": "illustrative", "max_payload_bytes": 4096, "implementation": "uio", "scope": "any"},
+      {"id": "axi_stream", "classes": ["data", "event"], "qualification": "illustrative", "max_payload_bytes": 4096, "implementation": "axi_dma", "scope": "any"}
+    ]},
+    {"a": "rpu", "b": "pl", "transports": [
+      {"id": "axi_lite", "classes": ["control"], "qualification": "illustrative", "max_payload_bytes": 4096, "implementation": "mmio", "scope": "any"},
+      {"id": "axi_stream", "classes": ["data", "event"], "qualification": "illustrative", "max_payload_bytes": 4096, "implementation": "axi_dma", "scope": "any"}
+    ]},
+    {"a": "pl", "b": "pl", "transports": [
+      {"id": "axi_stream", "classes": ["data", "event"], "qualification": "illustrative", "max_payload_bytes": 4096, "scope": "any"}
+    ]}
+  ],
+  "fpga": {"part": "xczu9eg-ffvb1156-2-e", "clock_hz": 100000000, "axi_lite_addr_bits": 12, "axi_stream_data_bits": 32}
+}

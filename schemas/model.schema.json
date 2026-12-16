@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:waveforge:model:0.2.0",
+  "title": "WaveForge model v0.2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "standard", "messages", "interfaces", "components", "assembly", "deployments"],
+  "properties": {
+    "schema_version": {"const": "0.2.0"},
+    "id": {"$ref": "#/$defs/id"},
+    "description": {"type": "string", "maxLength": 2000},
+    "standard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {"enum": ["sca", "native"]},
+        "version": {"type": "string", "maxLength": 16},
+        "profile": {"enum": ["lightweight", "medium", "full"]}
+      }
+    },
+    "messages": {"type": "array", "minItems": 1, "maxItems": 4096, "items": {"$ref": "#/$defs/message"}},
+    "interfaces": {"type": "array", "minItems": 1, "maxItems": 4096, "items": {"$ref": "#/$defs/interface"}},
+    "components": {"type": "array", "minItems": 1, "maxItems": 4096, "items": {"$ref": "#/$defs/component"}},
+    "assembly": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instances", "connections"],
+      "properties": {
+        "instances": {"type": "array", "minItems": 1, "maxItems": 4096, "items": {"$ref": "#/$defs/instance"}},
+        "connections": {"type": "array", "maxItems": 16384, "items": {"$ref": "#/$defs/connection"}}
+      }
+    },
+    "deployments": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/deployment"}}
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"},
+    "semver": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "endpoint": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}\\.[A-Za-z][A-Za-z0-9_]{0,63}$"},
+    "scalar": {"enum": ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "bool", "f32", "f64"]},
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "type": {"enum": ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "bool", "f32", "f64", "bytes", "array"]},
+        "max_bytes": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "elem": {"$ref": "#/$defs/scalar"},
+        "count": {"type": "integer", "minimum": 1, "maximum": 65535}
+      },
+      "allOf": [
+        {"if": {"properties": {"type": {"const": "bytes"}}}, "then": {"required": ["max_bytes"]}, "else": {"not": {"required": ["max_bytes"]}}},
+        {"if": {"properties": {"type": {"const": "array"}}}, "then": {"required": ["elem", "count"]}, "else": {"not": {"anyOf": [{"required": ["elem"]}, {"required": ["count"]}]}}}
+      ]
+    },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "fields"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "version": {"$ref": "#/$defs/semver"},
+        "description": {"type": "string", "maxLength": 500},
+        "fields": {"type": "array", "minItems": 1, "maxItems": 256, "items": {"$ref": "#/$defs/field"}}
+      }
+    },
+    "interface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "style", "message"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "version": {"$ref": "#/$defs/semver"},
+        "style": {"enum": ["push"]},
+        "message": {"$ref": "#/$defs/id"},
+        "description": {"type": "string", "maxLength": 500}
+      }
+    },
+    "port": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "direction", "interface"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "direction": {"enum": ["uses", "provides"]},
+        "interface": {"$ref": "#/$defs/id"},
+        "optional": {"type": "boolean"}
+      }
+    },
+    "property": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "default", "access"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "type": {"$ref": "#/$defs/scalar"},
+        "default": {"type": ["number", "boolean"]},
+        "access": {"enum": ["readwrite", "readonly"]},
+        "description": {"type": "string", "maxLength": 500}
+      }
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "priority", "stack_bytes"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "priority": {"type": "integer", "minimum": 0, "maximum": 99},
+        "stack_bytes": {"type": "integer", "minimum": 1024, "maximum": 16777216},
+        "affinity": {"type": "array", "maxItems": 64, "items": {"type": "integer", "minimum": 0, "maximum": 255}}
+      }
+    },
+    "timer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "period_us", "overrun", "context"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "period_us": {"type": "integer", "minimum": 1, "maximum": 1000000000},
+        "overrun": {"enum": ["skip", "coalesce"]},
+        "context": {"$ref": "#/$defs/id"}
+      }
+    },
+    "handler": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port", "context"],
+      "properties": {"port": {"$ref": "#/$defs/id"}, "context": {"$ref": "#/$defs/id"}}
+    },
+    "implementation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "target_kind", "language", "memory_profile"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "target_kind": {"enum": ["linux", "rtos", "fpga"]},
+        "language": {"enum": ["c", "cpp", "sv"]},
+        "memory_profile": {"enum": ["STATIC_ONLY", "NO_HEAP", "INIT_ONLY", "MANAGED"]},
+        "contexts": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/context"}},
+        "timers": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/timer"}},
+        "handlers": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/handler"}}
+      }
+    },
+    "component": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "ports", "properties", "implementations"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "kind": {"enum": ["application", "device", "service"]},
+        "description": {"type": "string", "maxLength": 2000},
+        "ports": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/port"}},
+        "properties": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/property"}},
+        "implementations": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/implementation"}}
+      }
+    },
+    "instance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "component"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "component": {"$ref": "#/$defs/id"},
+        "properties": {"type": "object", "maxProperties": 256, "additionalProperties": {"type": ["number", "boolean"]}}
+      }
+    },
+    "connection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "from", "to", "class", "queue_depth", "overflow"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "from": {"$ref": "#/$defs/endpoint"},
+        "to": {"$ref": "#/$defs/endpoint"},
+        "class": {"enum": ["control", "data", "event"]},
+        "queue_depth": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "overflow": {"enum": ["return_full", "drop_new", "drop_oldest", "keep_latest"]},
+        "deadline_us": {"type": "integer", "minimum": 1, "maximum": 1000000000}
+      }
+    },
+    "placement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instance", "domain", "implementation"],
+      "properties": {
+        "instance": {"$ref": "#/$defs/id"},
+        "domain": {"$ref": "#/$defs/id"},
+        "implementation": {"$ref": "#/$defs/id"},
+        "process": {"$ref": "#/$defs/id"}
+      }
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["connection", "transport"],
+      "properties": {
+        "connection": {"$ref": "#/$defs/id"},
+        "transport": {"enum": ["direct", "local_queue", "shm_ring", "unix_socket", "rpmsg", "axi_lite", "axi_stream"]},
+        "config": {"type": "object", "maxProperties": 64}
+      }
+    },
+    "deployment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "board", "placements", "bindings"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "description": {"type": "string", "maxLength": 2000},
+        "board": {"$ref": "#/$defs/id"},
+        "placements": {"type": "array", "minItems": 1, "maxItems": 4096, "items": {"$ref": "#/$defs/placement"}},
+        "bindings": {"type": "array", "maxItems": 16384, "items": {"$ref": "#/$defs/binding"}}
+      }
+    }
+  }
+}

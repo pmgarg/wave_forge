@@ -1,0 +1,494 @@
+"""Semantic validation and lowering of a model + deployment into the resolved IR.
+
+The IR is the only input of every generator backend. It is a plain JSON-serialisable
+dict; its shape is documented in docs/contracts.md and frozen by tests/test_ir_contract.py.
+"""
+from __future__ import annotations
+
+from wf import __version__
+from wf.diagnostics import Diagnostics
+from wf.model import canonical_json, digest
+
+IR_VERSION = "0.2.0"
+
+SCALAR_BYTES = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i8": 1, "i16": 2, "i32": 4, "i64": 8,
+                "bool": 1, "f32": 4, "f64": 8}
+C_TYPES = {"u8": "uint8_t", "u16": "uint16_t", "u32": "uint32_t", "u64": "uint64_t",
+           "i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t",
+           "bool": "bool", "f32": "float", "f64": "double"}
+INT_RANGES = {"u8": (0, 2**8 - 1), "u16": (0, 2**16 - 1), "u32": (0, 2**32 - 1), "u64": (0, 2**64 - 1),
+              "i8": (-2**7, 2**7 - 1), "i16": (-2**15, 2**15 - 1), "i32": (-2**31, 2**31 - 1),
+              "i64": (-2**63, 2**63 - 1)}
+KIND_ORDER = {"device": 0, "service": 1, "application": 2}
+IN_PROCESS_TRANSPORTS = {"direct", "local_queue"}
+FPGA_TRANSPORTS = {"axi_lite", "axi_stream"}
+
+
+def _align(value: int, alignment: int) -> int:
+    return (value + alignment - 1) // alignment * alignment
+
+
+def message_layout(msg: dict) -> dict:
+    """Wire layout: fields in order, little endian, no padding.
+
+    bytes = u16 length + up to max_bytes; array = count * element size.
+    """
+    fields = []
+    max_wire = 0
+    c_size = 0
+    fixed = True
+    for f in msg["fields"]:
+        t = f["type"]
+        entry = {"id": f["id"], "type": t}
+        if t in SCALAR_BYTES:
+            wire = SCALAR_BYTES[t]
+            entry["c_type"] = C_TYPES[t]
+            c_size += wire
+        elif t == "bytes":
+            wire = 2 + f["max_bytes"]
+            entry["max_bytes"] = f["max_bytes"]
+            entry["c_type"] = "uint8_t"
+            fixed = False
+            c_size += 2 + f["max_bytes"]
+        else:  # array
+            wire = SCALAR_BYTES[f["elem"]] * f["count"]
+            entry["elem"] = f["elem"]
+            entry["count"] = f["count"]
+            entry["c_type"] = C_TYPES[f["elem"]]
+            c_size += wire
+        entry["wire_max_bytes"] = wire
+        fields.append(entry)
+        max_wire += wire
+    type_hash = digest({"id": msg["id"], "version": msg["version"], "fields": msg["fields"]})
+    return {
+        "id": msg["id"],
+        "version": msg["version"],
+        "description": msg.get("description", ""),
+        "c_name": msg["id"],
+        "fields": fields,
+        "max_wire_bytes": max_wire,
+        "fixed_size": fixed,
+        "struct_bytes_estimate": _align(c_size + 8, 8),
+        "type_hash": type_hash,
+        "type_hash32": int(type_hash[:8], 16),
+    }
+
+
+def _check_value(ptype: str, value, path: str, diags: Diagnostics) -> bool:
+    if ptype == "bool":
+        if not isinstance(value, bool):
+            diags.error("E-PROP-01", path, f"value {value!r} is not a boolean")
+            return False
+        return True
+    if isinstance(value, bool):
+        diags.error("E-PROP-01", path, f"boolean given for property of type {ptype}")
+        return False
+    if ptype in INT_RANGES:
+        lo, hi = INT_RANGES[ptype]
+        if not isinstance(value, int) or not lo <= value <= hi:
+            diags.error("E-PROP-01", path, f"value {value!r} is outside the range of {ptype}")
+            return False
+    return True
+
+
+def _unique(items: list[dict], path: str, what: str, diags: Diagnostics) -> dict:
+    index = {}
+    for i, item in enumerate(items):
+        if item["id"] in index:
+            diags.error("E-REF-01", f"{path}/{i}", f"duplicate {what} id '{item['id']}'")
+        else:
+            index[item["id"]] = item
+    return index
+
+
+def _check_components(model: dict, interfaces: dict, diags: Diagnostics) -> dict:
+    components = _unique(model["components"], "/components", "component", diags)
+    for ci, comp in enumerate(model["components"]):
+        cpath = f"/components/{ci}"
+        ports = _unique(comp["ports"], f"{cpath}/ports", "port", diags)
+        for pi, port in enumerate(comp["ports"]):
+            if port["interface"] not in interfaces:
+                diags.error("E-REF-03", f"{cpath}/ports/{pi}", f"unknown interface '{port['interface']}'")
+        _unique(comp["properties"], f"{cpath}/properties", "property", diags)
+        for pi, prop in enumerate(comp["properties"]):
+            _check_value(prop["type"], prop["default"], f"{cpath}/properties/{pi}/default", diags)
+        _unique(comp["implementations"], f"{cpath}/implementations", "implementation", diags)
+        for ii, impl in enumerate(comp["implementations"]):
+            ipath = f"{cpath}/implementations/{ii}"
+            contexts = _unique(impl.get("contexts", []), f"{ipath}/contexts", "context", diags)
+            _unique(impl.get("timers", []), f"{ipath}/timers", "timer", diags)
+            is_fpga = impl["target_kind"] == "fpga"
+            if is_fpga != (impl["language"] == "sv"):
+                diags.error("E-EXEC-05", ipath, "language 'sv' and target_kind 'fpga' must be used together")
+            if is_fpga:
+                if impl.get("contexts") or impl.get("timers") or impl.get("handlers"):
+                    diags.error("E-EXEC-04", ipath, "an FPGA implementation has no contexts, timers or handlers")
+                continue
+            if not contexts:
+                diags.error("E-EXEC-06", ipath, "a software implementation needs at least one execution context")
+            for ti, timer in enumerate(impl.get("timers", [])):
+                if timer["context"] not in contexts:
+                    diags.error("E-EXEC-01", f"{ipath}/timers/{ti}", f"unknown context '{timer['context']}'")
+            handled = set()
+            for hi, handler in enumerate(impl.get("handlers", [])):
+                hpath = f"{ipath}/handlers/{hi}"
+                port = ports.get(handler["port"])
+                if port is None:
+                    diags.error("E-EXEC-02", hpath, f"unknown port '{handler['port']}'")
+                elif port["direction"] != "provides":
+                    diags.error("E-EXEC-02", hpath, f"port '{handler['port']}' is not a provides port")
+                if handler["context"] not in contexts:
+                    diags.error("E-EXEC-01", hpath, f"unknown context '{handler['context']}'")
+                if handler["port"] in handled:
+                    diags.error("E-EXEC-02", hpath, f"port '{handler['port']}' has more than one handler")
+                handled.add(handler["port"])
+            for port in comp["ports"]:
+                if port["direction"] == "provides" and port["id"] not in handled:
+                    diags.error("E-EXEC-03", ipath, f"provides port '{port['id']}' has no handler context",
+                                "add an entry to 'handlers'")
+    return components
+
+
+def _link_transports(pack: dict, dom_a: str, dom_b: str) -> list[dict]:
+    for link in pack["links"]:
+        if {link["a"], link["b"]} == {dom_a, dom_b}:
+            return link["transports"]
+    return []
+
+
+def validate(model: dict, diags: Diagnostics) -> None:
+    """Deployment-independent semantic checks."""
+    _resolve_common(model, diags)
+
+
+def _resolve_common(model: dict, diags: Diagnostics) -> dict | None:
+    messages = _unique(model["messages"], "/messages", "message", diags)
+    for mi, msg in enumerate(model["messages"]):
+        _unique(msg["fields"], f"/messages/{mi}/fields", "field", diags)
+    interfaces = _unique(model["interfaces"], "/interfaces", "interface", diags)
+    for ii, iface in enumerate(model["interfaces"]):
+        if iface["message"] not in messages:
+            diags.error("E-REF-02", f"/interfaces/{ii}", f"unknown message '{iface['message']}'")
+    components = _check_components(model, interfaces, diags)
+
+    asm = model["assembly"]
+    instances = _unique(asm["instances"], "/assembly/instances", "instance", diags)
+    for ii, inst in enumerate(asm["instances"]):
+        ipath = f"/assembly/instances/{ii}"
+        comp = components.get(inst["component"])
+        if comp is None:
+            diags.error("E-REF-04", ipath, f"unknown component '{inst['component']}'")
+            continue
+        props = {p["id"]: p for p in comp["properties"]}
+        for pid, value in inst.get("properties", {}).items():
+            prop = props.get(pid)
+            if prop is None:
+                diags.error("E-PROP-02", f"{ipath}/properties/{pid}", f"component '{comp['id']}' has no property '{pid}'")
+            elif prop["access"] != "readwrite":
+                diags.error("E-PROP-02", f"{ipath}/properties/{pid}", "a readonly property cannot be overridden")
+            else:
+                _check_value(prop["type"], value, f"{ipath}/properties/{pid}", diags)
+
+    connections = _unique(asm["connections"], "/assembly/connections", "connection", diags)
+    uses_bound: dict[str, str] = {}
+    provides_bound: set[str] = set()
+    resolved_ends: dict[str, tuple] = {}
+    for ci, conn in enumerate(asm["connections"]):
+        cpath = f"/assembly/connections/{ci}"
+        ends = []
+        for side in ("from", "to"):
+            inst_id, port_id = conn[side].split(".")
+            inst = instances.get(inst_id)
+            comp = components.get(inst["component"]) if inst else None
+            port = next((p for p in comp["ports"] if p["id"] == port_id), None) if comp else None
+            if port is None:
+                diags.error("E-REF-05", f"{cpath}/{side}", f"unknown endpoint '{conn[side]}'")
+            ends.append((inst_id, port))
+        (f_inst, f_port), (t_inst, t_port) = ends
+        if f_port is None or t_port is None:
+            continue
+        if f_port["direction"] != "uses" or t_port["direction"] != "provides":
+            diags.error("E-PORT-01", cpath, "a connection goes from a uses port to a provides port")
+            continue
+        if f_port["interface"] != t_port["interface"]:
+            diags.error("E-PORT-02", cpath,
+                        f"interface mismatch: '{f_port['interface']}' -> '{t_port['interface']}'")
+            continue
+        if conn["from"] in uses_bound:
+            diags.error("E-PORT-03", cpath,
+                        f"uses port '{conn['from']}' is already connected by '{uses_bound[conn['from']]}'",
+                        "fan-out needs an explicit splitter component")
+            continue
+        uses_bound[conn["from"]] = conn["id"]
+        provides_bound.add(conn["to"])
+        resolved_ends[conn["id"]] = (f_inst, f_port, t_inst, t_port)
+
+    for ii, inst in enumerate(asm["instances"]):
+        comp = components.get(inst["component"])
+        if comp is None:
+            continue
+        for port in comp["ports"]:
+            ep = f"{inst['id']}.{port['id']}"
+            if port.get("optional"):
+                continue
+            if port["direction"] == "uses" and ep not in uses_bound:
+                diags.error("E-PORT-04", f"/assembly/instances/{ii}", f"required uses port '{ep}' is not connected")
+            if port["direction"] == "provides" and ep not in provides_bound:
+                diags.warning("W-PORT-01", f"/assembly/instances/{ii}", f"provides port '{ep}' has no connection")
+
+    _unique(model["deployments"], "/deployments", "deployment", diags)
+    if diags.has_errors:
+        return None
+    return {"messages": messages, "interfaces": interfaces, "components": components,
+            "instances": instances, "connections": connections, "ends": resolved_ends}
+
+
+def resolve(model: dict, deployment_id: str, pack: dict, diags: Diagnostics) -> dict | None:
+    """Return the resolved IR for one deployment, or None when there are errors."""
+    common = _resolve_common(model, diags)
+    if common is None:
+        return None
+    messages, interfaces = common["messages"], common["interfaces"]
+    components, instances = common["components"], common["instances"]
+
+    dep_index = next((i for i, d in enumerate(model["deployments"]) if d["id"] == deployment_id), None)
+    if dep_index is None:
+        diags.error("E-DEP-01", "/deployments", f"unknown deployment '{deployment_id}'")
+        return None
+    dep = model["deployments"][dep_index]
+    dpath = f"/deployments/{dep_index}"
+    if pack["id"] != dep["board"]:
+        diags.error("E-DEP-01", dpath, f"deployment targets board '{dep['board']}' but pack '{pack['id']}' was given")
+        return None
+    domains = {d["id"]: d for d in pack["domains"]}
+
+    # --- placements -------------------------------------------------------
+    placed: dict[str, dict] = {}
+    for pi, pl in enumerate(dep["placements"]):
+        ppath = f"{dpath}/placements/{pi}"
+        inst = instances.get(pl["instance"])
+        if inst is None:
+            diags.error("E-DEP-02", ppath, f"unknown instance '{pl['instance']}'")
+            continue
+        if pl["instance"] in placed:
+            diags.error("E-DEP-02", ppath, f"instance '{pl['instance']}' is placed more than once")
+            continue
+        domain = domains.get(pl["domain"])
+        if domain is None:
+            diags.error("E-DEP-03", ppath, f"board '{pack['id']}' has no domain '{pl['domain']}'")
+            continue
+        comp = components[inst["component"]]
+        impl = next((i for i in comp["implementations"] if i["id"] == pl["implementation"]), None)
+        if impl is None:
+            diags.error("E-DEP-04", ppath, f"component '{comp['id']}' has no implementation '{pl['implementation']}'")
+            continue
+        if impl["target_kind"] != domain["kind"]:
+            diags.error("E-DEP-04", ppath,
+                        f"implementation '{impl['id']}' targets {impl['target_kind']} but domain "
+                        f"'{domain['id']}' is {domain['kind']}")
+            continue
+        if domain["kind"] != "fpga":
+            default_proc = f"{domain['id']}_main"
+        elif domain.get("execution") == "verilated_process":
+            default_proc = f"{domain['id']}_sim"
+        else:
+            default_proc = f"{domain['id']}_top"
+        placed[pl["instance"]] = {"domain": domain, "impl": impl, "process": pl.get("process", default_proc)}
+    for inst_id in instances:
+        if inst_id not in placed and not diags.has_errors:
+            diags.error("E-DEP-02", dpath, f"instance '{inst_id}' has no placement")
+    if diags.has_errors:
+        return None
+
+    # --- bindings ---------------------------------------------------------
+    bindings: dict[str, dict] = {}
+    for bi, b in enumerate(dep["bindings"]):
+        bpath = f"{dpath}/bindings/{bi}"
+        if b["connection"] not in common["connections"]:
+            diags.error("E-DEP-05", bpath, f"unknown connection '{b['connection']}'")
+        elif b["connection"] in bindings:
+            diags.error("E-DEP-05", bpath, f"connection '{b['connection']}' is bound more than once")
+        else:
+            bindings[b["connection"]] = b
+
+    ir_connections = []
+    port_conns: dict[str, list[str]] = {}
+    for conn in model["assembly"]["connections"]:
+        cid = conn["id"]
+        f_inst, f_port, t_inst, t_port = common["ends"][cid]
+        binding = bindings.get(cid)
+        if binding is None:
+            diags.error("E-DEP-05", dpath, f"connection '{cid}' has no transport binding")
+            continue
+        bpath = f"{dpath}/bindings/{dep['bindings'].index(binding)}"
+        fp, tp = placed[f_inst], placed[t_inst]
+        f_dom, t_dom = fp["domain"], tp["domain"]
+        if f_dom["id"] != t_dom["id"]:
+            scope = "inter_domain"
+        elif fp["process"] != tp["process"]:
+            scope = "inter_process"
+        else:
+            scope = "intra_process"
+        message = messages[interfaces[f_port["interface"]]["message"]]
+        layout = message_layout(message)
+        tid = binding["transport"]
+        offered = next((t for t in _link_transports(pack, f_dom["id"], t_dom["id"]) if t["id"] == tid), None)
+        if offered is None:
+            names = sorted(t["id"] for t in _link_transports(pack, f_dom["id"], t_dom["id"]))
+            diags.error("E-LINK-01", bpath,
+                        f"board '{pack['id']}' offers no '{tid}' transport between '{f_dom['id']}' and "
+                        f"'{t_dom['id']}'", f"available: {', '.join(names) or 'none'}")
+            continue
+        if conn["class"] not in offered["classes"]:
+            diags.error("E-LINK-01", bpath,
+                        f"transport '{tid}' between '{f_dom['id']}' and '{t_dom['id']}' does not carry "
+                        f"{conn['class']} links", f"it carries: {', '.join(offered['classes'])}")
+            continue
+        if tid in IN_PROCESS_TRANSPORTS and scope != "intra_process":
+            diags.error("E-LINK-02", bpath, f"transport '{tid}' only works inside one process; this link is {scope}")
+            continue
+        if tid not in IN_PROCESS_TRANSPORTS and tid not in FPGA_TRANSPORTS and scope == "intra_process":
+            diags.error("E-LINK-02", bpath, f"transport '{tid}' is for links between processes or domains",
+                        "use local_queue or direct inside one process")
+            continue
+        fpga_sides = (f_dom["kind"] == "fpga") + (t_dom["kind"] == "fpga")
+        if (tid in FPGA_TRANSPORTS) != (fpga_sides > 0):
+            diags.error("E-LINK-02", bpath, "AXI transports are used exactly when an endpoint is on the FPGA")
+            continue
+        limit = offered.get("max_payload_bytes")
+        if limit is not None and layout["max_wire_bytes"] > limit:
+            diags.error("E-LINK-03", bpath,
+                        f"message '{message['id']}' needs up to {layout['max_wire_bytes']} bytes but "
+                        f"'{tid}' carries at most {limit}")
+            continue
+        if tid == "rpmsg" and conn["class"] == "data":
+            diags.warning("W-LINK-01", bpath, "RPMsg is a control channel; its latency varies too much for data links",
+                          "bind data links to shm_ring")
+        if offered["qualification"] == "illustrative":
+            diags.info("I-QUAL-01", bpath, f"transport '{tid}' is illustrative on board '{pack['id']}': "
+                                           "generated code is not evidence of a working link")
+        to_ctx = next((h["context"] for h in tp["impl"].get("handlers", []) if h["port"] == t_port["id"]), None)
+        ir_connections.append({
+            "id": cid,
+            "class": conn["class"],
+            "queue_depth": conn["queue_depth"],
+            "overflow": conn["overflow"],
+            "deadline_us": conn.get("deadline_us"),
+            "interface": f_port["interface"],
+            "message": message["id"],
+            "scope": scope,
+            "from": {"instance": f_inst, "port": f_port["id"], "domain": f_dom["id"], "process": fp["process"]},
+            "to": {"instance": t_inst, "port": t_port["id"], "domain": t_dom["id"], "process": tp["process"],
+                   "context": to_ctx},
+            "transport": {"id": tid, "config": binding.get("config", {}),
+                          "qualification": offered["qualification"],
+                          "implementation": offered.get("implementation"),
+                          "max_payload_bytes": limit},
+        })
+        port_conns.setdefault(f"{f_inst}.{f_port['id']}", []).append(cid)
+        port_conns.setdefault(f"{t_inst}.{t_port['id']}", []).append(cid)
+    if diags.has_errors:
+        return None
+
+    # --- instances --------------------------------------------------------
+    ir_instances = []
+    ledger = []
+    for inst in model["assembly"]["instances"]:
+        comp = components[inst["component"]]
+        p = placed[inst["id"]]
+        impl = p["impl"]
+        overrides = inst.get("properties", {})
+        props = [{"id": prop["id"], "index": i, "type": prop["type"], "c_type": C_TYPES[prop["type"]],
+                  "access": prop["access"], "value": overrides.get(prop["id"], prop["default"]),
+                  "description": prop.get("description", "")}
+                 for i, prop in enumerate(comp["properties"])]
+        ports = [{"id": port["id"], "direction": port["direction"], "interface": port["interface"],
+                  "message": interfaces[port["interface"]]["message"], "optional": port.get("optional", False),
+                  "connections": port_conns.get(f"{inst['id']}.{port['id']}", [])}
+                 for port in comp["ports"]]
+        contexts = [{"id": c["id"], "priority": c["priority"], "stack_bytes": c["stack_bytes"],
+                     "affinity": c.get("affinity", [])} for c in impl.get("contexts", [])]
+        ir_instances.append({
+            "id": inst["id"], "component": comp["id"], "kind": comp["kind"],
+            "description": comp.get("description", ""),
+            "implementation": impl["id"], "target_kind": impl["target_kind"], "language": impl["language"],
+            "memory_profile": impl["memory_profile"],
+            "domain": p["domain"]["id"], "process": p["process"],
+            "properties": props, "ports": ports, "contexts": contexts,
+            "timers": [dict(t) for t in impl.get("timers", [])],
+            "handlers": {h["port"]: h["context"] for h in impl.get("handlers", [])},
+        })
+        stack = sum(c["stack_bytes"] for c in contexts)
+        pools = 0
+        for conn in ir_connections:
+            if conn["to"]["instance"] == inst["id"]:
+                block = _align(message_layout(messages[conn["message"]])["struct_bytes_estimate"] + 16, 16)
+                pools += conn["queue_depth"] * block
+        ledger.append({"instance": inst["id"], "stack_bytes": stack, "message_pool_bytes": pools,
+                       "total_bytes_estimate": stack + pools,
+                       "note": "estimate from the model; the build reports measured sizes"})
+
+    # --- processes and domains -------------------------------------------
+    processes: dict[str, dict] = {}
+    for inst in ir_instances:
+        dom = domains[inst["domain"]]
+        proc = processes.setdefault(inst["process"], {
+            "id": inst["process"], "domain": dom["id"], "kind": dom["kind"], "os": dom["os"],
+            "execution": dom.get("execution", "target"), "instances": []})
+        if proc["domain"] != dom["id"]:
+            diags.error("E-DEP-06", dpath, f"process '{inst['process']}' spans domains '{proc['domain']}' and '{dom['id']}'")
+        proc["instances"].append(inst["id"])
+    if diags.has_errors:
+        return None
+    ir_domains = []
+    for dom in pack["domains"]:
+        procs = [p["id"] for p in processes.values() if p["domain"] == dom["id"]]
+        ir_domains.append({**dom, "toolchain": dom.get("toolchain", {}), "processes": procs})
+
+    used_components = sorted({i["component"] for i in ir_instances})
+    used_messages = [m for m in model["messages"]
+                     if any(interfaces[p["interface"]]["message"] == m["id"]
+                            for c in used_components for p in components[c]["ports"])]
+    start_order = [i["id"] for i in sorted(ir_instances, key=lambda i: (KIND_ORDER[i["kind"]], i["id"]))]
+
+    ir = {
+        "ir_version": IR_VERSION,
+        "tool_version": __version__,
+        "model_id": model["id"],
+        "model_description": model.get("description", ""),
+        "model_digest": digest(model),
+        "pack_digest": digest(pack),
+        "deployment": dep["id"],
+        "deployment_description": dep.get("description", ""),
+        "standard": dict(model["standard"]),
+        "board": {"id": pack["id"], "name": pack["name"], "soc_family": pack["soc_family"],
+                  "qualification": pack["qualification"], "fpga": pack.get("fpga", {}),
+                  "memory_regions": pack.get("memory_regions", [])},
+        "messages": [message_layout(m) for m in used_messages],
+        "interfaces": [dict(i) for i in model["interfaces"]
+                       if any(p["interface"] == i["id"] for c in used_components for p in components[c]["ports"])],
+        "components": [{"id": c, "kind": components[c]["kind"], "description": components[c].get("description", ""),
+                        "ports": [dict(p) for p in components[c]["ports"]],
+                        "properties": [dict(p, index=i) for i, p in enumerate(components[c]["properties"])]}
+                       for c in used_components],
+        "domains": ir_domains,
+        "processes": list(processes.values()),
+        "instances": ir_instances,
+        "connections": ir_connections,
+        "start_order": start_order,
+        "memory_ledger": ledger,
+    }
+    if pack["qualification"] == "illustrative":
+        diags.info("I-QUAL-02", dpath, f"board pack '{pack['id']}' is illustrative: it has not been run on hardware")
+    ir["ir_digest"] = digest(ir)
+    return ir
+
+
+def ir_to_json(ir: dict) -> str:
+    """Stable, human-readable serialisation of the IR."""
+    import json
+    return json.dumps(ir, indent=2, sort_keys=False) + "\n"
+
+
+__all__ = ["resolve", "validate", "message_layout", "ir_to_json", "canonical_json", "IR_VERSION",
+           "SCALAR_BYTES", "C_TYPES"]
