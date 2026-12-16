@@ -13,6 +13,8 @@ means it was repeated on the assembled repository.
 | Generated component tests on Linux | Part of `wf test`, run at integration | 3 of 3 test programs pass: 36 tests (20 written for the reference components), 504 checks, heap violations 0 |
 | Showcase script | `scripts/demo.sh`, run at integration | Exit code 0 |
 | Linux + RTOS split (`host_split`): MAC as FreeRTOS tasks on the POSIX simulator, four shared-memory rings | `wf build --strict`, `wf run`, run at integration | 2000 of 2000 PDUs; no full, dropped or late messages; heap violations 0 |
+| Three domains on the host (`host_full`): application on Linux, MAC on the FreeRTOS simulator, PHY as generated RTL in Verilator | `wf build --strict`, `wf run`, run at integration | 2000 of 2000 PDUs; `loop_count` read back from the FPGA register is 2000; no full, dropped or late messages; heap violations 0 |
+| FPGA backend: AXI4-Lite register block, AXI4-Stream ports, wrapper, top level, register headers, testbenches | `python3 -m pytest tests/fpga -q`, reported | 63 passed; generated RTL is lint-clean in Verilator. The Vivado script has never been run |
 | Cross-build for `zcu102` | `wf build`, run at integration | Linux process built with `aarch64-linux-gnu-gcc`; RTOS sources compile with `arm-none-eabi-gcc` (compile check only); nothing run |
 | Runtime: POSIX/Linux and FreeRTOS simulator platforms, transports, heap guard | Runtime tests, reported | 14 of 14 test programs; 8 of 8 under AddressSanitizer + UBSan; 8 of 8 under ThreadSanitizer; AArch64 build passes its tests under QEMU; Cortex-R5 compile check |
 | SCA backend: SPD, SCD, PRF, SAD, DCD, IDL, C++ base interfaces, component adapters; documentation backend | `python3 -m pytest tests/sca tests/docs -q`, reported | 181 passed, 4 skipped (official DTDs not available) |
@@ -24,7 +26,6 @@ means it was repeated on the assembled repository.
 
 | Item | State |
 |---|---|
-| FPGA domain in Verilator (`host_full`) | Builds; the run fails at start-up because the FPGA process is not ready in time. Being fixed |
 | Whole-repository test run | 740 passed, 2 failed, 5 skipped on the last full run; both failures are a helper-module name clash in the native generator's tests. Being fixed |
 
 ## Not done and not claimed
