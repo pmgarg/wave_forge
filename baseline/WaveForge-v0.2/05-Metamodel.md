@@ -5,7 +5,7 @@ Version 0.2 · 2026-12-16
 **Purpose.** This is the reference for the WaveForge v0.2 model: every element and field, its
 type and constraints, its meaning, and the semantic rules that apply to it. It is derived from
 `schemas/model.schema.json` (copied in `contracts/model.schema.json`) and from the rules in
-`host/wf/resolve.py`. Excerpts come from the reference waveform, `contracts/ref_waveform.model.json`.
+`host/wf/resolve.py`. Excerpts come from the reference waveform, `examples/ref_waveform.model.json`.
 The section order follows the v0.1 metamodel document.
 
 > **Changes from v0.1**
@@ -250,7 +250,7 @@ concurrency and must protect shared state itself.
     { "id": "rtos_c", "target_kind": "rtos", "language": "c", "memory_profile": "NO_HEAP", "…": "…" } ] }
 ```
 
-(The excerpt is abridged; the exact values are in `contracts/ref_waveform.model.json`.)
+(The excerpt is abridged; the exact values are in `examples/ref_waveform.model.json`.)
 
 ### Instance
 

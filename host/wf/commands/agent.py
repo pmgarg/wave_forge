@@ -32,15 +32,19 @@ def _guarded(func):
     """Report expected failures as a message and an exit code instead of a traceback."""
     def wrapper(args) -> int:
         from wf.agent.project import PathRejected
+        from wf.agent.proposals import OpError
         from wf.agent.tools import ManifestError, ToolError
         try:
             return func(args)
+        except OpError as exc:
+            print(f"error: {exc.code}: {exc.message}", file=sys.stderr)
+            return 2
         except ManifestError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 5
         except ToolError as exc:
             print(f"error: {exc.code}: {exc.message}", file=sys.stderr)
-            return 2 if exc.code in ("stale_proposal", "validation_failed", "invalid_input", "not_found") else 5
+            return 5 if exc.code in ("internal", "timeout", "audit_failed", "generator_failed") else 2
         except (PathRejected, ValueError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
@@ -127,7 +131,7 @@ def cmd_tools(args) -> int:
         _print_json(rows)
     else:
         for r in rows:
-            print(f"{r['effect']:8} {r['name']:28} {r['description'].split('. ')[0]}.")
+            print(f"{r['effect']:8} {r['name']:28} {r['description'].split('. ')[0].rstrip('.')}.")
     return 0
 
 

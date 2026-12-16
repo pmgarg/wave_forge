@@ -344,6 +344,12 @@ void wf_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
  * truncated. A trailing newline is added when the text does not end in one. */
 #define WF_LOG_LINE_MAX 8192u
 
+/* Writes `len` bytes of `text` followed by one newline to the console (stdout on hosted
+ * targets) under the same lock as wf_log(). No length limit, no formatting, no allocation;
+ * partial writes are retried. Use it for output that may exceed WF_LOG_LINE_MAX, such as
+ * the WF_RESULT line. */
+void wf_write_line(const char *text, size_t len);
+
 const char *wf_lifecycle_state_str(wf_lifecycle_state state);   /* "new", "initialized", "running", ... */
 
 /* REMOTE connections keep messages the transport could not take yet (ring full, peer

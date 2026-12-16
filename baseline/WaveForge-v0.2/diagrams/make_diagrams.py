@@ -187,11 +187,13 @@ def d03() -> Dia:
     comps = [("AppSource", "Application. Sends numbered PDUs and checks what returns."),
              ("MacScheduler", "Queues PDUs and releases a budget per slot tick as bursts."),
              ("PhyLoopback", "Device. Loops each burst back; counts in a status register.")]
-    inproc = ["Threads with bounded queues", "Static FreeRTOS tasks", "Generated shell, user core"]
+    inproc = [("Threads with bounded queues", "Inside one process: direct or local_queue"),
+              ("Static FreeRTOS tasks", "Inside one process: direct or local_queue"),
+              ("Generated shell, user core", "Between FPGA parts: axi_stream")]
     for x, k, h, n, (ct, cb), ip in zip(xs, kinds, heads, notes, comps, inproc):
         d.group(x, y, cw, 250, k, h, n)
         d.box(x + 20, y + 44, cw - 40, 108, k, ct, [cb], tsize=17, size=14)
-        d.box(x + 20, y + 166, cw - 40, 66, "plain", "", [ip, "Inside one process: direct or local_queue"], size=13)
+        d.box(x + 20, y + 166, cw - 40, 66, "plain", "", list(ip), size=13)
     # links
     gx1a, gx1b = xs[0] + cw, xs[1]
     gx2a, gx2b = xs[1] + cw, xs[2]
@@ -331,8 +333,8 @@ def d04() -> Dia:
     for name, w in [("wf_app_start", 130), ("running", 95), ("stop, release, report", 200)]:
         d.box(x, ty, w, 40, "gen", "", [name], mono=True)
         x += w + 8
-    profs = [("STATIC_ONLY", "No allocator call at any time. Counted by the heap guard."),
-             ("NO_HEAP", "The same for RTOS targets built with dynamic allocation off."),
+    profs = [("STATIC_ONLY", "No allocator call after the freeze point. Counted by the heap guard."),
+             ("NO_HEAP", "Enforced the same way in v0.2; on an RTOS the kernel heap is off too."),
              ("INIT_ONLY", "Allocation allowed before the freeze point, none after it."),
              ("MANAGED", "Ordinary code for non-real-time parts. Not checked.")]
     bw, gap = 320, 20
@@ -504,7 +506,7 @@ def d06() -> Dia:
 
 # ---------------------------------------------------------------------------------------------
 def d07() -> Dia:
-    d = Dia("07-agent-security", W, 990, "7. Optional agent layer and its security design",
+    d = Dia("07-agent-security", W, 950, "7. Optional agent layer and its security design",
             "Off by default. Deterministic tools decide; a language model may only explain, rank and propose.")
     y = 90
     bw, gap = 433, 20
@@ -619,7 +621,8 @@ def d08() -> Dia:
          "Link classes control, data and event; RPMsg is warned about on data links; drop_oldest, keep_latest and a "
          "deadline are added.", "CHANGED"),
         ("5  Gate A carries 47 of 78 requirements; its demo is three Linux threads", "linux",
-         "A thin slice across Linux, RTOS and FPGA comes first; signing, sandboxing and role separation come later.",
+         "The Linux demo comes first, then a thin slice across the RTOS and the FPGA; signing, sandboxing and role "
+         "separation come later.",
          "CHANGED"),
         ("6  Host simulation only; everything else is BLOCKED until a board exists", "rtos",
          "The host_sim board runs the RTOS part on the FreeRTOS POSIX simulator and the FPGA part in Verilator. "
@@ -641,7 +644,7 @@ def d08() -> Dia:
     added = [("sca", "SCA 4.1 is the first standard; IRSA is the second, as another profile over the same model."),
              ("tool", "Boards are added as data: one board pack per board, no board-specific code in the compiler or "
               "the runtime."),
-             ("linux", "Focus on Linux, RTOS and FPGA interfaces; bare metal stays a reserved target kind."),
+             ("linux", "Focus on Linux, RTOS and FPGA interfaces; bare metal is deferred (not in the v0.2 schema)."),
              ("fpga", "Zynq UltraScale+ is the first SoC family; the zcu102 pack stays illustrative until it runs on "
               "hardware."),
              ("linux", "Demo minimum on Linux: complete generated code structure, SCA interfaces, tests and a user "
@@ -657,7 +660,7 @@ def d08() -> Dia:
     # tag key + legend
     d.text(30, yy + 22, "Tags", 13, bold=True, fill=MUTED)
     cx = 92
-    for tag, meaning in [("KEPT", "adopted as written"), ("CHANGED", "done in v0.2"),
+    for tag, meaning in [("KEPT", "adopted as written"), ("CHANGED", "designed into v0.2"),
                          ("PARTLY", "started, remainder listed"), ("ADDED", "new in v0.2")]:
         w = d.chip(cx, yy + 6, tag, color=TAG[tag])
         d.text(cx + w + 8, yy + 22, meaning, 13)
@@ -669,7 +672,7 @@ def d08() -> Dia:
 
 # ---------------------------------------------------------------------------------------------
 def d09() -> Dia:
-    d = Dia("09-implementation-plan", W, 1010, "9. How the implementation is organised",
+    d = Dia("09-implementation-plan", W, 985, "9. How the implementation is organised",
             "Interfaces were frozen first, so seven packages could be built in parallel and meet at integration.")
     y = 90
     d.group(30, y, 1340, 132, "tool", "Step 1  Foundations, frozen before any parallel work")
@@ -682,7 +685,7 @@ def d09() -> Dia:
         d.box(46 + i * (fw + fg), y + 38, fw, 80, "tool", t, [b])
 
     y = 262
-    d.group(30, y, 1340, 300, "gen", "Step 2  Seven work packages in parallel", "each owns its directories; no "
+    d.group(30, y, 1340, 272, "gen", "Step 2  Seven work packages in parallel", "each owns its directories; no "
             "package edits another's files", note_right=True)
     pk = [("gen", "R  Runtime", "Pools, contexts, timers, connections, transports, heap guard; POSIX and FreeRTOS"),
           ("gen", "K  Native generator", "Codecs, component code, wiring, CMake, tests; wf build, run, test"),
@@ -698,17 +701,16 @@ def d09() -> Dia:
     yb = py + ph
     d.arrow([(xr_ - 20, yb), (xr_ - 20, yb + 30), (xk, yb + 30), (xk, yb + 2)], width=2.2)
     d.arrow([(xr_ + 20, yb), (xr_ + 20, yb + 64), (xf, yb + 64), (xf, yb + 2)], width=2.2)
-    d.label((xk + xf) / 2 + 250, yb + 35, "BUILD_READY marker: K runs its end-to-end tests once the POSIX runtime is "
-            "usable", 13)
-    d.label(xf + 395, yb + 69, "FREERTOS_READY marker: gates the RTOS split and the Verilated FPGA process", 13)
+    d.text(xf + 26, yb + 35, "BUILD_READY marker: K runs its end-to-end tests once the POSIX runtime is usable", 13)
+    d.text(xf + 26, yb + 69, "FREERTOS_READY marker: gates the RTOS split and the Verilated FPGA process", 13)
     d.arrow([(700, 222), (700, 261)], "contracts bind every package", (850, 246), width=2.2)
 
-    y = 600
+    y = 572
     d.box(30, y, 1340, 76, "tool", "Step 3  Integration", ["Bring the packages together, fix contract mismatches, run "
           "every test, check each command in the user guide, write the status report"], tsize=16, size=14)
-    d.arrow([(700, 562), (700, 599)], width=2.2)
+    d.arrow([(700, 534), (700, 571)], width=2.2)
 
-    y = 716
+    y = 690
     d.text(30, y, "Acceptance ladder: the reference waveform, one rung at a time", 17, bold=True)
     rungs = [("linux", "1  host_linux", "Demo minimum. One Linux process: complete structure, SCA output, tests, run",
               False),
@@ -725,8 +727,178 @@ def d09() -> Dia:
             d.arrow([(x - rg + 1, yy + rh / 2 + 11), (x - 1, yy + rh / 2 + 11)], width=2.2)
     d.text(30, y + 24, "Each rung uses the same model and the same user code. Dashed rungs are outside what v0.2 runs.",
            13, fill=MUTED)
-    d.legend(972, ["tool", "gen", "fpga", "sca", "agent", "linux", "rtos", "limit"])
+    d.legend(946, ["tool", "gen", "fpga", "sca", "agent", "linux", "rtos", "limit"])
     return d
 
 
 DIAGRAMS = [d01, d02, d03, d04, d05, d06, d07, d08, d09]
+
+
+# ---------------------------------------------------------------------------------------------
+NOTES = {
+    "01-system-overview": (
+        "The workflow",
+        "The engineer draws and places components; the tool turns that into one model file, checks it and generates "
+        "everything that is plumbing. The engineer then writes only the logic, in files the tool never overwrites. "
+        "Moving a part to another domain or board is a new deployment of the same model, not a rewrite."),
+    "02-architecture-blocks": (
+        "The tool, layer by layer",
+        "Studio, command line and the optional agent layer all edit the same model, and all checks go through one "
+        "compiler. Backends are pure functions of the resolved plan, which is what makes generation repeatable and "
+        "lets each backend be built and tested on its own. Generated files and user files are kept in separate trees, "
+        "with a manifest that detects hand edits."),
+    "03-deployment-domains": (
+        "Linux, RTOS and FPGA",
+        "Each link type has a transport suited to it: shared-memory rings for data between Linux and the RTOS, RPMsg "
+        "for control and events only, AXI4-Stream and AXI4-Lite towards the FPGA. On the host board every domain runs "
+        "as a process, so a three-domain system can be exercised without hardware. The same model and user code are "
+        "deployed four ways; the board deployment is cross-compiled only and has not run on hardware."),
+    "04-runtime-blocks": (
+        "The runtime and its memory rules",
+        "A connection lends a block, the component fills it in place and commits it; inside a process nothing is "
+        "copied, and across processes the message is encoded behind a small header that lets the receiver detect "
+        "version mismatches, gaps and late arrivals. All storage is static and sized from the model. The heap guard "
+        "turns the no-allocation rule into a test result instead of a promise."),
+    "05-generated-structure": (
+        "What is generated",
+        "The generated tree is disposable and self-describing; the user tree holds state, logic, tests and FPGA cores. "
+        "The component header is the contract between the two: hooks the engineer implements and calls the tool "
+        "provides. Because user code only sees that contract, the same file builds for every deployment."),
+    "06-sca-mapping": (
+        "SCA 4.1 mapping",
+        "Component kinds, ports, properties and the lifecycle are first-class in the model, so descriptors, IDL and "
+        "interface adapters are generated from it directly. The output is SCA-targeting: it has not been validated "
+        "against the official DTDs or requirements, and compliance can only be decided by an accredited laboratory. "
+        "IRSA is planned as a second profile over the same model."),
+    "07-agent-security": (
+        "The optional agent layer",
+        "Most of the value needs no language model: deterministic analysers and typed tools cost nothing to run. Where "
+        "a model is used it can only call typed tools and create proposals; a person approves, and the compiler "
+        "validates again before anything is written. The controls at the bottom limit what a compromised prompt or "
+        "tool result could do."),
+    "08-v01-to-v02-changes": (
+        "What changed from the v0.1 baseline",
+        "The baseline's memory profiles, single C runtime, explicit codec, careful SCA wording, transport plug-ins and "
+        "agent posture are kept. The design review changed eight things, two of them only partly so far, and the "
+        "owner's decisions added the SCA-first order, addable boards, the Linux, RTOS and FPGA focus, the first SoC "
+        "family and the Linux demo minimum."),
+    "09-implementation-plan": (
+        "How the work is organised",
+        "Schemas, the compiler core, the runtime header and a written contract were fixed first, so seven packages "
+        "could proceed in parallel without editing each other's files. Two marker files signal when dependent "
+        "packages may start their end-to-end tests. Acceptance climbs one rung at a time, starting with the Linux "
+        "demo; hardware is a future gate."),
+}
+
+PAGE_CSS = """
+:root {
+  /* layout: one column, text at reading width, figures at full width with their own sideways scroll */
+  --ink: #0f172a; --muted: #475569; --paper: #f4f6fa; --card: #ffffff; --rule: #cbd5e1; --accent: #6d28d9;
+  --font-body: "Helvetica Neue", Helvetica, Arial, "Liberation Sans", sans-serif;
+  --font-display: "Helvetica Neue", Helvetica, Arial, "Liberation Sans", sans-serif;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+html { background: var(--paper); }
+body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--font-body); font-size: 16px;
+  line-height: 1.55; }
+.wrap { max-width: 1440px; margin: 0 auto; padding: 32px 20px 64px; }
+header h1 { font-family: var(--font-display); font-size: 34px; line-height: 1.15; margin: 0 0 10px;
+  letter-spacing: -0.01em; text-wrap: balance; }
+header p, section > p { max-width: 68ch; margin: 0 0 12px; }
+.meta { color: var(--muted); font-size: 14px; }
+.key { display: flex; flex-wrap: wrap; gap: 8px 10px; margin: 18px 0 6px; padding: 0; list-style: none; }
+.key li { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; padding: 5px 12px 5px 8px;
+  border-radius: 999px; background: var(--card); border: 1px solid var(--rule); }
+.key i { width: 16px; height: 16px; border-radius: 4px; border: 2px solid; display: inline-block; }
+nav { margin: 22px 0 8px; padding: 16px 20px; background: var(--card); border: 1px solid var(--rule);
+  border-radius: 12px; }
+nav h2 { font-size: 14px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 8px; }
+nav ol { margin: 0; padding-left: 22px; columns: 2 320px; column-gap: 40px; }
+nav a { color: var(--accent); text-decoration: none; }
+nav a:hover, nav a:focus-visible { text-decoration: underline; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+section { margin-top: 44px; }
+section h2 { font-family: var(--font-display); font-size: 24px; margin: 0 0 8px; text-wrap: balance; }
+figure { margin: 16px 0 0; }
+.scroll { overflow-x: auto; background: var(--card); border: 1px solid var(--rule); border-radius: 12px; }
+.scroll svg { display: block; width: 100%; min-width: 980px; height: auto; }
+figcaption { color: var(--muted); font-size: 14px; margin-top: 8px; max-width: 80ch; }
+footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--rule); color: var(--muted);
+  font-size: 14px; max-width: 80ch; }
+"""
+
+
+def inline_svg(svg: str, prefix: str, label: str) -> str:
+    import re
+    from html import escape
+    svg = re.sub(r' width="\d+" height="\d+"', "", svg, count=1)
+    svg = svg.replace('aria-labelledby="t d"', f'aria-label="{escape(label, quote=True)}"')
+    svg = svg.replace('<title id="t">', "<title>").replace('<desc id="d">', "<desc>")
+    svg = re.sub(r'id="(a[es][0-9A-Fa-f]{6})"', lambda m: f'id="{prefix}{m.group(1)}"', svg)
+    svg = re.sub(r'url\(#(a[es][0-9A-Fa-f]{6})\)', lambda m: f"url(#{prefix}{m.group(1)})", svg)
+    return svg.strip()
+
+
+def build_html(dias: list[Dia]) -> str:
+    from html import escape
+    key = "".join(f'<li><i style="background:{KINDS[k][0]};border-color:{KINDS[k][1]}"></i>{escape(KINDS[k][3])}</li>'
+                  for k in ["linux", "rtos", "fpga", "tool", "gen", "user", "sca", "agent", "limit"])
+    toc, body = [], []
+    for i, d in enumerate(dias, 1):
+        head, note = NOTES[d.name]
+        anchor = f"d{i}"
+        toc.append(f'<li><a href="#{anchor}">{escape(head)}</a></li>')
+        body.append(
+            f'<section id="{anchor}"><h2>{i}. {escape(head)}</h2><p>{escape(note)}</p>'
+            f'<figure><div class="scroll">{inline_svg(d.svg(), f"g{i}", d.title + ". " + d.subtitle)}</div>'
+            f'<figcaption>Figure {i}. {escape(d.subtitle)} File: {d.name}.svg</figcaption></figure></section>')
+    search = ("Nine colour block diagrams of the WaveForge v0.2 design: workflow, tool architecture, Linux, RTOS and "
+              "FPGA domains, runtime, generated code structure, SCA 4.1 mapping, agent layer security, changes from "
+              "the v0.1 baseline and the implementation plan. A reader scrolls through the figures, each with a short "
+              "explanation. An engineering design review page, also called an architecture diagram set.")
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WaveForge v0.2 design diagrams</title>
+<meta name="claude:search" content="{escape(search, quote=True)}">
+<style>{PAGE_CSS}</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<h1>WaveForge v0.2 design diagrams</h1>
+<p>WaveForge turns a drawn architecture of a radio waveform into buildable, SCA-targeting code for a heterogeneous
+system-on-chip: Linux, an RTOS and an FPGA. These nine diagrams show what the design is and why it was built this
+way. They belong to the v0.2 review package and are embedded in its numbered documents.</p>
+<p class="meta">Design as of 16 December 2026. The diagrams describe the design; the status document in the package
+records what has been built and run. Nothing shown here has run on hardware, and the SCA output is not a statement of
+compliance.</p>
+<ul class="key" aria-label="Colour key">{key}</ul>
+</header>
+<nav aria-label="Contents"><h2>Contents</h2><ol>{"".join(toc)}</ol></nav>
+<main>
+{"".join(body)}
+</main>
+<footer>Regenerate the figures with <code>python3 make_diagrams.py</code> in this folder. Each figure is also a
+standalone SVG file next to this page.</footer>
+</div>
+</body>
+</html>
+"""
+
+
+def main() -> int:
+    dias = [f() for f in DIAGRAMS]
+    for d in dias:
+        (HERE / f"{d.name}.svg").write_text(d.svg(), encoding="utf-8")
+    (HERE / "design-diagrams.html").write_text(build_html(dias), encoding="utf-8")
+    problems = sum(len(d.problems) for d in dias)
+    print(f"wrote {len(dias)} SVG files and design-diagrams.html" + (f"; {problems} layout problem(s)" if problems else ""))
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

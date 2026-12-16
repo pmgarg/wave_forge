@@ -22,8 +22,9 @@
 // instead of spinning, so an idle process costs a few percent of one CPU.
 // Simulated time is unrelated to wall-clock time: this proves function, not timing.
 //
-// Entry point: this file defines wf_main(); main() comes from the platform library
-// (wf_platform_posix), or from this file when WF_PL_SIM_OWN_MAIN is defined.
+// Entry point: wf_main() below. The generated CMakeLists.txt defines WF_PL_SIM_OWN_MAIN so this
+// file also supplies main() and links the runtime's OS layer without main() (wf_osal_posix);
+// without that definition main() has to come from the platform library (wf_platform_posix).
 #include <cerrno>
 #include <cinttypes>
 #include <csignal>
@@ -61,7 +62,7 @@ const uint64_t kIdleSleepUs = 250;               // sleep between bursts at firs
 const uint64_t kLongIdleSleepUs = 1000;          // ... and after kLongIdleAfterSleeps sleeps in a row
 const uint64_t kLongIdleAfterSleeps = 2000;
 const uint64_t kDrainMaxCycles = 2000000;
-const uint64_t kDrainMaxUs = 2000000;
+const uint64_t kDrainMaxUs = 1000000;
 
 volatile std::sig_atomic_t g_stop = 0;
 void on_signal(int) { g_stop = 1; }

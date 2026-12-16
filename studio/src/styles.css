@@ -341,3 +341,5 @@ main.center { text-align: left; }
 .impl-head .stack { min-width: 0; }
 .impl-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 18px; }
 .impl-grid > div { display: grid; gap: 2px; align-content: start; }
+.report-notes { display: grid; gap: 3px; }
+.report-log { max-height: 120px; }

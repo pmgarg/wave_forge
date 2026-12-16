@@ -140,12 +140,12 @@
 <text x="1136.0" y="1062.2" font-size="13" fill="#0F172A" text-anchor="middle" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">stop, release, report</text>
 <rect x="30" y="1100" width="320" height="84" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
 <text x="190.0" y="1127.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">STATIC_ONLY</text>
-<text x="190.0" y="1149.5" font-size="13" fill="#0F172A" text-anchor="middle">No allocator call at any time. Counted by the heap</text>
-<text x="190.0" y="1167.2" font-size="13" fill="#0F172A" text-anchor="middle">guard.</text>
+<text x="190.0" y="1149.5" font-size="13" fill="#0F172A" text-anchor="middle">No allocator call after the freeze point. Counted by</text>
+<text x="190.0" y="1167.2" font-size="13" fill="#0F172A" text-anchor="middle">the heap guard.</text>
 <rect x="370" y="1100" width="320" height="84" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
 <text x="530.0" y="1127.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">NO_HEAP</text>
-<text x="530.0" y="1149.5" font-size="13" fill="#0F172A" text-anchor="middle">The same for RTOS targets built with dynamic</text>
-<text x="530.0" y="1167.2" font-size="13" fill="#0F172A" text-anchor="middle">allocation off.</text>
+<text x="530.0" y="1149.5" font-size="13" fill="#0F172A" text-anchor="middle">Enforced the same way in v0.2; on an RTOS the</text>
+<text x="530.0" y="1167.2" font-size="13" fill="#0F172A" text-anchor="middle">kernel heap is off too.</text>
 <rect x="710" y="1100" width="320" height="84" rx="10" fill="#FFFFFF" stroke="#DC2626" stroke-width="2.2"/>
 <text x="870.0" y="1127.1" font-size="15" fill="#0F172A" text-anchor="middle" font-weight="700" font-family="Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace">INIT_ONLY</text>
 <text x="870.0" y="1149.5" font-size="13" fill="#0F172A" text-anchor="middle">Allocation allowed before the freeze point, none</text>

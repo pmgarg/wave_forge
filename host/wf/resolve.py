@@ -1,7 +1,7 @@
 """Semantic validation and lowering of a model + deployment into the resolved IR.
 
 The IR is the only input of every generator backend. It is a plain JSON-serialisable
-dict; its shape is documented in docs/contracts.md and frozen by tests/test_ir_contract.py.
+dict; its shape is documented in docs/contracts.md and checked by tests/core/test_compiler.py.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ INT_RANGES = {"u8": (0, 2**8 - 1), "u16": (0, 2**16 - 1), "u32": (0, 2**32 - 1),
 KIND_ORDER = {"device": 0, "service": 1, "application": 2}
 IN_PROCESS_TRANSPORTS = {"direct", "local_queue"}
 FPGA_TRANSPORTS = {"axi_lite", "axi_stream"}
+FRAME_HEADER_BYTES = 24
 
 
 def _align(value: int, alignment: int) -> int:
@@ -356,9 +357,14 @@ def resolve(model: dict, deployment_id: str, pack: dict, diags: Diagnostics) -> 
             diags.error("E-LINK-02", bpath, "AXI transports are used exactly when an endpoint is on the FPGA")
             continue
         limit = offered.get("max_payload_bytes")
-        if limit is not None and layout["max_wire_bytes"] > limit:
+        # Links between processes carry the 24-byte frame header in front of the encoded message;
+        # in-process links and AXI streams carry the message alone.
+        framed = scope != "intra_process" and tid not in FPGA_TRANSPORTS
+        needed = layout["max_wire_bytes"] + (FRAME_HEADER_BYTES if framed else 0)
+        if limit is not None and needed > limit:
             diags.error("E-LINK-03", bpath,
-                        f"message '{message['id']}' needs up to {layout['max_wire_bytes']} bytes but "
+                        f"message '{message['id']}' needs up to {needed} bytes"
+                        f"{' including the frame header' if framed else ''} but "
                         f"'{tid}' carries at most {limit}")
             continue
         if tid == "rpmsg" and conn["class"] == "data":

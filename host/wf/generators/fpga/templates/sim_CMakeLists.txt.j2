@@ -12,10 +12,11 @@
 #   WF_BUILD_FPGA_SIM  OFF skips this target (default ON).
 #   VERILATOR_ROOT     optional hint for find_package(verilator).
 #
-# Linking: wf_{{ d.process.id }} defines wf_main() and links wf_runtime. main() comes from
-# wf_platform_posix when that target exists (it also carries the OS layer the runtime needs);
-# otherwise the bridge is compiled with WF_PL_SIM_OWN_MAIN and supplies main() itself. Either
-# way there is exactly one main().
+# Linking: wf_{{ d.process.id }} links wf_runtime and brings its own main() (WF_PL_SIM_OWN_MAIN)
+# together with wf_osal_posix, the runtime's OS layer without main(). wf_platform_posix is NOT
+# linked in that case, because it would add a second main(). Only when wf_osal_posix does not
+# exist but wf_platform_posix does, the platform's main() is used and calls this process's
+# wf_main(). Either way there is exactly one main().
 cmake_minimum_required(VERSION 3.16)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   project(wf_{{ d.model_id }}_{{ d.deployment }}_fpga_sim LANGUAGES C CXX)
@@ -100,7 +101,12 @@ verilate(wf_{{ d.process.id }}
 )
 
 target_link_libraries(wf_{{ d.process.id }} PRIVATE wf_runtime)
-if(TARGET wf_platform_posix)
+if(TARGET wf_osal_posix)
+  # The OS layer without main(): this process brings its own.
+  target_link_libraries(wf_{{ d.process.id }} PRIVATE wf_osal_posix)
+  target_compile_definitions(wf_{{ d.process.id }} PRIVATE WF_PL_SIM_OWN_MAIN=1)
+elseif(TARGET wf_platform_posix)
+  # The platform library supplies main() and calls wf_main().
   target_link_libraries(wf_{{ d.process.id }} PRIVATE wf_platform_posix)
 else()
   target_compile_definitions(wf_{{ d.process.id }} PRIVATE WF_PL_SIM_OWN_MAIN=1)

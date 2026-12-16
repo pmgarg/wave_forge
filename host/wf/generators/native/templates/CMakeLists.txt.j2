@@ -22,6 +22,11 @@ set(WF_TARGET_TRANSPORTS "${CMAKE_CURRENT_SOURCE_DIR}/target_stubs/wf_target_tra
 {% endif %}
 
 enable_testing()
+{% if not m.uses_freertos_sim %}
+# No process of this deployment runs on the FreeRTOS simulator, so the runtime is told not
+# to look for (or build) the FreeRTOS kernel.
+set(WF_FREERTOS_DIR "" CACHE PATH "FreeRTOS-Kernel checkout (not used by this deployment)" FORCE)
+{% endif %}
 add_subdirectory("${WF_RUNTIME_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/wf_runtime")
 
 # Generated code must compile clean; user code gets the warnings but not -Werror.

@@ -30,7 +30,7 @@
 <text x="1205.0" y="215.6" font-size="14" fill="#0F172A" text-anchor="middle">a status register.</text>
 <rect x="1060" y="256" width="290" height="66" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
 <text x="1205.0" y="284.3" font-size="13" fill="#0F172A" text-anchor="middle">Generated shell, user core</text>
-<text x="1205.0" y="302.0" font-size="13" fill="#0F172A" text-anchor="middle">Inside one process: direct or local_queue</text>
+<text x="1205.0" y="302.0" font-size="13" fill="#0F172A" text-anchor="middle">Between FPGA parts: axi_stream</text>
 <polyline points="362.0,174.0 533.0,174.0" fill="none" stroke="#334155" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#ae334155)" marker-start="url(#as334155)"/>
 <rect x="412.7" y="128.0" width="69.7" height="37.8" rx="4" fill="#FFFFFF" fill-opacity="0.94"/>
 <text x="447.5" y="142.0" font-size="13" fill="#0F172A" text-anchor="middle" font-weight="700">shm_ring</text>

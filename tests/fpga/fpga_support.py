@@ -180,8 +180,11 @@ def synthetic_model() -> dict:
 def build_twoproc(out: Path, user: Path, build: Path, standin: bool) -> subprocess.CompletedProcess:
     """Configure and build tests/fpga/twoproc (wf_<process> + cpu_side) for a generated tree."""
     generator = ["-G", "Ninja"] if shutil.which("ninja") else []
+    # Only the POSIX platform is needed here: point the runtime's optional FreeRTOS kernel path at
+    # nothing, so this build does not depend on whether third_party/freertos has been fetched.
     cfg = run(["cmake", "-S", TWOPROC, "-B", build, *generator, f"-DWF_OUT={out}", f"-DWF_USER_DIR={user}",
-               f"-DWF_RUNTIME_DIR={REPO / 'runtime'}", f"-DWF_STANDIN={'ON' if standin else 'OFF'}"])
+               f"-DWF_RUNTIME_DIR={REPO / 'runtime'}", f"-DWF_STANDIN={'ON' if standin else 'OFF'}",
+               f"-DWF_FREERTOS_DIR={Path(build) / 'no-freertos'}"])
     if cfg.returncode != 0:
         return cfg
     return run(["cmake", "--build", build, "-j", str(os.cpu_count() or 2)], timeout=1200)

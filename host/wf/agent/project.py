@@ -196,6 +196,8 @@ class Project:
             raise PathRejected(f"bad component name: {component!r}")
         if not str(file).lower().endswith(USER_FILE_SUFFIXES):
             raise PathRejected(f"only C/C++ sources and headers are served ({', '.join(USER_FILE_SUFFIXES)})")
+        if self.user_dir.is_symlink():
+            raise PathRejected("the user directory is a symbolic link")
         if not self.user_dir.exists():
             # Nothing to resolve yet; still validate the shape of the request.
             safe_join(self.root, f"{component}/{file}")

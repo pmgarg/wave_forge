@@ -1,0 +1,70 @@
+"""Shared helpers of the native backend tests."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+RUNTIME = REPO / "runtime"
+REF_MODEL = REPO / "examples" / "ref_waveform" / "model.json"
+REF_USER = REPO / "examples" / "ref_waveform" / "user"
+RELAY_MODEL = Path(__file__).resolve().parent / "fixtures" / "relay" / "model.json"
+RELAY_USER = Path(__file__).resolve().parent / "fixtures" / "relay" / "user"
+GEN_FLAGS = ["-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror"]
+
+
+def wf(*args, check: bool = False, timeout: float = 600, env: dict | None = None) -> subprocess.CompletedProcess:
+    """Run the wf command line in a fresh interpreter."""
+    full_env = dict(os.environ if env is None else env)
+    full_env["PYTHONPATH"] = str(REPO / "host") + os.pathsep + full_env.get("PYTHONPATH", "")
+    proc = subprocess.run([sys.executable, "-m", "wf", *map(str, args)], capture_output=True, text=True,
+                          timeout=timeout, env=full_env, cwd=REPO)
+    if check and proc.returncode != 0:
+        raise AssertionError(f"wf {' '.join(map(str, args))} failed with {proc.returncode}\n{proc.stdout}\n{proc.stderr}")
+    return proc
+
+
+def generate(model: Path, deployment: str, out: Path, user_dir: Path, *extra) -> subprocess.CompletedProcess:
+    return wf("generate", model, "--deployment", deployment, "--out", out, "--user-dir", user_dir,
+              "--backends", "native", *extra, check=True)
+
+
+def plan_ir(model: Path, deployment: str) -> dict:
+    return json.loads(wf("plan", model, "--deployment", deployment, check=True).stdout)
+
+
+def need_tools(*tools: str) -> None:
+    missing = [t for t in tools if shutil.which(t) is None]
+    if missing:
+        pytest.skip(f"tool(s) not installed: {', '.join(missing)}")
+
+
+def need_runtime() -> None:
+    """End-to-end tests need the runtime library; its package marks readiness with BUILD_READY."""
+    if not (RUNTIME / "BUILD_READY").is_file():
+        pytest.skip("runtime/BUILD_READY is absent: the runtime library is not ready, nothing can be linked or run")
+    need_tools("gcc", "cmake", "ninja")
+
+
+def need_freertos() -> None:
+    need_runtime()
+    if not (RUNTIME / "FREERTOS_READY").is_file():
+        pytest.skip("runtime/FREERTOS_READY is absent: the FreeRTOS simulator platform is not ready")
+
+
+def tree_digest(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def run_json(out: Path, *extra, timeout: float = 120) -> tuple[int, dict]:
+    proc = wf("run", out, "--json", *extra, timeout=timeout)
+    try:
+        return proc.returncode, json.loads(proc.stdout)
+    except ValueError as exc:
+        raise AssertionError(f"wf run printed no JSON report (exit {proc.returncode}):\n{proc.stdout}\n{proc.stderr}") from exc

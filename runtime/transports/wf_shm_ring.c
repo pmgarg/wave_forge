@@ -68,6 +68,7 @@ typedef struct {
     uint64_t epoch;
     uint64_t peer_generation_seen;
     uint64_t last_attach_us, last_stale_check_us;
+    wf_status last_attach_status;
     _Atomic uint64_t sent, received, full, malformed, unavailable, resets;
     _Atomic uint32_t high_water;
     char name[160];
@@ -123,6 +124,7 @@ static wf_status shm_init(void *state, const wf_transport_config *cfg)
     shm_state *s = (shm_state *)state;
     memset(s, 0, sizeof(*s));
     s->fd = -1;
+    s->last_attach_status = WF_UNAVAILABLE;
     s->owner = cfg->owner;
     s->sender = cfg->sender;
     s->depth = cfg->queue_depth;
@@ -294,10 +296,11 @@ static wf_status link_state(shm_state *s)
     if (!s->attached) {
         uint64_t now = wf_osal_now_us();
         if (s->last_attach_us != 0u && now - s->last_attach_us < SHM_ATTACH_RETRY_US) {
-            return WF_UNAVAILABLE;
+            return s->last_attach_status; /* asked a moment ago */
         }
         s->last_attach_us = now;
-        return peer_attach(s);
+        s->last_attach_status = peer_attach(s);
+        return s->last_attach_status;
     }
     if (atomic_load_explicit(&s->hdr->owner_state, memory_order_acquire) != SHM_END_ATTACHED) {
         return WF_UNAVAILABLE; /* closed; the caller drains and then detaches */

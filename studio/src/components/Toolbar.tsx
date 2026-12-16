@@ -14,7 +14,7 @@ export function Toolbar() {
   const studio = useStudio();
   const { model, session, deploymentId, pack, dirty, busy, diagnostics, readOnlyReason } = studio;
   const [strict, setStrict] = useState(false);
-  const [duration, setDuration] = useState<number | undefined>(2000);
+  const [duration, setDuration] = useState<number | undefined>(undefined);
   const errors = diagnostics.filter((d) => d.severity === "error").length;
   const working = busy !== null;
   return (

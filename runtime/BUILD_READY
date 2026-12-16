@@ -1,0 +1,56 @@
+WaveForge runtime: POSIX/Linux platform is built and tested (8/8 CTest executables pass).
+Full semantics: runtime/README.md. Public API: runtime/include/wf/wf.h.
+
+CMake usage from a generated project (gen/CMakeLists.txt):
+
+    cmake_minimum_required(VERSION 3.16)
+    project(wf_generated C)
+    set(WF_RUNTIME_DIR "<repo>/runtime" CACHE PATH "WaveForge runtime sources")
+    add_subdirectory(${WF_RUNTIME_DIR} ${CMAKE_BINARY_DIR}/wf_runtime)   # tests are not built this way
+
+    add_executable(wf_apu_main processes/apu_main/assembly.c processes/apu_main/wf_main.c ...)
+    target_link_libraries(wf_apu_main PRIVATE wf_runtime wf_platform_posix)
+    # strict build (wf build --strict): add the allocator wrappers
+    target_link_libraries(wf_apu_main PRIVATE wf_heap_guard)
+
+    # RTOS-simulator process (only when third_party/fetch_freertos.sh has been run;
+    # see runtime/FREERTOS_READY once it exists):
+    if(TARGET wf_platform_freertos_sim)
+        add_executable(wf_rpu_main ...)
+        target_link_libraries(wf_rpu_main PRIVATE wf_runtime wf_platform_freertos_sim)
+    endif()
+
+Rules:
+- The executable defines `int wf_main(int argc, char **argv)` and must NOT define main():
+  the platform target supplies it. Link exactly one wf_platform_* per executable. The same
+  wf_runtime library serves both platforms.
+- -DWF_SANITIZE=address|thread|undefined on the configure line instruments the runtime and,
+  through wf_runtime's interface flags, everything that links it.
+- Include path, pthread and librt come with the targets. C11, no extensions needed.
+
+Things generated code needs to know (details in README.md):
+- wf.h sizes changed: WF_CONTEXT_OPAQUE_BYTES 1024, WF_CONN_OPAQUE_BYTES 640,
+  WF_INGRESS_OPAQUE_BYTES 640. No existing signature changed.
+- wf.h additions: wf_write_line(text, len) (unbounded console line under the wf_log lock; use
+  it for WF_RESULT), WF_LOG_LINE_MAX (8192; wf_log truncates, and appends '\n' only when the
+  text has none), wf_lifecycle_state_str, wf_conn_flush, wf_conn_pending,
+  wf_ingress_poll_handler, wf_transport_wait_ready, wf_unix_socket_config,
+  wf_app_wait_reason / wf_wait_reason.
+- Pool storage must be aligned to at least 8 bytes (use WF_ALIGNAS(16)).
+- Transports: call transport->init(state, &cfg) during wiring. start() may be called by
+  you (wf_transport_wait_ready helps) but does not have to be: wf_conn and wf_ingress start
+  lazily. The shm_ring owner creates the object in init(), so initialise all transports of
+  a process before waiting for any peer.
+- Somebody must call wf_ingress_poll() regularly; it never blocks. The simplest wiring is a
+  wf_timer in the destination context with .fn = wf_ingress_poll_handler and
+  .instance = &ingress (1000 us period is fine).
+- wf_conn_commit always takes ownership of the block, whatever it returns. Backpressure
+  arrives at wf_conn_loan / wf_conn_send as WF_FULL (return_full) or WF_DROPPED (drop_new).
+  A REMOTE connection whose transport is full or whose peer is not up yet keeps up to
+  queue_depth committed messages and retries them itself; nothing is lost at start-up.
+- Destination handlers get arg = commit time (local) or sender's send_time_us (remote).
+  Timer handlers get (instance, NULL, now_us).
+- wf_app_wait returns WF_OK for stop request, SIGINT/SIGTERM and elapsed duration alike.
+- wf_app_query works in every state except NEW (also after release, for the result line);
+  wf_app_configure works in INITIALIZED, RUNNING and STOPPED.
+- wf_context_stop on a context that never started returns WF_OK.

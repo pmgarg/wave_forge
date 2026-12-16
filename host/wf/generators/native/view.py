@@ -505,6 +505,7 @@ def build(ir: dict) -> dict:
                          "endpoint": f"{ir['model_id']}.{c['id']}"} for c in ir["connections"]],
         "fpga_processes": [p["id"] for p in ir["processes"] if p["kind"] == "fpga"],
         "uses_cpp": any(v["language"] == "cpp" for v in variants.values()),
+        "uses_freertos_sim": any(_platform(p) == "wf_platform_freertos_sim" for p in ir["processes"]),
         "peer_wait_ms": PEER_WAIT_MS,
         "test_queue_depth": TEST_QUEUE_DEPTH,
         "context_stop_timeout_us": CONTEXT_STOP_TIMEOUT_US,

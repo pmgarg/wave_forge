@@ -13,7 +13,8 @@ Decisions already taken and built into this design:
 
 - SCA 4.1 comes first; IRSA follows as a second profile on the same model.
 - Boards are added as data (board packs), without changing the compiler or the runtime.
-- The focus is Linux, RTOS and FPGA. Bare metal is reserved in the model and not built.
+- The focus is Linux, RTOS and FPGA. Bare metal is deferred: the v0.2 schema has no bare-metal
+  target kind.
 - The first SoC family is Zynq UltraScale+ (Cortex-A53 for Linux, Cortex-R5 for the RTOS,
   programmable logic for FPGA parts).
 
@@ -221,16 +222,25 @@ Four profiles say what a component is allowed to do, and the build enforces them
 
 | Profile | Meaning | Enforcement |
 |---|---|---|
-| `STATIC_ONLY` | No allocator call at any time | Heap guard counts any call from the component's contexts |
-| `NO_HEAP` | Same, for RTOS targets built without a heap | RTOS configured with dynamic allocation off |
-| `INIT_ONLY` | Allocation allowed during initialise, none after start | Heap guard is armed when start-up completes |
+| `STATIC_ONLY` | No allocator call by the component | Heap guard counts any call from the component's contexts after the freeze point |
+| `NO_HEAP` | The same claim; in v0.2 it is enforced identically to `STATIC_ONLY`. On an RTOS the kernel is also built with dynamic allocation off | As above |
+| `INIT_ONLY` | Allocation allowed during initialise, none after start | As above; the freeze point is after initialise and configure |
 | `MANAGED` | Ordinary code, for non-real-time parts such as a management application | Not checked |
 
 The heap guard is a link-time wrapper around `malloc`, `calloc`, `realloc`, `free` and the aligned
-variants (`--wrap`). After the freeze point it counts every call made from a strict context; a run
-with a non-zero count fails. For C++ user code the same guard catches `operator new`; polymorphic
-memory resources with a null upstream are the supported way to use standard containers, drawing
-from a static buffer and failing loudly instead of reaching the heap.
+variants (`--wrap`). After the freeze point, which is when initialise and configure have finished,
+it counts every call made from a strict context; a run with a non-zero count fails. The guard sees
+calls made from code linked into the executable. It does not see `operator new` inside a shared
+C++ standard library, so C++ user code is a later step: the planned rule is polymorphic memory
+resources with a null upstream, drawing from a static buffer and failing loudly instead of
+reaching the heap.
+
+The memory ledger the compiler prints covers context stacks and message pools. It does not yet
+count runtime objects, event queues, frame buffers, rings or user state.
+
+Thread priorities from the model take effect on the RTOS. On Linux they are applied only when
+real-time scheduling is requested (`WF_RT_SCHED=1`) and permitted; otherwise threads run at the
+default priority.
 
 One limit is stated plainly: on Linux the C library and the kernel allocate on their own behalf
 (thread creation, for example). The claim is about generated code, the runtime and checked user

@@ -224,13 +224,13 @@ audit of the link closure, prefaulting and `mlock` on Linux, and signed evidence
 ## 6. Execution and timing services
 
 **OSAL** (`runtime/include/wf/wf_osal.h`, internal to the runtime): thread or task creation with
-caller-provided stack storage where the OS supports it, mutex, semaphore or event, monotonic
-clock, sleep, CPU affinity, priority mapping, thread-local slots, console output. The OS-neutral
+caller-provided stack storage where the OS supports it, lock, event, monotonic clock, sleep,
+CPU affinity, priority mapping, thread-local slots, termination-signal query, console output. The OS-neutral
 core in `runtime/src` uses only this.
 
 | Platform | Context | Notes |
 |---|---|---|
-| POSIX (`wf_platform_posix`) | A pthread | Supplies `main`, which calls `wf_main`. Priorities 0..99 map to the scheduler where permitted; without privilege the mapping degrades and is reported, not hidden |
+| POSIX (`wf_platform_posix`) | A pthread | Supplies `main`, which calls `wf_main`. Real-time scheduling needs privilege and is opt-in: with `WF_RT_SCHED=1` model priorities 1..99 map to `SCHED_FIFO` on a best-effort basis; otherwise threads run under the default scheduler and priorities have no effect |
 | FreeRTOS (`wf_platform_freertos_sim` on the host) | A task created with `xTaskCreateStatic` on the stack array from the model | `main` creates a start-up task that calls `wf_main`, then starts the scheduler. Tasks must not block in host system calls, so transports are polled |
 
 **Context.** One dispatch loop over a bounded multi-producer event queue in caller-provided

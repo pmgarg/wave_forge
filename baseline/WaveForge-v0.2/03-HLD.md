@@ -180,7 +180,7 @@ imported.
 
 ![Runtime blocks](diagrams/04-runtime-blocks.svg)
 
-- **OSAL.** Thread or task, mutex, semaphore, monotonic clock, sleep, affinity, priority mapping.
+- **OSAL.** Thread or task, lock, event, monotonic clock, sleep, affinity, priority mapping.
   Two platforms: POSIX (Linux) and FreeRTOS (POSIX simulator port on the host). Zephyr is a later
   port of the same abstraction.
 - **Memory.** Fixed-block pools on caller-provided storage. No runtime function calls the

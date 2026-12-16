@@ -113,7 +113,7 @@ from the product. It can return as a no-OS profile of the RTOS adapter.
 |---|---|---|
 | (none) | `00-Changes-from-v0.1.md` | New: this document |
 | `README.md` | `README.md` | Rewritten for the v0.2 file set and status; core invariants kept |
-| `01-Research-and-decisions.md` | same name | Landscape updated from the research report with verified / reported labels; `ADR-02`, `-03`, `-06`, `-08`, `-09`, `-12` amended; `ADR-16` to `ADR-26` added |
+| `01-Research-and-decisions.md` | same name | Landscape updated from the research report with verified / reported labels; `ADR-02`, `-03`, `-06`, `-08`, `-09`, `-12` amended; `ADR-16` to `ADR-28` added |
 | `02-SRS.md` | same name | 78 requirements kept with a change status; 43 added; gates renumbered; `WF-PACK` family added |
 | `03-HLD.md` | same name | Architecture redrawn around model, board packs, compiler, backends and runtime; deployment across three domains |
 | `04-LLD.md` | same name | Compiler pipeline, IR, backends, output tree, generated API and process contract as implemented |

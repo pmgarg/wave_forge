@@ -17,7 +17,7 @@ from wf.diagnostics import Diagnostics
 from wf.model import load_pack
 from wf.resolve import resolve
 
-from conftest import REFERENCE_MODEL, REPO, rule_ids
+from studio_support import REFERENCE_MODEL, REPO, rule_ids
 
 # ---------------------------------------------------------------- session
 
@@ -694,7 +694,7 @@ def test_ui_not_built_page(workdir, tmp_path):
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     try:
-        from conftest import Client
+        from studio_support import Client
         status, _headers, body = Client(server, workdir / "model.json").raw("GET", "/")
         assert status == 200 and b"has not been built" in body and b"npm run build" in body
     finally:

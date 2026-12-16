@@ -9,7 +9,7 @@ import pytest
 
 from wf import compiler
 
-from conftest import REFERENCE_MODEL, REPO, rule_ids
+from studio_support import REFERENCE_MODEL, REPO, rule_ids
 
 LIBRARY = sorted((REPO / "library" / "components").glob("*.json"))
 

@@ -70,8 +70,8 @@
 <rect x="30" y="716" width="560" height="70" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6"/>
 <text x="310.0" y="755.5" font-size="14" fill="#0F172A" text-anchor="middle">5  Gate A carries 47 of 78 requirements; its demo is three Linux threads</text>
 <rect x="680" y="716" width="690" height="70" rx="10" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.6"/>
-<text x="1025.0" y="746.0" font-size="14" fill="#0F172A" text-anchor="middle">A thin slice across Linux, RTOS and FPGA comes first; signing, sandboxing and role separation come</text>
-<text x="1025.0" y="765.0" font-size="14" fill="#0F172A" text-anchor="middle">later.</text>
+<text x="1025.0" y="746.0" font-size="14" fill="#0F172A" text-anchor="middle">The Linux demo comes first, then a thin slice across the RTOS and the FPGA; signing, sandboxing and</text>
+<text x="1025.0" y="765.0" font-size="14" fill="#0F172A" text-anchor="middle">role separation come later.</text>
 <polyline points="592.0,751.0 678.0,751.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
 <rect x="692.0" y="705" width="87.0" height="22" rx="11" fill="#6D28D9"/>
 <text x="735.5" y="720.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">CHANGED</text>
@@ -118,7 +118,7 @@
 <rect x="30" y="1260" width="560" height="56" rx="10" fill="#FFFFFF" stroke="#64748B" stroke-width="1.6" stroke-dasharray="6 4"/>
 <text x="310.0" y="1292.5" font-size="14" fill="#0F172A" text-anchor="middle">Not in the baseline. Decided by the owner on 16 December 2026.</text>
 <rect x="680" y="1260" width="690" height="56" rx="10" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.6"/>
-<text x="1025.0" y="1292.5" font-size="14" fill="#0F172A" text-anchor="middle">Focus on Linux, RTOS and FPGA interfaces; bare metal stays a reserved target kind.</text>
+<text x="1025.0" y="1292.5" font-size="14" fill="#0F172A" text-anchor="middle">Focus on Linux, RTOS and FPGA interfaces; bare metal is deferred (not in the v0.2 schema).</text>
 <polyline points="592.0,1288.0 678.0,1288.0" fill="none" stroke="#334155" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#ae334155)"/>
 <rect x="692.0" y="1249" width="67.2" height="22" rx="11" fill="#0F172A"/>
 <text x="725.6" y="1264.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">ADDED</text>
@@ -142,13 +142,13 @@
 <text x="155.4" y="1504.0" font-size="13" fill="#0F172A" text-anchor="start">adopted as written</text>
 <rect x="300.2" y="1488" width="87.0" height="22" rx="11" fill="#6D28D9"/>
 <text x="343.7" y="1503.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">CHANGED</text>
-<text x="395.2" y="1504.0" font-size="13" fill="#0F172A" text-anchor="start">done in v0.2</text>
-<rect x="500.4" y="1488" width="70.8" height="22" rx="11" fill="#DC2626"/>
-<text x="535.8" y="1503.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">PARTLY</text>
-<text x="579.3" y="1504.0" font-size="13" fill="#0F172A" text-anchor="start">started, remainder listed</text>
-<rect x="770.3" y="1488" width="67.2" height="22" rx="11" fill="#0F172A"/>
-<text x="803.8" y="1503.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">ADDED</text>
-<text x="845.4" y="1504.0" font-size="13" fill="#0F172A" text-anchor="start">new in v0.2</text>
+<text x="395.2" y="1504.0" font-size="13" fill="#0F172A" text-anchor="start">designed into v0.2</text>
+<rect x="540.0" y="1488" width="70.8" height="22" rx="11" fill="#DC2626"/>
+<text x="575.4" y="1503.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">PARTLY</text>
+<text x="618.9" y="1504.0" font-size="13" fill="#0F172A" text-anchor="start">started, remainder listed</text>
+<rect x="809.9" y="1488" width="67.2" height="22" rx="11" fill="#0F172A"/>
+<text x="843.4" y="1503.5" font-size="13" fill="#FFFFFF" text-anchor="middle" font-weight="700">ADDED</text>
+<text x="885.0" y="1504.0" font-size="13" fill="#0F172A" text-anchor="start">new in v0.2</text>
 <text x="30.0" y="1544.0" font-size="13" fill="#475569" text-anchor="start" font-weight="700">Legend</text>
 <rect x="92" y="1530" width="20" height="18" rx="4" fill="#E9E0FF" stroke="#6D28D9" stroke-width="1.5"/>
 <text x="119.0" y="1544.0" font-size="13" fill="#0F172A" text-anchor="start">Tool and compiler</text>

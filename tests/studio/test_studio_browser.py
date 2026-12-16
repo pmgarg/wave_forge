@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import REPO
+from studio_support import REPO
 
 SCRIPT = Path(__file__).with_name("browser_smoke.cjs")
 DIST = REPO / "studio" / "dist"

@@ -265,3 +265,25 @@ def test_writer_rejects_path_escape(tmp_path: Path) -> None:
     with pytest.raises(Exception):
         write_artifacts(tmp_path / "out", [bad], _ir(), user_dir=tmp_path / "user")
     assert not (tmp_path / "evil.txt").exists()
+
+
+def test_payload_limit_counts_the_frame_header(tmp_path: Path, ref: dict) -> None:
+    # A 480-byte event fits RPMsg's 496-byte payload alone but not with the 24-byte frame header.
+    ref["messages"].append({"id": "Note", "version": "1.0.0", "fields": [{"id": "body", "type": "bytes", "max_bytes": 478}]})
+    ref["interfaces"].append({"id": "NotePush", "version": "1.0.0", "style": "push", "message": "Note"})
+    comp = {c["id"]: c for c in ref["components"]}
+    comp["AppSource"]["ports"].append({"id": "note_out", "direction": "uses", "interface": "NotePush"})
+    comp["MacScheduler"]["ports"].append({"id": "note_in", "direction": "provides", "interface": "NotePush"})
+    for impl in comp["MacScheduler"]["implementations"]:
+        impl["handlers"].append({"port": "note_in", "context": impl["contexts"][0]["id"]})
+    ref["assembly"]["connections"].append({"id": "c_note", "from": "app.note_out", "to": "mac.note_in",
+                                           "class": "event", "queue_depth": 4, "overflow": "drop_new"})
+    for dep in ref["deployments"]:
+        if dep["id"] == "zcu102":
+            dep["bindings"].append({"connection": "c_note", "transport": "rpmsg"})
+        elif dep["id"] == "host_linux":
+            dep["bindings"].append({"connection": "c_note", "transport": "local_queue"})
+        else:
+            dep["bindings"].append({"connection": "c_note", "transport": "shm_ring"})
+    assert "E-LINK-03" in _check(tmp_path, ref, "zcu102")
+    assert _check(tmp_path, ref, "host_linux") == []

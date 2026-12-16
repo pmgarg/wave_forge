@@ -117,6 +117,24 @@ function StatTable({ title, rows, columns, first }: { title: string; rows: Json;
   );
 }
 
+/** What `wf run` says about one process besides its WF_RESULT: how it ran, what went wrong, its log lines. */
+function ProcessNotes({ wrapper }: { wrapper: unknown }) {
+  if (!isObject(wrapper)) return null;
+  const log = Array.isArray(wrapper.log) ? wrapper.log.filter((line): line is string => typeof line === "string") : [];
+  const facts = [
+    typeof wrapper.execution === "string" ? wrapper.execution.replace(/_/g, " ") : null,
+    typeof wrapper.exit_code === "number" ? `exit code ${wrapper.exit_code}` : null,
+    typeof wrapper.stopped_by === "string" ? `stopped by ${wrapper.stopped_by}` : null,
+  ].filter(Boolean);
+  return (
+    <div className="report-notes" data-testid="report-notes">
+      {facts.length > 0 ? <div className="muted">{facts.join(" · ")}</div> : null}
+      {typeof wrapper.problem === "string" && wrapper.problem ? <div className="problem">{wrapper.problem}</div> : null}
+      {log.length > 0 ? <pre className="log report-log">{log.join("\n")}</pre> : null}
+    </div>
+  );
+}
+
 function ReportView({ report }: { report: unknown }) {
   const processes = processResults(report);
   const top = isObject(report) ? Object.entries(report).filter(([, v]) => ["string", "number", "boolean"].includes(typeof v)) : [];
@@ -134,6 +152,7 @@ function ReportView({ report }: { report: unknown }) {
             {"heap_guard" in proc ? <span className="muted">heap guard {proc.heap_guard ? "on" : "off"}</span> : null}
             {"heap_violations" in proc ? <span className={Number(proc.heap_violations) > 0 ? "problem" : "muted"}>{String(proc.heap_violations)} heap violation(s)</span> : null}
           </div>
+          <ProcessNotes wrapper={isObject(report) && isObject(report.processes) ? report.processes[String(proc.process)] : undefined} />
           {isObject(proc.instances) ? <StatTable title="Instances" first="instance" rows={proc.instances} columns={["state", "properties"]} /> : null}
           {isObject(proc.connections) ? <StatTable title="Connections" first="connection" rows={proc.connections} /> : null}
           {isObject(proc.contexts) ? <StatTable title="Execution contexts" first="context" rows={proc.contexts} /> : null}
