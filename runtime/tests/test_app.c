@@ -246,7 +246,9 @@ static void test_start_rollback(void)
     CHECK_ST(wf_app_start(&g_app), WF_OK);
     CHECK_ST(wf_app_stop(&g_app), WF_TIMEOUT);
     CHECK_TRACE("Id Is Ia Sd Ss Sa Ta Ts Td ");
-    CHECK_STATES(WF_STATE_STOPPED, WF_STATE_FAILED, WF_STATE_STOPPED);
+    /* a stop that fails leaves that component RUNNING and usable (review 05, S-01); it can
+     * still be released */
+    CHECK_STATES(WF_STATE_STOPPED, WF_STATE_RUNNING, WF_STATE_STOPPED);
     CHECK_ST(wf_app_release(&g_app), WF_OK);
 }
 

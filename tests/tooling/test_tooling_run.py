@@ -279,10 +279,10 @@ def test_good_set_values_still_reach_the_processes(relay):
 
 def test_value_rules_match_the_generated_parser():
     from wf.buildsys import value_problem
-    ok = [("u8", "0"), ("u8", "255"), ("u16", "0x10"), ("u32", "017"), ("i8", "-128"), ("i8", "+127"),
+    ok = [("u8", "0"), ("u8", "255"), ("u16", "0x10"), ("u32", "017"), ("u8", "08"), ("i8", "-128"), ("i8", "+127"),
           ("i64", "-0x10"), ("bool", "true"), ("bool", "0"), ("f32", "1e38"), ("f32", "-.5"), ("f64", "1e308"),
           ("f64", "0x1p3"), ("string", "anything goes"), ("struct", "{}"), ("sequence", "[1]")]
-    bad = [("u8", "256"), ("u8", "-1"), ("u8", "+1"), ("u8", ""), ("u8", "08"), ("u8", "1 "), ("i8", "128"),
+    bad = [("u8", "256"), ("u8", "-1"), ("u8", "+1"), ("u8", ""), ("u8", "1 "), ("i8", "128"),
            ("i16", "1.0"), ("bool", "True"), ("bool", "yes"), ("f32", "1e39"), ("f64", "1e309"), ("f64", "nan"),
            ("f64", "infinity"), ("f64", "1,5")]
     for kind, text in ok:

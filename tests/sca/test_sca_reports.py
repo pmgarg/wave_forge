@@ -84,7 +84,11 @@ def test_readme_lists_every_generated_file(any_ir, any_files):
                   "`wf_app_connect`", "`wf_app_component_initialize`", "CF::PortAccessor::InvalidPort"):
         assert topic in readme.replace("It is not the standard", "not the standard").replace(
             "It is \nnot", "not"), topic
-    assert "STATICALLY_CONNECTED" not in readme, "connect and disconnect are real now"
+    # connect and disconnect are real now: STATICALLY_CONNECTED is only the answer of a process
+    # that records a request whose traffic is cut in the sending process
+    for line in readme.splitlines():
+        if "STATICALLY_CONNECTED" in line:
+            assert "sends" in line or "sending" in line, line
     assert "EXTERNAL_core_framework" not in "".join(files.values())
     if ir["board"]["qualification"] == "illustrative":
         assert "Nothing generated for it has run on hardware" in readme
@@ -173,6 +177,8 @@ def test_mapping_document_covers_model_and_instances(ir, files):
         else:
             assert f"wf_{inst['process']}" in cells[6]
     conn_section = text.split("## Connections")[1].split("## Status and limits")[0]
+    # the table of runtime connections that cross a process boundary lists them a second time
+    conn_section = conn_section.split("Runtime connections of this deployment")[0]
     for conn in ir["connections"]:
         assert conn_section.count(f"| `{conn['id']}` |") == 1
         assert conn["transport"]["id"] in conn_section
