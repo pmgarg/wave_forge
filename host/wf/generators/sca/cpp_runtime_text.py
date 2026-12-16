@@ -150,6 +150,20 @@ public:
     wf_status lastRuntimeStatus() const noexcept { return last_status_; }   // of the last delegated call
     // Member of the last InvalidPort: the entry that was rejected and why.
     const CF::PortAccessor::ConnectionErrorType &lastInvalidConnection() const noexcept { return invalid_; }
+    // B1: how often each life-cycle operation was called on this adapter (also the calls that
+    // did nothing or failed), and the process-wide sequence number of the last start and stop
+    // call (1, 2, ... over every adapter of the process; 0: never called). The framework facade
+    // and wf_sca::ApplicationManager drive the components through these operations, so the
+    // counts show that the application life cycle went through the adapters, and in which order.
+    struct LifecycleCalls {
+        std::uint32_t initialize;
+        std::uint32_t start;
+        std::uint32_t stop;
+        std::uint32_t release;
+        std::uint32_t lastStart;
+        std::uint32_t lastStop;
+    };
+    const LifecycleCalls &lifecycleCalls() const noexcept { return calls_; }
 
 protected:
     // `ports` / `connections` are the tables generated from the model (null for none).
@@ -184,6 +198,7 @@ private:
     const char *profile_;
     wf_status last_status_;
     CF::PortAccessor::ConnectionErrorType invalid_;
+    LifecycleCalls calls_ = {0, 0, 0, 0, 0, 0};   // B1
 };
 
 // An adapter for any component of a wf_app, by identifier, without the tables generated
@@ -254,8 +269,56 @@ const wf_property_desc *findProperty(const wf_component &component, const char *
     return nullptr;
 }
 
+#ifdef WF_LOGSVC_CAPACITY
+// WP-B: PRODUCER_LOG_LEVEL (SCA420, SCA421) of a component without a property of that name is kept by
+// the runtime log service, per component identifier. Value: a SEQUENCE in the runtime layout
+// struct { std::uint32_t count; std::uint16_t items[]; } of log levels 1..25, or a USHORT n (levels
+// 1..n). WF_UNAVAILABLE: `prop` is not this property.
+wf_status producerLogLevel(const wf_component &component, const char *prop, CF::DataType &entry, bool set) noexcept {
+    if (!same(prop, "PRODUCER_LOG_LEVEL") || findProperty(component, prop) != nullptr) {
+        return WF_UNAVAILABLE;
+    }
+    const std::size_t offset = sizeof(std::uint32_t);   // items[] of std::uint16_t follow the count
+    std::uint16_t levels[WF_LOG_PROGRAMMER_DEBUG16];
+    if (set) {
+        if (entry.type == CF::PropertyType::USHORT) {
+            return wf_logsvc_set_producer_threshold(component.identifier, entry.value.ushort_value);
+        }
+        std::uint32_t count = 0;
+        if (entry.type != CF::PropertyType::SEQUENCE || entry.data == nullptr || entry.bytes < offset) {
+            return WF_INVALID;
+        }
+        std::memcpy(&count, entry.data, sizeof count);
+        if (count > WF_LOG_PROGRAMMER_DEBUG16 || entry.bytes < offset + count * sizeof(std::uint16_t)) {
+            return WF_INVALID;
+        }
+        std::memcpy(levels, static_cast<const unsigned char *>(entry.data) + offset, count * sizeof(std::uint16_t));
+        return wf_logsvc_set_producer_levels(component.identifier, levels, count);
+    }
+    const std::uint32_t count = wf_logsvc_get_producer_levels(component.identifier, levels, WF_LOG_PROGRAMMER_DEBUG16);
+    const std::size_t needed = offset + count * sizeof(std::uint16_t);
+    entry.type = CF::PropertyType::SEQUENCE;
+    if (entry.data == nullptr || entry.bytes < needed) {
+        entry.bytes = needed;
+        return WF_TOO_SMALL;
+    }
+    std::memcpy(entry.data, &count, sizeof count);
+    std::memcpy(static_cast<unsigned char *>(entry.data) + offset, levels, count * sizeof(std::uint16_t));
+    entry.bytes = needed;
+    return WF_OK;
+}
+#endif
+
 wf_status configureProperty(wf_app &app, const wf_component &component, const char *prop,
                             CF::DataType &entry) noexcept {
+#ifdef WF_LOGSVC_CAPACITY
+    {   // WP-B hook: PRODUCER_LOG_LEVEL through the log service
+        const wf_status log_level = producerLogLevel(component, prop, entry, true);
+        if (log_level != WF_UNAVAILABLE) {
+            return log_level;
+        }
+    }
+#endif
     const wf_property_desc *desc = findProperty(component, prop);
     // The PRF declares a model u64 / i64 as ulong / long (the SCA 4.1 simple types have no 64-bit integer):
     // a value of the declared type is accepted and widened; a 64-bit value is accepted as well.
@@ -302,6 +365,14 @@ wf_status configureProperty(wf_app &app, const wf_component &component, const ch
 
 wf_status queryProperty(wf_app &app, const wf_component &component, const char *prop,
                         CF::DataType &entry) noexcept {
+#ifdef WF_LOGSVC_CAPACITY
+    {   // WP-B hook: PRODUCER_LOG_LEVEL through the log service
+        const wf_status log_level = producerLogLevel(component, prop, entry, false);
+        if (log_level != WF_UNAVAILABLE) {
+            return log_level;
+        }
+    }
+#endif
     const wf_property_desc *desc = findProperty(component, prop);
     if (desc == nullptr) {
         return WF_INVALID;
@@ -361,8 +432,15 @@ CF::ComponentInfo::Type Resource::componentType() const noexcept {
     return detail::componentType(component_ != nullptr ? component_->kind : WF_KIND_APPLICATION);
 }
 
+// B1: process-wide order of the start and stop calls (LifecycleCalls::lastStart / lastStop).
+// Life-cycle calls come from one control thread (see Resource.hpp), so a plain counter will do.
+namespace {
+std::uint32_t g_lifecycle_sequence = 0;
+}  // namespace
+
 // ---- CF::LifeCycle ----------------------------------------------------------
 CF::Status Resource::initialize() noexcept {
+    ++calls_.initialize;   // B1
     if (component_ == nullptr) {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
@@ -372,6 +450,7 @@ CF::Status Resource::initialize() noexcept {
 }
 
 CF::Status Resource::releaseObject() noexcept {
+    ++calls_.release;   // B1
     if (component_ == nullptr) {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
@@ -392,6 +471,8 @@ bool Resource::started() const noexcept {
 }
 
 CF::Status Resource::start() noexcept {
+    ++calls_.start;   // B1
+    calls_.lastStart = ++g_lifecycle_sequence;
     if (component_ == nullptr) {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
@@ -405,6 +486,8 @@ CF::Status Resource::start() noexcept {
 }
 
 CF::Status Resource::stop() noexcept {
+    ++calls_.stop;   // B1
+    calls_.lastStop = ++g_lifecycle_sequence;
     if (component_ == nullptr) {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
@@ -1043,7 +1126,7 @@ CF::Status Device::releaseDevice() noexcept {
     }
     if (adminState() == CF::AdministratableInterface::UNLOCKED) {
         (void)adminState(CF::AdministratableInterface::LOCKED);   // SCA237
-        // TODO(WP-B hook): emit an ADMINISTRATIVE_STATE_EVENT here once a state-event hook exists.
+        // WP-B: wf_app_set_admin_state publishes the ADMINISTRATIVE_STATE_EVENT on IDM_Channel.
     }
     if (composite_ != nullptr) {
         CF::AggregateDevice *parent = composite_;
@@ -1251,7 +1334,15 @@ APPMGR_HPP = r"""// wf_sca/ApplicationManager.hpp - CF::ApplicationManager (CF/C
 // runtime. It is not an SCA core framework: it does not parse descriptors, deploy, or
 // register with a domain.
 //
-//   LifeCycle, ControllableInterface  the whole assembly: wf_app_initialize / _start / _stop / _release
+//   LifeCycle::initialize             the whole assembly: wf_app_initialize
+//   ControllableInterface, LifeCycle::releaseObject
+//                                     component by component, through each component's
+//                                     wf_sca::Resource adapter (B1): start calls start() of every
+//                                     adapter in start order, stop calls stop() of every running
+//                                     component in reverse order, releaseObject stops and then
+//                                     releases in reverse order. The adapter calls
+//                                     wf_app_component_start / _stop / _release. A component
+//                                     without a given adapter goes through a GenericResource.
 //   PropertySet                       routed by component: the id "<instance>.<property>" names a
 //                                     property of that instance; an id without '.' is a property
 //                                     of the assembly controller
@@ -1285,7 +1376,9 @@ public:
     CF::Status initialize() noexcept override;
     CF::Status releaseObject() noexcept override;
 
-    // CF::ControllableInterface: every component. started: all components are running.
+    // CF::ControllableInterface: every component, through its adapter (see the top of this
+    // file). start is all or nothing: when one component fails to start, the ones this call
+    // started are stopped again in reverse order. started: all components are running.
     bool started() const noexcept override;
     CF::Status start() noexcept override;
     CF::Status stop() noexcept override;
@@ -1328,6 +1421,9 @@ public:
     const CF::PortAccessor::ConnectionErrorType &lastInvalidConnection() const noexcept { return invalid_; }
 
 private:
+    enum class Op { START, STOP, RELEASE };   // B1
+    // B1: one life-cycle operation on component `index` (start order) through its adapter.
+    CF::Status lifecycle(std::size_t index, Op op) noexcept;
     wf_component *route(const char *id, const char *&property) const noexcept;
     bool rowNamed(const wf_connection &row, const char *connection_id, const char *port) const noexcept;
     std::size_t countRows(const char *connection_id, const char *port) const noexcept;
@@ -1361,6 +1457,7 @@ using detail::same;
 namespace {
 
 constexpr std::size_t k_id_max = 64;   // longest model id
+constexpr std::size_t k_rollback_max = 64;   // B1: start() remembers this many components for its rollback
 
 // True when `id` is `name`, or a runtime id lowered from it ("<name>__<operation>...").
 bool namedOrLowered(const char *id, const char *name) noexcept {
@@ -1428,6 +1525,26 @@ Resource *ApplicationManager::adapter(const char *identifier) const noexcept {
     return nullptr;
 }
 
+// B1: the application life cycle goes through the components' own adapters, so that start,
+// stop and releaseObject of the application are the same calls as start, stop and releaseObject
+// of each component (Resource), and their effect on the runtime is the same either way.
+CF::Status ApplicationManager::lifecycle(std::size_t index, Op op) noexcept {
+    const char *identifier = app_->components[index]->identifier;
+    Resource *given = adapter(identifier);
+    GenericResource spare(*app_, identifier);   // used only when the caller gave no adapter
+    Resource &resource = given != nullptr ? *given : static_cast<Resource &>(spare);
+    CF::Status status = CF::Status::OK;
+    switch (op) {
+    case Op::START: status = resource.start(); break;
+    case Op::STOP: status = resource.stop(); break;
+    // The base operation: a <Component>_Device's own releaseObject also unregisters the device
+    // from its manager, which is not part of releasing the application.
+    case Op::RELEASE: status = resource.Resource::releaseObject(); break;
+    }
+    last_status_ = resource.lastRuntimeStatus();
+    return status;
+}
+
 // ---- CF::LifeCycle ----------------------------------------------------------
 CF::Status ApplicationManager::initialize() noexcept {
     last_status_ = wf_app_initialize(app_);
@@ -1435,13 +1552,36 @@ CF::Status ApplicationManager::initialize() noexcept {
 }
 
 CF::Status ApplicationManager::releaseObject() noexcept {
-    if (anyRunning(*app_)) {
-        last_status_ = wf_app_stop(app_);
-        if (last_status_ != WF_OK) {
-            return CF::Status::RELEASE_ERROR;
+    if (componentCount() == 0 || app_->components == nullptr) {
+        last_status_ = WF_INVALID;
+        return CF::Status::RELEASE_ERROR;
+    }
+    if (anyRunning(*app_) && stop() != CF::Status::OK) {
+        return CF::Status::RELEASE_ERROR;
+    }
+    wf_status first = WF_OK;
+    bool any = false;
+    for (std::size_t i = componentCount(); i > 0; --i) {
+        const wf_component *c = app_->components[i - 1];
+        if (c == nullptr) {
+            continue;
+        }
+        const wf_lifecycle_state s = wf_component_state(c);
+        if (s != WF_STATE_INITIALIZED && s != WF_STATE_STOPPED && s != WF_STATE_FAILED) {
+            continue;
+        }
+        any = true;
+        if (lifecycle(i - 1, Op::RELEASE) != CF::Status::OK && first == WF_OK) {
+            first = last_status_;
         }
     }
-    last_status_ = wf_app_release(app_);
+    // Entries that name no component of this process are closed as well (as wf_app_release does).
+    for (std::size_t i = 0; i < connectionCount(); ++i) {
+        if (app_->connections[i].connected) {
+            (void)wf_app_disconnect(app_, app_->connections[i].id);
+        }
+    }
+    last_status_ = any ? first : WF_STATE;
     return last_status_ == WF_OK ? CF::Status::OK : CF::Status::RELEASE_ERROR;
 }
 
@@ -1463,8 +1603,45 @@ CF::Status ApplicationManager::start() noexcept {
         last_status_ = WF_OK;
         return CF::Status::OK;
     }
-    last_status_ = wf_app_start(app_);
-    return last_status_ == WF_OK ? CF::Status::OK : CF::Status::START_ERROR;
+    const std::size_t count = componentCount();
+    if (count == 0) {
+        last_status_ = WF_INVALID;
+        return CF::Status::START_ERROR;
+    }
+    // Nothing is started unless every component can be: each is INITIALIZED, STOPPED or RUNNING.
+    for (std::size_t i = 0; i < count; ++i) {
+        const wf_component *c = app_->components[i];
+        const wf_lifecycle_state s = wf_component_state(c);
+        if (c == nullptr || (s != WF_STATE_INITIALIZED && s != WF_STATE_STOPPED && s != WF_STATE_RUNNING)) {
+            last_status_ = c == nullptr ? WF_INVALID : WF_STATE;
+            return CF::Status::START_ERROR;
+        }
+    }
+    // In start order, every component's adapter (a running one answers OK and stays as it is).
+    // The components this call started are stopped again, in reverse order, when one fails.
+    std::size_t done = 0;
+    wf_status failed = WF_OK;
+    bool was_running[k_rollback_max] = {};   // components beyond k_rollback_max are stopped on a rollback
+    for (; done < count; ++done) {
+        if (done < k_rollback_max) {
+            was_running[done] = wf_component_running(app_->components[done]);
+        }
+        if (lifecycle(done, Op::START) != CF::Status::OK) {
+            failed = last_status_;
+            break;
+        }
+    }
+    if (failed == WF_OK) {
+        last_status_ = WF_OK;
+        return CF::Status::OK;
+    }
+    for (std::size_t i = done; i > 0; --i) {
+        if ((i - 1 >= k_rollback_max || !was_running[i - 1]) && wf_component_running(app_->components[i - 1])) {
+            (void)lifecycle(i - 1, Op::STOP);
+        }
+    }
+    last_status_ = failed;
+    return CF::Status::START_ERROR;
 }
 
 CF::Status ApplicationManager::stop() noexcept {
@@ -1472,7 +1649,18 @@ CF::Status ApplicationManager::stop() noexcept {
         last_status_ = WF_OK;
         return CF::Status::OK;
     }
-    last_status_ = wf_app_stop(app_);
+    // In reverse start order, the adapter of every running component. A stop that fails leaves
+    // that component RUNNING (the runtime's rule); the others are stopped all the same.
+    wf_status first = WF_OK;
+    for (std::size_t i = componentCount(); i > 0; --i) {
+        if (!wf_component_running(app_->components[i - 1])) {
+            continue;
+        }
+        if (lifecycle(i - 1, Op::STOP) != CF::Status::OK && first == WF_OK) {
+            first = last_status_;
+        }
+    }
+    last_status_ = first;
     return last_status_ == WF_OK ? CF::Status::OK : CF::Status::STOP_ERROR;
 }
 

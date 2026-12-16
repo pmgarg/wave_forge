@@ -59,6 +59,15 @@ void deliver(void *context, const char *, const wf_std_event *event) {
     }
 }
 
+// Bounded copy into a WF_EVENT_ID_BYTES field; always terminated.
+void copyId(char *dst, const char *src) noexcept {
+    std::size_t n = 0;
+    for (; src != nullptr && n + 1 < WF_EVENT_ID_BYTES && src[n] != '\0'; n++) {
+        dst[n] = src[n];
+    }
+    dst[n] = '\0';
+}
+
 CF::FrameworkStatus fromRuntime(wf_status st) noexcept {
     switch (st) {
     case WF_OK: return CF::FrameworkStatus::OK;
@@ -116,14 +125,12 @@ void ChannelConsumer::push(const CosEventComm::EventData &data) noexcept {
     if (data.componentChange != nullptr) {
         const StandardEvent::ComponentChangeEventType &cc = *data.componentChange;
         ev.kind = WF_EVENT_COMPONENT_CHANGE;
-        std::strncpy(ev.producer_id, cc.producerId != nullptr ? cc.producerId : "", sizeof ev.producer_id - 1);
-        std::strncpy(ev.source_id, cc.domainComponent.identifier != nullptr ? cc.domainComponent.identifier : "",
-                     sizeof ev.source_id - 1);
+        copyId(ev.producer_id, cc.producerId);
+        copyId(ev.source_id, cc.domainComponent.identifier);
         ev.component_change = static_cast<wf_component_change>(cc.componentChange);
         ev.component_type = static_cast<std::uint32_t>(cc.domainComponent.type);
-        std::strncpy(ev.component_id, ev.source_id, sizeof ev.component_id - 1);
-        std::strncpy(ev.component_profile, cc.domainComponent.profile != nullptr ? cc.domainComponent.profile : "",
-                     sizeof ev.component_profile - 1);
+        copyId(ev.component_id, cc.domainComponent.identifier);
+        copyId(ev.component_profile, cc.domainComponent.profile);
         ev.component_object = cc.domainComponent.componentObject;
     } else if (data.raw != nullptr) {
         ev = *data.raw;
@@ -216,9 +223,20 @@ void componentRegistered(const char *domainId, const CF::ComponentType &componen
                                             static_cast<std::uint32_t>(component.type), component.componentObject);
 }
 
-void componentRegisterFailed(const char *domainId, const char *identifier, const char *message) noexcept {
-    record(domainId, WF_LOG_FAILURE_ALARM, "registerComponent failed for %s: %s (domain %s)", identifier, message,
-           domainId);
+void componentRegisterFailed(const char *domainId, const char *operation, const char *identifier,
+                             const char *message) noexcept {
+    record(domainId, WF_LOG_FAILURE_ALARM, "%s failed for %s: %s", operation, identifier, message);
+}
+
+void componentUnregistered(const char *domainId, const CF::ComponentType &component) noexcept {
+    record(domainId, WF_LOG_ADMINISTRATIVE_EVENT, "unregisterComponent: %s (%s) removed from %s",
+           component.identifier, CF::to_string(component.type), domainId);
+    (void)wf_event_publish_component_change(domainId, WF_CC_REMOVED, component.identifier, component.profile,
+                                            static_cast<std::uint32_t>(component.type), component.componentObject);
+}
+
+void attributeRead(const char *domainId, const char *attribute) noexcept {
+    record(domainId, WF_LOG_ADMINISTRATIVE_EVENT, "attribute %s of domain manager %s read%s", attribute, domainId, "");
 }
 
 void deviceRegistered(const char *deviceManagerId, const CF::ComponentType &component) noexcept {

@@ -379,7 +379,7 @@ def register(subparsers) -> None:
     p.add_argument("--scope", choices=["all", "architecture", "code"], default="all")
     p.add_argument("--no-cppcheck", action="store_true", help="skip the optional cppcheck pass")
     p.add_argument("--aep", action="append", metavar="DOMAIN=PROFILE",
-                   help="AEP profile for rule A-CODE-10 per board domain or target kind (sca_aep, lw_aep or off), "
+                   help="AEP profile for rule A-CODE-10 per board domain or target kind (sca_aep, lw_aep, ulw_aep or off), "
                         "for example --aep rpu=sca_aep; a bare `--aep off` turns the rule off. Default: lw_aep for "
                         "rtos, sca_aep for linux (repeatable)")
     p.add_argument("--strict", action="store_true", help="exit 2 on warnings as well as errors")
@@ -391,8 +391,8 @@ def register(subparsers) -> None:
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_rules)
 
-    p = sub.add_parser("aep", help="print the indicative SCA 4.1 AEP function lists used by rule A-CODE-10")
-    p.add_argument("--profile", help="list the functions of one profile (sca_aep or lw_aep)")
+    p = sub.add_parser("aep", help="print the SCA 4.1 Appendix B AEP function lists used by rule A-CODE-10")
+    p.add_argument("--profile", help="list the functions of one profile (sca_aep, lw_aep or ulw_aep)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_aep)
 

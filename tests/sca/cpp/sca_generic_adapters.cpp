@@ -179,6 +179,35 @@ int main() {
     }
     std::printf("capacity\n");
 
+    // ---- WP-B: PRODUCER_LOG_LEVEL without a component property goes to the log service -------
+    {
+        struct {
+            std::uint32_t count;
+            std::uint16_t items[2];
+        } levels = {2, {WF_LOG_FAILURE_ALARM, WF_LOG_ADMINISTRATIVE_EVENT}};
+        CF::DataType item = {};
+        item.id = "PRODUCER_LOG_LEVEL";
+        item.type = CF::PropertyType::SEQUENCE;
+        item.data = &levels;
+        item.bytes = sizeof levels;
+        CF::Properties one = {&item, 1, 1};
+        CHECK(source.configure(one) == CF::Status::OK);
+        CHECK(wf_logsvc_level_enabled("source", WF_LOG_ADMINISTRATIVE_EVENT));
+        CHECK(!wf_logsvc_level_enabled("source", WF_LOG_STATISTIC_REPORT));
+        CHECK(wf_logl(WF_LOG_STATISTIC_REPORT, "source", "dropped") == WF_DROPPED);   // SCA421
+        levels = {};
+        CHECK(source.query(one) == CF::Status::OK && levels.count == 2);
+        CHECK(levels.items[0] == WF_LOG_FAILURE_ALARM && levels.items[1] == WF_LOG_ADMINISTRATIVE_EVENT);
+        item.type = CF::PropertyType::USHORT;
+        item.data = nullptr;
+        item.bytes = 0;
+        item.value.ushort_value = WF_LOG_STATISTIC_REPORT;                          // levels 1..9
+        CHECK(source.configure(one) == CF::Status::OK);
+        CHECK(wf_logsvc_level_enabled("source", WF_LOG_STATISTIC_REPORT));
+        CHECK(!wf_logsvc_level_enabled("source", WF_LOG_PROGRAMMER_DEBUG1));
+    }
+    std::printf("producer log level\n");
+
     CHECK(manager.releaseObject() == CF::Status::OK);
     CHECK(source.state() == WF_STATE_RELEASED && !source.started());
     wf_runtime_shutdown();

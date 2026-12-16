@@ -37,30 +37,44 @@ wf_status Transceiver_on_configure(Transceiver *self, uint32_t prop_index)
     return xcvr_configure(self, prop_index);
 }
 
+/* Backstop tick; the one-shot `due` timer below does the timely work. */
 void Transceiver_on_timer_gate(Transceiver *self, uint64_t now_us)
 {
     (void)now_us;   /* the logic reads transceiver time itself (ns, terminal timebase) */
     xcvr_service(self, xcvr_now(self));
+    xcvr_rearm(self);
+}
+
+/* One-shot, armed by xcvr_rearm for the next burst start or end, block release or tuning. */
+void Transceiver_on_timer_due(Transceiver *self, uint64_t now_us)
+{
+    (void)now_us;
+    xcvr_on_due(self);
+    xcvr_rearm(self);
 }
 
 void Transceiver_on_tx0(Transceiver *self, const XcvrSampleBlock *msg)
 {
     xcvr_on_tx(self, msg);
+    xcvr_rearm(self);
 }
 
 void Transceiver_on_burst_create(Transceiver *self, const XcvrBurstReq *msg)
 {
     xcvr_on_create(self, msg);
+    xcvr_rearm(self);
 }
 
 void Transceiver_on_burst_stop(Transceiver *self, const XcvrBurstStop *msg)
 {
     xcvr_on_stop_burst(self, msg);
+    xcvr_rearm(self);
 }
 
 void Transceiver_on_tuning_tune(Transceiver *self, const XcvrTuneReq *msg)
 {
     xcvr_on_tune(self, msg);
+    xcvr_rearm(self);
 }
 
 void Transceiver_on_tuning_lock_gain(Transceiver *self, const XcvrGainLock *msg)
@@ -71,11 +85,13 @@ void Transceiver_on_tuning_lock_gain(Transceiver *self, const XcvrGainLock *msg)
 void Transceiver_on_mgmt_reset(Transceiver *self, const XcvrReset *msg)
 {
     xcvr_on_reset(self, msg);
+    xcvr_rearm(self);
 }
 
 void Transceiver_on_mgmt_silence(Transceiver *self, const XcvrSilence *msg)
 {
     xcvr_on_silence(self, msg);
+    xcvr_rearm(self);
 }
 
 void Transceiver_on_time_call(Transceiver *self, const XcvrTimeQuery *msg)

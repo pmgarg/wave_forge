@@ -14,10 +14,11 @@
  *    It is held until air + loopback_delay_ns and then returned on rx0 with time_ns set to
  *    that time and flag 4 (time valid). A block that arrives after its air time is a
  *    transmit underflow: discarded, counted and reported.
- *  - The `gate` timer hook moves time forward: burst start and end events, timed tuning,
- *    release of held blocks. Its resolution is the timer period, so a host run returns
- *    blocks up to one period (plus scheduling jitter) after their stamp; the stamps
- *    themselves are exact.
+ *  - Time moves forward in xcvr_service: burst start and end events, timed tuning, release
+ *    of held blocks. It runs from the one-shot `due` timer, armed with
+ *    Transceiver_due_start_at (wf_timer_start_at, terminal timebase) for the next deadline,
+ *    and from the periodic `gate` timer as a backstop. A host run returns blocks after their
+ *    stamp by the timer latency plus scheduling jitter; the stamps themselves are exact.
  *  - Tuning quantises the carrier to 1 kHz and the gain to 500 mdB within the gain range.
  *  - The receive side is always open in this model: receive bursts are accepted, checked
  *    for overlap and produce start and stop events, but do not gate the loopback data.
@@ -384,6 +385,62 @@ static inline void xcvr_service(Transceiver *self, uint64_t now)
         next->used = false;
     }
     xcvr_publish_counters(self);
+}
+
+/* ---- the one-shot `due` timer ------------------------------------------------------- */
+/* Earliest future event: a pending tuning, a burst start or end, a held block's release.
+ * 0 when there is none. */
+static inline uint64_t xcvr_next_deadline(const Transceiver_state *s)
+{
+    uint64_t next = UINT64_MAX;
+    for (uint32_t i = 0; i < XCVR_MAX_PENDING_TUNES; i++) {
+        if (s->pending[i].used && s->pending[i].apply_at_ns < next) {
+            next = s->pending[i].apply_at_ns;
+        }
+    }
+    for (uint32_t i = 0; i < XCVR_MAX_BURSTS; i++) {
+        const xcvr_burst *b = &s->bursts[i];
+        if (!b->used || b->done) {
+            continue;
+        }
+        if (!b->started && b->start_ns < next) {
+            next = b->start_ns;
+        } else if (b->started && b->end_ns != XCVR_OPEN_END && b->end_ns < next) {
+            next = b->end_ns;
+        }
+    }
+    for (uint32_t i = 0; i < XCVR_HOLD_BLOCKS; i++) {
+        if (s->hold[i].used && s->hold[i].release_ns < next) {
+            next = s->hold[i].release_ns;
+        }
+    }
+    return next == UINT64_MAX ? 0u : next;
+}
+
+/* Arm `due` (one-shot, terminal timebase, wf_timer_start_at underneath) for the earliest
+ * deadline when that is earlier than the one already armed. The periodic `gate` timer
+ * remains as a backstop. In the unit-test harness start_at is unavailable: the tests drive
+ * the gate timer instead. */
+static inline void xcvr_rearm(Transceiver *self)
+{
+    Transceiver_state *s = Transceiver_state_of(self);
+    const uint64_t next = xcvr_next_deadline(s);
+    if (next == 0u || (s->armed_ns != 0u && s->armed_ns <= next)) {
+        return;
+    }
+    wf_time at;
+    memset(&at, 0, sizeof at);
+    at.ns = (int64_t)next;
+    at.tb = WF_TB_TERMINAL;
+    if (Transceiver_due_start_at(self, &at) == WF_OK) {
+        s->armed_ns = next;
+    }
+}
+
+static inline void xcvr_on_due(Transceiver *self)
+{
+    Transceiver_state_of(self)->armed_ns = 0u;
+    xcvr_service(self, xcvr_now(self));
 }
 
 /* ---- handlers ----------------------------------------------------------------------- */

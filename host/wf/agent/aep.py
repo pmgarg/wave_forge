@@ -1,17 +1,18 @@
 """Rule A-CODE-10: calls outside an SCA 4.1 Application Environment Profile function list.
 
-The lists are data (``aep_profiles.json``): POSIX option groups with their functions, and two
-profiles that name the groups they draw on. They are **indicative**: written from POSIX option
-groups, not compared with the official SCA 4.1 Appendix B tables. Every finding and the report
-say so. The check is deterministic and never contacts anything.
+The lists are data (``aep_profiles.json``): the function names of the SCA 4.1 Appendix B tables
+(B.6, Tables 1-27) with the MAN entries of each profile column -- the AEP, the Lightweight AEP
+(LwAEP) and the Ultra-Lightweight AEP (ULwAEP) -- plus POSIX option groups that no profile
+allows, so that a finding can name the group of a call. Only names and MAN/NRQ classes are kept.
+The check is deterministic and never contacts anything.
 
 What is scanned: the C/C++ sources of one component, user-owned (``user/<Component>/``) and, when
 a generated tree is given, generated (``gen/components/<Component>/``). Unit-test files
 (``test_*``) are host-side harness code and are left out.
 
 Which profile applies: the Lightweight AEP for an implementation with target kind ``rtos``, the
-full AEP for ``linux``. A selection can override this per board domain or per target kind
-(``{"rpu": "sca_aep", "rtos": "off"}``).
+full AEP for ``linux``; the Ultra-Lightweight AEP (``ulw_aep``) only when selected. A selection
+can override this per board domain or per target kind (``{"rpu": "ulw_aep", "rtos": "off"}``).
 """
 from __future__ import annotations
 
@@ -23,7 +24,8 @@ from pathlib import Path
 from wf.agent import cscan
 
 DATA_PATH = Path(__file__).with_name("aep_profiles.json")
-LABEL = "indicative: derived from POSIX option groups, unverified against the official SCA 4.1 Appendix B tables"
+LABEL = ("SCA 4.1 Appendix B profile function lists (AEP, LwAEP, ULwAEP): MAN functions are allowed, "
+         "NRQ and unlisted functions are not")
 OFF = "off"
 ANY = "*"
 MAX_LINES_PER_FINDING = 20
@@ -52,7 +54,7 @@ def _load(path_text: str) -> dict:
     if not isinstance(doc, dict) or not isinstance(doc.get("groups"), dict) or not isinstance(doc.get("profiles"), dict):
         raise AepDataError("the AEP profile data needs 'groups' and 'profiles' objects")
     if doc.get("label") != LABEL:
-        raise AepDataError("the AEP profile data must carry the 'indicative' label unchanged")
+        raise AepDataError("the AEP profile data must carry the Appendix B label unchanged")
     groups = {g: frozenset(_names(names, f"group {g}")) for g, names in doc["groups"].items()}
     by_name: dict[str, list[str]] = {}
     for group, names in sorted(groups.items()):

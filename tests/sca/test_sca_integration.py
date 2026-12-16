@@ -147,7 +147,8 @@ def test_generic_adapters_remote_connection_refused_lifecycle_and_capacity_rollb
     exe = next(p for p in build.rglob("sca_generic_adapters") if p.is_file())
     run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
     assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == ["lifecycle", "remote connection", "capacity", "RESULT ok"]
+    assert run.stdout.strip().splitlines() == ["lifecycle", "remote connection", "capacity",
+                                               "producer log level", "RESULT ok"]   # WP-B
 
 
 def test_the_adapter_library_calls_no_allocator(built):

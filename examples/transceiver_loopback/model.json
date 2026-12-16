@@ -711,9 +711,17 @@
           "timers": [
             {
               "id": "gate",
-              "period_us": 250,
+              "period_us": 1000,
               "overrun": "coalesce",
               "context": "xcvr"
+            },
+            {
+              "id": "due",
+              "period_us": 1000,
+              "overrun": "coalesce",
+              "context": "xcvr",
+              "mode": "oneshot",
+              "timebase": "terminal"
             }
           ],
           "handlers": [
@@ -769,6 +777,14 @@
               "period_us": 1000,
               "overrun": "coalesce",
               "context": "xcvr"
+            },
+            {
+              "id": "due",
+              "period_us": 1000,
+              "overrun": "coalesce",
+              "context": "xcvr",
+              "mode": "oneshot",
+              "timebase": "terminal"
             }
           ],
           "handlers": [

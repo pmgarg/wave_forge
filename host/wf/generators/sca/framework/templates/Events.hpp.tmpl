@@ -160,7 +160,15 @@ void applicationReleased(const char *domainId, const CF::ComponentType &applicat
 // registerComponent of the domain manager: ADMINISTRATIVE_EVENT and ComponentChangeEventType ADDED
 // on success (SCA189, SCA193), FAILURE_ALARM on failure (SCA191).
 void componentRegistered(const char *domainId, const CF::ComponentType &component) noexcept;
-void componentRegisterFailed(const char *domainId, const char *identifier, const char *message) noexcept;
+// registerComponent / unregisterComponent of the domain manager failed: FAILURE_ALARM (SCA191, SCA197).
+void componentRegisterFailed(const char *domainId, const char *operation, const char *identifier,
+                             const char *message) noexcept;
+// unregisterComponent of the domain manager: ADMINISTRATIVE_EVENT and ComponentChangeEventType
+// REMOVED on ODM_Channel (SCA195, SCA196).
+void componentUnregistered(const char *domainId, const CF::ComponentType &component) noexcept;
+// A client read the managers, applications, applicationFactories or fileMgr attribute of the
+// domain manager: one ADMINISTRATIVE_EVENT record (SCA179-SCA182).
+void attributeRead(const char *domainId, const char *attribute) noexcept;
 // DeviceManager registerComponent: one ADMINISTRATIVE_EVENT record, producer = the device manager.
 void deviceRegistered(const char *deviceManagerId, const CF::ComponentType &component) noexcept;
 

@@ -141,9 +141,10 @@ RULES: dict[str, Rule] = {r.id: r for r in [
     Rule("A-CODE-09", "code", "warning", "cppcheck finding",
          "Second opinion from cppcheck when it is installed; run without the generated headers, so treat it as advisory.",
          "Read the cppcheck message; fix or suppress with a justification."),
-    Rule("A-CODE-10", "code", "warning", "Call outside the SCA 4.1 AEP function list (indicative)",
+    Rule("A-CODE-10", "code", "warning", "Call outside the SCA 4.1 AEP function list (Appendix B)",
          "An SCA application component is limited to the operating-system functions of its Application Environment "
-         "Profile: the Lightweight AEP on an RTOS domain, the AEP on a Linux domain. The lists used here are "
+         "Profile: the Lightweight AEP on an RTOS domain, the AEP on a Linux domain (the Ultra-Lightweight AEP when "
+         "selected). The lists used here are "
          + aep.LABEL + ".",
          "Look the function up in SCA 4.1 Appendix B. If it is outside the profile, use a wf_ runtime service or move "
          "the call into a device or service component; if the list is wrong, correct aep_profiles.json; to check a "
@@ -1394,7 +1395,7 @@ def check_aep(model: dict | None, user_dir: Path, files: list[Path], out_dir: Pa
 
     Reads the user-owned sources of each component and, when a generated tree is given, the
     generated sources of the component (``gen/components/<Component>``). Findings are warnings and
-    carry the label of the data file: the lists are indicative.
+    carry the label of the data file (the Appendix B profile function lists).
     """
     stats: dict = {"status": "skipped", "label": aep.LABEL, "data_file": aep.DATA_PATH.name, "files": 0,
                    "generated_files": 0, "shared_files": 0, "calls": 0, "profiles": {}, "skipped_tests": 0}
@@ -1479,10 +1480,10 @@ def check_aep(model: dict | None, user_dir: Path, files: list[Path], out_dir: Pa
                 titles = " and ".join(data["profiles"][pid]["title"] for pid in item["outside"])
                 if item["kind"] == "outside_profile":
                     message = (f"{item['name']}() ({', '.join(item['groups'])}) is outside the {titles} function "
-                               f"list [indicative]")
+                               f"list [Appendix B]")
                 else:
                     message = (f"{item['name']}() is not in the {titles} function list and is not a function of "
-                               f"{owner} or of the wf_ runtime [indicative]")
+                               f"{owner} or of the wf_ runtime [Appendix B]")
                 findings.append(_finding(
                     "A-CODE-10", f"{label}:{item['line']}", message,
                     {"file": label, "line": item["line"], "lines": item["lines"], "function": item["function"],

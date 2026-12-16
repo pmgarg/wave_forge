@@ -1060,7 +1060,7 @@ NOTE    A-ARCH-06  context:mac.sched [zcu102]: 2 high-rate sources share context
 NOTE    A-ARCH-09  board:zcu102/transports [zcu102]: 4 connection(s) use illustrative transport(s): axi_stream, shm_ring
                    -> Treat the output as a starting point; import the vendor hardware description and qualify the pack before a hardware build.
 code scan: 14 user file(s), 75 function(s), cppcheck ran
-AEP check (A-CODE-10): 11 file(s), 110 call(s) against SCA 4.1 Lightweight AEP, SCA 4.1 AEP; indicative: derived from POSIX option groups, unverified against the official SCA 4.1 Appendix B tables
+AEP check (A-CODE-10): 11 file(s), 110 call(s) against SCA 4.1 Lightweight AEP, SCA 4.1 AEP; SCA 4.1 Appendix B profile function lists (AEP, LwAEP, ULwAEP): MAN functions are allowed, NRQ and unlisted functions are not
 0 error(s), 1 warning(s), 5 note(s)
 ```
 

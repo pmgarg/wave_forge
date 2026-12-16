@@ -76,6 +76,8 @@ typedef struct {
     bool has_last_start;
     uint64_t last_start_ns;
 
+    uint64_t armed_ns;          /* deadline the one-shot `due` timer is armed for; 0 none */
+
     uint32_t bursts_started;
     uint32_t bursts_done;
     uint32_t late_requests;

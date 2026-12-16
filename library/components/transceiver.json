@@ -239,7 +239,8 @@
           {"id": "xcvr", "priority": 70, "stack_bytes": 65536}
         ],
         "timers": [
-          {"id": "gate", "period_us": 250, "overrun": "coalesce", "context": "xcvr"}
+          {"id": "gate", "period_us": 1000, "overrun": "coalesce", "context": "xcvr"},
+          {"id": "due", "period_us": 1000, "overrun": "coalesce", "context": "xcvr", "mode": "oneshot", "timebase": "terminal"}
         ],
         "handlers": [
           {"port": "tx0", "context": "xcvr"},
@@ -261,7 +262,8 @@
           {"id": "xcvr", "priority": 6, "stack_bytes": 8192}
         ],
         "timers": [
-          {"id": "gate", "period_us": 1000, "overrun": "coalesce", "context": "xcvr"}
+          {"id": "gate", "period_us": 1000, "overrun": "coalesce", "context": "xcvr"},
+          {"id": "due", "period_us": 1000, "overrun": "coalesce", "context": "xcvr", "mode": "oneshot", "timebase": "terminal"}
         ],
         "handlers": [
           {"port": "tx0", "context": "xcvr"},

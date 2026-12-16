@@ -22,7 +22,8 @@ def summary(stdout: str, name: str) -> dict:
 
 
 # ---------------------------------------------------------------------------- lint
-@pytest.mark.parametrize("module", ["wf_sync_fifo", "wf_axis_register_slice", "wf_time_counter"])
+@pytest.mark.parametrize("module", ["wf_sync_fifo", "wf_axis_register_slice", "wf_time_counter",
+                                    "wf_axis_time_gate"])   # WINNF-XCVR: time gate
 def test_library_lint_clean(module):
     proc = lint([HDL / f"{module}.sv"], module)
     assert proc.returncode == 0 and proc.stderr.strip() == "" and proc.stdout.strip() == "", proc.stderr + proc.stdout
@@ -93,6 +94,28 @@ def test_library_testbenches_pass(tmp_path):
     tc = summary(proc.stdout, "tb_wf_time_counter")
     assert tc["verdict"] == "PASS" and int(tc["errors"]) == 0
     assert int(tc["latch_pairs"]) >= 400 and int(tc["pps"]) >= 20 and int(tc["alarms"]) >= 20
+    # WINNF-XCVR: the time gate (on time, start 0, late forwarded/dropped, underflow, back-pressure, reset)
+    tg = summary(proc.stdout, "tb_wf_axis_time_gate")
+    assert tg["verdict"] == "PASS" and int(tg["errors"]) == 0
+    assert int(tg["packets_out"]) >= 400 and int(tg["late_pulses"]) == 2
+
+
+@pytest.mark.parametrize("old,new,expect", [
+    ("(time_ns >= s_tuser)", "1'b1", "a beat left before the start time"),
+    ("({1'b0, time_ns} > deadline)", "1'b0", "late forwarded: counters"),
+])
+def test_time_gate_testbench_detects_a_broken_gate(tmp_path, old, new, expect):
+    """WINNF-XCVR mutation check: a gate that opens early or never sees lateness fails its testbench."""
+    src = (HDL / "wf_axis_time_gate.sv").read_text()
+    assert old in src
+    (tmp_path / "wf_axis_time_gate.sv").write_text(src.replace(old, new))
+    build = run(["verilator", "--cc", "--exe", "--build", "-j", "0", "-Wno-fatal", "-GDATA_W=32", "--Mdir", tmp_path / "obj",
+                 "--top-module", "wf_axis_time_gate", tmp_path / "wf_axis_time_gate.sv",
+                 HDL / "tb" / "tb_wf_axis_time_gate.cpp"])
+    assert build.returncode == 0, build.stderr[-3000:]
+    proc = run([tmp_path / "obj" / "Vwf_axis_time_gate"])
+    assert proc.returncode == 1 and summary(proc.stdout, "tb_wf_axis_time_gate")["verdict"] == "FAIL"
+    assert expect in proc.stdout
 
 
 @pytest.mark.parametrize("module,old,new,expect", [

@@ -1040,18 +1040,22 @@ const char *DomainManager::domainManagerProfile() const noexcept {
 }
 
 CF::ComponentSequence DomainManager::managers() const noexcept {
+    events::attributeRead(identifier(), "managers");   // WP-B hook: SCA179
     return {managers_.items, managers_.length};
 }
 
 CF::ComponentSequence DomainManager::applications() const noexcept {
+    events::attributeRead(identifier(), "applications");   // WP-B hook: SCA180
     return {&application_entry_, application_alive_ ? std::size_t{1} : std::size_t{0}};
 }
 
 CF::ComponentSequence DomainManager::applicationFactories() const noexcept {
+    events::attributeRead(identifier(), "applicationFactories");   // WP-B hook: SCA181
     return {&factory_entry_, installed_ ? std::size_t{1} : std::size_t{0}};
 }
 
 CF::FileManager &DomainManager::fileMgr() noexcept {
+    events::attributeRead(identifier(), "fileMgr");   // WP-B hook: SCA182
     return file_services_.fileMgr();   // WP-E hook
 }
 
@@ -1062,8 +1066,10 @@ CF::ComponentSequence DomainManager::registeredComponents() const noexcept {
 CF::FrameworkStatus DomainManager::refuse(CF::FrameworkStatus status, const char *operation, const char *subject,
                                           const char *message) noexcept {
     error_ = {operation, subject, WF_OK, message};
-    if (operation != nullptr && std::strcmp(operation, "registerComponent") == 0) {
-        events::componentRegisterFailed(identifier(), subject, message);   // WP-B hook: FAILURE_ALARM (SCA191)
+    if (operation != nullptr && (std::strcmp(operation, "registerComponent") == 0
+                                 || std::strcmp(operation, "unregisterComponent") == 0)) {
+        // WP-B hook: FAILURE_ALARM (SCA191, SCA197)
+        events::componentRegisterFailed(identifier(), operation, subject, message);
     }
     return status;
 }
@@ -1191,15 +1197,19 @@ CF::FrameworkStatus DomainManager::unregisterComponent(const char *identifier) n
             std::strncat(point, manager->label(), sizeof point - 2);
             (void)file_services_.fileMgr().unmount(point);
         }
+        const CF::ComponentType removed = managers_.items[index];   // WP-B hook
         managers_.removeAt(static_cast<std::size_t>(index));
         node_->trace("unregisterComponent", identifier, WF_OK, "device manager");
+        events::componentUnregistered(this->identifier(), removed);   // WP-B hook: SCA195, SCA196
         return CF::FrameworkStatus::OK;
     }
     index = findIn(registry_.items, registry_.length, identifier);
     if (index < 0) {
         return refuse(CF::FrameworkStatus::UNREGISTER_ERROR, "unregisterComponent", identifier, "not registered");
     }
+    const CF::ComponentType removed = registry_.items[index];   // WP-B hook
     registry_.removeAt(static_cast<std::size_t>(index));
+    events::componentUnregistered(this->identifier(), removed);   // WP-B hook: SCA195, SCA196
     return CF::FrameworkStatus::OK;
 }
 
