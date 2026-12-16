@@ -427,9 +427,19 @@ export function compatibleComponents(model: Model, library: LibraryEntry[], port
   return choices;
 }
 
-export const LANE_HEIGHT = 270;
-export const LANE_TOP = 0;
-export const LANE_PAD = 46;
+/** Lane geometry: label strip, then nodes; an empty lane is a short drop target. */
+export const LANE_PAD = 40;
+export const LANE_EMPTY = 104;
+export const LANE_GAP = 12;
+export const LANE_SLOT = 196;
+
+/** Height a node takes on the canvas, from its port rows (close enough to lay lanes out before measuring). */
+export function estimateNodeHeight(component: Component | undefined, withResults = false): number {
+  const provides = component?.ports.filter((p) => p.direction === "provides").length ?? 0;
+  const uses = component?.ports.filter((p) => p.direction === "uses").length ?? 0;
+  const rows = Math.max(provides, uses);
+  return 62 + (rows > 0 ? rows * 36 + 7 : 34) + 27 + (withResults ? 26 : 0);
+}
 export const NODE_PITCH_X = 360;
 
 /** Left-to-right ranks by link direction (back edges do not push anything right). */
@@ -487,7 +497,7 @@ export function laneLayout(instances: Instance[], connections: Connection[], lan
     const key = `${laneOf(inst.id)}|${r}`;
     const n = taken.get(key) ?? 0;
     taken.set(key, n + 1);
-    positions[inst.id] = { x: 150 + r * NODE_PITCH_X + n * 28, y: LANE_PAD + n * 22 };
+    positions[inst.id] = { x: 150 + r * NODE_PITCH_X, y: LANE_PAD + n * LANE_SLOT };
   }
   return positions;
 }

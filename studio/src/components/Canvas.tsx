@@ -7,8 +7,8 @@ import type { Connection as FlowConnection, EdgeChange, FinalConnectionState, No
 import { useStudio } from "../studio";
 import type { Studio } from "../studio";
 import {
-  LANE_HEIGHT, LANE_PAD, addConnection, addImplementation, addInstance, autoLayout, canConnect, compatibleComponents, componentOf,
-  connectProblem, copyInstances, endpoint, laneLayout, layeredLayout, mergeLibrary, messageOfConnection, pasteInstances, placeOnDomain,
+  LANE_EMPTY, LANE_GAP, LANE_PAD, addConnection, addImplementation, addInstance, autoLayout, canConnect, compatibleComponents, componentOf,
+  connectProblem, copyInstances, endpoint, estimateNodeHeight, laneLayout, layeredLayout, mergeLibrary, messageOfConnection, pasteInstances, placeOnDomain,
   portOf, removeConnection, removeInstance,
 } from "../modelOps";
 import type { Clip, PortChoice } from "../modelOps";
@@ -73,10 +73,23 @@ export function Canvas() {
     }
     return autoLayout(model.assembly.instances, model.assembly.connections, layout.nodes);
   }, [layoutMode, model.assembly.instances, model.assembly.connections, layout.nodes, layout.lane_nodes, placementOf]);
+  /** Lane tops and heights: a lane is as tall as its lowest block needs; an empty lane is a short drop target. */
+  const laneGeom = useMemo(() => {
+    const heights = lanes.map(() => LANE_EMPTY);
+    if (layoutMode === "lanes") {
+      for (const inst of model.assembly.instances) {
+        const index = laneIndex(inst.id);
+        const bottom = (stored[inst.id]?.y ?? LANE_PAD) + estimateNodeHeight(componentOf(model, inst.component), Boolean(results?.instances[inst.id])) + 18;
+        heights[index] = Math.max(heights[index], bottom);
+      }
+    }
+    let top = 0;
+    return heights.map((height) => { const g = { top, height }; top += height + LANE_GAP; return g; });
+  }, [lanes, layoutMode, model, stored, laneIndex, results]);
   const positions: Positions = useMemo(() => {
     if (layoutMode !== "lanes") return stored;
-    return Object.fromEntries(Object.entries(stored).map(([id, p]) => [id, { x: p.x, y: laneIndex(id) * LANE_HEIGHT + p.y }]));
-  }, [layoutMode, stored, laneIndex]);
+    return Object.fromEntries(Object.entries(stored).map(([id, p]) => [id, { x: p.x, y: (laneGeom[laneIndex(id)]?.top ?? 0) + p.y }]));
+  }, [layoutMode, stored, laneIndex, laneGeom]);
   // An automatic position is computed once per node and then kept, so that later edits
   // (a deleted connection, say) never move the picture around.
   useEffect(() => {
@@ -137,18 +150,18 @@ export function Canvas() {
       const bands: LaneFlowNode[] = lanes.map((lane, index) => ({
         id: `lane:${lane.id || "none"}`,
         type: "lane",
-        position: { x: 0, y: index * LANE_HEIGHT },
+        position: { x: 0, y: laneGeom[index].top },
         draggable: false, selectable: false, focusable: false, deletable: false, connectable: false,
         zIndex: -1,
         style: { pointerEvents: "none" as const },
         data: {
-          domainId: lane.id, kind: lane.kind, os: lane.os, width: right,
+          domainId: lane.id, kind: lane.kind, os: lane.os, width: right, height: laneGeom[index].height,
           count: model.assembly.instances.filter((i) => (placementOf(i.id)?.domain ?? "") === lane.id).length,
         },
       }));
       return [...bands, ...instances];
     });
-  }, [model, pack, positions, errorInstances, layoutMode, lanes, placementOf, results]);
+  }, [model, pack, positions, errorInstances, layoutMode, lanes, laneGeom, placementOf, results]);
 
   useEffect(() => {
     setEdges((previous) => {
@@ -268,15 +281,18 @@ export function Canvas() {
     const byDomain = new Map<string, string[]>();
     for (const [id, pos] of Object.entries(moved)) {
       const height = heights[id] ?? 150;
-      const index = Math.max(0, Math.min(lanes.length - 1, Math.floor((pos.y + height / 2) / LANE_HEIGHT)));
-      const offset = Math.max(34, Math.min(Math.max(34, LANE_HEIGHT - height - 14), pos.y - index * LANE_HEIGHT));
+      // The lane under the block's upper part decides; below the last lane counts as the last lane.
+      const probe = pos.y + Math.min(height / 2, 50);
+      let index = laneGeom.findIndex((g) => probe < g.top + g.height + LANE_GAP);
+      if (index < 0) index = lanes.length - 1;
+      const offset = Math.max(LANE_PAD - 6, Math.min(420, pos.y - laneGeom[index].top));
       next[id] = { x: Math.max(LANE_LEFT, pos.x), y: offset };
       const lane = lanes[index];
       if (lane.id && lane.id !== (placementOf(id)?.domain ?? "")) byDomain.set(lane.id, [...(byDomain.get(lane.id) ?? []), id]);
     }
     studio.setNodePositions(next);
     for (const [domainId, ids] of byDomain) moveToDomain(ids, domainId, amend);
-  }, [layoutMode, stored, lanes, placementOf, moveToDomain, studio.setNodePositions]);
+  }, [layoutMode, stored, lanes, laneGeom, placementOf, moveToDomain, studio.setNodePositions]);
 
   const onNodeDragStop = useCallback((_event: unknown, _node: StudioNode, dragged: StudioNode[]) => {
     const moved: Positions = {};
@@ -569,7 +585,6 @@ export function Canvas() {
         <button type="button" className={"bar-btn toggle" + (minimap ? " on" : "")} onClick={() => setMinimap((v) => !v)} data-testid="toggle-minimap" title="Show the overview map" aria-pressed={minimap}>Map</button>
         <button type="button" className="bar-btn" onClick={fit} data-testid="fit-view" title="Fit everything into view (F)">Fit</button>
         <span className="legend-sep" />
-        <span className="legend-title mono" title="Board of the selected deployment">{deployment ? deployment.board : "no deployment"}</span>
         {(pack?.domains ?? []).map((domain) => (
           <span className="legend-row" key={domain.id} data-testid={`legend-domain-${domain.id}`} title={`${domain.id}: ${domain.kind}${domain.os && domain.os !== "none" ? `, ${domain.os}` : ""}`}>
             <span className={`swatch domain-${domain.kind}`} />
@@ -581,15 +596,6 @@ export function Canvas() {
           <span className="legend-row"><span className="swatch domain-none" /><span className="legend-note">{unplaced} not placed</span></span>
         ) : null}
         {deployment && !pack ? <span className="legend-note">board pack '{deployment.board}' is not available</span> : null}
-        <span className="legend-sep" />
-        {(["local", "ipc", "axi"] as LinkKind[]).map((kind) => (
-          <span className={"legend-row" + (kindsInUse.has(kind) ? "" : " unused")} key={kind} title={KIND_TEXT[kind]}>
-            <svg width="22" height="10" aria-hidden="true">
-              <line x1="0" y1="5" x2="22" y2="5" stroke={KIND_COLOURS[kind]} strokeWidth={KIND_WIDTH[kind]} />
-            </svg>
-            <span className="legend-note">{kind === "local" ? "in-process" : kind === "ipc" ? "inter-domain" : "AXI"}</span>
-          </span>
-        ))}
         <span className="bar-spacer" />
         <button type="button" className={"bar-btn round" + (help ? " on" : "")} onClick={() => setHelp((v) => !v)} data-testid="shortcut-help" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
       </div>
@@ -632,6 +638,16 @@ export function Canvas() {
               nodeStrokeWidth={0} maskColor="rgba(244,245,247,0.7)"
             />
           ) : null}
+          <Panel position="bottom-center" className="link-legend">
+            {(["local", "ipc", "axi"] as LinkKind[]).map((kind) => (
+              <span className={"legend-row" + (kindsInUse.has(kind) ? "" : " unused")} key={kind} title={KIND_TEXT[kind]}>
+                <svg width="22" height="10" aria-hidden="true">
+                  <line x1="0" y1="5" x2="22" y2="5" stroke={KIND_COLOURS[kind]} strokeWidth={KIND_WIDTH[kind]} />
+                </svg>
+                <span className="legend-note">{kind === "local" ? "in-process" : kind === "ipc" ? "inter-domain" : "AXI"}</span>
+              </span>
+            ))}
+          </Panel>
           {model.assembly.instances.length === 0 ? (
             <Panel position="top-center">
               <div className="canvas-hint" data-testid="canvas-empty">

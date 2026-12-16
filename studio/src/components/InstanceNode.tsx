@@ -1,7 +1,6 @@
 import { memo } from "react";
 import { Handle, Position } from "@xyflow/react";
 import type { NodeProps, Node } from "@xyflow/react";
-import { LANE_HEIGHT } from "../modelOps";
 import type { Component, ComponentKind, Instance, Port, TargetKind } from "../types";
 
 export interface InstanceNodeData extends Record<string, unknown> {
@@ -21,7 +20,7 @@ export interface InstanceNodeData extends Record<string, unknown> {
 export type InstanceFlowNode = Node<InstanceNodeData, "instance">;
 
 export interface LaneNodeData extends Record<string, unknown> {
-  domainId: string; kind: TargetKind | "none"; os: string; width: number; count: number;
+  domainId: string; kind: TargetKind | "none"; os: string; width: number; height: number; count: number;
 }
 export type LaneFlowNode = Node<LaneNodeData, "lane">;
 export type StudioNode = InstanceFlowNode | LaneFlowNode;
@@ -129,7 +128,7 @@ export const InstanceNode = memo(InstanceNodeView);
 
 function LaneNodeView({ data }: NodeProps<LaneFlowNode>) {
   return (
-    <div className={`lane lane-${data.kind}`} style={{ width: data.width, height: LANE_HEIGHT - 12 }} data-testid={`lane-${data.domainId || "none"}`}>
+    <div className={`lane lane-${data.kind}`} style={{ width: data.width, height: data.height }} data-testid={`lane-${data.domainId || "none"}`}>
       <div className="lane-label">
         <span className="lane-kind">{KIND_LABEL[data.kind]}</span>
         {data.domainId ? <span className="lane-id">{data.domainId}{data.os && data.os !== "none" && data.os !== data.kind ? ` · ${data.os}` : ""}</span> : null}
