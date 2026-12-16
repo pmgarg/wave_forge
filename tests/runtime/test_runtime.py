@@ -21,6 +21,7 @@ RUNTIME = REPO / "runtime"
 FREERTOS = REPO / "third_party" / "freertos"
 
 PORTABLE_TESTS = {"test_pool", "test_context", "test_conn", "test_ingress", "test_app", "test_sca", "test_verdict"}
+PORTABLE_TESTS |= {"test_time"}   # WINNF-TIME: time service and one-shot / absolute timers
 # test_verdict reports a failed run: its process must exit with 1 although wf_main returns 0.
 EXPECTED_EXIT = {"test_verdict": 1}
 POSIX_TESTS = PORTABLE_TESTS | {"test_shm_ring", "test_unix_socket", "test_sca_remote", "test_heap_guard", "test_signal"}
