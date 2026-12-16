@@ -774,7 +774,7 @@ def _merge_summary(ir: dict, reports: dict[str, dict]) -> dict:
                 merged["delivered"] = int(conn.get("delivered", 0) or 0)
             # "abandoned": frames a process had taken on and could not pass on when it stopped
             # (the Verilated FPGA bridge reconciles its links at stop and then reports failed).
-            for extra in ("malformed", "version_mismatch", "seq_gaps", "errors", "abandoned"):
+            for extra in ("malformed", "version_mismatch", "seq_gaps", "seq_backwards", "errors", "abandoned"):
                 if extra in conn:
                     merged[extra] = merged.get(extra, 0) + int(conn[extra] or 0)
     for conn in ir["connections"]:

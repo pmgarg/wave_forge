@@ -170,6 +170,19 @@ def test_stray_files_under_gen_are_mentioned_and_left(tmp_path):
     assert (out / "gen" / "notes.txt").read_text() == "mine\n"
 
 
+def test_deleted_generated_file_is_restored_with_a_note(tmp_path):
+    """F-21: a generated file deleted since the last generation comes back, and wf says which."""
+    out, user = tmp_path / "out", tmp_path / "user"
+    assert generate(REF_MODEL, "host_linux", out, user).returncode == 0
+    quiet = generate(REF_MODEL, "host_linux", out, user)
+    assert quiet.returncode == 0 and "restored" not in quiet.stdout
+    (out / "gen" / "common" / "wf_model.h").unlink()
+    proc = generate(REF_MODEL, "host_linux", out, user)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "note: restored 1 generated file(s)" in proc.stdout and "gen/common/wf_model.h" in proc.stdout, proc.stdout
+    assert (out / "gen" / "common" / "wf_model.h").is_file()
+
+
 # --------------------------------------------------------------------------- incremental, exact, movable (F-30, F-31, m5)
 
 def test_unchanged_generation_touches_no_file_and_manifest_stays_exact(tmp_path):

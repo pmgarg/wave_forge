@@ -136,6 +136,18 @@ PASS only when the tests it names passed in these runs. `check_package.py` passe
   shared libraries on their own behalf (for example `fopen` or `pthread_create` inside glibc),
   nor `mmap` or `brk`. A run built without `--strict` has no guard and reports the heap as "not
   measured".
+- **Heap on the Cortex-R5 RTOS target (newlib).** The objects of the `zcu102` RTOS process
+  (compile check with `arm-none-eabi-gcc -mcpu=cortex-r5`, `nm -u`, 16 December 2026) call these C
+  library functions: `strtod`, `strtoll`, `strtoull` (`--set` values, at start-up, before the heap
+  freeze point), `snprintf` with `%g` (floating-point values in the result report, after the stop),
+  `snprintf` and `vsnprintf` without floating-point conversions (context descriptions, `wf_log`),
+  `getenv` (`WF_RUN_ID`, start-up), `__errno`, and `memcpy`, `memset`, `memchr`, `strcmp`, `strchr`,
+  `strlen`. In newlib, `strtod` and the floating-point conversions of `printf` can allocate
+  (`_Balloc` through `_malloc_r`), out of reach of the heap guard. The zero-heap statement for the
+  target therefore holds after the freeze point only while no floating-point value is formatted;
+  a `wf_log` call with `%f` or `%g` in user code would allocate. No image has been linked against
+  newlib (REQ-15 BLOCKED), so this is from the object files, not from a run. The generated
+  `README.md` of a deployment with an RTOS target says the same.
 - **Host timing.** Host simulation shows function, not timing.
 
 ## In progress

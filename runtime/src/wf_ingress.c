@@ -15,7 +15,7 @@ typedef struct {
     uint32_t last_seq;
     wf_ingress_config cfg;
     wf_mq mq;
-    _Atomic uint64_t received, malformed, version_mismatch, seq_gaps;
+    _Atomic uint64_t received, malformed, version_mismatch, seq_gaps, seq_backwards;
 } wf_ingress_impl;
 
 WF_STATIC_ASSERT_FITS(wf_ingress_impl, wf_ingress);
@@ -44,6 +44,7 @@ wf_status wf_ingress_init(wf_ingress *in, const wf_ingress_config *cfg)
     atomic_init(&g->malformed, 0u);
     atomic_init(&g->version_mismatch, 0u);
     atomic_init(&g->seq_gaps, 0u);
+    atomic_init(&g->seq_backwards, 0u);
     g->magic = WF_INGRESS_MAGIC;
     return WF_OK;
 }
@@ -100,6 +101,12 @@ static wf_status poll_locked(wf_ingress_impl *g, uint32_t max_msgs, uint32_t *do
             uint32_t seq = wf_rd_u32le(frame + 4);
             if (g->have_seq && seq != g->last_seq + 1u) {
                 atomic_fetch_add_explicit(&g->seq_gaps, 1u, memory_order_relaxed);
+                /* Same or older number (modulo 2^32): a replay, a reordering or a restarted
+                 * peer. Flagged, not rejected (R13): a peer that restarts at 0 must not be
+                 * cut off, and the frame header carries no authentication to tell them apart. */
+                if ((int32_t)(seq - g->last_seq) <= 0) {
+                    atomic_fetch_add_explicit(&g->seq_backwards, 1u, memory_order_relaxed);
+                }
             }
             g->have_seq = true;
             g->last_seq = seq;
@@ -192,4 +199,5 @@ void wf_ingress_get_stats(const wf_ingress *in, wf_ingress_stats *out)
     out->dropped = atomic_load_explicit(&g->mq.dropped, memory_order_relaxed);
     out->deadline_miss = atomic_load_explicit(&g->mq.deadline_miss, memory_order_relaxed);
     out->seq_gaps = atomic_load_explicit(&g->seq_gaps, memory_order_relaxed);
+    out->seq_backwards = atomic_load_explicit(&g->seq_backwards, memory_order_relaxed);
 }

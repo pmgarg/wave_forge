@@ -461,7 +461,7 @@ def write_artifacts(out_dir: Path, artifacts: list[Artifact], ir: dict, force: b
             "move the changes into user files, or re-run with --force to discard them", paths=edited)
 
     written, kept, files = [], [], []
-    updated, unchanged, created_user = [], [], []
+    updated, unchanged, created_user, restored = [], [], [], []
     try:
         for rel in sorted(seen):
             art = seen[rel]
@@ -482,6 +482,8 @@ def write_artifacts(out_dir: Path, artifacts: list[Artifact], ir: dict, force: b
                     and (not art.executable or os.access(target, os.X_OK)):
                 unchanged.append(rel)
                 continue
+            if art.ownership == "generated" and rel in previous and not target.exists():
+                restored.append(rel)    # listed in the last manifest, deleted since: said, not silent (F-21)
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.with_name(target.name + ".wf-tmp")
             if tmp.is_symlink():
@@ -563,7 +565,7 @@ def write_artifacts(out_dir: Path, artifacts: list[Artifact], ir: dict, force: b
             "kept_other_backends": sorted(kept_other), "stale_backends": stale_backends,
             "backends_with_files": sorted({a.backend for a in seen.values() if a.backend}),
             "unknown_files": unknown, "user_code": user_code,
-            "user_dir": user_abs}
+            "restored": restored, "user_dir": user_abs}
 
 
 def _remove_empty_dirs(start: Path, stop: Path) -> None:

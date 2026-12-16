@@ -331,6 +331,9 @@ typedef struct {
 
 typedef struct {
     uint64_t received, delivered, malformed, version_mismatch, dropped, deadline_miss, seq_gaps;
+    /* Of seq_gaps, the frames whose sequence number was the same as or older than the last one
+     * (modulo 2^32): replayed, reordered or from a restarted peer. Counted, still delivered. */
+    uint64_t seq_backwards;
 } wf_ingress_stats;
 
 wf_status wf_ingress_init(wf_ingress *in, const wf_ingress_config *cfg);

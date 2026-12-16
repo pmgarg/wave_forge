@@ -292,3 +292,33 @@ def test_process_lifecycle_order():
                  "wf_app_release(", "wf_assembly_unlink()", "wf_runtime_shutdown()"]
         positions = [body.index(call) for call in order]
         assert positions == sorted(positions), f"{process}: lifecycle calls out of order"
+
+
+def test_readme_names_the_c_library_calls_of_rtos_targets():
+    """Review 02 R24: the generated README of a deployment with an RTOS target names every C
+    library function that the generated code of that process and the runtime core call, and says
+    which of them may allocate in newlib."""
+    from wf.generators.native import view as native_view
+
+    ir, artifacts = native_plan(REF_MODEL, "zcu102")
+    files = {a.path: a.content for a in artifacts}
+    readme = files["gen/README.md"]
+    rtos = [p for p in native_view.build(ir)["processes"] if not p.get("platform")]
+    assert rtos, "zcu102 is expected to have an RTOS target process"
+    libc = re.compile(r"\b(strto\w+|ato[fil]|v?s?n?printf|fprintf|puts|getenv|sscanf|mem(?:cpy|set|chr|cmp|move)"
+                      r"|str(?:cmp|ncmp|chr|rchr|len|cpy|ncpy|cat))\s*\(")
+    sources = [text for path, text in files.items()
+               if path.endswith(".c") and (path.startswith("gen/common/")
+                                           or any(path.startswith(f"gen/{p['cmake_dir']}/") for p in rtos)
+                                           or "/components/" in path)]
+    sources += [p.read_text() for p in sorted((REPO / "runtime" / "src").glob("*.c")) if p.name != "wf_heap_guard.c"]
+    called = set()
+    for text in sources:
+        code = re.sub(r"/\*.*?\*/|//[^\n]*|\"(?:\\.|[^\"\\])*\"", "", text, flags=re.S)
+        called |= {m.group(1) for m in libc.finditer(code)}
+    assert {"strtod", "snprintf", "vsnprintf"} <= called, called
+    missing = sorted(name for name in called if f"`{name}`" not in readme)
+    assert not missing, f"the README does not name {missing}"
+    assert "_Balloc" in readme and "freeze point" in readme
+    host_only = {a.path: a.content for a in native_plan(REF_MODEL, "host_linux")[1]}["gen/README.md"]
+    assert "_Balloc" not in host_only, "only deployments with an RTOS target get the paragraph"

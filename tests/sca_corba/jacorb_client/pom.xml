@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Interoperability check of the WaveForge sca_corba backend with a second, independent ORB:
+  JacORB (Java) talks to the server built with omniORB (C++).
+
+  The IDL is not copied here: it is compiled from a generated tree. Give the two directories
+  that hold it (the IDL of the SCA backend and the IDL of the sca_corba backend):
+
+    mvn -B -Dwf.sca.idl=<out>/gen/sca/idl -Dwf.corba.idl=<out>/gen/sca_corba/idl \
+        package dependency:build-classpath -Dmdep.outputFile=target/classpath.txt
+
+  then run the client against the IOR file a server wrote with \-\-ior-file:
+
+    java -cp target/classes:$(cat target/classpath.txt) wfinterop.JacorbInteropClient server.ior
+
+  tests/sca_corba/test_jacorb_interop.py does both. Not part of any build of a waveform.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.waveforge.tests</groupId>
+  <artifactId>wf-jacorb-interop</artifactId>
+  <version>0.1.0</version>
+  <packaging>jar</packaging>
+
+  <properties>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <maven.compiler.release>17</maven.compiler.release>
+    <jacorb.version>3.9</jacorb.version>
+    <wf.sca.idl>${project.basedir}/missing-sca-idl-dir</wf.sca.idl>
+    <wf.corba.idl>${project.basedir}/missing-sca-corba-idl-dir</wf.corba.idl>
+    <wf.idl.out>${project.build.directory}/generated-sources/idl</wf.idl.out>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.jacorb</groupId>
+      <artifactId>jacorb</artifactId>
+      <version>${jacorb.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.jacorb</groupId>
+      <artifactId>jacorb-omgapi</artifactId>
+      <version>${jacorb.version}</version>
+    </dependency>
+    <!-- JacORB logs through SLF4J; a binding keeps it quiet and out of the step log. -->
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-nop</artifactId>
+      <version>1.7.36</version>
+    </dependency>
+    <!-- the IDL compiler, run from the classpath by the exec step below -->
+    <dependency>
+      <groupId>org.jacorb</groupId>
+      <artifactId>jacorb-idl-compiler</artifactId>
+      <version>${jacorb.version}</version>
+      <scope>provided</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <!-- IDL -> Java with the JacORB IDL compiler (org.jacorb.idl.parser) -->
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>exec-maven-plugin</artifactId>
+        <version>3.5.0</version>
+        <executions>
+          <execution>
+            <id>jacorb-idl</id>
+            <phase>generate-sources</phase>
+            <goals><goal>exec</goal></goals>
+            <configuration>
+              <executable>java</executable>
+              <classpathScope>compile</classpathScope>
+              <arguments>
+                <argument>-classpath</argument>
+                <classpath/>
+                <argument>org.jacorb.idl.parser</argument>
+                <argument>-d</argument>
+                <argument>${wf.idl.out}</argument>
+                <argument>-I${wf.sca.idl}</argument>
+                <argument>-I${wf.corba.idl}</argument>
+                <argument>-all</argument>
+                <argument>${wf.corba.idl}/WFRemote.idl</argument>
+                <argument>${wf.corba.idl}/WFPlaceholders.idl</argument>
+              </arguments>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>build-helper-maven-plugin</artifactId>
+        <version>3.6.0</version>
+        <executions>
+          <execution>
+            <id>add-idl-sources</id>
+            <phase>generate-sources</phase>
+            <goals><goal>add-source</goal></goals>
+            <configuration>
+              <sources><source>${wf.idl.out}</source></sources>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <version>3.8.1</version>
+      </plugin>
+    </plugins>
+  </build>
+</project>

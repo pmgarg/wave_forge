@@ -397,6 +397,7 @@ void wfgen_report_ingress(wfgen_json *j, const char *id, const wf_ingress *ingre
     counter(j, "malformed", s.malformed);
     counter(j, "version_mismatch", s.version_mismatch);
     counter(j, "seq_gaps", s.seq_gaps);
+    counter(j, "seq_backwards", s.seq_backwards);
     wfgen_json_close(j);
 }
 

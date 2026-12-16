@@ -94,6 +94,10 @@ def _print_generate_summary(summary: dict, out: Path) -> None:
             note += (f"; the files of {', '.join(summary['stale_backends'])} come from another state of the model: "
                      "run `wf generate` without --backends to refresh them")
         print(note + " (--prune removes them)")
+    if summary.get("restored"):
+        shown = ", ".join(summary["restored"][:5]) + (", ..." if len(summary["restored"]) > 5 else "")
+        print(f"  note: restored {len(summary['restored'])} generated file(s) that were deleted since the last "
+              f"generation: {shown}")
     if summary["unknown_files"]:
         shown = ", ".join(summary["unknown_files"][:5]) + (", ..." if len(summary["unknown_files"]) > 5 else "")
         print(f"  note: {len(summary['unknown_files'])} file(s) under gen/ were not written by wf generate and were "
