@@ -1,6 +1,6 @@
 # STOP-BUG: "stop timeout" when a waveform is stopped while traffic runs
 
-Status: fixed; root cause proven; tests added; verification results below.
+Status: fixed and verified (see Verification); unfinished items under "Known issues / future work".
 
 ## Root cause (with evidence)
 
@@ -118,3 +118,64 @@ best given in `on_release`, because `on_stop` also runs when the component is on
 started again. The reference `AppSource` does this. A stop whose running handler or timer hook
 does not return within the drain time (1 s) fails with `<instance>: stop given up: ...`; each
 instance counts both kinds in the run report (`stops_refused`, `stop_drain_timeouts`).
+
+## Verification (exact commands and results)
+
+Each symptom repeated 20 times on deployments built with `wf build --strict`:
+- `wf run <ref host_linux> --duration-ms 100` x20: 20/20 exit 1, no failed step, every instance
+  RELEASED, heap violations 0, verdict `app: stopped after N of 2000 PDUs returned (incomplete run)`.
+- Same on ref host_split x20: 20/20 same. Showcase host_split x20: 20/20 same, verdict
+  `Modem: stopped before every frame came back (incomplete run)`.
+- Ctrl+C (SIGINT after 1.5 s, `--set app.total_pdus=1000000`) on ref host_linux x20 and host_split
+  x20: 40/40 exit 130, no failed step, every instance RELEASED, verdict "incomplete run".
+- `wf run <ref host_linux> --cycle-component mac` x20: 20/20 component test passed (3 stops, 0
+  refused, 0 calls while stopped), no stop failure, all RELEASED. The run itself still fails
+  20/20 through the verdict (13x timed out, 7x PDUs lost): PDUs sent to the stopped MAC are
+  dropped by design and AppSource does not resend. That is the user logic's verdict, now
+  labelled correctly.
+- CORBA, client `--run-ms 300`: tests/sca_corba/test_sca_corba_orb.py
+  ::test_stop_and_release_while_the_traffic_runs passes (stop ok, releaseObject ok, all
+  RELEASED, verdict incomplete, heap 0). It was not repeated 20 times (see below).
+
+Suites (after the fix of the generated `<C>.handlers` check):
+- `pytest tests/native tests/tooling -q`: 400 passed, 2 skipped, 1 failed:
+  tests/tooling/test_transceiver_loopback.py::test_strobe_states_and_policy_in_the_run
+  (`xcvr tx_state == 2` at the end). It is a timing flake in code this work does not touch: 2
+  failures in 8 reruns of that file alone, passing otherwise.
+- Previously failing (relay_chain x3, heap_guard, field_ranges x2, streams, test_mutants) plus
+  the stop tests: `pytest tests/native/test_mutants.py test_end_to_end.py test_field_ranges.py
+  test_streams.py test_stop_under_traffic.py test_component_stop.py`: 60 passed, 1 skipped.
+  test_mutants failed for the same reason: the generated handlers test made AppSource's
+  `on_release` report "incomplete", and before the harness forgot verdicts between tests that
+  made test_AppSource exit 1.
+- `pytest tests/sca tests/sca_framework -q`: 961 passed.
+- `pytest tests/runtime -q`: all 11 pass across runs. Single failures seen in individual runs
+  were all in code this work does not touch, and each passed on rerun:
+  - test_remote_lock (another agent's test), not yet listed while it was being added;
+  - test_review02_local_freertos / test_conn_retarget_freertos, FreeRTOS simulator flakes.
+  The posix, ASan/UBSan and ThreadSanitizer configurations include the newly registered
+  test_component_stop, which passed.
+- `pytest tests/sca_corba -q`: 64 passed (including the 2 new tests in test_sca_corba_stop.py).
+- `wf test --strict`: PASS on ref_waveform host_linux, host_split and host_full, and on
+  sca_showcase host_linux and host_split. One host_linux attempt failed to build while
+  other agents were mid-edit (runtime wf_core.c, sca framework DomainRegistration.hpp); it
+  passed on retry.
+
+## Known issues / future work
+
+- The CORBA `--run-ms 300` symptom was checked by its automated test (and the refusal tests),
+  not by 20 manual repeats. ThreadSanitizer covered the runtime suite (test_component_stop);
+  a TSan build of a generated deployment running the timed runs and `--cycle-component` was
+  not done before the freeze.
+- `--cycle-component mac` on the reference waveform still fails its run: the stopped MAC drops
+  PDUs (documented gate behaviour) and AppSource neither resends nor tolerates a gap. A
+  resending AppSource (as the showcase Modem goes back after a stall) would make it pass. This
+  is a user-logic change, left out on purpose.
+- tests/native/fixtures (relay fixture) still use on_stop errors as their verdict; they were
+  left unchanged, and `test_end_to_end.py` still expects `failed_step == "stop"` for them.
+- buildsys.py still has its "the component declared the run failed during its tests" note. The
+  harness now forgets verdicts between tests (`wf_exit_code_forget_failures`), so the note
+  should no longer fire for generated harness tests. It is kept for test executables that do
+  not use the harness.
+- examples/transceiver_loopback XcvrLoopbackApp still reports "stopped before all checks ran"
+  in on_stop: `--cycle-component app` there would fail the run. That is not a stop failure.
