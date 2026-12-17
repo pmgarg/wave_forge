@@ -2801,6 +2801,29 @@
    ]
   },
   {
+   "id": "REV-04-m13",
+   "group": "REV",
+   "title": "Assistant cost: prompt caching shown to work, cached tokens and cost reported, robust provider HTTP client",
+   "source": "review 04, m13",
+   "owner": "integrator",
+   "checks": [
+    {
+     "type": "file",
+     "paths": [
+      "host/wf/agent/http_client.py",
+      "docs/review/wp/M13.md"
+     ]
+    },
+    {
+     "type": "cmd",
+     "slow": true,
+     "timeout": 1200,
+     "run": "python3 -m pytest tests/agent/test_agent_http.py tests/agent/test_agent_prompt_cache.py -q -p no:cacheprovider",
+     "expect": " passed"
+    }
+   ]
+  },
+  {
    "id": "SCA-28",
    "group": "SCA",
    "title": "WInnForum Transceiver, remaining software: strobed bursts, several channels, state machine and events, error policy, AGC, E-XCVR-01, generated range checks",

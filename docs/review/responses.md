@@ -40,11 +40,11 @@ Last update: 16 December 2026, 22:02 UTC (R11, R14, R25, F-27, n1, n4, n5, n6 an
 | 01 | 39 | 0 | 0 | 1 | 0 | 40 |
 | 02 | 30 | 1 | 0 | 1 | 0 | 32 |
 | 04 (blockers and majors) | 8 | 1 | 2 | 0 | 1 | 12 |
-| 04 (minors) | 12 | 1 | 0 | 0 | 0 | 13 |
+| 04 (minors) | 13 | 0 | 0 | 0 | 0 | 13 |
 | 04 (notes) | 4 | 0 | 0 | 5 | 0 | 9 |
 | 05 (sca) | 20 | 2 | 0 | 0 | 0 | 22 |
 | 05 (fpga) | 13 | 0 | 0 | 0 | 0 | 13 |
-| all | 126 | 5 | 2 | 7 | 1 | 141 |
+| all | 127 | 4 | 2 | 7 | 1 | 141 |
 <!-- /summary -->
 
 ## Review 01: new user walkthrough
@@ -173,7 +173,7 @@ REV-S1 and SCA-05 were run the same way at the same time: DONE.
 | m10 | FIXED | A-CODE-05 also finds a message pointer kept in a function-static variable | `tests/agent/test_agent_checks_code.py::test_code05_message_pointer_kept_in_a_function_static_variable` |
 | m11 | FIXED | `docs/status.md` numbers were rerun on 16 December from 18:00 UTC | `docs/status.md` "Test runs" |
 | m12 | FIXED | The generated CMake maps the build, `gen`, runtime and user directories to fixed names with `-ffile-prefix-map` (`-fdebug-prefix-map` and `-fmacro-prefix-map` when the compiler lacks it), set before the runtime is added so its objects get the same maps; `gen/sca`, `gen/sca/framework` and `gen/fpga/sim` inherit it, and the stand-alone `gen/sca_corba` project sets the same maps. The compile check of RTOS target sources (objects only, no product) is not covered | `host/wf/generators/native/templates/CMakeLists.txt.j2`, `host/wf/generators/sca_corba/templates/CMakeLists.txt.tmpl`; `tests/native/test_end_to_end.py::test_executable_does_not_contain_build_machine_paths` (`strings -a` of the `RelWithDebInfo` executable holds neither the output nor the repository path) |
-| m13 | PARTLY FIXED | Cost measured on the first live runs: about 2 US cents per question and 1.5 cents per draft with one hosted model through OpenRouter, about 0.18 dollars for seven runs (the seventh at 18:20 UTC: 3 steps, 33983 / 681 tokens, 0.0374). Prompt caching is not shown to work; the provider still uses `urllib` | `docs/plan/live-assistant-test.md` |
+| m13 | FIXED | Prompt caching works: requests keep a stable prefix (system prompt and sorted tools first), Anthropic-family models get `cache_control` breakpoints, OpenRouter runs carry a `session_id`; cached and written tokens and the cost are in `--json` usage, the usage line and the audit record (`WF_AGENT_PROMPT_CACHE=auto|on|off`). Measured live on 16 December: a follow-up question costs about a fifth of a cold one (0.0033 against 0.0176 US dollars); about 0.035 dollars spent on the measurements. The provider uses a new standard-library client (`host/wf/agent/http_client.py`): TLS always verified, `HTTPS_PROXY`/`NO_PROXY`, pooled connections, time budget, retries with backoff honouring Retry-After (`WF_AGENT_HTTP_RETRIES`) | `tests/agent/test_agent_http.py` (40), `tests/agent/test_agent_prompt_cache.py` (29 offline, 1 live with `WF_LIVE_LLM=1`); `docs/plan/live-assistant-test.md`; `docs/review/wp/M13.md` |
 
 ### Notes
 
