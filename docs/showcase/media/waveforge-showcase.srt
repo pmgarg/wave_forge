@@ -1,0 +1,191 @@
+1
+00:00:00,003 --> 00:00:14,904
+WaveForge: from a block diagram to a running SCA 4.1-aligned waveform on Linux, RTOS and FPGA.
+
+2
+00:00:14,905 --> 00:00:29,256
+Agenda: design in Studio, generate, read the code, build and test, the SCA layer, move to the RTOS.
+
+3
+00:00:29,871 --> 00:00:44,777
+A waveform is components on Linux, an RTOS, bare metal and an FPGA, joined by links through typed interfaces.
+
+4
+00:00:44,777 --> 00:01:01,593
+WaveForge generates the APIs, plumbing, threads, timers and static memory. You write only the core logic.
+
+5
+00:01:01,593 --> 00:01:16,153
+One JSON model is the single source of truth: Studio edits it, the wf compiler turns it into code.
+
+6
+00:01:16,770 --> 00:01:26,374
+Start in an empty folder and open Studio on a model file that does not exist yet.
+
+7
+00:01:26,374 --> 00:01:43,475
+Studio opens the template gallery. We create the SCA showcase radio.
+
+8
+00:01:43,475 --> 00:01:57,576
+Three blocks: radio device, modem and controller. Each link shows its interface style and its transport.
+
+9
+00:01:57,576 --> 00:02:11,576
+Types tab: the messages, and the three interface styles: push, request/reply and operations.
+
+10
+00:02:11,576 --> 00:02:30,025
+Inspector: per-instance values of string, struct and sequence properties, with kinds, units and ranges.
+
+11
+00:02:30,026 --> 00:02:39,578
+Deployment tab, host_linux: every instance is placed in one Linux process.
+
+12
+00:02:39,578 --> 00:02:52,330
+host_split puts the modem on the RTOS domain; the links that cross domains become shared-memory rings.
+
+13
+00:02:54,900 --> 00:03:02,502
+Generate runs the real wf compiler on the model and writes the generated tree.
+
+14
+00:03:02,502 --> 00:03:11,702
+Build compiles the generated code with the user code, with the heap guard linked.
+
+15
+00:03:11,702 --> 00:03:18,102
+Test runs the component tests, then the whole system as an acceptance run.
+
+16
+00:03:18,102 --> 00:03:31,573
+Run: 400 of 400 frames came back intact, heap guard 0 violations. Every link shows its counters.
+
+17
+00:03:32,170 --> 00:03:43,473
+The same flow on the command line: wf validate, wf deployments, wf generate.
+
+18
+00:03:43,477 --> 00:03:59,733
+common: messages and codecs. components: API and plumbing. processes: the static assembly.
+
+19
+00:03:59,733 --> 00:04:22,337
+tests, sca, sca/framework, sca_corba and docs. fpga/ appears when a part runs in the FPGA.
+
+20
+00:04:22,941 --> 00:04:33,596
+Modem.h, generated: the hooks the user implements.
+
+21
+00:04:33,597 --> 00:04:43,850
+The calls the user can make: zero-copy loan and commit, typed property getters and setters.
+
+22
+00:04:43,853 --> 00:04:51,255
+The user's hook file for Linux only forwards to the shared logic.
+
+23
+00:04:51,262 --> 00:05:08,720
+Modem_logic.h: the core logic, shared by the Linux and the RTOS implementation.
+
+24
+00:05:08,734 --> 00:05:22,284
+Generated assembly.c: every instance, context queue and message pool is static. No malloc.
+
+25
+00:05:22,903 --> 00:05:32,353
+wf build --strict links the heap guard into every executable.
+
+26
+00:05:32,353 --> 00:05:47,414
+wf test --strict: three component test programs, then system acceptance. RESULT: PASS.
+
+27
+00:05:48,004 --> 00:05:59,308
+SCA output: the SAD lists instances, connections and the assembly controller.
+
+28
+00:05:59,312 --> 00:06:12,170
+Each component also gets an SPD and a PRF; the PRF carries kinds, struct and sequence.
+
+29
+00:06:12,178 --> 00:06:33,841
+Generated IDL: each component interface inherits the SCA 4.1 CF interfaces; the model's operations become an IDL interface.
+
+30
+00:06:33,847 --> 00:06:49,950
+Modem_sca.hpp, generated: the C++ adapter of the modem, with its SCA port names, property ids and typed configure and query calls.
+
+31
+00:06:49,959 --> 00:07:11,566
+The Resource base class implements LifeCycle, ControllableInterface, PropertySet, TestableInterface and PortAccessor over the runtime.
+
+32
+00:07:11,593 --> 00:07:33,801
+The states are generated too: life-cycle checks in every call, and the device's operational, admin and usage states.
+
+33
+00:07:33,803 --> 00:07:58,618
+sca_demo, platform: the device manager deploys the board and the radio, registers with the domain manager and mounts its file system.
+
+34
+00:07:58,618 --> 00:08:15,478
+Install and create: capacity and affinity checks, events and log records, file services, the time service.
+
+35
+00:08:15,478 --> 00:08:33,338
+Every component through its SCA interfaces, a connection made at run time, and a test the model declares.
+
+36
+00:08:33,338 --> 00:08:46,947
+Start, traffic, stop, release and shut-down: well over 100 steps, every one OK, 0 heap violations.
+
+37
+00:08:46,951 --> 00:08:55,402
+The same adapters over CORBA: build the generated omniORB server and client.
+
+38
+00:08:55,406 --> 00:09:10,763
+sca_corba_client drives the life cycle over IIOP and reaches RESULT ok.
+
+39
+00:09:11,370 --> 00:09:22,825
+host_split: the same model and the same user code, with the modem placed on the RTOS.
+
+40
+00:09:22,825 --> 00:09:36,385
+The modem runs as FreeRTOS tasks in a second process. wf test --strict: PASS.
+
+41
+00:09:36,389 --> 00:09:57,901
+One core framework over two CPU domains: sca_split_demo drives the RTOS process over an RPMsg-style control link (host simulation).
+
+42
+00:09:57,904 --> 00:10:10,105
+Reference waveform, host_full: the PHY runs as generated RTL in Verilator. PASS.
+
+43
+00:10:10,702 --> 00:10:22,708
+Agent layer, optional and off by default: deterministic analysers, no language model.
+
+44
+00:10:22,711 --> 00:10:30,663
+A proposal, made through the tool kernel, moves the modem's receive handler to its own thread.
+
+45
+00:10:30,663 --> 00:10:44,164
+A-CODE-11 flags the state now shared across threads; apply is refused without acknowledgement.
+
+46
+00:10:44,769 --> 00:10:56,971
+Verified live: the test-suite count, and every generated descriptor against the SCA 4.1 DTDs.
+
+47
+00:10:56,975 --> 00:11:15,088
+Not claimed: compliance or certification, or hardware runs. Bare metal and C++ PMR run in host simulation; IRSA is not started.
+
+48
+00:11:15,090 --> 00:11:19,691
+WaveForge: from a block diagram to a running SCA 4.1-aligned waveform.

@@ -7,6 +7,9 @@ descriptors and documents. You write the logic: scheduler, routing, application.
 - Design: [docs/design.md](docs/design.md)
 - What has been built and run: [docs/status.md](docs/status.md)
 - User guide: [docs/user-guide.md](docs/user-guide.md)
+- Showcase: [video (11 min)](docs/showcase/media/waveforge-showcase.mp4),
+  [illustrated user guide (PDF)](docs/showcase/media/WaveForge-User-Guide.pdf),
+  [live demo run sheet](docs/showcase/demo-run-sheet.md)
 - Adding a board: [docs/board-packs.md](docs/board-packs.md)
 - Background: [research report](reports/SCA%20waveform%20framework%20architecture.md),
   [baseline review](reports/WaveForge%20baseline%20design%20review.md),

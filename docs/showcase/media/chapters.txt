@@ -1,0 +1,11 @@
+00:00 Title
+00:29 The problem and the idea
+01:16 Studio: design
+02:54 Studio: Generate, Build, Test, Run
+03:32 The generated tree
+04:22 The code
+05:22 Build and test
+05:48 The SCA layer
+09:11 Move to the RTOS
+10:10 Agent layer (optional)
+10:44 Verified, and not claimed

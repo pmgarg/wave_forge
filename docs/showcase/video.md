@@ -1,6 +1,6 @@
 # WaveForge showcase video
 
-`waveforge-showcase.mp4`: 11 min 20 s, 1600x900 H.264, AAC audio, captions burned in and also as
+[`waveforge-showcase.mp4`](media/waveforge-showcase.mp4): 11 min 20 s, 1600x900 H.264, AAC audio, captions burned in and also as
 `waveforge-showcase.srt`. Recorded on 17 December 2026 from the tag `showcase-final` (commit
 3972e70) with `scripts/showcase_video/make_video.sh OUT_DIR`. Every command shown was run for real
 at record time (`scripts/showcase_video/capture.py`); the terminal panels replay that output.
@@ -9,7 +9,10 @@ at record time (`scripts/showcase_video/capture.py`); the terminal panels replay
 - Narration: OpenRouter `openai/gpt-audio`, voice Cedar, 48 beats (646 s of speech); every clip
   transcribed back and compared with its script (0 differing words). No personal name is spoken or
   shown.
-- Not stored in the repository (52 MB); it is delivered with the showcase package.
+- In the repository: [`media/waveforge-showcase.mp4`](media/waveforge-showcase.mp4) (52 MB), with
+  [captions](media/waveforge-showcase.srt), [chapters](media/chapters.txt) and the
+  [illustrated user guide PDF](media/WaveForge-User-Guide.pdf). On GitHub, open the file and use
+  "View raw" or the download button to play it.
 
 ## Chapters
 
