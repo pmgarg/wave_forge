@@ -41,6 +41,10 @@ DIAGRAM_NAMES = ["01-system-overview", "02-architecture-blocks", "03-deployment-
                  "05-generated-structure", "06-sca-mapping", "07-agent-security"]
 AUTHOR = "Prateek Mohan Garg"
 FOOTER_TEXT = f"WaveForge User Guide — {AUTHOR}"
+# {{text KEY}} values read from the captures: the number of the last step of a numbered demo, or the last
+# number a pattern finds in a capture.
+STEP_COUNTS = {"sca_demo_steps": "sca_demo", "split_demo_steps": "split_demo"}
+LAST_NUMBERS = {"pmr_probe_violations": ("pmr_probe", r"heap violations (\d+)")}
 PLACEHOLDER = re.compile(r"\{\{(\w+)(?:\s+([^}]*))?\}\}")
 
 
@@ -77,9 +81,20 @@ class Guide:
     def text(self, key: str) -> str:
         if key == "version":
             return (self.caps / "version.txt").read_text().strip()
-        if key == "sca_demo_steps":
-            steps = re.findall(r"^\[\s*(\d+)\]", (self.caps / "sca_demo.txt").read_text(), re.M)
+        if key in STEP_COUNTS:
+            cid = STEP_COUNTS[key]
+            self.used.add(cid)
+            steps = re.findall(r"^\[\s*(\d+)\]", (self.caps / f"{cid}.txt").read_text(), re.M)
+            if not steps:
+                raise SystemExit(f"build_guide: no numbered step in capture '{cid}' for {{{{text {key}}}}}")
             return str(max(int(s) for s in steps))
+        if key in LAST_NUMBERS:
+            cid, pattern = LAST_NUMBERS[key]
+            self.used.add(cid)
+            found = re.findall(pattern, (self.caps / f"{cid}.txt").read_text())
+            if not found:
+                raise SystemExit(f"build_guide: '{pattern}' not found in capture '{cid}' for {{{{text {key}}}}}")
+            return found[-1]
         if key == "command_count":
             return str(len(self.index))
         if key == "image_count":
@@ -199,6 +214,8 @@ code { font-family: "DejaVu Sans Mono", "Liberation Mono", monospace; font-size:
 pre { background: #f6f8fa; border: 1px solid #d6dde6; border-left: 4px solid #1f6feb; border-radius: 4px;
       padding: 8px 10px; white-space: pre-wrap; word-break: break-word; font-size: 7.9pt; line-height: 1.38; }
 pre code { background: none; padding: 0; font-size: inherit; }
+pre.keep { break-inside: avoid; }
+p:has(+ table), p:has(+ pre.keep) { break-after: avoid; }
 table { border-collapse: collapse; width: 100%; font-size: 9pt; margin: 10px 0; break-inside: avoid; }
 th, td { border: 1px solid #cfd8e3; padding: 4px 7px; text-align: left; vertical-align: top; }
 th { background: #e8f0fb; }
@@ -227,6 +244,9 @@ a { color: #1559c7; text-decoration: none; }
 """
 
 
+KEEP_LINES = 32
+
+
 def body_html(md_text: str) -> tuple[str, list[tuple[int, str, str]]]:
     md_text = re.sub(r"\A---\n.*?\n---\n", "", md_text, flags=re.S)
     conv = markdown.Markdown(extensions=["tables", "fenced_code", "toc", "attr_list", "sane_lists"])
@@ -236,6 +256,10 @@ def body_html(md_text: str) -> tuple[str, list[tuple[int, str, str]]]:
     body = re.sub(r'<p>(<img alt="([^"]*)" src="([^"]*)" />)</p>',
                   lambda m: f'<p>{m.group(1)}</p>' + (f'<p class="figure">{m.group(2)}</p>' if "term-" not in m.group(3) else ""),
                   body)
+    # A code block of up to KEEP_LINES lines is not split across two pages; a longer one flows on.
+    body = re.sub(r"<pre>(.*?)</pre>",
+                  lambda m: (f'<pre class="keep">{m.group(1)}</pre>' if m.group(1).count("\n") <= KEEP_LINES
+                             else m.group(0)), body, flags=re.S)
     # Links to other Markdown files of the repository have no target outside it: name the file instead.
     body = re.sub(r'<a href="\.\./([\w.-]+\.md)">(.*?)</a>', r'\2 (<code>docs/\1</code>)', body)
     body = re.sub(r'<h1[^>]*>.*?</h1>', "", body, count=1)

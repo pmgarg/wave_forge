@@ -430,6 +430,45 @@ async function s08_sca(browser) {
   });
   await show("out/showcase/gen/sca/Modem.prf.xml", "prf", "xml");
   await s.beat("a2", async () => { await sleep(700); await focus("<struct id=\"framing\"", "</simplesequence>"); });
+  // The generated SCA interfaces, the C++ adapter, the life cycle and the states.
+  await p.evaluate(([t, x]) => window.stage.code(t, x, "c", "generated", true), ["out/showcase/gen/sca/idl/ScaShowcase.components.idl", read("comp_idl")]);
+  await s.beat("a2b", async () => {
+    await sleep(700);
+    await focus("interface Modem :", "interface Modem :");
+    await sleep(5200);
+    await show("out/showcase/gen/sca/idl/ModemMgmt.idl", "mgmt_idl", "c");
+    await sleep(400);
+    await focus("^\\s+interface ModemMgmt", "^\\s+};");
+  });
+  await show("out/showcase/gen/sca/components/Modem/Modem_sca.hpp", "modem_sca_hpp", "c");
+  await s.beat("a2c", async () => {
+    await sleep(600);
+    await focus("Modem_Resource implements", "over the runtime");
+    await sleep(3600);
+    await focus("// Port names", "PORT_MGMT_RESET_STATS");
+    await sleep(3200);
+    await focus("// Typed helpers", "query_status_text");
+  });
+  await show("out/showcase/gen/sca/include/wf_sca/Resource.hpp", "resource_hpp", "c");
+  await s.beat("a2d", async () => {
+    await sleep(600);
+    await focus("^class Resource : public CF::ComponentIdentifier", "public CF::PortAccessor \\{");
+    await sleep(3600);
+    await focus("// CF::LifeCycle\\.", "CF::Status releaseObject\\(\\)");
+    await sleep(4200);
+    await focus("CF::Status start\\(\\) noexcept", "CF::Status query\\(");
+  });
+  await show("out/showcase/gen/sca/src/Resource.cpp", "resource_cpp", "c");
+  await s.beat("a2e", async () => {
+    await sleep(600);
+    await focus("^CF::Status Resource::stop\\(\\)", "STOP_ERROR;");
+    await sleep(4200);
+    await focus("^bool Resource::propertiesLive", "^    return true;");
+    await sleep(3000);
+    await show("out/showcase/gen/sca/include/wf_sca/Device.hpp", "device_hpp", "c");
+    await sleep(400);
+    await focus("operationalState\\(\\) const", "usageState\\(\\) const");
+  });
   await term(p, "~/demo — bash");
   // DEMO-AUDIT: the sca_demo transcript told in four beats: platform, install and create, the
   // component interfaces, then start to shut-down. Each beat prints its part of the real output.

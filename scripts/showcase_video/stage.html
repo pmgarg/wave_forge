@@ -91,6 +91,7 @@
   .trow .sb { color: var(--dim); font-size: 16px; font-family: var(--mono); margin-left: 10px; }
   #treebody.focus .trow { opacity: .35; }
   #treebody.focus .trow.hl { opacity: 1; background: #17264a; }
+#codebody.wrap .ln .t { white-space: pre-wrap; overflow: visible; text-overflow: clip; }
 </style>
 </head>
 <body>
@@ -109,7 +110,7 @@ function show(id) {
 }
 
 // ------------------------------------------------------------------ syntax highlighting (C and XML)
-const C_KW = new Set("if else for while do return break continue switch case default static inline const void struct typedef enum sizeof extern union volatile goto".split(" "));
+const C_KW = new Set("if else for while do return break continue switch case default static inline const void struct typedef enum sizeof extern union volatile goto class public private protected virtual override final noexcept constexpr namespace using nullptr true false module interface readonly attribute oneway in out inout raises exception sequence".split(" "));
 const C_TY = /^(u?int(8|16|32|64)_t|bool|char|int|unsigned|float|double|size_t|wf_\w+|[A-Z][A-Za-z0-9]*(_t|_state|_config)?|Modem|Frame|atomic_\w+)$/;
 function hlC(line) {
   let out = "", i = 0;
@@ -191,8 +192,9 @@ window.stage = {
   },
 
   // Code view: a whole file with line numbers; focus(a, b) highlights lines a..b and scrolls to them.
-  code(title, text, kind, badge) {
+  code(title, text, kind, badge, wrap) {
     $("codeTitle").textContent = title;
+    $("codebody").classList.toggle("wrap", !!wrap);   // long lines wrap instead of being cut
     $("codeBadge").innerHTML = badge ? `<span class="badge ${badge === "generated" ? "b-gen" : "b-user"}">${badge}</span>` : "";
     const hl = kind === "xml" ? hlXML : hlC;
     const lines = text.replace(/\n$/, "").split("\n");
@@ -215,10 +217,12 @@ window.stage = {
     const body = $("codebody");
     body.classList.add("focus");
     for (const r of document.querySelectorAll("#codeinner .ln")) { const n = +r.dataset.n; r.classList.toggle("hl", n >= a && n <= b); }
-    const rowH = document.querySelector("#codeinner .ln").getBoundingClientRect().height;
+    // Row positions, not a uniform row height: wrapped lines are taller.
+    const rows = document.querySelectorAll("#codeinner .ln");
+    const top = (n) => rows[n - 1].offsetTop;
     const viewH = body.getBoundingClientRect().height;
-    const mid = ((a + b) / 2 - 1) * rowH + 10;
-    const total = document.querySelectorAll("#codeinner .ln").length * rowH + 20;
+    const mid = (top(a) + top(b) + rows[b - 1].offsetHeight) / 2;
+    const total = top(rows.length) + rows[rows.length - 1].offsetHeight + 20;
     const y = Math.max(0, Math.min(total - viewH, mid - viewH / 2));
     $("codeinner").style.transform = `translateY(${-y}px)`;
   },

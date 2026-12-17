@@ -3,11 +3,14 @@
 
     python3 scripts/guide/shots.py WORK_DIR IMAGE_DIR
 
-Starts three Studio services on free loopback ports, the way `wf studio MODEL` does:
+Starts six Studio services on free loopback ports, the way `wf studio MODEL` does:
   A  WORK_DIR/studio/my_waveform/model.json  (does not exist yet: the template gallery)
   B  WORK_DIR/studio/radio/model.json         (does not exist yet: the SCA showcase template)
   C  WORK_DIR/studio/ref/model.json           (the reference waveform with its user code and one pending
                                                proposal that needs the shared-state acknowledgement)
+  D  WORK_DIR/studio/pmr/model.json           (examples/cpp_pmr_demo: a C++ component with std::pmr)
+  E  WORK_DIR/studio/bm/model.json            (examples/ref_waveform/baremetal: a bare-metal domain)
+  F  WORK_DIR/studio/stream/model.json        (tests/native/fixtures/stream: a stream interface)
 then drives them with scripts/guide/shots.cjs (Node Playwright, headless Chromium, 1440x900 at 2x).
 Writes WORK_DIR/shots.json with the result of the browser script.
 """
@@ -25,6 +28,8 @@ from wf import service as studio_service
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = Path(__file__).with_name("shots.cjs")
+# Models of the repository the later screenshots open as they are (model and user code copied).
+COPIES = {"pmr": "examples/cpp_pmr_demo", "bm": "examples/ref_waveform/baremetal", "stream": "tests/native/fixtures/stream"}
 SPLIT = {"component": "MacScheduler", "implementation": "linux_c", "port": "from_app", "context": "from_app_ctx",
          "create_context": {"priority": 50, "stack_bytes": 65536}}
 
@@ -45,9 +50,13 @@ def main() -> int:
         (root / name).mkdir(parents=True)
     shutil.copyfile(REPO / "examples/ref_waveform/model.json", root / "ref/model.json")
     shutil.copytree(REPO / "examples/ref_waveform/user", root / "ref/user")
+    for name, src in COPIES.items():
+        (root / name).mkdir(parents=True)
+        shutil.copyfile(REPO / src / "model.json", root / name / "model.json")
+        shutil.copytree(REPO / src / "user", root / name / "user")
     images.mkdir(parents=True, exist_ok=True)
 
-    servers = [serve(root / "my_waveform/model.json"), serve(root / "radio/model.json"), serve(root / "ref/model.json")]
+    servers = [serve(root / name / "model.json") for name in ["my_waveform", "radio", "ref", *COPIES]]
     try:
         # The proposal shown by service C is made outside the canvas (command line or assistant).
         # Turn the agent layer on for C, as the "AI" switch in the toolbar does; the Proposals panel needs it.
@@ -59,7 +68,7 @@ def main() -> int:
         from wf.agent.tools import ToolKernel
         proposal = ToolKernel(root / "ref/model.json", cppcheck="off").call("set_handler_context", SPLIT)
         urls = [s.url for s, _ in servers]
-        proc = subprocess.run(["node", str(SCRIPT), *urls, proposal["id"], str(images)], capture_output=True,
+        proc = subprocess.run(["node", str(SCRIPT), *urls[:3], proposal["id"], str(images), *urls[3:]], capture_output=True,
                               text=True, timeout=2400, check=False, cwd=REPO)
     finally:
         for server, thread in servers:

@@ -306,7 +306,7 @@ typedef enum { WF_OVF_RETURN_FULL = 0, WF_OVF_DROP_NEW, WF_OVF_DROP_OLDEST, WF_O
  * LOCAL_QUEUE: the handler runs later in dst_ctx. REMOTE: the frame goes to a transport. */
 typedef enum { WF_CONN_DIRECT = 0, WF_CONN_LOCAL_QUEUE, WF_CONN_REMOTE } wf_conn_kind;
 
-/* FIX-RT R15: 768 (was 640) leaves room to grow; in use: 640 bytes on 64-bit hosts (the
+/* 768 (was 640) leaves room to grow; in use: 640 bytes on 64-bit hosts (the
  * REMOTE sending mutex is 160 of them), 592 on Cortex-R5. A compile-time size only: the
  * runtime and the code that declares connections are built from the same wf.h; frames,
  * shared memory and WF_RUNTIME_ABI do not change. */
@@ -425,7 +425,7 @@ void wf_ingress_get_stats(const wf_ingress *in, wf_ingress_stats *out);
 /* ---- components (SCA-shaped) ------------------------------------------ */
 /* Allocation-kind properties per component whose capacity the manager can track. */
 #define WF_CAPACITY_SLOTS 16u
-/* SCA-FINAL (S-06): the built-in capacity of a device that has no integer allocation property of
+/* The built-in capacity of a device that has no integer allocation property of
  * its own. Its total is the number of distinct component instances that the connection table
  * (wf_app.connections) connects to the device; it takes the capacity slot after the device's
  * allocation properties. wf_app_allocate_capacity / wf_app_deallocate_capacity and
@@ -509,7 +509,7 @@ typedef struct {
     bool connected;                 /* owned by the manager */
 } wf_connection;
 
-/* FIX-SCA S-08: one port of a component in this process (wf_app.ports, static, generated).
+/* One port of a component in this process (wf_app.ports, static, generated).
  * A uses port with a local sending connection can be connected at run time to any provides
  * port of the same interface in this process (wf_app_connect_ports below). */
 typedef struct {
@@ -538,10 +538,10 @@ typedef struct {
     /* owned by the manager: the verdict of the run, see wf_app_report_result */
     uint32_t result;
     char result_reason[WF_RESULT_REASON_MAX];
-    /* FIX-SCA S-08 (appended; zero = no table): the ports of this process's components */
+    /* the ports of this process's components (appended; zero = no table) */
     const wf_port_entry *ports;
     uint32_t port_count;
-    /* SCA-LAST (appended; zero = no table): the execution contexts of this process's components,
+    /* appended (zero = no table): the execution contexts of this process's components,
      * each named "<instance>.<context>" (wf_context_config.name); see wf_app_set_exec_options */
     wf_context *const *contexts;
     uint32_t context_count;
@@ -560,7 +560,7 @@ bool wf_app_stop_requested(const wf_app *app);
  * (Linux) or duration_ms elapses (0 = no limit).
  *
  * Termination signals (hosted targets): wf_runtime_init() catches SIGINT and SIGTERM, and
- * SIGQUIT the same way (the AEP stop signal, SCA167 / SCA314; added by WP-B). The
+ * SIGQUIT the same way (the AEP stop signal, SCA167 / SCA314). The
  * first one only records the request, which wf_app_wait and wf_transport_wait_ready
  * observe, so that the program stops in order. If the program is still alive when another
  * SIGINT or SIGTERM arrives one second or more after the first, that signal ends the
@@ -640,7 +640,7 @@ bool wf_conn_enabled(const wf_conn *conn);
  * every entry, wf_app_release disconnects every entry; in between:
  *   wf_app_connect     WF_OK, also when already connected. WF_INVALID: unknown id.
  *                      WF_STATE: an end that lives in this process is not initialised, or
- *                      (FIX-SCA S-08) its sending connection is connected elsewhere at run
+ *                      its sending connection is connected elsewhere at run
  *                      time (wf_app_connect_ports); disconnect that first.
  *   wf_app_disconnect  WF_OK, also when already disconnected. WF_INVALID: unknown id.
  * With conn == NULL (only the receiving end is here) only `connected` is recorded:
@@ -649,7 +649,7 @@ wf_connection *wf_app_find_connection(wf_app *app, const char *connection_id);
 wf_status wf_app_connect(wf_app *app, const char *connection_id);
 wf_status wf_app_disconnect(wf_app *app, const char *connection_id);
 
-/* ---- FIX-SCA S-08: connections made at run time ------------------------- */
+/* ---- Connections made at run time ------------------------- */
 /* A uses port that has a local sending connection (wf_port_entry.conn, kind LOCAL_QUEUE or
  * DIRECT) can be pointed at another provides port of the same interface in this process.
  * No storage is added: the uses port's own connection (its pool, its queue depth and
@@ -731,7 +731,7 @@ wf_status wf_app_component_initialize(wf_app *app, const char *identifier);
 /* The state as the manager last recorded it; callable from any thread and from handlers. */
 wf_lifecycle_state wf_component_state(const wf_component *component);
 bool wf_component_running(const wf_component *component);   /* state is WF_STATE_RUNNING */
-/* STOP-BUG hook: the last stop of the component failed (it is RUNNING and may be released). */
+/* The last stop of the component failed (it is RUNNING and may be released). */
 bool wf_component_stop_failed(const wf_component *component);
 wf_status wf_app_component_start(wf_app *app, const char *identifier);
 wf_status wf_app_component_stop(wf_app *app, const char *identifier);
@@ -751,21 +751,21 @@ typedef enum { WF_OPER_ENABLED = 0, WF_OPER_DISABLED = 1 } wf_operational_state;
  *               operational state DISABLED. WF_INVALID: unknown component or property,
  *               or not an integer allocation property. WF_EXHAUSTED: the property is
  *               beyond the first WF_CAPACITY_SLOTS allocation properties.
- *               SCA-FINAL: WF_USERS_CAPACITY_ID is accepted for a device without an integer
+ *               WF_USERS_CAPACITY_ID is accepted for a device without an integer
  *               allocation property (see its definition), WF_INVALID for any other component.
  *   deallocate  WF_OK. WF_ERR_CAPACITY: more than is allocated, nothing changed.
  *               Allowed in every admin state.
  * Releasing the component clears its allocations. */
 wf_status wf_app_allocate_capacity(wf_app *app, const char *identifier, const char *prop, uint64_t amount);
 wf_status wf_app_deallocate_capacity(wf_app *app, const char *identifier, const char *prop, uint64_t amount);
-/* SCA-FINAL: the total of an allocation property (or of WF_USERS_CAPACITY_ID) as allocate counts it.
+/* The total of an allocation property (or of WF_USERS_CAPACITY_ID) as allocate counts it.
  * WF_INVALID: unknown component or property, or not an integer allocation property. */
 wf_status wf_app_capacity_total(wf_app *app, const char *identifier, const char *prop, uint64_t *total);
-/* SCA-LAST: the amount allocated now of the same capacity (what allocate has handed out and
+/* The amount allocated now of the same capacity (what allocate has handed out and
  * deallocate not yet taken back). Same WF_INVALID cases as wf_app_capacity_total. */
 wf_status wf_app_capacity_used(wf_app *app, const char *identifier, const char *prop, uint64_t *used);
 
-/* ---- SCA-LAST: execute options of a component instance ---------------------- */
+/* ---- Execute options of a component instance ---------------------- */
 /* STACK_SIZE and PRIORITY for every context of `identifier` (wf_app.contexts whose name starts with
  * "<identifier>."), before the threads start. The SPD gives one stacksize (the largest stack of the
  * instance's contexts) and one priority (the highest), so the options move those and the other
@@ -831,7 +831,7 @@ typedef struct {
     uint32_t requested_cpus;          /* wf_context_config.affinity_count; 0 = no affinity asked */
     uint32_t effective_cpus;          /* CPUs the context may run on; 0 = unknown */
     wf_sched_result affinity_result;
-    uint32_t requested_stack_bytes;   /* SCA-LAST (appended): wf_context_config.stack_bytes, or the
+    uint32_t requested_stack_bytes;   /* appended: wf_context_config.stack_bytes, or the
                                        * value wf_context_set_exec set */
 } wf_context_sched;
 wf_status wf_context_get_sched(const wf_context *ctx, wf_context_sched *out);
@@ -842,7 +842,7 @@ size_t wf_context_sched_str(const wf_context *ctx, char *buf, size_t cap);
 const char *wf_sched_policy_str(wf_sched_policy policy);   /* "OTHER", "FIFO", "RR", "RTOS" */
 const char *wf_sched_result_str(wf_sched_result result);   /* "applied", "not enabled", ... */
 
-/* ---- contexts: stack size and priority as execute options (SCA-LAST) -------- */
+/* ---- contexts: stack size and priority as execute options -------- */
 /* SCA 4.1 STACK_SIZE and PRIORITY (3.1.3.4.1.6.3.6 / .7; SCA75, SCA224, SCA226) take effect on a
  * context before its thread starts. The limits are the model's (schemas/model.schema.json). */
 #define WF_CONTEXT_STACK_MIN 1024u
@@ -1001,13 +1001,13 @@ typedef enum { WF_RESULT_NONE = 0, WF_RESULT_OK = 1, WF_RESULT_FAILED = 2 } wf_r
 void wf_app_report_result(wf_app *app, bool ok, const char *reason);
 wf_run_result wf_app_result(wf_app *app, char *reason, size_t cap);
 int wf_exit_code(int wf_main_result);
-/* STOP-BUG hook: forget that a failure was reported in this process, so that wf_exit_code no
+/* Forget that a failure was reported in this process, so that wf_exit_code no
  * longer turns it into exit status 1. For component test harnesses only, between tests: a
  * component test has no run to judge, and a verdict reported by the component under test
  * (checked with wf_app_result) must not fail the test executable. */
 void wf_exit_code_forget_failures(void);
 
-/* ---- WP-B: events (SCA 4.1 3.1.2.2) --------------------------------------- */
+/* ---- Events (SCA 4.1 3.1.2.2) --------------------------------------- */
 /* Static in-process event channels with the push model (src/wf_event.c). IDM_Channel and
  * ODM_Channel always exist (SCA3). A consumer is a callback; wf_event_push calls every
  * consumer of the channel synchronously in the caller's thread (outside the internal lock,
@@ -1094,7 +1094,7 @@ wf_state_change wf_state_change_of_admin(wf_admin_state state);
 wf_state_change wf_state_change_of_operational(wf_operational_state state);
 wf_state_change wf_state_change_of_usage(wf_usage_state state);
 
-/* ---- WP-B: lightweight log service (SCA 4.1 3.1.2.1) ----------------------- */
+/* ---- Lightweight log service (SCA 4.1 3.1.2.1) ----------------------- */
 /* A static bounded ring of log records (src/wf_logsvc.c), shaped after the operations of
  * the OMG Lightweight Log Service. Levels are the OMG LogLevel values. Any thread, no
  * allocation. PRODUCER_LOG_LEVEL: a record whose level is not enabled for its producer id

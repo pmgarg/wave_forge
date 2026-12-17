@@ -24,6 +24,16 @@ REPO = Path(__file__).resolve().parents[2]
 SHOWN_ROOT = "~/wave_forge"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
+# A sca_demo run filtered to the steps whose title matches PATTERN, each with its detail lines.
+SHOW_STEPS = "{out}/build/sca/framework/sca_demo --quiet | awk '/^[[]/ {{ show = /{pattern}/ }} show'"
+# Struct and sequence factory parameters for RadioDevice in my_factory/ (a copy of the showcase); setup_trouble().
+FACTORYPARAMS = [
+    {"id": "cal", "type": "struct", "access": "readonly", "kinds": ["factoryparam"], "description": "Calibration",
+     "fields": [{"id": "gain", "type": "u8", "default": 3}, {"id": "mode", "type": "string", "max_length": 4, "default": "AUTO"}]},
+    {"id": "hops", "type": "sequence", "elem": "u16", "max_count": 3, "default": [5, 6], "access": "readonly",
+     "kinds": ["factoryparam"], "range": {"min": 1, "max": 9}, "description": "Hop indices"},
+]
+
 # (id, command as printed in the guide, expected exit code, timeout s)
 STEPS: list[tuple[str, str, int, int]] = [
     ("version", "wf --version", 0, 60),
@@ -49,14 +59,53 @@ STEPS: list[tuple[str, str, int, int]] = [
     ("test_showcase", "wf test out/showcase --strict", 0, 900),
     ("sca_demo", "out/showcase/build/sca/framework/sca_demo", 0, 300),
     ("sca_demo_quiet", "out/showcase/build/sca/framework/sca_demo --quiet", 0, 300),
+    ("cycle_radio", "wf run out/showcase --cycle-component radio", 0, 300),
+    # Framework services as sca_demo shows them: the steps whose title matches, with their detail lines.
+    ("fw_exec", SHOW_STEPS.format(out="out/showcase", pattern="SCA75|SCA226|SCA287|threads run"), 0, 300),
+    ("fw_users", SHOW_STEPS.format(out="out/host_linux", pattern="wf[.]users"), 0, 300),
+    ("fw_factory_gen", "wf generate my_factory/model.json --deployment host_linux --out out/my_factory", 0, 300),
+    ("fw_factory_build", "wf build out/my_factory --strict", 0, 900),
+    ("fw_factory_dcd", "sed -n '/<componentfactoryproperties>/,/<[/]componentfactoryproperties>/p' "
+                       "out/my_factory/gen/sca/host_sim_apu.dcd.xml", 0, 30),
+    ("fw_factory", SHOW_STEPS.format(out="out/my_factory", pattern="factoryparam"), 0, 300),
+    ("fw_events", SHOW_STEPS.format(out="out/showcase", pattern="_Channel|log service|PRODUCER_LOG_LEVEL"), 0, 300),
+    ("fw_files", SHOW_STEPS.format(out="out/showcase", pattern="FileManager|fileMgr|createFileSystem"), 0, 300),
+    ("fw_time", SHOW_STEPS.format(out="out/showcase", pattern="TimeService"), 0, 300),
     ("corba_cmake", "cmake -S out/showcase/gen/sca_corba -B out/showcase/build-corba -G Ninja \\\n"
                     "      -DWF_RUNTIME_DIR=$PWD/runtime -DWF_USER_DIR=$PWD/examples/sca_showcase/user -DWF_STRICT=ON", 0, 600),
     ("corba_build", "cmake --build out/showcase/build-corba --target scashowcase_corba_server sca_corba_client", 0, 1200),
     # corba_client and corba_server are run together by run_corba() below.
+    # Two CPU domains under one core framework; split_rpu and split_demo are run together by run_split().
+    ("gen_showcase_split", "wf generate examples/sca_showcase/model.json --deployment host_split --out out/showcase_split", 0, 300),
+    ("test_showcase_split", "wf test out/showcase_split --strict", 0, 1200),
+    ("run_showcase_split_sca", "wf run out/showcase_split --sca", 0, 300),
     ("gen_split", "wf generate examples/ref_waveform/model.json --deployment host_split --out out/host_split", 0, 300),
     ("test_split", "wf test out/host_split --strict", 0, 1200),
     ("gen_full", "wf generate examples/ref_waveform/model.json --deployment host_full --out out/host_full", 0, 300),
     ("test_full", "wf test out/host_full --strict", 0, 1800),
+    # Bare metal: the superloop executive as a host process.
+    ("gen_bm", "wf generate examples/ref_waveform/baremetal/model.json --deployment host_baremetal --out out/host_baremetal", 0, 300),
+    ("test_bm", "wf test out/host_baremetal --strict", 0, 1200),
+    ("bm_readme", "grep -A4 'On a bare-metal domain' out/host_baremetal/gen/README.md", 0, 30),
+    ("gen_bm_full", "wf generate examples/ref_waveform/baremetal/model.json --deployment host_baremetal_full "
+                    "--out out/host_baremetal_full", 0, 300),
+    ("test_bm_full", "wf test out/host_baremetal_full --strict", 0, 1800),
+    # C++ components with std::pmr.
+    ("pmr_logic", "grep -n 'mr()\\|reserve\\|std::pmr::' examples/cpp_pmr_demo/user/Stats/Stats_logic.hpp", 0, 30),
+    ("gen_pmr", "wf generate examples/cpp_pmr_demo/model.json --deployment host_linux --out out/pmr", 0, 300),
+    ("test_pmr", "wf test out/pmr --strict", 0, 1200),
+    ("pmr_probe", "wf run out/pmr --set stats.heap_probe=true", 1, 300),
+    ("gen_pmr_split", "wf generate examples/cpp_pmr_demo/model.json --deployment host_split --out out/pmr_split", 0, 300),
+    ("test_pmr_split", "wf test out/pmr_split --strict", 0, 1200),
+    # Transceiver (TS-0008-aligned) and time service (TS-3004-aligned).
+    ("gen_xcvr", "wf generate examples/transceiver_loopback/model.json --deployment host_linux --out out/xcvr", 0, 300),
+    ("test_xcvr", "wf test out/xcvr --strict", 0, 1200),
+    ("xcvr_app", "grep -h '^app:' out/xcvr/run/*/apu_main.stdout", 0, 30),
+    ("xcvr_props", "wf run out/xcvr | grep -o -E '\\b(rx_packet_length|rx_packets|packets_ok|stamp_errors|events_seen)=[^,]+'", 0, 300),
+    ("xcvr_channel", "out/xcvr/build/sca/framework/sca_demo --quiet | grep -E 'XcvrEventChannel|event-channel connection'", 0, 300),
+    ("gen_xcvr_fpga", "wf generate examples/transceiver_loopback/model.json --deployment host_fpga --out out/xcvr_fpga", 0, 300),
+    ("test_xcvr_fpga", "wf test out/xcvr_fpga --strict", 0, 1800),
+    ("xcvr_pl_time", "grep -h -o -E '\"time_(coupling|source)\": \"[a-z_]+\"' out/xcvr_fpga/run/*/pl_sim.stdout", 0, 30),
     ("pack_list", "wf pack list", 0, 60),
     ("pack_show", "wf pack show zcu102", 0, 60),
     ("gen_zcu102", "wf generate examples/ref_waveform/model.json --deployment zcu102 --out out/zcu102", 0, 300),
@@ -107,6 +156,13 @@ def setup_trouble(ws: Path, step: str) -> None:
         mac["ports"][0]["direction"] = "inbound"          # schema: provides | uses
         mac["properties"][0]["type"] = "uint32"           # schema: u32, ...
         (broken / "model.json").write_text(json.dumps(model, indent=2) + "\n")
+    elif step == "fw_factory_gen":
+        shutil.copytree(ws / "examples/sca_showcase", ws / "my_factory", dirs_exist_ok=True)
+        path = ws / "my_factory/model.json"
+        model = json.loads(path.read_text())
+        radio = next(c for c in model["components"] if c["id"] == "RadioDevice")
+        radio["properties"] += FACTORYPARAMS
+        path.write_text(json.dumps(model, indent=2) + "\n")
     elif step == "t_hook_gen":
         shutil.copytree(ws / "examples/ref_waveform", ws / "my_change", dirs_exist_ok=True)
         path = ws / "my_change/model.json"
@@ -168,6 +224,37 @@ def run_corba(ws: Path, caps: Path, index: dict) -> bool:
     return client.returncode == 0 and server.returncode == 0
 
 
+def run_split(ws: Path, caps: Path, index: dict) -> bool:
+    """Start the RTOS-simulator process under --control, run sca_split_demo against it, keep both outputs.
+    The run id is unique to this build, so another run on the same host does not share its links."""
+    run_id = f"guide{os.getpid()}"
+    env = dict(os.environ, WF_HOME=str(REPO), WF_RUN_ID=run_id, TERM="dumb", NO_COLOR="1")
+    rpu_cmd = f"WF_RUN_ID={run_id} out/showcase_split/build/wf_rpu_main --control &      # waits for the framework"
+    demo_cmd = f"WF_RUN_ID={run_id} out/showcase_split/build/sca/framework/sca_split_demo"
+    start = time.monotonic()
+    rpu = subprocess.Popen(["out/showcase_split/build/wf_rpu_main", "--control"], cwd=ws, env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    time.sleep(0.3)
+    try:
+        demo = subprocess.run(["out/showcase_split/build/sca/framework/sca_split_demo"], cwd=ws, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300, check=False)
+        demo_code, demo_out = demo.returncode, demo.stdout
+    except subprocess.TimeoutExpired as exc:
+        demo_code, demo_out = 124, f"{exc.stdout or ''}\n(timed out after 300 s)"
+    try:
+        rpu_out, _ = rpu.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        rpu.terminate()
+        rpu_out, _ = rpu.communicate(timeout=30)
+    took = time.monotonic() - start
+    (caps / "split_demo.txt").write_text(clean(demo_out, ws))
+    (caps / "split_rpu.txt").write_text(clean(rpu_out, ws))
+    index["split_rpu"] = {"cmd": rpu_cmd, "exit": rpu.returncode, "seconds": round(took, 1)}
+    index["split_demo"] = {"cmd": demo_cmd, "exit": demo_code, "seconds": round(took, 1)}
+    print(f"  split_demo        exit {demo_code}  rpu exit {rpu.returncode}", flush=True)
+    return demo_code == 0 and rpu.returncode == 0
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
@@ -189,6 +276,8 @@ def main() -> int:
             bad.append(step)
         if step == "corba_build" and code == 0 and not run_corba(ws, caps, index):
             bad.append("corba_client")
+        if step == "test_showcase_split" and code == 0 and not run_split(ws, caps, index):
+            bad.append("split_demo")
     (caps / "index.json").write_text(json.dumps(index, indent=2) + "\n")
     if bad:
         print(f"capture: unexpected exit codes: {', '.join(bad)}", file=sys.stderr)

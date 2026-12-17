@@ -1,9 +1,11 @@
 // Studio screenshots for the illustrated user guide (docs/guide/user-guide-illustrated.md).
 //
-//   node shots.cjs <url A> <url B> <url C> <proposal id> <image dir>
+//   node shots.cjs <url A> <url B> <url C> <proposal id> <image dir> <url D> <url E> <url F>
 //
 // Driven by scripts/guide/shots.py. A is an empty folder (template gallery, then a waveform of your own),
-// B an empty folder for the SCA showcase template, C the reference waveform with one pending proposal.
+// B an empty folder for the SCA showcase template, C the reference waveform with one pending proposal,
+// D examples/cpp_pmr_demo (a C++ component), E examples/ref_waveform/baremetal (a bare-metal domain),
+// F the stream-interface model of tests/native/fixtures/stream.
 // The flow follows tests/studio/browser_walkthrough.cjs; each picture marks the control the guide
 // describes with a red box drawn over the page (an overlay, the UI itself is not changed).
 // Prints one JSON object: {"ok": bool, "shots": [...], "texts": {...}, "failure": "..."}.
@@ -12,7 +14,7 @@
 const { chromium } = require("playwright");
 const path = require("node:path");
 
-const [urlA, urlB, urlC, proposalId, imgDir] = process.argv.slice(2);
+const [urlA, urlB, urlC, proposalId, imgDir, urlPmr, urlBm, urlStream] = process.argv.slice(2);
 const shots = [];
 const texts = {};
 const JOB_TIMEOUT = 600000;
@@ -48,6 +50,8 @@ async function main() {
   };
 
   // Red boxes over the controls being described. Each box is a fixed overlay at the element's rectangle.
+  // The label sits above the box; with inset = true the box is drawn inside the element and the label in
+  // its top-left corner, with inset = "right" the box is the element's and the label in its top-right corner.
   const mark = async (locators, labels = [], inset = false) => {
     await unmark();
     const rects = [];
@@ -59,7 +63,7 @@ async function main() {
         // Inside the viewport; inset boxes are drawn inside the element so neighbours do not overlap.
         const x = Math.max(b.x, 0), y = Math.max(b.y, 0);
         const r = { x, y, width: Math.min(b.x + b.width, 1440) - x, height: Math.min(b.y + b.height, 900) - y };
-        rects.push(inset ? { x: r.x + 10, y: r.y + 10, width: r.width - 20, height: r.height - 20 } : r);
+        rects.push(inset === true ? { x: r.x + 10, y: r.y + 10, width: r.width - 20, height: r.height - 20 } : r);
       }
     }
     await page.evaluate(([rs, ls, ins]) => {
@@ -75,7 +79,8 @@ async function main() {
           const tag = document.createElement("span");
           tag.textContent = ls[i];
           Object.assign(tag.style, {
-            position: "absolute", left: ins ? "6px" : "-3px", top: ins ? "6px" : "-24px", background: "#e0132b", color: "#fff",
+            position: "absolute", left: ins === "right" ? "auto" : ins ? "6px" : "-3px", right: ins === "right" ? "6px" : "auto",
+            top: ins ? "6px" : "-24px", background: "#e0132b", color: "#fff",
             font: "600 12px/18px system-ui, sans-serif", padding: "1px 7px", borderRadius: "4px", whiteSpace: "nowrap",
           });
           d.appendChild(tag);
@@ -401,6 +406,59 @@ async function main() {
     expect(!(await tid("proposal-apply").isDisabled()), "Apply is enabled once the box is ticked");
     await mark([tid("proposal-accept-shared"), tid("proposal-apply")], ["ticked", "Apply enabled"]);
     await save("studio-27-proposal-acknowledged.png", { region: [tid("bottom-panel")], pad: 0 });
+
+    // ---------------------------------------------------------------- D: a C++ component with std::pmr
+    page = await context.newPage();
+    page.on("dialog", (d) => d.dismiss().catch(() => undefined));
+    await page.goto(urlPmr, { waitUntil: "load" });
+    await tid("node-stats").waitFor({ timeout: 20000 });
+    await waitCount("count-errors", 0);
+    await tid("edit-component-Stats").click();
+    await tid("component-dialog").waitFor({ timeout: 10000 });
+    await tid("impl-cpp-linux_cpp").waitFor({ timeout: 10000 });
+    // The implementations at the top of the dialog body, with their heading.
+    await tid("impl-linux_cpp").evaluate((el) => {
+      el.scrollIntoView({ block: "start" });
+      let sc = el.parentElement;
+      while (sc && sc.scrollHeight <= sc.clientHeight + 1) sc = sc.parentElement;
+      if (sc) sc.scrollTop -= 64;
+    });
+    await settle();
+    texts.pmr_card = await tid("impl-cpp-linux_cpp").innerText();
+    await mark([tid("impl-cpp-linux_cpp"), tid("impl-cpp-rtos_cpp")], ["Linux: pool arena", "RTOS: monotonic arena"], "right");
+    await save("studio-28-pmr-cpp-editor.png", { element: tid("component-dialog") });
+    await page.keyboard.press("Escape");
+
+    // ---------------------------------------------------------------- E: a bare-metal domain
+    page = await context.newPage();
+    page.on("dialog", (d) => d.dismiss().catch(() => undefined));
+    await page.goto(urlBm, { waitUntil: "load" });
+    await tid("node-mac").waitFor({ timeout: 20000 });
+    await waitEdges(4);
+    await waitCount("count-errors", 0);
+    await tid("deployment-select").selectOption("host_baremetal");
+    await tid("fit-view").click();
+    await settle(1200);
+    await tid("tab-deployment").click();
+    await tid("deployment-panel").waitFor();
+    await settle();
+    texts.bm_placement = await tid("placement-mac").innerText();
+    await mark([tid("node-mac"), tid("placement-mac"), tid("diagnostic").first()], ["MacScheduler on the bare-metal domain"]);
+    await save("studio-29-baremetal-deployment.png");
+
+    // ---------------------------------------------------------------- F: a stream interface
+    page = await context.newPage();
+    page.on("dialog", (d) => d.dismiss().catch(() => undefined));
+    await page.goto(urlStream, { waitUntil: "load" });
+    await tid("node-radio").waitFor({ timeout: 20000 });
+    await waitEdges(2);
+    await tid("tab-types").click();
+    await tid("interface-stream-RxIq").waitFor({ timeout: 10000 });
+    await tid("interface-stream-RxIq").scrollIntoViewIfNeeded();
+    await settle();
+    texts.stream_message = await tid("interface-stream-message-RxIq").innerText();
+    await mark([tid("edge-label-c_iq"), tid("interface-style-RxIq"), tid("interface-stream-RxIq")], ["ci16, 64 samples per block, 1.92 MHz"]);
+    await save("studio-30-stream-interface.png");
 
     process.stdout.write(JSON.stringify({ ok: true, shots, texts, names }) + "\n");
     await browser.close();

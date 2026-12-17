@@ -24,11 +24,11 @@ RESOURCE_HPP = r"""// wf_sca/Resource.hpp - adapter from the SCA base applicatio
 //   TestableInterface                  wf_app_component_run_test
 //   PortAccessor                       wf_app_connect / wf_app_disconnect on the connection table;
 //                                      wf_app_connect_ports / wf_app_disconnect_port for the
-//                                      connections made at run time (FIX-SCA S-08)
+//                                      connections made at run time
 // so the manager's life-cycle state and connection state stay right whether a component is
 // driven through an adapter, through wf_app_* directly, or both.
 //
-// FIX-SCA S-12, concurrent callers: the SCA operating environment is multi-threaded and clients
+// Concurrent callers: the SCA operating environment is multi-threaded and clients
 // may be distributed (SCA 4.1 section 2.2.1), and no requirement of the base application
 // interfaces limits a component to one caller. Each adapter therefore serialises its own
 // operations (initialize, releaseObject, started, start, stop, configure, query, runTest,
@@ -48,15 +48,15 @@ RESOURCE_HPP = r"""// wf_sca/Resource.hpp - adapter from the SCA base applicatio
 #include "CF/CF.hpp"
 #include "CF/CFApplication.hpp"
 #include "wf/wf.h"
-#include "wf/wf_osal.h"   // FIX-SCA S-12: the per-adapter gate
+#include "wf/wf_osal.h"   // the per-adapter gate
 
-// FIX-SCA S-13: longest CF::ComponentIdentifier::identifier an adapter stores, NUL included
+// Longest CF::ComponentIdentifier::identifier an adapter stores, NUL included
 // ("<componentinstantiation id>:<application name>", SCA77). Static storage in the adapter.
 #ifndef WF_SCA_IDENTIFIER_MAX
 #define WF_SCA_IDENTIFIER_MAX 160
 #endif
 
-// FIX-SCA S-08: connections made at run time (connectUsesPorts with a new connectionId) are
+// Connections made at run time (connectUsesPorts with a new connectionId) are
 // recorded in one static table of the process with this many slots. The generated CMake sets
 // it to the number of uses ports of the busiest process that can take such a connection (each
 // uses port carries one connection at a time); override it with -DWF_SCA_RUNTIME_CONNECTIONS=n.
@@ -114,7 +114,7 @@ class Resource : public CF::ComponentIdentifier,
                  public CF::TestableInterface,
                  public CF::PortAccessor {
 public:
-    // CF::ComponentIdentifier (SCA6: instance-unique). FIX-SCA S-13: an application component
+    // CF::ComponentIdentifier (SCA6: instance-unique). An application component
     // deployed by ApplicationFactory::create() through its ApplicationComponentFactory gets
     // "<componentinstantiation id>:<application name>" (SCA77, SCA387); a device keeps its DCD
     // componentinstantiation id (SCA442, SCA449), which is its runtime instance id. Until an
@@ -132,7 +132,7 @@ public:
     bool identifiedBy(const char *id) const noexcept;
 
     // CF::LifeCycle. releaseObject stops a started component first, and releases it also when
-    // that stop fails (STOP-BUG: a refused stop never blocks a release).
+    // that stop fails (a refused stop never blocks a release).
     // Life-cycle operations (initialize, releaseObject, start, stop, runTest) belong to one
     // control thread. The runtime does not queue them: a call that collides with another
     // life-cycle call on the same component, or comes in the wrong state, is refused
@@ -157,7 +157,7 @@ public:
     CF::Status query(CF::Properties &configProperties) noexcept override;
 
     // CF::TestableInterface -> the component's run_test operation (built-in tests 0 and 1, and
-    // the tests the model declares, which call the user's <Component>_test). FIX-SCA S-09
+    // the tests the model declares, which call the user's <Component>_test).
     // (SCA19-SCA25): every entry of testValues must name a property of the component (by its
     // id, or by the PRF test id "test<n>.<property>"; a PRF id is an XML ID), else
     // UNKNOWN_PROPERTIES and no test runs (the unknown entries are marked `invalid`). Entries
@@ -171,7 +171,7 @@ public:
     // own sending connection and one slot of a static table (WF_SCA_RUNTIME_CONNECTIONS).
     //   connectUsesPorts   each entry names a uses port of this component and a connectionId.
     //                      A connection of the model is connected again; the reference, when
-    //                      given, must name the peer the model declares. FIX-SCA S-08: any
+    //                      given, must name the peer the model declares. Any
     //                      other connectionId makes a new connection to the provides port the
     //                      reference names (from getProvidesPorts of any component of this
     //                      process): same interface, and the uses port's sending end must be
@@ -213,19 +213,19 @@ public:
     // True when the connection (model id or runtime id) has an end at this component and
     // every runtime connection it stands for is connected.
     bool connected(const char *connectionId) const noexcept;
-    wf_status lastRuntimeStatus() const noexcept;   // of the last delegated call (FIX-SCA S-12: through the gate)
-    // FIX-SCA S-12: false when the OSAL could not create the gate (then calls are not serialised).
+    wf_status lastRuntimeStatus() const noexcept;   // of the last delegated call (through the gate)
+    // False when the OSAL could not create the gate (then calls are not serialised).
     bool serialised() const noexcept { return gate_ok_; }
     // Member of the last InvalidPort: the entry that was rejected and why.
     const CF::PortAccessor::ConnectionErrorType &lastInvalidConnection() const noexcept { return invalid_; }
-    // FIX-SCA S-08: the reason of the last InvalidPort in words ("" when there was none).
+    // The reason of the last InvalidPort in words ("" when there was none).
     const char *lastInvalidReason() const noexcept { return invalid_reason_ != nullptr ? invalid_reason_ : ""; }
-    // FIX-SCA S-08: slots of the process's table of connections made at run time, and how
+    // Slots of the process's table of connections made at run time, and how
     // many of them hold a connection now (also one that a release has ended but that still
     // waits for its messages to drain).
     static std::size_t runtimeConnectionSlots() noexcept { return WF_SCA_RUNTIME_CONNECTIONS; }
     static std::size_t runtimeConnectionsInUse() noexcept;
-    // B1: how often each life-cycle operation was called on this adapter (also the calls that
+    // How often each life-cycle operation was called on this adapter (also the calls that
     // did nothing or failed), and the process-wide sequence number of the last start and stop
     // call (1, 2, ... over every adapter of the process; 0: never called). The framework facade
     // and wf_sca::ApplicationManager drive the components through these operations, so the
@@ -245,11 +245,11 @@ protected:
     Resource(wf_app &app, const char *identifier, const PortInfo *ports, std::size_t port_count,
              const StaticConnection *connections, std::size_t connection_count, const char *profile) noexcept;
     ~Resource();
-    Resource(const Resource &) = delete;              // FIX-SCA S-12: the gate is not copyable
+    Resource(const Resource &) = delete;              // the gate is not copyable
     Resource &operator=(const Resource &) = delete;
 
 private:
-    class Gate;   // FIX-SCA S-12: RAII entry into the adapter's gate (Resource.cpp)
+    class Gate;   // RAII entry into the adapter's gate (Resource.cpp)
     void gateEnter() const noexcept;
     void gateLeave() const noexcept;
 
@@ -269,14 +269,14 @@ private:
     bool hasTable() const noexcept;
     CF::Status invalidPort(const CF::PortAccessor::ConnectionIdType &id, std::uint16_t code,
                            const char *reason = nullptr) noexcept;
-    // FIX-SCA S-08: connections made at run time (Resource.cpp).
+    // Connections made at run time (Resource.cpp).
     const wf_port_entry *runtimePort(const char *port) const noexcept;
     const wf_port_entry *referencedPort(const CF::PortAccessor::PortReference &ref) const noexcept;
     CF::Status checkNewConnection(const CF::PortAccessor::ConnectionType &entry, const NamedPort &named,
                                   const wf_port_entry *const *planned, std::size_t planned_count,
                                   const wf_port_entry **uses, const wf_port_entry **target) noexcept;
     void endRuntimeConnectionsOfThis() noexcept;
-    bool propertiesLive() noexcept;   // FIX-SCA S-08: between initialize and releaseObject
+    bool propertiesLive() noexcept;   // between initialize and releaseObject
     CF::Status staticCheck(const CF::PortAccessor::ConnectionIdType &id, bool uses_only) noexcept;
 
     wf_app *app_;
@@ -288,10 +288,10 @@ private:
     const char *profile_;
     wf_status last_status_;
     CF::PortAccessor::ConnectionErrorType invalid_;
-    const char *invalid_reason_ = nullptr;          // FIX-SCA S-08: static text
-    LifecycleCalls calls_ = {0, 0, 0, 0, 0, 0};   // B1
-    char identifier_[WF_SCA_IDENTIFIER_MAX] = {};   // FIX-SCA S-13: assigned identifier, "" = none
-    // FIX-SCA S-12: the gate (static storage of the adapter).
+    const char *invalid_reason_ = nullptr;          // static text
+    LifecycleCalls calls_ = {0, 0, 0, 0, 0, 0};
+    char identifier_[WF_SCA_IDENTIFIER_MAX] = {};   // assigned identifier, "" = none
+    // The gate (static storage of the adapter).
     mutable wf_osal_lock gate_lock_;
     mutable wf_osal_event gate_event_;
     mutable bool gate_busy_ = false;
@@ -368,7 +368,7 @@ const wf_property_desc *findProperty(const wf_component &component, const char *
 }
 
 #ifdef WF_LOGSVC_CAPACITY
-// WP-B: PRODUCER_LOG_LEVEL (SCA420, SCA421) of a component without a property of that name is kept by
+// PRODUCER_LOG_LEVEL (SCA420, SCA421) of a component without a property of that name is kept by
 // the runtime log service, per component identifier. Value: a SEQUENCE in the runtime layout
 // struct { std::uint32_t count; std::uint16_t items[]; } of log levels 1..25, or a USHORT n (levels
 // 1..n). WF_UNAVAILABLE: `prop` is not this property.
@@ -410,7 +410,7 @@ wf_status producerLogLevel(const wf_component &component, const char *prop, CF::
 wf_status configureProperty(wf_app &app, const wf_component &component, const char *prop,
                             CF::DataType &entry) noexcept {
 #ifdef WF_LOGSVC_CAPACITY
-    {   // WP-B hook: PRODUCER_LOG_LEVEL through the log service
+    {   // PRODUCER_LOG_LEVEL through the log service
         const wf_status log_level = producerLogLevel(component, prop, entry, true);
         if (log_level != WF_UNAVAILABLE) {
             return log_level;
@@ -461,7 +461,7 @@ wf_status configureProperty(wf_app &app, const wf_component &component, const ch
     return WF_INVALID;   // a struct or sequence value must have exactly the storage size
 }
 
-// SCA-LAST: the runtime's built-in capacity WF_USERS_CAPACITY_ID of a device without an integer
+// The runtime's built-in capacity WF_USERS_CAPACITY_ID of a device without an integer
 // allocation property of its own: its total and the amount allocated now, read-only properties of the
 // device (PRF kinds allocation and configure, mode readonly: query only, D-1.8.1.1.6). ULONG values.
 constexpr const char *k_users_allocated = "wf.users.allocated";
@@ -494,14 +494,14 @@ wf_status queryUsersCapacity(wf_app &app, const wf_component &component, const c
 
 wf_status queryProperty(wf_app &app, const wf_component &component, const char *prop,
                         CF::DataType &entry) noexcept {
-    {   // SCA-LAST hook: the built-in users capacity
+    {   // the built-in users capacity
         const wf_status users = queryUsersCapacity(app, component, prop, entry);
         if (users != WF_UNAVAILABLE) {
             return users;
         }
     }
 #ifdef WF_LOGSVC_CAPACITY
-    {   // WP-B hook: PRODUCER_LOG_LEVEL through the log service
+    {   // PRODUCER_LOG_LEVEL through the log service
         const wf_status log_level = producerLogLevel(component, prop, entry, false);
         if (log_level != WF_UNAVAILABLE) {
             return log_level;
@@ -542,7 +542,7 @@ CF::ComponentInfo::Type componentType(wf_component_kind kind) noexcept {
 
 using detail::same;
 
-// ---- FIX-SCA S-08: connections made at run time -----------------------------------------
+// ---- Connections made at run time -----------------------------------------
 // SCA7 lets the caller name the connection and the provides port. Such a connection uses the
 // uses port's own sending connection (wf_app_connect_ports points it at the provides port) and
 // one slot of g_runtime: the table is process-wide so that both ends (the uses and the provides
@@ -707,13 +707,13 @@ Resource::Resource(wf_app &app, const char *identifier, const PortInfo *ports, s
       profile_(profile),
       last_status_(WF_OK),
       invalid_{{nullptr, nullptr}, CF::PortAccessor::ERROR_NONE} {
-    // FIX-SCA S-12: the gate. Both objects live in caller storage (this adapter); no allocation.
+    // The gate. Both objects live in caller storage (this adapter); no allocation.
     gate_ok_ = wf_osal_lock_init(&gate_lock_) == WF_OK;
     if (gate_ok_ && wf_osal_event_init(&gate_event_) != WF_OK) {
         wf_osal_lock_destroy(&gate_lock_);
         gate_ok_ = false;
     }
-    // FIX-SCA S-13: "<instance id>:<application name>" (SCA77) names the instance before the ':'.
+    // "<instance id>:<application name>" (SCA77) names the instance before the ':'.
     const char *colon = (component_ == nullptr && identifier != nullptr) ? std::strchr(identifier, ':') : nullptr;
     if (colon != nullptr && static_cast<std::size_t>(colon - identifier) < WF_SCA_IDENTIFIER_MAX) {
         char instance[WF_SCA_IDENTIFIER_MAX];
@@ -733,7 +733,7 @@ Resource::~Resource() {
     }
 }
 
-// ---- FIX-SCA S-12: the gate -------------------------------------------------
+// ---- The gate -------------------------------------------------
 // One caller at a time per adapter. The OSAL short lock guards only the busy flag; the
 // runtime call and the user handlers behind it run with no OSAL lock held.
 void Resource::gateEnter() const noexcept {
@@ -783,7 +783,7 @@ const char *Resource::identifier() const noexcept {
     return identifier_[0] != '\0' ? identifier_ : instanceId();
 }
 
-// FIX-SCA S-13 (SCA6, SCA77, SCA387): the assigned identifier lives in the adapter's own array.
+// SCA6, SCA77, SCA387: the assigned identifier lives in the adapter's own array.
 bool Resource::setIdentifier(const char *identifier) noexcept {
     if (identifier == nullptr || identifier[0] == '\0') {
         return false;
@@ -836,17 +836,17 @@ CF::ComponentInfo::Type Resource::componentType() const noexcept {
     return detail::componentType(component_ != nullptr ? component_->kind : WF_KIND_APPLICATION);
 }
 
-// B1: process-wide order of the start and stop calls (LifecycleCalls::lastStart / lastStop).
+// Process-wide order of the start and stop calls (LifecycleCalls::lastStart / lastStop).
 // Life-cycle calls come from one control thread (see Resource.hpp), so a plain counter will do.
-// FIX-SCA S-12: adapters of the same process can now be driven from several threads.
+// Adapters of the same process can now be driven from several threads.
 namespace {
 std::atomic<std::uint32_t> g_lifecycle_sequence{0};
 }  // namespace
 
 // ---- CF::LifeCycle ----------------------------------------------------------
 CF::Status Resource::initialize() noexcept {
-    const Gate gate(*this);   // FIX-SCA S-12
-    ++calls_.initialize;   // B1
+    const Gate gate(*this);
+    ++calls_.initialize;
     if (component_ == nullptr) {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
@@ -856,13 +856,13 @@ CF::Status Resource::initialize() noexcept {
 }
 
 CF::Status Resource::releaseObject() noexcept {
-    const Gate gate(*this);   // FIX-SCA S-12
-    ++calls_.release;   // B1
+    const Gate gate(*this);
+    ++calls_.release;
     if (component_ == nullptr) {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
     }
-    // STOP-BUG: a started component is stopped first. When that stop fails (on_stop refused it,
+    // A started component is stopped first. When that stop fails (on_stop refused it,
     // or a call did not return in time), the component is released all the same, as the
     // runtime allows (wf_app_component_release after a failed stop), so that a shutdown is
     // never blocked by it; the generated code has logged why the stop failed.
@@ -870,7 +870,7 @@ CF::Status Resource::releaseObject() noexcept {
         (void)wf_app_component_stop(app_, component_->identifier);
     }
     {
-        // FIX-SCA S-08: under the port gate, so that no connection is made into the component
+        // Under the port gate, so that no connection is made into the component
         // while it is released; then the slots of its run-time connections are freed.
         const PortScope port_scope;
         last_status_ = wf_app_component_release(app_, component_->identifier);
@@ -883,13 +883,13 @@ CF::Status Resource::releaseObject() noexcept {
 
 // ---- CF::ControllableInterface ----------------------------------------------
 bool Resource::started() const noexcept {
-    const Gate gate(*this);   // FIX-SCA S-12
+    const Gate gate(*this);
     return component_ != nullptr && wf_component_running(component_);
 }
 
 CF::Status Resource::start() noexcept {
-    const Gate gate(*this);   // FIX-SCA S-12
-    ++calls_.start;   // B1
+    const Gate gate(*this);
+    ++calls_.start;
     calls_.lastStart = ++g_lifecycle_sequence;
     if (component_ == nullptr) {
         last_status_ = WF_INVALID;
@@ -904,8 +904,8 @@ CF::Status Resource::start() noexcept {
 }
 
 CF::Status Resource::stop() noexcept {
-    const Gate gate(*this);   // FIX-SCA S-12
-    ++calls_.stop;   // B1
+    const Gate gate(*this);
+    ++calls_.stop;
     calls_.lastStop = ++g_lifecycle_sequence;
     if (component_ == nullptr) {
         last_status_ = WF_INVALID;
@@ -922,7 +922,7 @@ CF::Status Resource::stop() noexcept {
 
 // ---- CF::PropertySet --------------------------------------------------------
 CF::Status Resource::configure(CF::Properties &configProperties) noexcept {
-    const Gate gate(*this);   // FIX-SCA S-12
+    const Gate gate(*this);
     std::size_t applied = 0;
     std::size_t rejected = 0;
     last_status_ = WF_OK;
@@ -930,7 +930,7 @@ CF::Status Resource::configure(CF::Properties &configProperties) noexcept {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
     }
-    if (!propertiesLive()) {   // FIX-SCA S-08
+    if (!propertiesLive()) {
         return CF::Status::INVALID_STATE;
     }
     if (configProperties.length > configProperties.capacity ||
@@ -955,7 +955,7 @@ CF::Status Resource::configure(CF::Properties &configProperties) noexcept {
     return applied == 0 ? CF::Status::INVALID_CONFIGURATION : CF::Status::PARTIAL_CONFIGURATION;
 }
 
-// FIX-SCA S-08: configure, query and runTest need a component between initialize and
+// Configure, query and runTest need a component between initialize and
 // releaseObject. Before initialize it has no values yet; after releaseObject the SCA object is
 // gone, even though the runtime still holds the last values (the process report reads them).
 // The ids may all be valid, so this is not UnknownProperties: INVALID_STATE, no entry flagged,
@@ -970,13 +970,13 @@ bool Resource::propertiesLive() noexcept {
 }
 
 CF::Status Resource::query(CF::Properties &configProperties) noexcept {
-    const Gate gate(*this);   // FIX-SCA S-12
+    const Gate gate(*this);
     last_status_ = WF_OK;
     if (component_ == nullptr) {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
     }
-    if (!propertiesLive()) {   // FIX-SCA S-08
+    if (!propertiesLive()) {
         return CF::Status::INVALID_STATE;
     }
     if (configProperties.length > configProperties.capacity ||
@@ -1000,7 +1000,7 @@ CF::Status Resource::query(CF::Properties &configProperties) noexcept {
             configProperties.items[count].id = desc.id;
             ++count;
         }
-        if (detail::usersCapacity(*app_, *component_)) {   // SCA-LAST hook: the built-in users capacity
+        if (detail::usersCapacity(*app_, *component_)) {   // the built-in users capacity
             const char *const builtin[] = {WF_USERS_CAPACITY_ID, detail::k_users_allocated};
             for (const char *id : builtin) {
                 if (count == configProperties.capacity) {
@@ -1035,15 +1035,15 @@ CF::Status Resource::query(CF::Properties &configProperties) noexcept {
 
 // ---- CF::TestableInterface --------------------------------------------------
 CF::Status Resource::runTest(std::uint32_t testid, CF::Properties &testValues) noexcept {
-    const Gate gate(*this);   // FIX-SCA S-12
+    const Gate gate(*this);
     if (component_ == nullptr) {
         last_status_ = WF_INVALID;
         return CF::Status::INVALID_OBJECT_REFERENCE;
     }
-    if (!propertiesLive()) {   // FIX-SCA S-08: not TEST_FAILED, the test did not run
+    if (!propertiesLive()) {   // not TEST_FAILED, the test did not run
         return CF::Status::INVALID_STATE;
     }
-    // FIX-SCA S-09: testValues (SCA19, SCA21, SCA24, SCA25).
+    // testValues (SCA19, SCA21, SCA24, SCA25).
     if (testValues.length > testValues.capacity || (testValues.length > 0 && testValues.items == nullptr)) {
         last_status_ = WF_INVALID;
         return CF::Status::UNKNOWN_PROPERTIES;
@@ -1122,7 +1122,7 @@ Resource::NamedPort Resource::resolvePort(const char *name) const noexcept {
         }
         return {false, false, false, nullptr};
     }
-    // No generated table: the port is known if the runtime's port table (FIX-SCA S-08) or its
+    // No generated table: the port is known if the runtime's port table or its
     // connection table names it.
     if (component_ != nullptr) {
         const wf_port_entry *e = wf_app_find_port(app_, component_->identifier, name);
@@ -1208,7 +1208,7 @@ CF::Status Resource::invalidPort(const CF::PortAccessor::ConnectionIdType &id, s
                                  const char *reason) noexcept {
     invalid_.portConnectionId = id;
     invalid_.errorCode = code;
-    invalid_reason_ = reason;   // FIX-SCA S-08
+    invalid_reason_ = reason;
     return CF::Status::INVALID_PORT;
 }
 
@@ -1322,8 +1322,8 @@ CF::Status Resource::checkNewConnection(const CF::PortAccessor::ConnectionType &
 }
 
 CF::Status Resource::connectUsesPorts(const CF::PortAccessor::Connections &portConnections) noexcept {
-    const Gate gate(*this);   // FIX-SCA S-12
-    const PortScope port_scope;   // FIX-SCA S-08
+    const Gate gate(*this);
+    const PortScope port_scope;
     static const CF::PortAccessor::ConnectionIdType k_none = {nullptr, nullptr};
     invalid_ = {k_none, CF::PortAccessor::ERROR_NONE};
     invalid_reason_ = nullptr;
@@ -1488,8 +1488,8 @@ CF::Status Resource::connectUsesPorts(const CF::PortAccessor::Connections &portC
 }
 
 CF::Status Resource::disconnectPorts(const CF::PortAccessor::Disconnections &portDisconnections) noexcept {
-    const Gate gate(*this);   // FIX-SCA S-12
-    const PortScope port_scope;   // FIX-SCA S-08
+    const Gate gate(*this);
+    const PortScope port_scope;
     static const CF::PortAccessor::ConnectionIdType k_none = {nullptr, nullptr};
     invalid_ = {k_none, CF::PortAccessor::ERROR_NONE};
     invalid_reason_ = nullptr;
@@ -1574,8 +1574,8 @@ CF::Status Resource::disconnectPorts(const CF::PortAccessor::Disconnections &por
 }
 
 CF::Status Resource::getProvidesPorts(CF::PortAccessor::Connections &portConnections) noexcept {
-    const Gate gate(*this);   // FIX-SCA S-12
-    const PortScope port_scope;   // FIX-SCA S-08
+    const Gate gate(*this);
+    const PortScope port_scope;
     static const CF::PortAccessor::ConnectionIdType k_none = {nullptr, nullptr};
     invalid_ = {k_none, CF::PortAccessor::ERROR_NONE};
     invalid_reason_ = nullptr;
@@ -1659,13 +1659,13 @@ bool Resource::connected(const char *connectionId) const noexcept {
     if (rows > 0) {
         return true;
     }
-    // FIX-SCA S-08: a connection made at run time, seen from either end.
+    // A connection made at run time, seen from either end.
     const PortScope port_scope;
     const RuntimeSlot *slot = slotById(app_, connectionId);
     return slot != nullptr && slotTouches(*slot, component_->identifier) && slotLive(*slot);
 }
 
-// FIX-SCA S-08: after this component was released, free the slots of the connections the
+// After this component was released, free the slots of the connections the
 // runtime ended (waits for their messages to drain, up to WF_SCA_DRAIN_TIMEOUT_US each). The
 // caller holds g_port_gate (releaseObject).
 void Resource::endRuntimeConnectionsOfThis() noexcept {
@@ -1714,7 +1714,7 @@ DEVICE_HPP = r"""// wf_sca/Device.hpp - the SCA base device interfaces (CF/CFDev
 namespace wf_sca {
 
 class Device : public CF::DeviceAttributes,
-               public CF::AggregateDeviceAttributes,   // WP-C
+               public CF::AggregateDeviceAttributes,
                public CF::AdministratableInterface,
                public CF::CapacityManagement,
                public CF::LoadableInterface,
@@ -1743,7 +1743,7 @@ public:
 
     // CF::ExecutableInterface: not supported on this static target.
     //   execute    EXECUTE_FAIL, lastErrorNumber() == CF::CF_ENOTSUP (INVALID_FILE_NAME for a null or empty name,
-    //              INVALID_OPTIONS with CF_EINVAL for options that do not comply, SCA287; SCA-LAST)
+    //              INVALID_OPTIONS with CF_EINVAL for options that do not comply, SCA287)
     //   terminate  INVALID_PROCESS: nothing was ever executed
     CF::Status execute(const char *filename, const CF::Properties &options, const CF::Properties &parameters,
                        CF::ExecutableInterface::ExecutionID_Type &executionId) noexcept override;
@@ -1752,7 +1752,7 @@ public:
     // ---- not part of the SCA interfaces -------------------------------------
     Resource &resource() const noexcept { return *resource_; }   // the same component's base interfaces
 
-    // ---- WP-C: aggregate membership and the DeviceComponent releaseObject behaviour ----
+    // ---- Aggregate membership and the DeviceComponent releaseObject behaviour ----
     // CF::AggregateDeviceAttributes: the parent this device joined (SCA266), null otherwise (SCA267).
     CF::AggregateDevice *compositeDevice() const noexcept override { return composite_; }
     // Child device: `parent` stands for the COMPOSITE_DEVICE_IOR parameter and the identifier for
@@ -1777,9 +1777,9 @@ protected:
 
 private:
     Resource *resource_;
-    CF::AggregateDevice *composite_ = nullptr;   // WP-C
-    UnregisterFn registry_ = nullptr;            // WP-C
-    void *registry_context_ = nullptr;           // WP-C
+    CF::AggregateDevice *composite_ = nullptr;
+    UnregisterFn registry_ = nullptr;
+    void *registry_context_ = nullptr;
     wf_status last_status_;
     CF::ErrorNumberType last_errno_;
 };
@@ -1789,7 +1789,7 @@ class GenericDevice final : public Resource, public Device {
 public:
     GenericDevice(wf_app &app, const char *identifier) noexcept
         : Resource(app, identifier, nullptr, 0, nullptr, 0, nullptr), Device(static_cast<Resource &>(*this)) {}
-    CF::Status releaseObject() noexcept override { return releaseDevice(); }   // WP-C
+    CF::Status releaseObject() noexcept override { return releaseDevice(); }
 };
 
 }  // namespace wf_sca
@@ -1836,7 +1836,7 @@ bool emptyName(const char *name) noexcept {
 Device::Device(Resource &resource) noexcept
     : resource_(&resource), last_status_(WF_OK), last_errno_(CF::CF_NOTSET) {}
 
-// ---- WP-C: aggregate membership and releaseObject (SCA237, SCA239, SCA241, SCA299, SCA458) ----
+// ---- Aggregate membership and releaseObject (SCA237, SCA239, SCA241, SCA299, SCA458) ----
 CF::Status Device::joinComposite(CF::AggregateDevice &parent) noexcept {
     if (!resource_->bound()) {
         last_status_ = WF_INVALID;
@@ -1861,7 +1861,7 @@ CF::Status Device::releaseDevice() noexcept {
     }
     if (adminState() == CF::AdministratableInterface::UNLOCKED) {
         (void)adminState(CF::AdministratableInterface::LOCKED);   // SCA237
-        // WP-B: wf_app_set_admin_state publishes the ADMINISTRATIVE_STATE_EVENT on IDM_Channel.
+        // wf_app_set_admin_state publishes the ADMINISTRATIVE_STATE_EVENT on IDM_Channel.
     }
     if (composite_ != nullptr) {
         CF::AggregateDevice *parent = composite_;
@@ -2045,7 +2045,7 @@ CF::Status Device::execute(const char *filename, const CF::Properties &options, 
         last_errno_ = CF::CF_EINVAL;
         return CF::Status::INVALID_FILE_NAME;
     }
-    if (!CF::ExecutableInterface::optionsComply(options)) {   // SCA-LAST: SCA287
+    if (!CF::ExecutableInterface::optionsComply(options)) {   // SCA287
         last_errno_ = CF::CF_EINVAL;
         return CF::Status::INVALID_OPTIONS;
     }
@@ -2075,11 +2075,11 @@ APPMGR_HPP = r"""// wf_sca/ApplicationManager.hpp - CF::ApplicationManager (CF/C
 //   LifeCycle::initialize             the whole assembly: wf_app_initialize
 //   ControllableInterface, LifeCycle::releaseObject
 //                                     component by component, through each component's
-//                                     wf_sca::Resource adapter (B1): start calls start() of every
+//                                     wf_sca::Resource adapter: start calls start() of every
 //                                     adapter in start order, stop calls stop() of every running
 //                                     component in reverse order, releaseObject stops and then
 //                                     releases in reverse order (a component whose stop failed
-//                                     is released all the same: STOP-BUG). The adapter calls
+//                                     is released all the same). The adapter calls
 //                                     wf_app_component_start / _stop / _release. A component
 //                                     without a given adapter goes through a GenericResource.
 //   PropertySet                       routed by component: the id "<instance>.<property>" names a
@@ -2160,8 +2160,8 @@ public:
     const CF::PortAccessor::ConnectionErrorType &lastInvalidConnection() const noexcept { return invalid_; }
 
 private:
-    enum class Op { START, STOP, RELEASE };   // B1
-    // B1: one life-cycle operation on component `index` (start order) through its adapter.
+    enum class Op { START, STOP, RELEASE };
+    // One life-cycle operation on component `index` (start order) through its adapter.
     CF::Status lifecycle(std::size_t index, Op op) noexcept;
     wf_component *route(const char *id, const char *&property) const noexcept;
     bool rowNamed(const wf_connection &row, const char *connection_id, const char *port) const noexcept;
@@ -2196,7 +2196,7 @@ using detail::same;
 namespace {
 
 constexpr std::size_t k_id_max = 64;   // longest model id
-constexpr std::size_t k_rollback_max = 64;   // B1: start() remembers this many components for its rollback
+constexpr std::size_t k_rollback_max = 64;   // start() remembers this many components for its rollback
 
 // True when `id` is `name`, or a runtime id lowered from it ("<name>__<operation>...").
 bool namedOrLowered(const char *id, const char *name) noexcept {
@@ -2257,14 +2257,14 @@ const char *ApplicationManager::componentIdentifier(std::size_t index) const noe
 
 Resource *ApplicationManager::adapter(const char *identifier) const noexcept {
     for (std::size_t i = 0; i < adapter_count_; ++i) {
-        if (adapters_[i] != nullptr && adapters_[i]->identifiedBy(identifier)) {   // FIX-SCA S-13
+        if (adapters_[i] != nullptr && adapters_[i]->identifiedBy(identifier)) {
             return adapters_[i];
         }
     }
     return nullptr;
 }
 
-// B1: the application life cycle goes through the components' own adapters, so that start,
+// The application life cycle goes through the components' own adapters, so that start,
 // stop and releaseObject of the application are the same calls as start, stop and releaseObject
 // of each component (Resource), and their effect on the runtime is the same either way.
 CF::Status ApplicationManager::lifecycle(std::size_t index, Op op) noexcept {
@@ -2295,7 +2295,7 @@ CF::Status ApplicationManager::releaseObject() noexcept {
         last_status_ = WF_INVALID;
         return CF::Status::RELEASE_ERROR;
     }
-    // STOP-BUG: every running component is stopped first, in reverse start order (one whose
+    // Every running component is stopped first, in reverse start order (one whose
     // stop already failed is not asked again). A stop that fails does not block the release:
     // that component is released all the same, as wf_app_release does.
     for (std::size_t i = componentCount(); i > 0; --i) {
@@ -2711,7 +2711,7 @@ CF::Status ApplicationManager::getComponents(CF::Components &components) const n
     for (std::size_t i = 0; i < count; ++i) {
         const wf_component *component = app_->components[i];
         const Resource *known = component != nullptr ? adapter(component->identifier) : nullptr;
-        // FIX-SCA S-13: CF::ComponentIdentifier::identifier of the adapter when there is one.
+        // CF::ComponentIdentifier::identifier of the adapter when there is one.
         components.items[i].identifier = known != nullptr ? known->identifier()
                                          : (component != nullptr ? component->identifier : nullptr);
         components.items[i].profile = known != nullptr ? known->profile() : nullptr;

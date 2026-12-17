@@ -581,6 +581,13 @@ void scenarioDomain(CORBA::ORB_ptr orb, const Options &opt)
         if (factories->length() != 0) {
             throw Failure("the factory is still listed");
         }
+        // The REMOVED event of the factory travels on ODM_Channel asynchronously: wait for it here,
+        // so that the count at disconnect_push_supplier does not race with its delivery.
+        std::string removed;
+        if (dc.odm_connected && !domChange(*dc.odm, opt.timeout_ms, StandardEvent::REMOVED,
+                                           CF::APPLICATION_FACTORY_COMPONENT, removed)) {
+            throw Failure("no ComponentChangeEventType REMOVED of the application factory");
+        }
         return dc.factory_id;
     });
     fwRefused("ApplicationFactory.name when uninstalled", "CORBA::OBJECT_NOT_EXIST", [&]() {
@@ -593,6 +600,12 @@ void scenarioDomain(CORBA::ORB_ptr orb, const Options &opt)
         CF::ComponentType_var c = dc.domain->installApplication(dc.profile.c_str());
         if (c->type != CF::APPLICATION_FACTORY_COMPONENT || CORBA::is_nil(c->componentObject)) {
             throw Failure("the result is not an APPLICATION_FACTORY_COMPONENT with an object");
+        }
+        // As for the uninstall: the factory's ADDED event, delivered asynchronously, is waited for.
+        std::string added;
+        if (dc.odm_connected && !domChange(*dc.odm, opt.timeout_ms, StandardEvent::ADDED,
+                                           CF::APPLICATION_FACTORY_COMPONENT, added)) {
+            throw Failure("no ComponentChangeEventType ADDED of the application factory");
         }
         return std::string(c->identifier.in()) + " installed again";
     });

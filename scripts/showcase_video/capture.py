@@ -150,7 +150,18 @@ def main() -> int:
         "assembly_c": str(gen / "processes" / process / "assembly.c"),
         "sad": str(gen / "sca" / "ScaShowcase.sad.xml"),
         "prf": str(gen / "sca" / "Modem.prf.xml"),
+        # the generated SCA interfaces, adapter, life cycle and states (scene 8, beats a2b to a2e)
+        "comp_idl": str(gen / "sca" / "idl" / "ScaShowcase.components.idl"),
+        "mgmt_idl": str(gen / "sca" / "idl" / "ModemMgmt.idl"),
+        "modem_sca_hpp": str(gen / "sca" / "components" / "Modem" / "Modem_sca.hpp"),
+        "resource_hpp": str(gen / "sca" / "include" / "wf_sca" / "Resource.hpp"),
+        "resource_cpp": str(gen / "sca" / "src" / "Resource.cpp"),
+        "device_hpp": str(gen / "sca" / "include" / "wf_sca" / "Device.hpp"),
     }
+    for key, f in files.items():          # every code view must exist in this generation
+        if not Path(f).is_file():
+            print(f"[capture] ERROR: {key}: {f} was not generated", file=sys.stderr)
+            return 1
     # The generated tree, two levels deep, with file counts (scene 5).
     tree = []
     for top in sorted(p for p in gen.iterdir()):

@@ -14,9 +14,13 @@ status files in `docs/review/wp/`.
 
 | Id | What | Effect | Where |
 |---|---|---|---|
-| KB-01 | <!-- filled at freeze from the final full-suite run --> | | |
+| KB-01 | Internal work-package tags (for example `FIX-SCA S-08`, `WP-B`, `STOP-BUG`) remain in comments of some generated files and templates | Cosmetic: the comments read as review bookkeeping. Removed at the freeze from the SCA adapter base classes (`Resource`, `Device`, `ApplicationManager`) and from `runtime/include/wf/wf.h`; about 450 remain in other generated files | `host/wf/generators/**/templates`, `host/wf/generators/sca/framework` |
+| KB-02 | Two tests were timing-dependent and failed once under load before the freeze: `test_ctl` liveness under ThreadSanitizer, and the CORBA domain client's event count | Fixed at the freeze: the liveness test times from a beat the agent can see; the client waits for the factory's REMOVED and ADDED events before it counts. Listed so a recurrence is recognised | `runtime/tests/test_ctl.c`, `host/wf/generators/sca_corba/templates/client_domain.inc.tmpl` |
+| KB-03 | The CORBA server writes its IOR to a fixed file name (`sca_corba.ior` in the working directory by default; the generated README's commands use `/tmp/<model>.ior`); two servers started at once from one directory overwrite each other's file | Pass a distinct `--ior-file` per run (the tests and the demo run sheet do) | `host/wf/generators/sca_corba/templates/server.cpp.tmpl`, `host/wf/generators/sca_corba/readme.py` |
 
-The full-suite result on the frozen commit is in `docs/plan/freeze-verification.md`.
+No test fails on the frozen commit. The full-suite results, local and in CI, are in
+`docs/plan/freeze-verification.md`.
+
 
 ## 2. Review findings not fixed
 
@@ -62,8 +66,10 @@ guide and the status.
 - **Time Service (TS-3004)**: no PPS, GNSS, PTP or NTP source; no PS–PL or APU–RPU time
   synchronisation; the terminal time is not yet read from the PL counter over MMIO by A53 and R5;
   the shared time table is host shared memory.
-- **SCA on more than one node**: the R5 side has no DeviceManager of its own; remote device
-  registration over the link is not done.
+- **SCA on more than one node**: `sca_split_demo` has one DeviceManager per CPU domain, and both
+  register with the one DomainManager, but both run in the framework's Linux process: the RTOS
+  domain's DeviceManager reaches its components over the control link (shared memory on the host).
+  A DeviceManager running on the R5 itself, and registration over RPMsg, are not done.
 
 ## 4. Limits by design (documented, not planned to change)
 
