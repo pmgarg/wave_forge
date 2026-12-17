@@ -599,6 +599,7 @@ int Server::run()
 #endif
     if (!CORBA::is_nil(orb_)) {
         try {
+            releasePortObjects();   // SCA-LAST: while the POA runs; no POA call may follow ORB::destroy
             orb_->shutdown(true);   // waits for the call that released the application to return
             orb_->destroy();
         } catch (const CORBA::Exception &) {

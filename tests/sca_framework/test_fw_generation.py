@@ -276,7 +276,9 @@ def test_idl_declares_the_framework_interfaces(case):
             f"interface CF::{interface} is declared nowhere"
     for operation in ("registerComponent", "unregisterComponent", "installApplication", "uninstallApplication",
                       "create", "createComponent", "shutdown", "registerWithEventChannel", "mount", "open"):
-        assert re.search(rf"\b{operation}\s*\(", body), f"operation {operation} is missing"
+        # SCA-LAST: CF::File and CF::FileSystem (open, mount's parameter) are in the backend's CF_file.idl
+        assert re.search(rf"\b{operation}\s*\(", body) or re.search(rf"\b{operation}\s*\(", backend), \
+            f"operation {operation} is missing"
     for attribute in ("deployedComponents", "applicationFactories", "applications", "managers", "fileMgr",
                       "domainManagerProfile"):
         assert re.search(rf"attribute\s+[\w:<> ]+\b{attribute}\b", body), f"attribute {attribute} is missing"

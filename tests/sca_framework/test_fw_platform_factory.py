@@ -472,12 +472,17 @@ def test_factoryparams_are_checked_by_the_factory(factoryparam_demo):
     # qualifiers (structref, simplesequenceref) are checked member by member, element by element
     assert "factoryparam depth=7 typed as the PRF declares it (ulong): accepted" in trace
     assert "factoryparam offset=-3 typed as the PRF declares it (long): accepted" in trace
-    assert ("PlatformComponentFactory(apu_platform_component_factory).createComponent(radio) structref "
-            "cal={cal.gain=3, cal.mode=AUTO}: refused cal.gain=4 (other value), a member missing, an unknown member, "
-            "other CF type; DCD value: created already") in titles
-    assert ("PlatformComponentFactory(apu_platform_component_factory).createComponent(radio) simplesequenceref "
-            "hops={5, 6}: refused first element 6 (other value), one element fewer, max_count + 1 elements, other CF "
-            "type; DCD value: created already") in titles
+    # a short step title, the value and the refusals on the two lines after it
+    for title, value, refused in (
+            ("createComponent(radio) struct factoryparam cal (structref)", "cal={cal.gain=3, cal.mode=AUTO}",
+             "cal.gain=4 (other value), a member missing, an unknown member, other CF type"),
+            ("createComponent(radio) sequence factoryparam hops (simplesequenceref)", "hops={5, 6}",
+             "first element 6 (other value), one element fewer, max_count + 1 elements, other CF type")):
+        assert title in titles, title
+        (at,) = [i for i, line in enumerate(lines) if line.endswith(" OK") and title in line]
+        assert lines[at + 1].strip() == (f"PlatformComponentFactory(apu_platform_component_factory): DCD value "
+                                         f"{value}: created already")
+        assert lines[at + 2].strip() == f"refused: {refused}"
     for why in ("a member of the struct is missing", "not a member of the struct",
                 "not the value the static image was built with (another number of elements)",
                 "more elements than the property's max_count"):

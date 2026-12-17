@@ -134,6 +134,7 @@ def test_domain_scenario_through_the_framework_interfaces(domain_build, tmp_path
     assert client.stdout.strip().splitlines()[-1] == "RESULT ok"
     log = steps(client.stdout)
     assert all(verdict == "ok" for verdict, _ in log.values()), client.stdout
+    assert "omniORB: " not in server.output(), server.output()   # SCA-LAST: a quiet shutdown
     detail = {name: text for name, (_, text) in log.items()}
 
     # the domain, its device manager and its application factory

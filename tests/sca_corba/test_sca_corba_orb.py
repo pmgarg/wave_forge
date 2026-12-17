@@ -99,6 +99,9 @@ def test_full_scenario_2000_pdus_verified_through_corba(corba_build, tmp_path):
     log = steps(client.stdout)
     assert client.stdout.strip().splitlines()[-1] == "RESULT ok"
     assert all(verdict == "ok" for verdict, _ in log.values()), client.stdout
+    # SCA-LAST: the server ends quietly: no POA call after ORB::destroy (which re-created the ORB and
+    # tried to open its endpoints again); the run made a provides port object (see below)
+    assert "omniORB: " not in server.output(), server.output()
 
     # life cycle on the application object, in order
     order = [name for name in log if name.startswith("application.")]
@@ -127,7 +130,7 @@ def test_full_scenario_2000_pdus_verified_through_corba(corba_build, tmp_path):
         "disconnect c_app_mac at app.tx",
         "connect wf_rt_app_tx with a reference that is not a port",
         "connect wf_rt_app_tx to a port of another interface",
-        "connect wf_rt_app_tx and an unknown port in one request (none is made)",
+        "connect wf_rt_app_tx and an unknown port at once (none made)",
         "wf_rt_app_tx was not made (SCA519)",
         "connect wf_rt_app_tx to app.rx",
         "connect c_app_mac while wf_rt_app_tx holds the port",
@@ -137,16 +140,17 @@ def test_full_scenario_2000_pdus_verified_through_corba(corba_build, tmp_path):
     ], runtime
     assert log["provides port object app.rx"][1] == "WFRemote::ProvidesPort app.rx"
     assert log["connect wf_rt_app_tx to app.rx"][1] == "app.tx -> app.rx (known at both ends)"
-    assert log["connect a second one to app.tx"][1].endswith("(errorCode 4)")
+    assert log["connect a second one to app.tx"][1].endswith("errorCode 4")  # SCA-LAST: said once
     for name, error_code in (("connect wf_rt_app_tx while c_app_mac holds the port", 4),
                              ("connect wf_rt_app_tx with a reference that is not a port", 1),
                              ("connect wf_rt_app_tx to a port of another interface", 1),
-                             ("connect wf_rt_app_tx and an unknown port in one request (none is made)", 3),
+                             ("connect wf_rt_app_tx and an unknown port at once (none made)", 3),
                              ("wf_rt_app_tx was not made (SCA519)", 2),
                              ("connect c_app_mac while wf_rt_app_tx holds the port", 4),
                              ("disconnect wf_rt_app_tx again", 2)):
         assert log[name][1].startswith("refused as expected: CF::PortAccessor::InvalidPort"), (name, log[name])
-        assert log[name][1].endswith(f"(errorCode {error_code})"), (name, log[name])
+        assert log[name][1].endswith(f"errorCode {error_code}"), (name, log[name])
+        assert log[name][1].count("errorCode") == 1, (name, log[name])  # SCA-LAST
     # the base device interfaces of the device component, and the connection table through
     # CF::ApplicationManager, when the sca backend generates them
     features = (corba_build["out"] / "gen/sca_corba/include/wf_corba/idl_features.hpp").read_text()
@@ -342,8 +346,8 @@ def test_showcase_string_struct_sequence_and_device_capacity_through_corba(tmp_p
     assert log["provides port object modem.from_radio"][1] == "WFRemote::ProvidesPort modem.from_radio"
     assert log["connect wf_rt_modem_to_radio to modem.from_radio"][1] == \
         "modem.to_radio -> modem.from_radio (known at both ends)"
-    assert log["connect wf_rt_modem_to_radio while c_tx holds the port"][1].endswith("(errorCode 4)")
-    assert log["disconnect wf_rt_modem_to_radio again"][1].endswith("(errorCode 2)")
+    assert log["connect wf_rt_modem_to_radio while c_tx holds the port"][1].endswith("errorCode 4")
+    assert log["disconnect wf_rt_modem_to_radio again"][1].endswith("errorCode 2")  # SCA-LAST
     assert log["connect c_tx again"][0] == "ok"
     assert not any("another interface" in name for name in log)
     assert log["configure modem.waveform_name=DEMO-PSK"][1] == "query returns DEMO-PSK"

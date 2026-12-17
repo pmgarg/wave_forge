@@ -271,8 +271,14 @@ const char *execopts::describe(wf_app &app, const char *component, char *buf, st
             continue;
         }
         const std::size_t used = std::strlen(buf);
-        (void)std::snprintf(buf + used, cap - used, "%s%s %u/%u", used != 0 ? ", " : "", name,
-                            static_cast<unsigned>(s.requested_stack_bytes), static_cast<unsigned>(s.requested_priority));
+        const int written = used + 1 < cap ? std::snprintf(buf + used, cap - used, "%s%s %u/%u", used != 0 ? ", " : "", name,
+                            static_cast<unsigned>(s.requested_stack_bytes), static_cast<unsigned>(s.requested_priority)) : -1;
+        if (written < 0 || static_cast<std::size_t>(written) >= cap - used) {   // cut: say so, stop
+            if (cap >= 4) {
+                std::memcpy(buf + cap - 4, "...", 4);
+            }
+            break;
+        }
     }
     return buf;
 }
@@ -361,6 +367,24 @@ namespace pcf = ::wf_sca::framework::pcf;
 
 CF::DataType g_items[6];
 
+// Appends to `out` (NUL terminated, `bytes` in all); a text that does not fit is cut and ends in "...".
+// Returns false when it was cut.
+__attribute__((format(printf, 3, 4))) bool append(char *out, std::size_t bytes, const char *fmt, ...) {
+    const std::size_t used = std::strlen(out);
+    if (bytes < 4 || used + 1 >= bytes) {
+        return false;
+    }
+    va_list args;
+    va_start(args, fmt);
+    const int written = std::vsnprintf(out + used, bytes - used, fmt, args);
+    va_end(args);
+    if (written >= 0 && static_cast<std::size_t>(written) < bytes - used) {
+        return true;
+    }
+    std::memcpy(out + bytes - 4, "...", 4);
+    return false;
+}
+
 // The SPD values of `component` and its contexts now: the largest stack and highest priority of them
 // are the SPD's, and `describe` shows each context.
 bool spdInEffect(const char *component, char *contexts, std::size_t cap) {
@@ -430,13 +454,13 @@ void scalast_after_create(const fw::Deployment &d) {
             const bool in_effect = scalast::spdInEffect(c.identifier, contexts, sizeof contexts);
             ok = ok && in_effect;
             count++;
-            const std::size_t used = std::strlen(list);
-            (void)std::snprintf(list + used, sizeof list - used, "%s%s %u/%u -> %s", used != 0 ? "; " : "",
-                                c.identifier, static_cast<unsigned>(spd.stack_bytes), static_cast<unsigned>(spd.priority),
-                                contexts);
+            (void)scalast::append(list, sizeof list, "%s%s %u/%u -> %s", list[0] != '\0' ? "; " : "", c.identifier,
+                                  static_cast<unsigned>(spd.stack_bytes), static_cast<unsigned>(spd.priority), contexts);
         }
-        step(ok, "ApplicationFactory.create: SPD stacksize/priority as execute options of %u component(s), set "
-             "before the threads started (SCA75): %s", static_cast<unsigned>(count), count != 0 ? list : "none");
+        // a short step title, the values on the detail line below it (the step column stays readable)
+        step(ok, "ApplicationFactory.create: SPD stacksize/priority, %u component(s) (SCA75)",
+             static_cast<unsigned>(count));
+        wf_log("       execute options in place before the threads ran: %s", count != 0 ? list : "none");
     }
     // SCA226: the DeviceManager's createComponent qualifiers from the SPD of each device and service
     for (std::size_t i = 0; i < d.componentCount; i++) {
@@ -464,10 +488,11 @@ void scalast_after_create(const fw::Deployment &d) {
         wf_exec_options again = spd;
         const wf_status late = eo::apply(wf_assembly_app, c.identifier, again);
         step(passed && in_effect && range && small && text && running && late == WF_STATE,
-             "DeviceManager.registerDevice(%s): createComponent qualifiers STACK_SIZE %u, PRIORITY %u from its SPD "
-             "(SCA226) -> %s; refused: PRIORITY 100, STACK_SIZE 512, STACK_SIZE as a string; set again once running -> %s",
-             c.identifier, static_cast<unsigned>(spd.stack_bytes), static_cast<unsigned>(spd.priority), contexts,
-             late == WF_STATE ? "refused (state)" : wf_status_str(late));
+             "registerDevice(%s): SPD STACK_SIZE %u, PRIORITY %u as qualifiers (SCA226)", c.identifier,
+             static_cast<unsigned>(spd.stack_bytes), static_cast<unsigned>(spd.priority));
+        wf_log("       createComponent qualifiers from the SPD -> %s", contexts);
+        wf_log("       refused: PRIORITY 100, STACK_SIZE 512, STACK_SIZE as a string; set again once running -> %s",
+               late == WF_STATE ? "refused (state)" : wf_status_str(late));
     }
     // SCA-LAST: the built-in users capacity is returned by query (total and allocated)
     for (std::size_t i = 0; i < d.capacityCount; i++) {
@@ -512,10 +537,10 @@ void scalast_after_create(const fw::Deployment &d) {
         CF::Properties configure = {&write, 1, 1};
         const CF::Status refused = device->configure(configure);
         step(values && both && refused == CF::Status::INVALID_CONFIGURATION && write.invalid,
-             "DeviceComponent(%s).query(wf.users, wf.users.allocated) -> %s: total %u, allocated %u (the built-in "
-             "capacity, also in query of all properties); configure -> %s (query only)", cap.device,
-             CF::to_string(got), static_cast<unsigned>(shown_total), static_cast<unsigned>(shown_used),
-             CF::to_string(refused));
+             "%s.query(wf.users, wf.users.allocated): total %u, allocated %u", cap.device,
+             static_cast<unsigned>(shown_total), static_cast<unsigned>(shown_used));
+        wf_log("       query -> %s (the built-in capacity, also in query of all properties); configure -> %s "
+               "(query only)", CF::to_string(got), CF::to_string(refused));
     }
 }
 
@@ -562,9 +587,11 @@ void scalast_after_freeze() {
         const CF::Status failed = dev->execute("wf_main", good, none, id);
         step(invalid == CF::Status::INVALID_OPTIONS && flagged == 3 && !items[3].invalid && failed == CF::Status::EXECUTE_FAIL
                  && dev->lastErrorNumber() == CF::CF_ENOTSUP && !items[0].invalid && !items[1].invalid,
-             "ExecutableDevice(%s).execute(STACK_SIZE 512, PRIORITY \"high\", STACK) -> %s, %u option(s) flagged "
-             "(SCA287); STACK_SIZE 65536, PRIORITY 50 -> %s (CF_ENOTSUP, SCA288): a static image has no execute",
-             dev->identifier(), CF::to_string(invalid), flagged, CF::to_string(failed));
+             "%s.execute: options checked first (SCA287, SCA288)", dev->identifier());
+        wf_log("       STACK_SIZE 512, PRIORITY \"high\", STACK -> %s, %u option(s) flagged (SCA287)",
+               CF::to_string(invalid), flagged);
+        wf_log("       STACK_SIZE 65536, PRIORITY 50 -> %s (CF_ENOTSUP, SCA288): a static image has no execute",
+               CF::to_string(failed));
     }
     // the static image runs: no component's options can be honoured any more
     for (std::size_t i = 0; i < eo::spdCount(); i++) {
@@ -573,8 +600,9 @@ void scalast_after_freeze() {
             continue;
         }
         const wf_status st = eo::apply(wf_assembly_app, eo::spdAt(i).component, options);
-        step(st == WF_STATE, "execute options for %s once its threads run -> refused (%s): %s", eo::spdAt(i).component,
-             wf_status_str(st), eo::refusal(st));
+        step(st == WF_STATE, "execute options for %s once its threads run -> refused (%s)", eo::spdAt(i).component,
+             wf_status_str(st));
+        wf_log("       %s", eo::refusal(st));
         break;   // one is enough to show it
     }
 }

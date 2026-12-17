@@ -171,7 +171,17 @@ host_fpga):
 
 ### Final verification
 
-FINAL_VERIFICATION
+Run on the final tree, 2026-12-17 03:20–03:24 UTC:
+- The required pytest command: **63 passed, 284 deselected**, 0 failed (159.8 s).
+- `pytest tests/sca_framework/test_fw_event_connections.py tests/core/test_stream_rules.py`: 45
+  passed.
+- `wf generate` (default backends), `wf build --strict -j 2` and `wf test --strict` of
+  `examples/transceiver_loopback` gave **RESULT: PASS** with 0 heap violations on all three
+  deployments:
+  - host_linux and host_split: `test_Transceiver` 85 tests, 0 failed; `test_XcvrLoopbackApp` 52
+    tests, 0 failed;
+  - host_fpga: `test_XcvrLoopbackApp` 52 tests, 0 failed, with the transceiver as RTL in
+    Verilator.
 
 ## What remains
 

@@ -1000,6 +1000,7 @@ static void test_users_capacity(void)
 /* SCA-LAST: STACK_SIZE / PRIORITY execute options on an instance's contexts before they start. */
 static wf_event g_xq[4][4];
 static WF_ALIGNAS(16) uint8_t g_xstack[8192];
+static WF_ALIGNAS(16) uint8_t g_xstack2[16384];   /* the contexts started here have static stacks (RTOS ports) */
 static wf_context g_xctx[4];
 
 static void xsched(int i, uint32_t *stack, uint32_t *priority)
@@ -1018,7 +1019,8 @@ static void test_exec_options(void)
     const wf_context_config cfg[4] = {
         { .name = "dev.a", .priority = 50u, .stack_bytes = 65536u, .queue_storage = g_xq[0], .queue_capacity = 4u },
         { .name = "dev.b", .priority = 40u, .stack_bytes = 32768u, .queue_storage = g_xq[1], .queue_capacity = 4u },
-        { .name = "devx.c", .priority = 10u, .stack_bytes = 8192u, .queue_storage = g_xq[2], .queue_capacity = 4u },
+        { .name = "devx.c", .priority = 10u, .stack_bytes = 16384u, .stack = g_xstack2, .queue_storage = g_xq[2],
+          .queue_capacity = 4u },
         /* static stack storage of 8192 bytes, as on an RTOS */
         { .name = "ctl.s", .priority = 20u, .stack_bytes = 8192u, .stack = g_xstack, .queue_storage = g_xq[3],
           .queue_capacity = 4u },
@@ -1052,7 +1054,7 @@ static void test_exec_options(void)
     xsched(1, &stack, &priority);
     CHECK(stack == 65536u && priority == 50u);
     xsched(2, &stack, &priority);
-    CHECK(stack == 8192u && priority == 10u);   /* another instance's context: untouched */
+    CHECK(stack == 16384u && priority == 10u);   /* another instance's context: untouched */
     /* only one of them */
     o = (wf_exec_options){ .set_priority = true, .priority = 55u };
     CHECK_ST(wf_app_set_exec_options(&g_app, "dev", &o), WF_OK);
@@ -1099,16 +1101,16 @@ static void test_exec_options(void)
     CHECK(s.started && s.requested_stack_bytes == 16384u && s.requested_priority == 12u);
     o = (wf_exec_options){ .set_priority = true, .priority = 11u };
     CHECK_ST(wf_app_set_exec_options(&g_app, "devx", &o), WF_INVALID);   /* not a component of the app */
-    CHECK_ST(wf_context_start(&g_xctx[0]), WF_OK);
-    o = (wf_exec_options){ .set_priority = true, .priority = 50u };
-    CHECK_ST(wf_app_set_exec_options(&g_app, "dev", &o), WF_STATE);   /* dev.a runs: dev.b unchanged too */
-    xsched(1, &stack, &priority);
-    CHECK(stack == 65536u && priority == 45u);
+    CHECK_ST(wf_context_start(&g_xctx[3]), WF_OK);
+    o = (wf_exec_options){ .set_priority = true, .priority = 31u };
+    CHECK_ST(wf_app_set_exec_options(&g_app, "ctl", &o), WF_STATE);   /* ctl.s runs: unchanged */
+    xsched(3, &stack, &priority);
+    CHECK(stack == 4096u && priority == 30u);
     wf_event ev = { .fn = x_handler };
-    CHECK_ST(wf_context_post(&g_xctx[0], &ev), WF_OK);
-    CHECK_ST(wf_context_stop(&g_xctx[0], 1000000u), WF_OK);
+    CHECK_ST(wf_context_post(&g_xctx[3], &ev), WF_OK);
+    CHECK_ST(wf_context_stop(&g_xctx[3], 1000000u), WF_OK);
     CHECK_ST(wf_context_stop(&g_xctx[2], 1000000u), WF_OK);
-    CHECK_ST(wf_context_set_exec(&g_xctx[0], 65536u, 50u), WF_STATE);   /* stopped: it has run */
+    CHECK_ST(wf_context_set_exec(&g_xctx[3], 4096u, 30u), WF_STATE);   /* stopped: it has run */
 }
 
 static void test_capacity_limits(void)

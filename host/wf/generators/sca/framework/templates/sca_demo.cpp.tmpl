@@ -98,7 +98,9 @@ bool step(bool ok, const char *fmt, ...) {
     va_end(args);
     g_steps++;
     // DEMO-AUDIT: three digits, so steps 1 to 999 keep one column (sca_demo has more than 100 steps).
-    wf_log("[%3u] %-74s %s", g_steps, g_title, ok ? "OK" : "FAILED");
+    // SCA-LAST: a title longer than the column keeps two spaces before the verdict, so the
+    // verdict does not read as the last word of the title ("-> OK OK").
+    wf_log("[%3u] %-74s%s%s", g_steps, g_title, std::strlen(g_title) < 74 ? " " : "  ", ok ? "OK" : "FAILED");
     if (!ok) {
         if (g_failed == 0) {
             // The operation name: the title up to its first '(' or ':'.

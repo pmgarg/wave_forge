@@ -1758,11 +1758,13 @@ void scalast_factory_composites(const wf_sca::framework::pcf::FactoryEntry &e, w
             (void)std::snprintf(changedText, sizeof changedText, "%s%s%s (other value)",
                                 p.structure ? image.items[0].id : "first element ", p.structure ? "=" : "", p.other);
         }
-        step(other && fewer && more && typed && again,
-             "PlatformComponentFactory(%s).createComponent(%s) %s %s=%s: refused %s, %s, %s, other CF type; "
-             "DCD value: created already", e.identifier, p.component, p.structure ? "structref" : "simplesequenceref",
-             p.id, shown, changedText, p.structure ? "a member missing" : "one element fewer",
-             p.structure ? "an unknown member" : (p.maxCount != 0 ? "max_count + 1 elements" : "-"));
+        // a short step title, the values and refusals on the detail lines below it
+        step(other && fewer && more && typed && again, "createComponent(%s) %s factoryparam %s (%s)", p.component,
+             p.structure ? "struct" : "sequence", p.id, p.structure ? "structref" : "simplesequenceref");
+        wf_log("       PlatformComponentFactory(%s): DCD value %s=%s: created already", e.identifier, p.id, shown);
+        wf_log("       refused: %s, %s, %s, other CF type", changedText,
+               p.structure ? "a member missing" : "one element fewer",
+               p.structure ? "an unknown member" : (p.maxCount != 0 ? "max_count + 1 elements" : "-"));
     }
 }
 

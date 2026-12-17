@@ -500,6 +500,28 @@ CF::ErrorNumberType errorNumber(wf_status status)
 ComponentCore::ComponentCore(wf_sca::Resource &resource, Host &host, const char *component_type)
     : resource_(resource), host_(host), component_type_(component_type) {}
 
+// SCA-LAST: every provides port object is given up while the ORB still runs (the server calls this
+// before ORB::destroy). A POA call after ORB::destroy would initialise a new ORB and try to open its
+// endpoints again; ~ComponentCore then finds none left.
+void releasePortObjects()
+{
+    std::vector<PortObject> all;
+    {
+        std::lock_guard<std::mutex> lock(portObjectsLock());
+        all.swap(portObjects());
+    }
+    for (PortObject &o : all) {
+        try {
+            PortableServer::POA_var poa = o.servant->_default_POA();
+            PortableServer::ObjectId_var oid = poa->servant_to_id(o.servant);
+            poa->deactivate_object(oid.in());
+        } catch (const CORBA::Exception &) {
+            // not active any more: nothing to give up
+        }
+        o.servant->_remove_ref();
+    }   // the references are released here, with the ORB still there
+}
+
 // FIX-SCA S-08: the provides port objects of this component go with it.
 ComponentCore::~ComponentCore()
 {

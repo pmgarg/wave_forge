@@ -72,7 +72,8 @@ bool step(bool ok, const char *fmt, ...) {
     (void)std::vsnprintf(g_title, sizeof g_title, fmt, args);
     va_end(args);
     g_steps++;
-    wf_log("[%2u] %-80s %s", g_steps, g_title, ok ? "OK" : "FAILED");
+    // SCA-LAST: a title longer than the column keeps two spaces before the verdict.
+    wf_log("[%2u] %-80s%s%s", g_steps, g_title, std::strlen(g_title) < 80 ? " " : "  ", ok ? "OK" : "FAILED");
     if (!ok) {
         g_failed++;
     }
@@ -533,11 +534,12 @@ int wf_main(int argc, char **argv) {
         // SCA-LAST hook: registerComponent through the DCD's domainmanager (type resolve_initial_reference)
         const fw::DomainManagerReference *reference = fw::domainManagerReference(manager->identifier());
         const CF::FrameworkStatus status = fw::registerWithDomainManager(*manager);
-        if (!step(status == CF::FrameworkStatus::OK && reference != nullptr,
-                  "DomainManager.registerComponent(DeviceManager %s, domain %s, %s) -> %s, found through its DCD's "
-                  "domainmanager (%s %s)", manager->label(), entryOf.domain,
-                  local ? "this process" : "over the control link", CF::to_string(status),
-                  reference != nullptr ? reference->type : "none", reference != nullptr ? reference->name : "none")) {
+        const bool registered = step(status == CF::FrameworkStatus::OK && reference != nullptr,
+                                     "DomainManager.registerComponent(DeviceManager %s, %s) -> %s", manager->label(),
+                                     local ? "this process" : "over the control link", CF::to_string(status));
+        wf_log("       domain %s; found through its DCD's domainmanager (%s %s)", entryOf.domain,
+               reference != nullptr ? reference->type : "none", reference != nullptr ? reference->name : "none");
+        if (!registered) {
             const fw::ErrorInfo &error = fw::domainRegistrationError();
             wf_log("       reason: %s %s: %s", error.operation != nullptr ? error.operation : "?",
                    error.subject != nullptr ? error.subject : "?", error.message != nullptr ? error.message : "?");

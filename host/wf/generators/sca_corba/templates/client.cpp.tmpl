@@ -132,10 +132,17 @@ struct Component {
 int g_step = 0;
 bool g_failed = false;
 
+// SCA-LAST: the verdict column fits the longest step names of the scenarios; a longer name
+// (a long component identifier) keeps two spaces before the verdict instead of running into it.
+constexpr int kStepNameWidth = 60;
+
 void line(const std::string &name, bool ok, const std::string &detail)
 {
     ++g_step;
-    std::printf("[%2d] %-34s %s%s%s\n", g_step, name.c_str(), ok ? "ok" : "FAILED", detail.empty() ? "" : "  ",
+    const int pad = name.size() < static_cast<std::size_t>(kStepNameWidth)
+                        ? kStepNameWidth - static_cast<int>(name.size()) + 1
+                        : 2;
+    std::printf("[%2d] %s%*s%s%s%s\n", g_step, name.c_str(), pad, "", ok ? "ok" : "FAILED", detail.empty() ? "" : "  ",
                 detail.c_str());
     std::fflush(stdout);
     if (!ok) {
@@ -718,8 +725,12 @@ bool refusedWithCode(const std::string &name, CORBA::UShort code, const std::fun
         return false;
     } catch (const CF::PortAccessor::InvalidPort &x) {
         const bool ok = invalidPortCode(x) == code;
+        // SCA-LAST: the connection form of InvalidPort already ends with its errorCode in describe().
         line(name, ok, (ok ? "refused as expected: " : "expected " + expected + ", got ") + describe(x)
-                           + " (errorCode " + std::to_string(invalidPortCode(x)) + ")");
+#if !WF_CORBA_INVALID_PORT_HAS_CONNECTION
+                           + " (errorCode " + std::to_string(invalidPortCode(x)) + ")"
+#endif
+        );
         return ok;
     } catch (const CORBA::Exception &e) {
         line(name, false, "expected " + expected + ", got " + describe(e));
@@ -818,7 +829,8 @@ void runtimeConnectionSteps(std::vector<Component> &components)
             });
         }
     }
-    refusedWithCode("connect " + id + " and an unknown port in one request (none is made)", 3, [&]() {
+    // SCA-LAST: a shorter name that fits the step column
+    refusedWithCode("connect " + id + " and an unknown port at once (none made)", 3, [&]() {
         CF::PortAccessor::Connections both = connection(id, port, reference.in());
         both.length(2);
         both[1].portConnectionId.connectionId = "wf_rt_other";

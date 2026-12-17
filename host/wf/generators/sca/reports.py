@@ -94,6 +94,7 @@ def _describe(path: str, view: View) -> str:
     fixed = {
         "idl/CF_base.idl": "Base application interfaces in IDL (module CF); transcribed, not the official file",
         "idl/CF_device.idl": "Base device interfaces in IDL (module CF); transcribed, not the official file",
+        "idl/CF_file.idl": "`CF::File` and `CF::FileSystem` in IDL, which `CF_device.idl` uses; transcribed, not the official file",
         "idl/CF_application.idl": "`CF::ApplicationManager` in IDL; transcribed, not the official file",
         f"idl/{view.model}.components.idl": "One IDL interface per component, inheriting the six base application interfaces",
         f"idl/{view.model}.devices.idl": "One IDL interface per device component, adding the base device interfaces",

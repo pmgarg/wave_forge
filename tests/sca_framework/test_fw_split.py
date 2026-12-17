@@ -161,9 +161,10 @@ def test_split_demo_drives_the_remote_component(built):
     assert any("registerComponent(DeviceManager" in t and "over the control link" in t for t in titles)
     # SCA-LAST: the DomainManager bound as an initial reference; both managers find it through their DCD
     assert has("InitialReferences.bind(") and any(t.endswith(", DomainManager) -> OK") for t in titles)
-    found = [t for t in titles if t.startswith("DomainManager.registerComponent(DeviceManager")]
-    assert len(found) == 2 and all("-> OK, found through its DCD's domainmanager (resolve_initial_reference "
-                                   in t for t in found), found
+    found = [i for i, line in enumerate(lines) if "] DomainManager.registerComponent(DeviceManager" in line]
+    assert len(found) == 2 and all(re.search(r"\) -> OK\s+OK$", lines[i]) for i in found), [lines[i] for i in found]
+    assert all(re.fullmatch(r"domain \w+; found through its DCD's domainmanager \(resolve_initial_reference \w+\)",
+                            lines[i + 1].strip()) for i in found), [lines[i + 1] for i in found]
     assert has("registration over the control link: process rpu_main, domain rpu")
     for op in ("configure(", "query(", "runTest("):
         assert any(t.startswith("RemoteResource(") and f").{op}" in t for t in titles), op

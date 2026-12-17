@@ -27,6 +27,13 @@ ROW = re.compile(r'^    \{"(\w+)", "([\w.]+\.spd\.xml)", "(DCE:[0-9a-f-]+)", (tr
                  re.M)
 
 
+def detail(lines: list[str], marker: str, nth: int = 1) -> str:
+    """The `nth` detail line after the (first) step line whose title holds `marker` (SCA-LAST: the
+    demo keeps step titles short and gives the values on the lines below)."""
+    (at,) = [i for i, line in enumerate(lines) if line.startswith("[") and line.endswith(" OK") and marker in line][:1]
+    return lines[at + nth].strip()
+
+
 @pytest.fixture(params=CASES, ids=CASE_IDS)
 def case(request):
     _label, model, deployment = request.param
@@ -93,21 +100,31 @@ def test_demo_applies_the_spd_values_and_returns_the_users_capacity(ref):
     code, lines, result = run_demo(ref["exe"])
     assert code == 0 and result["status"] == "ok" and result["heap_violations"] == 0, "\n".join(lines[-40:])
     titles = [t for _n, t, ok in steps(lines) if ok]
-    (sca75,) = [t for t in titles if "(SCA75)" in t]
+    assert "ApplicationFactory.create: SPD stacksize/priority, 2 component(s) (SCA75)" in titles
+    sca75 = detail(lines, "(SCA75)")
     # the SPD's values are the largest stack and highest priority of the model's contexts: unchanged
+    assert sca75.startswith("execute options in place before the threads ran: "), sca75
     assert re.search(r"app 65536/30 -> app\.gen 65536/20, app\.rxc 65536/30", sca75), sca75
     assert re.search(r"mac 65536/50 -> mac\.sched 65536/50", sca75), sca75
-    (sca226,) = [t for t in titles if "(SCA226)" in t]
-    assert sca226.startswith("DeviceManager.registerDevice(phy): createComponent qualifiers STACK_SIZE 65536, "
-                             "PRIORITY 60 from its SPD (SCA226) -> phy.phy 65536/60;")
+    assert "registerDevice(phy): SPD STACK_SIZE 65536, PRIORITY 60 as qualifiers (SCA226)" in titles
+    assert detail(lines, "(SCA226)") == "createComponent qualifiers from the SPD -> phy.phy 65536/60"
+    assert detail(lines, "(SCA226)", 2) == ("refused: PRIORITY 100, STACK_SIZE 512, STACK_SIZE as a string; set again "
+                                            "once running -> refused (state)")
     text = "\n".join(lines)
     for why in ("PRIORITY outside the model's limits (0 .. 99)", "STACK_SIZE outside the model's limits",
                 "STACK_SIZE is no unsigned long"):
         assert f"- createComponent phy: invalid ({why}" in text
-    assert "DeviceComponent(phy).query(wf.users, wf.users.allocated) -> OK: total 1, allocated 1" in text
+    assert "phy.query(wf.users, wf.users.allocated): total 1, allocated 1" in titles
+    assert detail(lines, "phy.query(wf.users, wf.users.allocated)") == (
+        "query -> OK (the built-in capacity, also in query of all properties); configure -> INVALID_CONFIGURATION "
+        "(query only)")
     assert re.search(r"phy\.wf\.users\s+= 1\n\s+phy\.wf\.users\.allocated\s+= 1", text)
     assert any(t.startswith("execute options for phy once its threads run -> refused (state)") for t in titles)
-    assert sum(1 for t in titles if "-> INVALID_OPTIONS, 3 option(s) flagged (SCA287)" in t) >= 1
+    assert sum(1 for t in titles if t.endswith(".execute: options checked first (SCA287, SCA288)")) >= 1
+    assert detail(lines, "(SCA287, SCA288)") == ('STACK_SIZE 512, PRIORITY "high", STACK -> INVALID_OPTIONS, '
+                                                 '3 option(s) flagged (SCA287)')
+    assert detail(lines, "(SCA287, SCA288)", 2) == ("STACK_SIZE 65536, PRIORITY 50 -> EXECUTE_FAIL (CF_ENOTSUP, "
+                                                    "SCA288): a static image has no execute")
 
 
 def test_native_run_report_shows_the_stack_of_each_context(ref):
@@ -156,7 +173,8 @@ def test_other_spd_values_reach_the_contexts_before_they_start(ref):
     row = app_row(ref)
     code, lines, result = rebuild_with(ref, row, row.replace(APP_ROW, "true, 131072u, true, 45u},"))
     assert code == 0 and result["status"] == "ok" and result["heap_violations"] == 0, "\n".join(lines[-40:])
-    (sca75,) = [t for _n, t, ok in steps(lines) if ok and "(SCA75)" in t]
+    assert any(ok and "(SCA75)" in t for _n, t, ok in steps(lines))
+    sca75 = detail(lines, "(SCA75)")
     assert "app 131072/45 -> app.gen 131072/35, app.rxc 131072/45" in sca75, sca75
 
 

@@ -200,16 +200,15 @@ CF_DEVICE_IDL = r"""// CF_device.idl - SCA 4.1 base device interfaces, module CF
 //   AggregateDevice, AggregateDeviceAttributes   implemented by wf_sca::PlatformDevice
 //       (include/wf_sca/PlatformDevice.hpp): the board-level aggregate device and its
 //       children (one executable device per CPU domain, the FPGA device adapters).
-// Not included: the definition of CF::FileSystem (only declared, as a parameter type of load).
+// CF::FileSystem, the parameter type of load, is defined in CF_file.idl (SCA-LAST).
 
 #ifndef WF_SCA_CF_DEVICE_IDL
 #define WF_SCA_CF_DEVICE_IDL
 
 #include "CF_base.idl"
+#include "CF_file.idl"   // SCA-LAST: CF::FileSystem, the parameter type of load
 
 module CF {
-
-    interface FileSystem;   // defined by the file interfaces of a core framework, not here
 
     // ---- DeviceAttributes ------------------------------------------------
     interface DeviceAttributes : ComponentIdentifier {

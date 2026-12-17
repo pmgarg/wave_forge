@@ -34,10 +34,10 @@ From `docs/review/responses.md`: 131 of 141 findings are fixed at the freeze; no
 
 | Item | State | Detail |
 |---|---|---|
-| SCA stack size and priority as deployment options (SCA75, SCA224, SCA226, SCA287, SCA288) | Not started | `docs/review/wp/SCA-FINAL.md` |
-| Struct and sequence factory parameters, u64/i64 qualifiers | Not started | `docs/review/wp/SCA-FINAL.md`, `SCA-REST.md` |
-| `wf.users` capacity returned by `query` | Not done | Allocatable, not queryable (`SCA-FINAL.md`) |
-| `sca_split_demo` registration through the DCD | Not done | It calls `registerComponent` directly |
+| SCA stack size and priority as deployment options (SCA75, SCA224, SCA226, SCA287, SCA288) | Done (SCA-LAST) | Applied before the threads start; refused once they run (a static image cannot change a running thread). SCA224 does not apply: the framework components have no SPD values. `execute` still ends with EXECUTE_FAIL after the options check (no process to start). `docs/review/wp/SCA-LAST.md` |
+| Struct and sequence factory parameters, u64/i64 qualifiers | Done (SCA-LAST) | `structref` and `simplesequenceref` passed and checked; `structsequenceref` not written (the model has no struct sequence). `docs/review/wp/SCA-LAST.md` |
+| `wf.users` capacity returned by `query` | Done (SCA-LAST) | `query` returns `wf.users` and `wf.users.allocated`; `configure` refuses them |
+| `sca_split_demo` registration through the DCD | Done (SCA-LAST) | Each DeviceManager resolves its DCD's `domainmanager` and registers, as `sca_demo` does |
 | Fixture and example verdicts | Partly | The relay test fixtures and XcvrLoopbackApp still return their run verdict from `on_stop` instead of `report_result` (`docs/review/wp/STOP-BUG.md`); harmless for the tests, not the documented contract |
 | `--cycle-component mac` on the reference waveform | By design of the example | The component cycles correctly; the run then fails through AppSource's verdict, because AppSource does not resend PDUs dropped while `mac` was stopped |
 

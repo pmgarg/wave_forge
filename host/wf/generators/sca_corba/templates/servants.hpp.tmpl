@@ -97,6 +97,9 @@ bool memoryToAny(const wf_property_desc &desc, const PropertyLayout *layout, con
 
 class ComponentCore;
 
+// SCA-LAST: gives up every provides port object getProvidesPorts handed out; call before ORB::destroy.
+void releasePortObjects();
+
 // FIX-SCA S-08: the object getProvidesPorts returns as the portReference of one provides port.
 // connectUsesPorts on a component of this process maps it back to the component and the port.
 class ProvidesPortServant : public virtual POA_WFRemote::ProvidesPort {

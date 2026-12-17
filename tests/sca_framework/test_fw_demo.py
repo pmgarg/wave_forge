@@ -33,11 +33,8 @@ SEQUENCE = [
     r"ApplicationFactory\.create\(\w+\) -> OK",
     # SCA-LAST: the SPDs' stacksize / priority on the execution contexts before they start (SCA75), the
     # DeviceManager's createComponent qualifiers (SCA226)
-    r"ApplicationFactory\.create: SPD stacksize/priority as execute options of [1-9]\d* component\(s\), set "
-    r"before the threads started \(SCA75\)",
-    r"DeviceManager\.registerDevice\(\w+\): createComponent qualifiers STACK_SIZE \d+, PRIORITY \d+ from its SPD "
-    r"\(SCA226\) -> .*; refused: PRIORITY 100, STACK_SIZE 512, STACK_SIZE as a string; set again once running "
-    r"-> refused \(state\)",
+    r"ApplicationFactory\.create: SPD stacksize/priority, [1-9]\d* component\(s\) \(SCA75\)",
+    r"registerDevice\(\w+\): SPD STACK_SIZE \d+, PRIORITY \d+ as qualifiers \(SCA226\)",
     r"freeze point: heap frozen",
     # WP-E: the SAD read through the file manager, file operations under the root, refused escapes.
     r"FileManager\.open\(/domain/[\w.]+\.sad\.xml\), read -> OK: [1-9]\d* octets, a softwareassembly",
@@ -45,8 +42,7 @@ SEQUENCE = [
     r"FileManager\.copy\(/domain/[\w.]+\.sad\.xml, /\w+/[\w.]+\.sad\.xml\) -> OK: [1-9]\d* octets",
     r"FileManager\.create\(/\w+/\.\./escape\.txt\) -> INVALID_FILE_NAME, 41-character name -> INVALID_FILE_NAME",
     # SCA-LAST: execute options checked (SCA287) before the static image refuses execute (SCA288)
-    r"ExecutableDevice\(\w+\)\.execute\(STACK_SIZE 512, PRIORITY \"high\", STACK\) -> INVALID_OPTIONS, 3 option\(s\) "
-    r"flagged \(SCA287\); STACK_SIZE 65536, PRIORITY 50 -> EXECUTE_FAIL \(CF_ENOTSUP, SCA288\)",
+    r"\w+\.execute: options checked first \(SCA287, SCA288\)",
     r"ApplicationManager\.configure\([\w.]+\) -> OK, query -> OK, value read back",
     r"\w+_ScaAssembly: \d+ adapter\(s\) bound, wf_sca::ApplicationManager\.getComponents -> OK",
     r"\w+_(Resource|Device|Service)\(\w+\)\.identifier -> \w+(:\w+)?$",   # FIX-SCA S-13: SCA77 form
