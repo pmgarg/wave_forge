@@ -1,7 +1,8 @@
 # WaveForge live demo: run sheet (SCA first)
 
 These are the commands the showcase video runs, in the same order, so a live demo shows exactly
-what was recorded and tested at the `showcase-final` tag. Each step lists what to say and the line
+what was recorded and tested at the `showcase-final` commit (3972e70; the branch head adds only
+docs and one test fix, and passes CI). Each step lists what to say and the line
 to point at. All of it is host simulation on one Linux machine; nothing runs on a board.
 
 WaveForge output is SCA 4.1-aligned. Do not call it SCA compliant, conformant or certified.
@@ -11,7 +12,12 @@ Time needed: about 10 minutes for the SCA part (steps 1 to 6), 15 minutes for ev
 ## 0. Before the audience arrives
 
 ```
-cd ~/wave_forge && git checkout showcase-final
+# once: the system packages the demo needs (Ubuntu/Debian names)
+sudo apt-get install -y build-essential cmake ninja-build pkg-config \
+    omniidl omniorb omniorb-nameserver libomniorb4-dev libomnithread4-dev
+git clone -b claude/clever-heisenberg-72ubqw https://github.com/pmgarg/wave_forge.git ~/wave_forge
+cd ~/wave_forge && git pull                        # if already cloned: be on the branch head
+python3 -m venv ~/wf-venv && . ~/wf-venv/bin/activate   # Python 3.11 or later; activate it in each new shell
 pip install -e ".[test,agent]"                     # once
 third_party/fetch_freertos.sh && third_party/fetch_sca41_reference.sh   # once
 mkdir -p ~/demo && cd ~/demo
