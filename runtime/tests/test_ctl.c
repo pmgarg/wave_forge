@@ -563,7 +563,13 @@ static void test_liveness(void)
     g_hb_frozen[0] = true;
     bool abandoned = wf_ctl_agent_abandoned(&g_agent, 50u);
     CHECK(!abandoned);
+    /* The frozen end's last beat, at a known time: the agent can only see it after lost_from, so
+     * "abandoned at least 50 ms after lost_from" holds however slowly the test runs (TSan). Timing
+     * from the freeze instead was flaky: the beat the agent last saw can be older than the freeze. */
     const uint64_t lost_from = wf_now_us();
+    for (uint32_t i = 0; i < g_queue_count; i++) {
+        g_queues[i].beat[0]++;
+    }
     while (!abandoned && wf_now_us() - lost_from < 2000000u) {
         (void)wf_ctl_agent_poll(&g_agent, 4u, NULL);
         wf_sleep_us(1000u);

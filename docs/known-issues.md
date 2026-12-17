@@ -20,17 +20,16 @@ The full-suite result on the frozen commit is in `docs/plan/freeze-verification.
 
 ## 2. Review findings not fixed
 
-From `docs/review/responses.md`: 131 of 141 findings are fixed at the freeze; none is partly fixed.
+From `docs/review/responses.md`: 132 of 141 findings are fixed at the freeze; none is partly fixed.
 
 | Finding | Status | Why / what remains |
 |---|---|---|
 | B2 | OPEN until the tag | The freeze is the tag `showcase-final`, verified in `docs/plan/freeze-verification.md` |
 | M8 | OPEN | Nothing runs on the Zynq: no board attached. Needs hardware |
 | M9 | OWNER DECISION | The licence is the owner's choice; no licence file is added until it is named |
-| n2 | see responses.md | A GitHub Actions workflow now runs the whole suite on every push (`.github/workflows/tests.yml`); the result on the frozen commit is in `docs/plan/freeze-verification.md` |
 | n3, n7, n8, n9, G6 | WONT FIX | Design notes: Linux hosts only; no performance numbers claimed; IRSA not started; plan tracking; reviewer-confirmed behaviour |
 
-## 2a. Started after the reviews and not finished (backed out or not started at the freeze)
+## 2a. Started after the reviews: state at the freeze
 
 | Item | State | Detail |
 |---|---|---|
@@ -39,6 +38,8 @@ From `docs/review/responses.md`: 131 of 141 findings are fixed at the freeze; no
 | `wf.users` capacity returned by `query` | Done (SCA-LAST) | `query` returns `wf.users` and `wf.users.allocated`; `configure` refuses them |
 | `sca_split_demo` registration through the DCD | Done (SCA-LAST) | Each DeviceManager resolves its DCD's `domainmanager` and registers, as `sca_demo` does |
 | Fixture and example verdicts | Partly | The relay test fixtures and XcvrLoopbackApp still return their run verdict from `on_stop` instead of `report_result` (`docs/review/wp/STOP-BUG.md`); harmless for the tests, not the documented contract |
+| Transceiver packet length in `sca_demo` | Not shown | `rx_packets.set_length` is covered by the unit tests, the system run of `transceiver_loopback` and the RTL testbench; no `sca_demo` step calls it (`docs/review/wp/XCVR-LAST.md`) |
+| `enabled()` of a remote application component under `wf run --sca` | Not done | It needs a configurable scalar property on that component; the examples do not depend on it (`docs/review/wp/XCVR-LAST.md`) |
 | `--cycle-component mac` on the reference waveform | By design of the example | The component cycles correctly; the run then fails through AppSource's verdict, because AppSource does not resend PDUs dropped while `mac` was stopped |
 
 ## 3. Shown in host simulation only (needs hardware)
