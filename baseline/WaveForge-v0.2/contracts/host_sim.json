@@ -43,5 +43,11 @@
       {"id": "axi_stream", "classes": ["data", "event"], "qualification": "experimental", "max_payload_bytes": 4096, "scope": "any"}
     ]}
   ],
+  "timebases": [
+    {"id": "terminal", "kind": "terminal", "source": "host_monotonic", "resolution_ns": 1, "rate_uncertainty_ppb": null, "readable_from": ["apu", "rpu", "pl"], "counter_hz": null, "mmio_base": null, "sync": "none"}
+  ],
+  "rf_frontends": [
+    {"id": "loopback", "chip": "WaveForge loopback model", "qualification": "experimental", "values": "host_model", "description": "The library Transceiver's host model (linux_c, rtos_c): transmit blocks come back on rx0 after a loopback delay. No RF. The values are the model's defaults (channel counts: the most the model takes, 4 each), not those of any chip.", "tx_channels": 4, "rx_channels": 4, "full_duplex": true, "min_carrier_hz": 70000000, "max_carrier_hz": 6000000000, "max_sample_rate_hz": 61440000, "min_gain_mdb": 0, "max_gain_mdb": 73000, "tuning_duration_ns": 100000, "stream_bits": null, "control_path": "host_loopback_model", "control_domain": "apu", "stream_domain": "apu"}
+  ],
   "fpga": {"part": "verilator", "clock_hz": 100000000, "axi_lite_addr_bits": 12, "axi_stream_data_bits": 32}
 }

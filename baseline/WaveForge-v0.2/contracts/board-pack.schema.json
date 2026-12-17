@@ -8,11 +8,13 @@
   "properties": {
     "pack_version": {"const": "0.1.0"},
     "id": {"$ref": "#/$defs/id"},
-    "name": {"type": "string", "maxLength": 200},
-    "description": {"type": "string", "maxLength": 2000},
+    "name": {"type": "string", "maxLength": 200, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"},
+    "description": {"type": "string", "maxLength": 2000, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"},
     "soc_family": {"$ref": "#/$defs/id"},
+    "soc_family_version": {"type": "string", "maxLength": 32, "pattern": "^[0-9A-Za-z][0-9A-Za-z._+-]{0,31}$",
+                           "description": "Contract request P-3: version of the SoC family template the pack was made from. A record only: the compiler does not merge a family pack."},
     "qualification": {"enum": ["illustrative", "experimental", "qualified"]},
-    "provenance": {"type": "string", "maxLength": 1000},
+    "provenance": {"type": "string", "maxLength": 1000, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"},
     "domains": {
       "type": "array", "minItems": 1, "maxItems": 32,
       "items": {
@@ -21,20 +23,20 @@
         "required": ["id", "kind", "os"],
         "properties": {
           "id": {"$ref": "#/$defs/id"},
-          "kind": {"enum": ["linux", "rtos", "fpga"]},
+          "kind": {"enum": ["linux", "rtos", "fpga", "baremetal"]},
           "os": {"enum": ["linux", "freertos", "zephyr", "none"]},
-          "cluster": {"type": "string", "maxLength": 64},
-          "arch": {"type": "string", "maxLength": 64},
+          "cluster": {"type": "string", "pattern": "^[A-Za-z0-9_.+-]{0,64}$"},
+          "arch": {"type": "string", "pattern": "^[A-Za-z0-9_.+-]{0,64}$"},
           "cores": {"type": "integer", "minimum": 0, "maximum": 256},
-          "execution": {"enum": ["native_process", "freertos_posix_sim", "verilated_process", "target"]},
+          "execution": {"enum": ["native_process", "freertos_posix_sim", "verilated_process", "target", "baremetal_host_sim"]},
           "toolchain": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "cc": {"type": "string", "maxLength": 128},
-              "cxx": {"type": "string", "maxLength": 128},
-              "cflags": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 128}},
-              "runner": {"type": "array", "maxItems": 16, "items": {"type": "string", "maxLength": 128}}
+              "cc": {"type": "string", "pattern": "^[A-Za-z0-9_+./][A-Za-z0-9_.+/-]{0,127}$"},
+              "cxx": {"type": "string", "pattern": "^[A-Za-z0-9_+./][A-Za-z0-9_.+/-]{0,127}$"},
+              "cflags": {"type": "array", "maxItems": 64, "items": {"type": "string", "pattern": "^-[A-Za-z0-9_.+=,:/-]{1,127}$"}},
+              "runner": {"type": "array", "maxItems": 16, "items": {"type": "string", "pattern": "^[A-Za-z0-9_+./-][A-Za-z0-9_.+=,:/-]{0,127}$"}}
             }
           }
         }
@@ -51,9 +53,37 @@
           "size_bytes": {"type": "integer", "minimum": 4096, "maximum": 4294967296},
           "base": {"type": ["string", "null"], "pattern": "^0x[0-9A-Fa-f]{1,16}$"},
           "cache_policy": {"enum": ["noncached", "cached_flush", "host"]},
-          "shared_by": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/id"}}
+          "shared_by": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/id"}},
+          "source": {"type": "string", "maxLength": 128, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$",
+                     "description": "Contract request P-1: the device-tree node the base was imported from."}
         }
       }
+    },
+    "hardware": {
+      "description": "Contract request P-1: hardware facts imported from a vendor export (wf pack import). Optional; read by no generator yet.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "device": {"type": "string", "maxLength": 64, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"},
+        "address_map": {"type": "array", "maxItems": 4096, "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["instance", "base", "size_bytes"],
+          "properties": {
+            "instance": {"type": "string", "maxLength": 128, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"},
+            "base": {"type": "string", "pattern": "^0x[0-9A-Fa-f]{1,16}$"},
+            "size_bytes": {"type": "integer", "minimum": 1},
+            "master_bus_interface": {"type": "string", "maxLength": 128, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"},
+            "mem_type": {"type": "string", "maxLength": 32, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"}}}}
+      }
+    },
+    "imports": {
+      "description": "Contract request P-1: the vendor files the hardware facts were read from, with their digests.",
+      "type": "array", "maxItems": 16, "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["kind", "file", "sha256"],
+        "properties": {
+          "kind": {"enum": ["hwh", "xsa", "dts"]},
+          "file": {"type": "string", "maxLength": 128, "pattern": "^(?!.*(\\*/|/\\*))[^\\u0000-\\u001f\\u007f<\\\\$\"]*$"},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}}
     },
     "links": {
       "type": "array", "minItems": 1, "maxItems": 256,
@@ -75,7 +105,7 @@
                 "classes": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["control", "data", "event"]}},
                 "qualification": {"enum": ["illustrative", "experimental", "qualified"]},
                 "max_payload_bytes": {"type": "integer", "minimum": 1, "maximum": 16777216},
-                "implementation": {"type": "string", "maxLength": 64},
+                "implementation": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$"},
                 "scope": {"enum": ["same_context", "same_process", "any"]}
               }
             }
@@ -83,14 +113,66 @@
         }
       }
     },
+    "timebases": {
+      "description": "WINNF-TIME: clocks of the board that the time service reads (docs/review/07, section 4.2). Optional. Values not imported from hardware stay null.",
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "source", "readable_from"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "kind": {"enum": ["terminal", "system", "transceiver"]},
+          "source": {"enum": ["host_monotonic", "pl_counter", "soc_system_counter"]},
+          "resolution_ns": {"type": ["integer", "null"], "minimum": 1, "maximum": 1000000000},
+          "rate_uncertainty_ppb": {"type": ["integer", "null"], "minimum": 0, "maximum": 1000000000},
+          "readable_from": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/id"}},
+          "counter_hz": {"type": ["integer", "null"], "minimum": 1},
+          "mmio_base": {"type": ["string", "null"], "pattern": "^0x[0-9A-Fa-f]{1,16}$"},
+          "sync": {"enum": ["none", "pps", "ptp", "gnss"]}
+        }
+      }
+    },
+    "rf_frontends": {
+      "description": "WINNF-XCVR: RF front ends of the board, the capability values a Transceiver instance runs with (docs/review/07, section 4.2). Optional. `values` says where the numbers come from; a value nobody has imported or measured stays null.",
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "chip", "qualification", "values", "control_path", "control_domain"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "chip": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9 _.+/()-]+$"},
+          "qualification": {"enum": ["illustrative", "experimental", "qualified"]},
+          "values": {"enum": ["host_model", "nominal", "imported", "measured"]},
+          "description": {"type": "string", "maxLength": 500},
+          "tx_channels": {"type": ["integer", "null"], "minimum": 0, "maximum": 64},
+          "rx_channels": {"type": ["integer", "null"], "minimum": 0, "maximum": 64},
+          "full_duplex": {"type": ["boolean", "null"]},
+          "min_carrier_hz": {"type": ["integer", "null"], "minimum": 0},
+          "max_carrier_hz": {"type": ["integer", "null"], "minimum": 0},
+          "max_sample_rate_hz": {"type": ["integer", "null"], "minimum": 1},
+          "min_gain_mdb": {"type": ["integer", "null"]},
+          "max_gain_mdb": {"type": ["integer", "null"]},
+          "tuning_duration_ns": {"type": ["integer", "null"], "minimum": 0},
+          "stream_bits": {"type": ["integer", "null"], "enum": [8, 16, 32, 64, 128, 256, 512, null]},
+          "control_path": {"enum": ["host_loopback_model", "linux_iio", "pl_registers", "rfdc_driver"]},
+          "control_domain": {"$ref": "#/$defs/id"},
+          "stream_domain": {"$ref": "#/$defs/id"}
+        }
+      }
+    },
     "fpga": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "part": {"type": "string", "maxLength": 64},
+        "part": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
         "clock_hz": {"type": "integer", "minimum": 1},
         "axi_lite_addr_bits": {"type": "integer", "minimum": 4, "maximum": 32},
-        "axi_stream_data_bits": {"enum": [8, 16, 32, 64, 128, 256, 512]}
+        "axi_stream_data_bits": {"enum": [8, 16, 32, 64, 128, 256, 512]},
+        "axi_lite_ro_write_response": {"enum": ["okay", "slverr"]}
       }
     }
   },

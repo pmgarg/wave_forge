@@ -24,11 +24,10 @@ No test fails on the frozen commit. The full-suite results, local and in CI, are
 
 ## 2. Review findings not fixed
 
-From `docs/review/responses.md`: 132 of 141 findings are fixed at the freeze; none is partly fixed.
+From `docs/review/responses.md`: 133 of 141 findings are fixed at the freeze; none is partly fixed.
 
 | Finding | Status | Why / what remains |
 |---|---|---|
-| B2 | OPEN until the tag | The freeze is the tag `showcase-final`, verified in `docs/plan/freeze-verification.md` |
 | M8 | OPEN | Nothing runs on the Zynq: no board attached. Needs hardware |
 | M9 | OWNER DECISION | The licence is the owner's choice; no licence file is added until it is named |
 | n3, n7, n8, n9, G6 | WONT FIX | Design notes: Linux hosts only; no performance numbers claimed; IRSA not started; plan tracking; reviewer-confirmed behaviour |

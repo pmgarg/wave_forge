@@ -33,12 +33,12 @@ The reference model is in `../examples/ref_waveform.model.json`.
 ## SHA-256 of the copies
 
 ```
-e467a359ee9849c4b23887057f1ee39ac2bd5b3ee304eb99b74f4eaeb6340b63  board-pack.schema.json
-4156749818800206bb3b7bfe86655fb7c4df4c7e23ff21e5bfb216f357315a02  host_sim.json
-a783b65fcfe1bc48e9ba14562ff3dbdc52af77da92ee7ca13e5d1108a8dff0a1  model.schema.json
-5a98ea913f3cf3a49d4d406dd2e25047524e2b83a102853d734375b6fde42210  tools.manifest.json
-1662e403287e4fd49dc6e6238dcd38deba9833ba02f77109927f12f13afc93ec  wf.h
-fce8201dd53a1107476a2166330ac8598d5e26575ce4206a6f41e6cf9f9e177b  zcu102.json
+a994bf1287d9482434c7ede4cddd5fbc6074833b57fc30a3389ebca4694c85db  board-pack.schema.json
+b0c41f62ece44916cdfeae77f7bdd9af53c75c04a2c6b4c78ebcc532855efcdf  host_sim.json
+509e381ec387a4f5f266d744d7ebd5fe4a047bad09ddaa89117446ab35c3219a  model.schema.json
+181d0f0b25cfa657e83c32a5bc268e6205facc4d914299a6df8165bebcbe8aae  tools.manifest.json
+c3049c9b4b5356b9cc89e516cbb09b6d3c77bc90d3bcf8ac4ed67c6e7153975a  wf.h
+c3915188cb3356b9dc8cf41755b87ebcb9c66a4ca1724a5259e0f907af7f1be5  zcu102.json
 ```
 
 To refresh: copy each source over its copy and update the hashes with `sha256sum`.

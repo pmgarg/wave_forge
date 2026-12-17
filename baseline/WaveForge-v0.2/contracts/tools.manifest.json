@@ -1,26 +1,41 @@
 {
-  "manifest_version": 1,
-  "note": "Pinned sha256 of each tool's name, effect, description and schemas. Regenerate with `wf agent manifest --write` after a reviewed change.",
+  "manifest_version": 2,
+  "modules": {
+    "_sandbox_exec.py": "5f37ad9a3b52d66acfc9ab76c6c22f00d07e33765911c4293a9eb967ef6f9156",
+    "approvals.py": "a17f39368f0bd6597ca1f70aa63e082d80ad5d846b8b8205af58328cf212d0d2",
+    "audit.py": "24f9a0524cd64bb5a094b8eceb3188df5bf87a5231b93cda1613f7ba8042516c",
+    "catalogue.py": "a0044942cd014fa33d475acb8008e0a0cc4bd18ccab496fe1a5dfc22421a2cfb",
+    "jsonfmt.py": "7b9c6e029ca5156963d263844d3261fe8688491983c27cd80515527fa8526050",
+    "project.py": "6d5b5f7b55af4dd92a1f1ce1922a1b936a937ffd081999e805301c31099f1ca6",
+    "proposals.py": "db09972772754a4829634ba5b5f810ac5dffcec6e2082fb4fcc6b0aeed4ba508",
+    "runner.py": "91f0c516596792e8868f584160fb250d4c3db0db4d5fc7c05df57058cc6a3d21",
+    "tools.py": "a68b177fbf108086da80b6d050945885eba48d1aaead777080e36460650c170c"
+  },
+  "note": "Pinned sha256 of each tool's definition (name, effect, description, input and output schema) and of the source files that hold the handlers. Regenerate with `wf agent manifest --write` after a reviewed change.",
   "tools": {
     "add_component_from_library": {
       "effect": "propose",
-      "sha256": "4af4921fb3ade669a37e0a1977c7d7f3a79943d3f098bf070337c9ed59c63fa2"
+      "sha256": "43e0c08850ba394e9cb47028f474a674a543d79ba8e63ee26a4fdf82e1f18d95"
+    },
+    "add_context": {
+      "effect": "propose",
+      "sha256": "e4a598a3d4d905760c1f707ded0b777dae1258c200dd0140def72aee99b332cd"
     },
     "add_deployment": {
       "effect": "propose",
-      "sha256": "7e4ab152c709779e3b9d93d342d33290fd118a32cd9a0e2464f62e547d61e055"
+      "sha256": "a4c97002ff14c4f3dda9a80ed74338e2763d5bc55cc57b707d2fab591e80f05d"
     },
     "add_instance": {
       "effect": "propose",
-      "sha256": "62ce7a050b007d46b83af674513e2be49b8f2c9fdabfec820218a04b3c2e28e1"
+      "sha256": "633efa7f6f121f531bd68d4cc4ebdad646ae95692be66ed64a0cba6fcd118853"
     },
     "apply_proposal": {
       "effect": "apply",
-      "sha256": "73192e35d61534f05abe52544c77d40a69ade966a60fdc675cf581b81bb77603"
+      "sha256": "9863a0f478b6581af87caa9a25309f0a8025affd54cb56e9456950072b55f11c"
     },
     "bind_transport": {
       "effect": "propose",
-      "sha256": "937f659b0bfef5b1eb2180e18255722597210e4b87dfa1019c3a7f43e61cb6fe"
+      "sha256": "de00e09f6543d05690ba2533223c05c094601684c8a2430de48b0b51caccc3e7"
     },
     "build": {
       "effect": "job",
@@ -32,15 +47,15 @@
     },
     "catalogue_search": {
       "effect": "read",
-      "sha256": "43394220d7cf5f14e29be29f7294826e26798b09efd1574fe5f82eca49fd0401"
+      "sha256": "870a5a5d26c193d6d9d29f6d50e878630416bfcc40a629c7f73aec50a5f41b97"
     },
     "connect_ports": {
       "effect": "propose",
-      "sha256": "6403c3a824e4bcf73c9a2891f42dad0904614a69c42c27a3ac63315a8bcd1f6c"
+      "sha256": "a74f7df4b659934ed73ade2d0fcdf433f2aba2764f8d2d846f6b35548c3162b7"
     },
     "disconnect": {
       "effect": "propose",
-      "sha256": "c27b3db913fc7727a120b2369143cb02f3761024af08e19c8faa64aeccaba896"
+      "sha256": "65962dd8e665ee338ec693da8c4701122019a7c6c41130ccb18433f8e3d44d17"
     },
     "explain_rule": {
       "effect": "read",
@@ -52,7 +67,7 @@
     },
     "interface_diff": {
       "effect": "compute",
-      "sha256": "ca34b346469e8646bbdaa0c0376907a3cbd6a87b5bdbfe77888f58290ae16212"
+      "sha256": "0a72d2d98868db6d9e7bbe2d3d01546b439361d7c6cde3da1a5a29f0403a1cbd"
     },
     "list_transports": {
       "effect": "compute",
@@ -68,7 +83,7 @@
     },
     "place_instance": {
       "effect": "propose",
-      "sha256": "15577fbadd063428d6447a3b774341c456ce595e1381fa06eeb0c9259d372736"
+      "sha256": "be6029722fabee9d0f4b685cd94a02ff9b65bec5ee961b4a1135b6ce22c92f83"
     },
     "plan_summary": {
       "effect": "compute",
@@ -76,7 +91,7 @@
     },
     "project_summary": {
       "effect": "read",
-      "sha256": "7eca33b9f1d3e3bc866bd2057c6744c965e3bc621648fc867ce0b1613d1fb0b5"
+      "sha256": "b2f6ff4ea640caf4704930d898890ea851dac0251ee76f1d60c8be10d872b79d"
     },
     "proposal_get": {
       "effect": "read",
@@ -88,15 +103,19 @@
     },
     "propose_user_patch": {
       "effect": "propose",
-      "sha256": "4abd8b7a6a665c830fcdf9a81d5beb13225196445fec2c1c1bac1e2e6a077bad"
+      "sha256": "d319b6d2fdf98219a1229b8c047f09223d6e3c2fd62bd144ec601a1a30a4c138"
     },
     "read_user_file": {
       "effect": "read",
       "sha256": "c9328a686f9aaa9e7a122bb31a4fd6a7a8ff0f2aed5b73ac8e97e1cc0b9d76cd"
     },
+    "remove_context": {
+      "effect": "propose",
+      "sha256": "149c2a762315784b19b9c87d85e77ac95a96048a2270484f78ceda2aa5affd89"
+    },
     "remove_instance": {
       "effect": "propose",
-      "sha256": "8585a9ebd531e43124dcdf4afd9fc6efa8fa3b81c04b52debfe61535447ed7e5"
+      "sha256": "4ce73aa377d5b2acf8c891e8a24c773efdd403e4f356d10933ccd5fd918cbfcc"
     },
     "run": {
       "effect": "job",
@@ -108,11 +127,23 @@
     },
     "set_connection_qos": {
       "effect": "propose",
-      "sha256": "270285fbd66d6005da28ea61cef135ef35612bf9672b9a1e41bd27f0b37f95d8"
+      "sha256": "325d5fc313a8267cf1116ad745ba74bce0465f88e73da4aa9bc27c6d07c874cf"
+    },
+    "set_cpp_memory": {
+      "effect": "propose",
+      "sha256": "9e68aba3afa106f23aec22ef928718e41a6146a59babee91d354d7e0377c430c"
+    },
+    "set_handler_context": {
+      "effect": "propose",
+      "sha256": "f5cc390c0b5a3c1f816063e9919e3a4169b7587471b8b7304db7f05e60b6f54e"
     },
     "set_property": {
       "effect": "propose",
-      "sha256": "e43c8d24833133a720d058bc7d9e7c2666855a8066432479884812e9e9b0886e"
+      "sha256": "520ce84ea826630ce94ec53e8b8953fce94cb0d2ad9c4b66cc0fe6415f5c902d"
+    },
+    "set_timer_context": {
+      "effect": "propose",
+      "sha256": "d151279663111e424bd1acc19f15338358c12f4791418b3f12b91a1f1d489bef"
     },
     "validate": {
       "effect": "compute",

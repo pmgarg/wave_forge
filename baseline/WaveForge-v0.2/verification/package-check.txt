@@ -7,6 +7,6 @@ SCA starter matrix: 112 rows, all undetermined and not run
 JSON: 9/9 files under contracts/ and examples/ parse
 schema validation: 2 schemas valid; 2 models and 2 board packs validate
 links: 25 relative links and images checked, 0 leave the package; 9/9 diagrams embedded
-wording: 4979 sentences scanned, 0 read as a conformance claim
+wording: 5163 sentences scanned, 0 read as a conformance claim
 PASS package consistency: 0 failure(s), 0 warning(s).
 NOT CHECKED HERE: compiler, runtime, generated code, targets, SCA assessment, agent security. Delivery status is in docs/status.md at the repository root.

@@ -39,12 +39,12 @@ Last update: 16 December 2026, 22:02 UTC (R11, R14, R25, F-27, n1, n4, n5, n6 an
 |---|---|---|---|---|---|---|
 | 01 | 39 | 0 | 0 | 1 | 0 | 40 |
 | 02 | 31 | 0 | 0 | 1 | 0 | 32 |
-| 04 (blockers and majors) | 9 | 0 | 2 | 0 | 1 | 12 |
+| 04 (blockers and majors) | 10 | 0 | 1 | 0 | 1 | 12 |
 | 04 (minors) | 13 | 0 | 0 | 0 | 0 | 13 |
 | 04 (notes) | 5 | 0 | 0 | 4 | 0 | 9 |
 | 05 (sca) | 22 | 0 | 0 | 0 | 0 | 22 |
 | 05 (fpga) | 13 | 0 | 0 | 0 | 0 | 13 |
-| all | 132 | 0 | 2 | 6 | 1 | 141 |
+| all | 133 | 0 | 1 | 6 | 1 | 141 |
 <!-- /summary -->
 
 ## Review 01: new user walkthrough
@@ -145,7 +145,7 @@ REV-S1 and SCA-05 were run the same way at the same time: DONE.
 | id | status | what changed | evidence |
 |---|---|---|---|
 | B1 | FIXED | Wording, fixed earlier (README, status, design: "SCA 4.1-aligned", "not a compliance claim"; descriptors now validated against the official SCA 4.1 DTDs, see S-15). SCA code drives the running waveform: the facade's `ApplicationFactory.create` initialises each component through its `<C>_Resource` adapter, and `ApplicationManager` start / stop / releaseObject go through the adapters in start order and reverse order; `Framework.cpp.tmpl` has no direct per-component runtime call left. The adapters map onto the runtime's per-component functions, so a stop through `Resource` engages the stop gate under live traffic ("0 call(s) into its code and 40 kept out by the stop gate"). A deployed binary with SCA code: `wf_<process>_sca` runs the process only through the facade (boot, registerDevice, install, create, start, stop, release, uninstall); `wf run --sca` uses it. Remaining, disclosed: the plain `wf_<process>` used by `wf run` / `wf test` still starts the runtime directly (SCA path is opt-in); `wf_sca::ApplicationManager::initialize()` used by the CORBA host still initialises the whole application at once | Integrator check at 20:20 UTC on `examples/sca_showcase` host_linux, strict build: `sca_demo` 87/87 steps ok, heap violations 0, steps 59/68/71 "went through the adapters"; `wf run --sca --json` ok, `adapter_calls` 1/1/1/1 for radio, ctl, modem; `nm -C wf_apu_main_sca` 390 `wf_sca::`/`CF::` symbols. Tests `tests/sca/test_sca_lifecycle.py`, `tests/sca_framework/test_fw_lifecycle.py`; `pytest tests/sca tests/sca_framework` 703 passed at 20:14 UTC (`docs/review/wp/B1.md`) |
-| B2 | OPEN | The freeze is the tag `showcase-final`, verified on a clean checkout by the integrator in `docs/plan/freeze-verification.md`. The fallback state `4fa8028` is verified in `docs/plan/fallback-verification.md` (DEL-08 DONE) | REV-04-B2: `git tag -l showcase-final` and `docs/plan/freeze-verification.md`; both absent at the time of this update |
+| B2 | FIXED | The freeze is the tag `showcase-final` on commit 3972e70 (17 December 2026). Verified in a clean clone (2978 passed, 0 failed; demo, SCA showcase on host_linux and host_split, sca_demo, CORBA all PASS) and in CI (8 shards green, run 49989971140); the video and the illustrated guide were made from the tag | `docs/plan/freeze-verification.md`, `docs/showcase/video.md` |
 | M1 | FIXED | Run in the studio has a duration; a timeout says why; templates and library components carry working logic (`library/templates/**/*.c`) | REV-04-M1 DONE; tests/studio duration and template tests |
 | M2 | FIXED | The empty-folder path opens the template gallery and is documented in the guide | REV-04-M2 DONE (`template gallery` in `docs/user-guide.md`); tests/studio |
 | M3 | FIXED | `verification/rtm.csv` is filled and re-filled on 17 Dec 2026 at 02:06 UTC from a run of every test package (16 Dec 23:05 to 23:46 UTC) and a strict build of the SCA showcase from the committed tree 0e5cb7b: 121 rows, 87 PASS, 27 PARTIAL, 5 BLOCKED (hardware, an external core framework, an assessor), 2 FAIL (not implemented: IRSA WF-SCA-09, deployment to hardware WF-BUILD-05), each with evidence (test file::test name, command, result, UTC time). Rows with a hardware part are PARTIAL with the missing tier named. `check_package.py` PASS | DEL-04; DEL-05; `baseline/WaveForge-v0.2/verification/package-check.txt` |

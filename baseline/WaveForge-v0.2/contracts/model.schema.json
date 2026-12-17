@@ -8,19 +8,23 @@
   "properties": {
     "schema_version": {"const": "0.2.0"},
     "id": {"$ref": "#/$defs/id"},
-    "description": {"type": "string", "maxLength": 2000},
+    "description": {"$ref": "#/$defs/text2000"},
     "standard": {
       "type": "object",
       "additionalProperties": false,
       "required": ["name"],
       "properties": {
         "name": {"enum": ["sca", "native"]},
-        "version": {"type": "string", "maxLength": 16},
+        "version": {"type": "string", "pattern": "^[0-9A-Za-z.]{1,16}$"},
         "profile": {"enum": ["lightweight", "medium", "full"]}
       }
     },
-    "messages": {"type": "array", "minItems": 1, "maxItems": 4096, "items": {"$ref": "#/$defs/message"}},
+    "messages": {"$comment": "WINNF-XCVR2 hook: may be empty when every interface is a stream (its message is generated, host/wf/streams.py)", "type": "array", "minItems": 0, "maxItems": 4096, "items": {"$ref": "#/$defs/message"}},
     "interfaces": {"type": "array", "minItems": 1, "maxItems": 4096, "items": {"$ref": "#/$defs/interface"}},
+    "source_interfaces": {
+      "$comment": "Written by the lowering step: the request_reply and operations interfaces as declared. Not for hand-written models (rule E-IFACE-10).",
+      "type": "array", "minItems": 1, "maxItems": 4096, "items": {"$ref": "#/$defs/interface"}
+    },
     "components": {"type": "array", "minItems": 1, "maxItems": 4096, "items": {"$ref": "#/$defs/component"}},
     "assembly": {
       "type": "object",
@@ -34,6 +38,8 @@
     "deployments": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/deployment"}}
   },
   "$defs": {
+    "text2000": {"type": "string", "maxLength": 2000, "pattern": "^(?!.*(\\*/|/\\*|<[A-Za-z/!?]|\\$[{(]))[^\\u0000-\\u001f\\u007f]*$"},
+    "text500": {"type": "string", "maxLength": 500, "pattern": "^(?!.*(\\*/|/\\*|<[A-Za-z/!?]|\\$[{(]))[^\\u0000-\\u001f\\u007f]*$"},
     "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"},
     "semver": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
     "endpoint": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}\\.[A-Za-z][A-Za-z0-9_]{0,63}$"},
@@ -44,12 +50,14 @@
       "required": ["id", "type"],
       "properties": {
         "id": {"$ref": "#/$defs/id"},
-        "type": {"enum": ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "bool", "f32", "f64", "bytes", "array"]},
+        "type": {"enum": ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "bool", "f32", "f64", "bytes", "array", "time"]},
         "max_bytes": {"type": "integer", "minimum": 1, "maximum": 65535},
         "elem": {"$ref": "#/$defs/scalar"},
-        "count": {"type": "integer", "minimum": 1, "maximum": 65535}
+        "count": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "range": {"$ref": "#/$defs/property_range"}
       },
       "allOf": [
+        {"if": {"properties": {"type": {"enum": ["bool", "bytes"]}}}, "then": {"not": {"required": ["range"]}}},
         {"if": {"properties": {"type": {"const": "bytes"}}}, "then": {"required": ["max_bytes"]}, "else": {"not": {"required": ["max_bytes"]}}},
         {"if": {"properties": {"type": {"const": "array"}}}, "then": {"required": ["elem", "count"]}, "else": {"not": {"anyOf": [{"required": ["elem"]}, {"required": ["count"]}]}}}
       ]
@@ -61,21 +69,59 @@
       "properties": {
         "id": {"$ref": "#/$defs/id"},
         "version": {"$ref": "#/$defs/semver"},
-        "description": {"type": "string", "maxLength": 500},
+        "description": {"$ref": "#/$defs/text500"},
         "fields": {"type": "array", "minItems": 1, "maxItems": 256, "items": {"$ref": "#/$defs/field"}}
       }
     },
-    "interface": {
+    "lowered_from": {
+      "$comment": "Written by the lowering step (host/wf/lower.py) on the push interfaces, ports and connections it generates from a request_reply or operations interface. Not for hand-written models: rule E-IFACE-10 refuses it there.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "version", "style", "message"],
+      "required": ["interface", "operation", "role"],
+      "properties": {
+        "interface": {"$ref": "#/$defs/id"},
+        "operation": {"$ref": "#/$defs/id"},
+        "role": {"enum": ["request", "reply"]},
+        "port": {"$ref": "#/$defs/id"},
+        "connection": {"$ref": "#/$defs/id"}
+      }
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "request"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "request": {"$ref": "#/$defs/id"},
+        "reply": {"$ref": "#/$defs/id"},
+        "description": {"$ref": "#/$defs/text500"}
+      }
+    },
+    "interface": {
+      "$comment": "style push: one message. style request_reply: request and reply messages. style operations: a list of operations, each with a request and an optional reply. The last two are lowered to push interfaces before semantic validation (host/wf/lower.py); keys that do not belong to the style are refused by rule E-IFACE-01. style stream (WINNF-XCVR2): sample_type, block_samples and rate_hz; lowered to push with a generated sample block message (host/wf/streams.py, rule E-STREAM-01).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "style"],
       "properties": {
         "id": {"$ref": "#/$defs/id"},
         "version": {"$ref": "#/$defs/semver"},
-        "style": {"enum": ["push"]},
+        "style": {"enum": ["push", "request_reply", "operations", "stream"]},
         "message": {"$ref": "#/$defs/id"},
-        "description": {"type": "string", "maxLength": 500}
-      }
+        "request": {"$ref": "#/$defs/id"},
+        "reply": {"$ref": "#/$defs/id"},
+        "operations": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/operation"}},
+        "description": {"$ref": "#/$defs/text500"},
+        "lowered_from": {"$ref": "#/$defs/lowered_from"},
+        "sample_type": {"enum": ["ci16", "ci32", "cf32"], "description": "WINNF-XCVR2, style stream: complex samples of 16-bit or 32-bit integers or 32-bit floats"},
+        "block_samples": {"type": "integer", "minimum": 1, "maximum": 32767, "description": "WINNF-XCVR2, style stream: most samples in one block"},
+        "rate_hz": {"type": "number", "exclusiveMinimum": 0, "description": "WINNF-XCVR2, style stream: sample rate"}
+      },
+      "allOf": [
+        {"if": {"properties": {"style": {"const": "push"}}}, "then": {"required": ["message"]}},
+        {"if": {"properties": {"style": {"const": "stream"}}, "required": ["style"]}, "then": {"required": ["sample_type", "block_samples", "rate_hz"]}},
+        {"if": {"properties": {"style": {"const": "request_reply"}}, "required": ["style"]}, "then": {"required": ["request", "reply"]}},
+        {"if": {"properties": {"style": {"const": "operations"}}, "required": ["style"]}, "then": {"required": ["operations"]}}
+      ]
     },
     "port": {
       "type": "object",
@@ -85,19 +131,61 @@
         "id": {"$ref": "#/$defs/id"},
         "direction": {"enum": ["uses", "provides"]},
         "interface": {"$ref": "#/$defs/id"},
-        "optional": {"type": "boolean"}
+        "optional": {"type": "boolean"},
+        "lowered_from": {"$ref": "#/$defs/lowered_from"}
+      }
+    },
+    "property_text": {"type": "string", "maxLength": 255, "pattern": "^(?!.*(\\*/|/\\*))[ !#%-;=-\\[\\]-~]*$"},
+    "property_scalar_value": {"type": ["number", "boolean"]},
+    "property_value": {
+      "type": ["number", "boolean", "string", "array", "object"],
+      "maxLength": 255,
+      "pattern": "^(?!.*(\\*/|/\\*))[ !#%-;=-\\[\\]-~]*$",
+      "maxItems": 256,
+      "items": {"$ref": "#/$defs/property_scalar_value"},
+      "maxProperties": 32,
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {"anyOf": [{"$ref": "#/$defs/property_scalar_value"}, {"$ref": "#/$defs/property_text"}]}
+    },
+    "property_range": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {"min": {"type": "number"}, "max": {"type": "number"}}
+    },
+    "property_field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "type": {"enum": ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "bool", "f32", "f64", "string"]},
+        "default": {"anyOf": [{"$ref": "#/$defs/property_scalar_value"}, {"$ref": "#/$defs/property_text"}]},
+        "max_length": {"type": "integer", "minimum": 1, "maximum": 255},
+        "description": {"$ref": "#/$defs/text500"}
       }
     },
     "property": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "type", "default", "access"],
+      "required": ["id", "type", "access"],
       "properties": {
         "id": {"$ref": "#/$defs/id"},
-        "type": {"$ref": "#/$defs/scalar"},
-        "default": {"type": ["number", "boolean"]},
+        "type": {"enum": ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "bool", "f32", "f64",
+                          "string", "struct", "sequence", "time"]},
+        "default": {"$ref": "#/$defs/property_value"},
         "access": {"enum": ["readwrite", "readonly"]},
-        "description": {"type": "string", "maxLength": 500}
+        "description": {"$ref": "#/$defs/text500"},
+        "kinds": {
+          "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true,
+          "items": {"enum": ["configure", "query", "allocation", "execparam", "factoryparam", "test", "event"]}
+        },
+        "units": {"type": "string", "minLength": 1, "maxLength": 32, "pattern": "^(?!.*(\\*/|/\\*))[ !#%-;=-\\[\\]-~]*$"},
+        "range": {"$ref": "#/$defs/property_range"},
+        "max_length": {"type": "integer", "minimum": 1, "maximum": 255},
+        "fields": {"type": "array", "minItems": 1, "maxItems": 32, "items": {"$ref": "#/$defs/property_field"}},
+        "elem": {"$ref": "#/$defs/scalar"},
+        "max_count": {"type": "integer", "minimum": 1, "maximum": 256}
       }
     },
     "context": {
@@ -108,7 +196,8 @@
         "id": {"$ref": "#/$defs/id"},
         "priority": {"type": "integer", "minimum": 0, "maximum": 99},
         "stack_bytes": {"type": "integer", "minimum": 1024, "maximum": 16777216},
-        "affinity": {"type": "array", "maxItems": 64, "items": {"type": "integer", "minimum": 0, "maximum": 255}}
+        "affinity": {"type": "array", "maxItems": 64, "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+        "blocking": {"type": "boolean", "description": "BAREMETAL. true: handlers of this context may wait (wf_sleep_us, a busy wait for another context). Informational on linux and rtos; on a baremetal domain at most one context per process may be blocking (rule E-BM-01)."}
       }
     },
     "timer": {
@@ -119,7 +208,9 @@
         "id": {"$ref": "#/$defs/id"},
         "period_us": {"type": "integer", "minimum": 1, "maximum": 1000000000},
         "overrun": {"enum": ["skip", "coalesce"]},
-        "context": {"$ref": "#/$defs/id"}
+        "context": {"$ref": "#/$defs/id"},
+        "mode": {"enum": ["periodic", "oneshot"], "description": "WINNF-TIME. periodic (default): started with the component, every period_us. oneshot: armed by user code with <Comp>_<timer>_start_at and fires once; period_us is then unused."},
+        "timebase": {"enum": ["monotonic", "terminal"], "description": "WINNF-TIME. The clock the timer's absolute times are meant in (default monotonic). On the current platforms both are the same clock."}
       }
     },
     "handler": {
@@ -134,12 +225,29 @@
       "required": ["id", "target_kind", "language", "memory_profile"],
       "properties": {
         "id": {"$ref": "#/$defs/id"},
-        "target_kind": {"enum": ["linux", "rtos", "fpga"]},
+        "target_kind": {"enum": ["linux", "rtos", "fpga", "baremetal"]},
         "language": {"enum": ["c", "cpp", "sv"]},
         "memory_profile": {"enum": ["STATIC_ONLY", "NO_HEAP", "INIT_ONLY", "MANAGED"]},
         "contexts": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/context"}},
         "timers": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/timer"}},
-        "handlers": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/handler"}}
+        "handlers": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/handler"}},
+        "cpp_api": {"enum": ["hooks", "class"], "description": "PMR (REQ-07). language cpp only. hooks (default): extern \"C\" hook functions. class: a generated C++ base class per component; your class derives from it and gets a std::pmr memory resource over a static arena (memory.pmr_bytes)."},
+        "memory": {
+          "type": "object", "additionalProperties": false,
+          "description": "PMR (REQ-07). Static memory of a C++ (cpp_api class) implementation.",
+          "properties": {
+            "pmr_bytes": {"type": "integer", "minimum": 256, "maximum": 268435456, "description": "Bytes of the static arena behind mr(), per instance (default 16384)."},
+            "pmr_resource": {"enum": ["pool", "monotonic"], "description": "pool (default): unsynchronized_pool_resource over the arena, freed blocks are reused. monotonic: monotonic_buffer_resource, memory is reused only after release."}
+          }
+        },
+        "fpga_time": {
+          "type": "object", "additionalProperties": false,
+          "description": "FPGA-XCVR hook (WINNF-TIME S13). target_kind fpga only. The PL top then instantiates the time counter (hdl/wf_time_counter.sv).",
+          "properties": {
+            "input": {"type": "boolean", "description": "The core gets the PL time as a 64-bit ns input time_ns."},
+            "stamp_ports": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}, "description": "Uses ports (push) whose AXI4-Stream packets get a 64-bit TUSER time stamp from the shell."}
+          }
+        }
       }
     },
     "component": {
@@ -149,10 +257,34 @@
       "properties": {
         "id": {"$ref": "#/$defs/id"},
         "kind": {"enum": ["application", "device", "service"]},
-        "description": {"type": "string", "maxLength": 2000},
+        "description": {"$ref": "#/$defs/text2000"},
         "ports": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/port"}},
         "properties": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/property"}},
-        "implementations": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/implementation"}}
+        "implementations": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/implementation"}},
+        "tests": {
+          "$comment": "FIX-SCA S-09: tests of TestableInterface::runTest beside the built-in 0 (presence) and 1 (self check). A test calls the user function <Component>_test(self, id); its inputs and results are properties of the component. Optional; written as PRF `test` elements.",
+          "type": "array", "maxItems": 64,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["id", "label"],
+            "properties": {
+              "id": {"type": "integer", "minimum": 2, "maximum": 65535},
+              "label": {"$ref": "#/$defs/id"},
+              "description": {"$ref": "#/$defs/text500"},
+              "inputs": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/id"}},
+              "results": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/id"}}
+            }
+          }
+        },
+        "library": {
+          "$comment": "FIX-TOOLS n6: where this definition was copied from (library/components/<name>.json), with the library version and content hash at copy time. Optional; checked by `wf library check`.",
+          "type": "object", "additionalProperties": false, "required": ["name", "version", "hash"],
+          "properties": {
+            "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"},
+            "version": {"$ref": "#/$defs/semver"},
+            "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+          }
+        }
       }
     },
     "instance": {
@@ -162,7 +294,7 @@
       "properties": {
         "id": {"$ref": "#/$defs/id"},
         "component": {"$ref": "#/$defs/id"},
-        "properties": {"type": "object", "maxProperties": 256, "additionalProperties": {"type": ["number", "boolean"]}}
+        "properties": {"type": "object", "maxProperties": 256, "additionalProperties": {"$ref": "#/$defs/property_value"}}
       }
     },
     "connection": {
@@ -176,7 +308,9 @@
         "class": {"enum": ["control", "data", "event"]},
         "queue_depth": {"type": "integer", "minimum": 1, "maximum": 65535},
         "overflow": {"enum": ["return_full", "drop_new", "drop_oldest", "keep_latest"]},
-        "deadline_us": {"type": "integer", "minimum": 1, "maximum": 1000000000}
+        "deadline_us": {"type": "integer", "minimum": 1, "maximum": 1000000000},
+        "event_channel": {"$comment": "SCA-REST: only with class event. The SCA output routes this connection through the named event channel (SAD/DCD connectinterface with domainfinder type eventchannel, SCA88/SCA89); the native transport is unchanged.", "$ref": "#/$defs/id"},
+        "lowered_from": {"$ref": "#/$defs/lowered_from"}
       }
     },
     "placement": {
@@ -197,7 +331,17 @@
       "properties": {
         "connection": {"$ref": "#/$defs/id"},
         "transport": {"enum": ["direct", "local_queue", "shm_ring", "unix_socket", "rpmsg", "axi_lite", "axi_stream"]},
-        "config": {"type": "object", "maxProperties": 64}
+        "config": {
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,31}$"},
+          "additionalProperties": {
+            "anyOf": [
+              {"type": ["integer", "number", "boolean"]},
+              {"type": "string", "pattern": "^[A-Za-z0-9_./:-]{0,64}$"}
+            ]
+          }
+        }
       }
     },
     "deployment": {
@@ -206,10 +350,33 @@
       "required": ["id", "board", "placements", "bindings"],
       "properties": {
         "id": {"$ref": "#/$defs/id"},
-        "description": {"type": "string", "maxLength": 2000},
+        "description": {"$ref": "#/$defs/text2000"},
         "board": {"$ref": "#/$defs/id"},
         "placements": {"type": "array", "minItems": 1, "maxItems": 4096, "items": {"$ref": "#/$defs/placement"}},
-        "bindings": {"type": "array", "maxItems": 16384, "items": {"$ref": "#/$defs/binding"}}
+        "bindings": {"type": "array", "maxItems": 16384, "items": {"$ref": "#/$defs/binding"}},
+        "time": {
+          "description": "WINNF-TIME2: time service options of this deployment. shared: one time table (TAI/UTC, specific and transceiver times) for all processes of the deployment, in host shared memory (host simulation only).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"shared": {"type": "boolean"}}
+        },
+        "sca_channels": {
+          "$comment": "SCA-REST: the channels of the SCA platform deployment descriptor (PDD), in the precedence order of the application deployment descriptor (ADD). Omitted: one channel ch_<deployment> with every device and service.",
+          "description": "SCA channels of this deployment, in preference order (SCA92-SCA96). devices: the device and service instances of the channel; omitted means all of them.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": {"$ref": "#/$defs/id"},
+              "description": {"$ref": "#/$defs/text500"},
+              "devices": {"type": "array", "maxItems": 256, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}}
+            }
+          }
+        }
       }
     }
   }

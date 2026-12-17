@@ -44,5 +44,11 @@
       {"id": "axi_stream", "classes": ["data", "event"], "qualification": "illustrative", "max_payload_bytes": 4096, "scope": "any"}
     ]}
   ],
+  "timebases": [
+    {"id": "terminal", "kind": "terminal", "source": "pl_counter", "resolution_ns": null, "rate_uncertainty_ppb": null, "readable_from": ["apu", "rpu", "pl"], "counter_hz": null, "mmio_base": null, "sync": "none"}
+  ],
+  "rf_frontends": [
+    {"id": "fmc_ad9361", "chip": "AD9361", "qualification": "illustrative", "values": "nominal", "description": "Illustrative only: an AD9361-class 2x2 transceiver on an FMC card. Channel counts, carrier range and rate are nominal data-sheet class values, not imported and not measured; gain range, tuning duration and the PL stream width stay null. The FMC wiring, the PL interface core and the Linux IIO driver are not modelled.", "tx_channels": 2, "rx_channels": 2, "full_duplex": true, "min_carrier_hz": 70000000, "max_carrier_hz": 6000000000, "max_sample_rate_hz": 61440000, "min_gain_mdb": null, "max_gain_mdb": null, "tuning_duration_ns": null, "stream_bits": null, "control_path": "linux_iio", "control_domain": "apu", "stream_domain": "pl"}
+  ],
   "fpga": {"part": "xczu9eg-ffvb1156-2-e", "clock_hz": 100000000, "axi_lite_addr_bits": 12, "axi_stream_data_bits": 32}
 }

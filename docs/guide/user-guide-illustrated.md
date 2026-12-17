@@ -20,7 +20,7 @@ and RTL in Verilator. Board deployments are cross-built only. Nothing here has r
 
 Every command in this guide was run while the guide was built, by `scripts/make_illustrated_guide.sh`
 (except the clone and install commands of section 1, which set up the checkout the build ran in), and the
-output under each command is the real output of that run (2026-12-17 04:54 UTC, `wf 0.2.0`),
+output under each command is the real output of that run (2026-12-17 06:33 UTC, `wf 0.2.0`),
 shortened with "…" where it is long. Paths of the working copy are shown as `~/wave_forge`. Every Studio
 picture was taken from the running Studio in headless Chromium; a red box marks the control the text
 talks about.
@@ -158,11 +158,11 @@ wf build: RefWaveform / host_linux (strict: heap guard linked)
 
 ```
 $ wf run out/host_linux
-run r37804d59a63c: RefWaveform / host_linux: ok in 0.508 s
+run r667f7d35549c: RefWaveform / host_linux: ok in 0.529 s
   process apu_main     ok     exit 0, stopped by self
   instance phy         RELEASED    gain=1, loop_count=2000
   instance app         RELEASED    total_pdus=2000, payload_len=64, pdus_ok=2000
-  instance mac         RELEASED    slot_budget=8, slots=998
+  instance mac         RELEASED    slot_budget=8, slots=1005
   connection c_app_mac    sent 2000, delivered 2000, full 0, dropped 0, deadline misses 0
   connection c_mac_phy    sent 2000, delivered 2000, full 0, dropped 0, deadline misses 0
   connection c_phy_mac    sent 2000, delivered 2000, full 0, dropped 0, deadline misses 0
@@ -211,8 +211,8 @@ WaveForge test summary: RefWaveform / host_linux (strict)
     test_AppSource     passed    20 tests (11 yours), 307 checks, 0 failed, heap violations 0
     test_MacScheduler  passed    19 tests (8 yours), 336 checks, 0 failed, heap violations 0
     test_PhyLoopback   passed    12 tests (3 yours), 201 checks, 0 failed, heap violations 0
-  system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.509 s
-    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=1003
+  system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.53 s
+    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=992
   heap violations      0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
 
@@ -428,14 +428,14 @@ except `test_*.c` (tests) and the files of other implementations (those that def
 
 ```
 $ wf run out/host_linux --cycle-component mac
-run r4ecec8ed352e: RefWaveform / host_linux: FAILED in 0.577 s
-  process apu_main     FAILED exit 1, stopped by self: a component declared the run failed: app: PDUs lost, duplicated or corrupted: 1964 of 2000 PDUs returned intact
-      app: 1964 of 2000 PDUs returned intact; 36 lost, 0 duplicated, 0 corrupted; sent 2000, 0 full-queue retries
-      wf: apu_main: run result failed: app: PDUs lost, duplicated or corrupted: 1964 of 2000 PDUs returned intact
-  instance phy         RELEASED    gain=1, loop_count=1972
-  instance app         RELEASED    total_pdus=2000, payload_len=64, pdus_ok=1964
-  instance mac         RELEASED    slot_budget=8, slots=983; while stopped: 36 message(s) refused
-  component test mac: passed: 3 round(s), 3 stop(s) and start(s), 0 stop(s) refused by on_stop (instance kept working), 145 call(s) kept out while stopped, 0 reached user code (process apu_main)
+run rdb64e17c468e: RefWaveform / host_linux: FAILED in 13.015 s
+  process apu_main     FAILED exit 1, stopped by self: a component declared the run failed: app: timed out with 44 of 2000 PDUs returned (the run did not complete in time)
+      app: 44 of 2000 PDUs returned intact; 12 lost, 0 duplicated, 0 corrupted; sent 72, 0 full-queue retries
+      wf: apu_main: run result failed: app: timed out with 44 of 2000 PDUs returned (the run did not complete in time)
+  instance phy         RELEASED    gain=1, loop_count=48
+  instance app         RELEASED    total_pdus=2000, payload_len=64, pdus_ok=44
+  instance mac         RELEASED    slot_budget=8, slots=25200; while stopped: 28 message(s) refused
+  component test mac: passed: 3 round(s), 3 stop(s) and start(s), 0 stop(s) refused by on_stop (instance kept working), 164 call(s) kept out while stopped, 0 reached user code (process apu_main)
   scheduling: 4 of 4 context(s) did not get the priority or affinity the model requests, for example app.gen: requested FIFO 20, got OTHER 0 (WF_RT_SCHED not set); no affinity requested, runs on 4 cpu(s) (every context: --json, key "sched")
   heap guard on, heap violations 0
 ```
@@ -445,7 +445,7 @@ The SCA showcase of section 6.1 passes, because its modem sends a frame again un
 
 ```
 $ wf run out/showcase --cycle-component radio
-run r860f2790eee9: ScaShowcase / host_linux: ok in 0.719 s
+run r1662eba635b6: ScaShowcase / host_linux: ok in 0.732 s
   process apu_main     ok     exit 0, stopped by self
   instance radio       RELEASED    tx_channels=2, channel={"center_khz": 433920, "bandwidth_khz": 2000, "gain_db": -1.5, "label": "CH-A"}, tx_power_dbm=14, tuned_khz=433920, frames_looped=400; while stopped: 24 message(s) refused
   instance ctl         RELEASED    tune_khz=433920, tunes_acked=1, modes_acked=1
@@ -524,7 +524,7 @@ WaveForge test summary: CppPmrDemo / host_linux (strict)
   component tests    passed    2 passed, 0 failed
     test_Sensor      passed    15 tests (4 yours), 257 checks, 0 failed, heap violations 0
     test_Stats       passed    18 tests (7 yours), 295 checks, 0 failed, heap violations 0
-  system acceptance  passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.159 s
+  system acceptance  passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.172 s
     properties                 stats.window=16, stats.heap_probe=false, stats.processed=300, stats.arena_peak=2097, sensor.count=300, sensor.window=16, sensor.summaries_ok=300
   heap violations    0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
@@ -536,7 +536,7 @@ nothing. The property `heap_probe` makes `Stats` copy its window into a plain `s
 
 ```
 $ wf run out/pmr --set stats.heap_probe=true
-run re5511c7776ff: CppPmrDemo / host_linux: FAILED in 0.16 s
+run r3dbc383f2732: CppPmrDemo / host_linux: FAILED in 0.162 s
   process apu_main     FAILED exit 1, stopped by self: 600 heap violation(s) in strict contexts
   instance stats       RELEASED    window=16, heap_probe=true, processed=300, arena_peak=2097
   instance sensor      RELEASED    count=300, window=16, summaries_ok=300
@@ -565,7 +565,7 @@ WaveForge test summary: CppPmrDemo / host_split (strict)
   component tests    passed    2 passed, 0 failed
     test_Sensor      passed    15 tests (4 yours), 257 checks, 0 failed, heap violations 0
     test_Stats       passed    18 tests (7 yours), 295 checks, 0 failed, heap violations 0
-  system acceptance  passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.175 s
+  system acceptance  passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.18 s
     properties                 sensor.count=300, sensor.window=16, sensor.summaries_ok=300, stats.window=16, stats.heap_probe=false, stats.processed=300, stats.arena_peak=2097
   heap violations    0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
@@ -598,8 +598,8 @@ WaveForge test summary: RefWaveform / host_linux (strict)
     test_AppSource     passed    20 tests (11 yours), 307 checks, 0 failed, heap violations 0
     test_MacScheduler  passed    19 tests (8 yours), 336 checks, 0 failed, heap violations 0
     test_PhyLoopback   passed    12 tests (3 yours), 201 checks, 0 failed, heap violations 0
-  system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.514 s
-    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=1010
+  system acceptance    passed    processes ok, dropped 0, deadline misses 4 (host timing, informational), 0.53 s
+    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=1002
   heap violations      0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
 ```
@@ -714,7 +714,7 @@ WaveForge test summary: ScaShowcase / host_linux (strict)
     test_Controller   passed    22 tests (5 yours), 426 checks, 0 failed, heap violations 0
     test_Modem        passed    23 tests (8 yours), 507 checks, 0 failed, heap violations 0
     test_RadioDevice  passed    19 tests (6 yours), 361 checks, 0 failed, heap violations 0
-  system acceptance   passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.115 s
+  system acceptance   passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.114 s
     properties                  radio.tx_channels=2, radio.channel={"center_khz": 433920, "bandwidth_khz": 2000, "gain_db": -1.5, "label": "CH-A"}, radio.tx_power_dbm=14, radio.tuned_khz=433920, radio.frames_looped=400,…
   heap violations     0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
@@ -778,7 +778,7 @@ objects and a client that runs the life cycle over IIOP. It needs omniORB 4.3 (`
 $ cmake -S out/showcase/gen/sca_corba -B out/showcase/build-corba -G Ninja \
       -DWF_RUNTIME_DIR=$PWD/runtime -DWF_USER_DIR=$PWD/examples/sca_showcase/user -DWF_STRICT=ON
 …
--- Configuring done (0.7s)
+-- Configuring done (1.1s)
 -- Generating done (0.0s)
 -- Build files have been written to: ~/wave_forge/out/showcase/build-corba
 ```
@@ -851,7 +851,7 @@ WaveForge test summary: ScaShowcase / host_split (strict)
     test_Controller   passed    22 tests (5 yours), 426 checks, 0 failed, heap violations 0
     test_Modem        passed    23 tests (8 yours), 507 checks, 0 failed, heap violations 0
     test_RadioDevice  passed    19 tests (6 yours), 361 checks, 0 failed, heap violations 0
-  system acceptance   passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.223 s
+  system acceptance   passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.279 s
     properties                  radio.tx_channels=2, radio.channel={"center_khz": 433920, "bandwidth_khz": 2000, "gain_db": -1.5, "label": "CH-A"}, radio.tx_power_dbm=14, radio.tuned_khz=433920, radi…
   heap violations     0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
@@ -876,8 +876,8 @@ between processes the data path is the SAD's) and the traffic counted over the l
 When the demo has released the application, the RTOS process ends and prints its own result:
 
 ```
-$ WF_RUN_ID=guide18678 out/showcase_split/build/wf_rpu_main --control &      # waits for the framework
-wf: rpu_main: model ScaShowcase, deployment host_split, run guide18678
+$ WF_RUN_ID=guide21025 out/showcase_split/build/wf_rpu_main --control &      # waits for the framework
+wf: rpu_main: model ScaShowcase, deployment host_split, run guide21025
 wf: rpu_main: control link ScaShowcase.ctl.rpu_main up (peer lost after 2000 ms, abandoned after 10000 ms); the framework drives the components
 modem: 401 of 401 frames returned intact, 0 corrupted; 0 sends refused while disconnected, 0 go-backs
 WF_RESULT {"process": "rpu_main", "status": "ok", "heap_guard": true, "heap_violations": 0, "heap_allocs": 13, "heap_calls_seen_by_guard": 13, "model": "ScaShowcase", "deployment": "host_split", "run…
@@ -888,7 +888,7 @@ as `wf_apu_main_sca` under the facade and the report says so (`under SCA`):
 
 ```
 $ wf run out/showcase_split --sca
-run r7aeaa902456b: ScaShowcase / host_split: ok in 0.248 s
+run r85f6e56bd393: ScaShowcase / host_split: ok in 0.303 s
   process apu_main     ok     exit 0, stopped by self
       under SCA: framework facade, application ScaShowcase_1; radio, ctl, modem (remote): initialize, start, stop and release once each
   process rpu_main     ok     exit 0, stopped by sigterm
@@ -1019,7 +1019,7 @@ $ out/showcase/build/sca/framework/sca_demo --quiet | awk '/^[[]/ { show = /_Cha
 [ 25] installApplication: ODM_Channel ComponentChangeEventType ADDED DCE:5576500a-d2ff-5fb9-bdda-c806647797ab, 1 ADMINISTRATIVE_EVENT record, refused install: 1 FAILURE_ALARM  OK
 [ 40] create(): ODM_Channel ComponentChangeEventType ADDED ScaShowcase_1, log ADMINISTRATIVE_EVENT records of the factory: 1  OK
 [ 50] adminState of radio set LOCKED: IDM_Channel delivered 1 StateChangeEventType (ADMINISTRATIVE_STATE_EVENT, UNLOCKED -> SHUTTING_DOWN), unlocked again  OK
-[10568.378263] [ADMINISTRATIVE_EVENT] ctl: PRODUCER_LOG_LEVEL check (kept)
+[16453.477298] [ADMINISTRATIVE_EVENT] ctl: PRODUCER_LOG_LEVEL check (kept)
 [ 51] PRODUCER_LOG_LEVEL of ctl = [FAILURE_ALARM]: ADMINISTRATIVE_EVENT dropped; = 1..9: ok  OK
 [111] releaseObject: ODM_Channel ComponentChangeEventType REMOVED ScaShowcase_1  OK
 [112] DomainManager.unregisterFromEventChannel(sca_demo, IDM_Channel) -> OK, again -> NOT_CONNECTED  OK
@@ -1051,11 +1051,11 @@ $ out/showcase/build/sca/framework/sca_demo --quiet | awk '/^[[]/ { show = /File
 
 ```
 $ out/showcase/build/sca/framework/sca_demo --quiet | awk '/^[[]/ { show = /TimeService/ } show'
-[ 52] TimeService.getTerminalTime -> 10568.651403454 s, never backwards; rate uncertainty unknown  OK
-[ 53] TimeService.getCurrentTAI before a reference: UndefinedTime, uncertainty unknown; provideUTC(host clock, 1000027 ns) -> ok, taken yes  OK
-[ 54] TimeService.getCurrentTAI -> 850798328.240813798 s +- 1000029 ns, getCurrentUTC -> 850798291.240813952 s +- 1000029 ns (TAI - UTC 37 s)  OK
-[ 55] TimeService.getLastUpdateUTC -> the reference (stamp 10568.651405179 s, +- 1000027 ns); provideTAI(+- 1001000029 ns) -> ok, not taken (not better)  OK
-[ 56] TimeService.setSpecificTime(15, 100 s, +- 500 ns), getSpecificTime -> 100.000000108 s +- 502 ns; id 16 -> invalid  OK
+[ 52] TimeService.getTerminalTime -> 16453.767076556 s, never backwards; rate uncertainty unknown  OK
+[ 53] TimeService.getCurrentTAI before a reference: UndefinedTime, uncertainty unknown; provideUTC(host clock, 1000036 ns) -> ok, taken yes  OK
+[ 54] TimeService.getCurrentTAI -> 850804213.356489299 s +- 1000038 ns, getCurrentUTC -> 850804176.356489705 s +- 1000038 ns (TAI - UTC 37 s)  OK
+[ 55] TimeService.getLastUpdateUTC -> the reference (stamp 16453.767079506 s, +- 1000036 ns); provideTAI(+- 1001000038 ns) -> ok, not taken (not better)  OK
+[ 56] TimeService.setSpecificTime(15, 100 s, +- 500 ns), getSpecificTime -> 100.000000153 s +- 502 ns; id 16 -> invalid  OK
 [ 57] TimeService: the demo's host-clock reference forgotten, getCurrentUTC -> unavailable  OK
 ```
 
@@ -1079,7 +1079,7 @@ was started with `--no-browser --port 0` (any free port) and stopped with Ctrl+C
 $ mkdir -p my_waveform && cd my_waveform && timeout --preserve-status -s INT 4 wf studio model.json --no-browser --port 0
 WaveForge Studio for ~/wave_forge/my_waveform/model.json
   the file does not exist yet: the Studio offers the template gallery and creates it from your choice
-  http://127.0.0.1:40751/   (Ctrl+C to stop)
+  http://127.0.0.1:33289/   (Ctrl+C to stop)
 
 stopping
 ```
@@ -1354,8 +1354,8 @@ WaveForge test summary: RefWaveform / host_split (strict)
     test_AppSource     passed    20 tests (11 yours), 307 checks, 0 failed, heap violations 0
     test_MacScheduler  passed    19 tests (8 yours), 336 checks, 0 failed, heap violations 0
     test_PhyLoopback   passed    12 tests (3 yours), 201 checks, 0 failed, heap violations 0
-  system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.518 s
-    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=505
+  system acceptance    passed    processes ok, dropped 0, deadline misses 16 (host timing, informational), 0.553 s
+    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=517
   heap violations      0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
 ```
@@ -1381,8 +1381,8 @@ WaveForge test summary: RefWaveform / host_full (strict)
   component tests      passed    2 passed, 0 failed
     test_AppSource     passed    20 tests (11 yours), 307 checks, 0 failed, heap violations 0
     test_MacScheduler  passed    19 tests (8 yours), 336 checks, 0 failed, heap violations 0
-  system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.524 s
-    properties                   app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, phy.gain=1, phy.loop_count=2000, mac.slot_budget=8, mac.slots=502
+  system acceptance    passed    processes ok, dropped 0, deadline misses 12 (host timing, informational), 0.557 s
+    properties                   app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, phy.gain=1, phy.loop_count=2000, mac.slot_budget=8, mac.slots=516
   heap violations      0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
 ```
@@ -1434,8 +1434,8 @@ WaveForge test summary: RefWaveformBaremetal / host_baremetal (strict)
     test_AppSource     passed    20 tests (11 yours), 307 checks, 0 failed, heap violations 0
     test_MacScheduler  passed    19 tests (8 yours), 336 checks, 0 failed, heap violations 0
     test_PhyLoopback   passed    12 tests (3 yours), 201 checks, 0 failed, heap violations 0
-  system acceptance    passed    processes ok, dropped 0, deadline misses 55 (host timing, informational), 0.533 s
-    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=512
+  system acceptance    passed    processes ok, dropped 0, deadline misses 24 (host timing, informational), 0.538 s
+    properties                   phy.gain=1, phy.loop_count=2000, app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, mac.slot_budget=8, mac.slots=523
   heap violations      0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
 ```
@@ -1471,8 +1471,8 @@ WaveForge test summary: RefWaveformBaremetal / host_baremetal_full (strict)
   component tests      passed    2 passed, 0 failed
     test_AppSource     passed    20 tests (11 yours), 307 checks, 0 failed, heap violations 0
     test_MacScheduler  passed    19 tests (8 yours), 336 checks, 0 failed, heap violations 0
-  system acceptance    passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.52 s
-    properties                   app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, phy.gain=1, phy.loop_count=2000, mac.slot_budget=8, mac.slots=502
+  system acceptance    passed    processes ok, dropped 0, deadline misses 4 (host timing, informational), 0.551 s
+    properties                   app.total_pdus=2000, app.payload_len=64, app.pdus_ok=2000, phy.gain=1, phy.loop_count=2000, mac.slot_budget=8, mac.slots=516
   heap violations      0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
 ```
@@ -1527,7 +1527,7 @@ WaveForge test summary: TransceiverLoopback / host_linux (strict)
   component tests         passed    2 passed, 0 failed
     test_Transceiver      passed    85 tests (36 yours), 2530 checks, 0 failed, heap violations 0
     test_XcvrLoopbackApp  passed    52 tests (3 yours), 1825 checks, 0 failed, heap violations 0
-  system acceptance       passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.1 s
+  system acceptance       passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.105 s
     properties                      xcvr.tx_channels=1, xcvr.rx_channels=1, xcvr.full_duplex=true, xcvr.min_carrier_hz=70000000, xcvr.max_carrier_hz=6000000000, xcvr.max_sample_rate_hz=61440000, xcvr…
   heap violations         0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
@@ -1537,7 +1537,7 @@ The application's own verdict, from the log of the run:
 
 ```
 $ grep -h '^app:' out/xcvr/run/*/apu_main.stdout
-app: 8 bursts accepted, 1 refused late, 1 underflow(s), 21 rx blocks in 25 packets, 0 stamp errors, 64 events, max rx lag 193 us (host timing, informational): all checks passed
+app: 8 bursts accepted, 1 refused late, 1 underflow(s), 21 rx blocks in 25 packets, 0 stamp errors, 64 events, max rx lag 98 us (host timing, informational): all checks passed
 ```
 
 ### 10.2 Receive packet length at run time
@@ -1607,7 +1607,7 @@ WaveForge test summary: TransceiverLoopback / host_fpga (strict)
   build host              built     2 executable(s)
   component tests         passed    1 passed, 0 failed
     test_XcvrLoopbackApp  passed    52 tests (3 yours), 1825 checks, 0 failed, heap violations 0
-  system acceptance       passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.115 s
+  system acceptance       passed    processes ok, dropped 0, deadline misses 0 (host timing, informational), 0.138 s
     properties                      app.bursts=8, app.spacing_us=2000, app.first_offset_us=50000, app.expect_delay_ns=20000, app.accepted=8, app.refused_late=1, app.rx_blocks=21, app.rx_packets=25, a…
   heap violations         0         heap guard armed: allocator calls from strict contexts after start-up are counted
 RESULT: PASS
@@ -1832,13 +1832,13 @@ zcu111       illustrative  AMD ZCU111 (Zynq UltraScale+ RFSoC) - illustrative  [
 
 ```
 $ wf run out/host_linux --duration-ms 1000 --set app.total_pdus=500
-run r8362ee3f1564: RefWaveform / host_linux: ok in 0.135 s
+run r6f37623ba102: RefWaveform / host_linux: ok in 0.139 s
   process apu_main     ok     exit 0, stopped by self
   instance phy         RELEASED    gain=1, loop_count=500
   instance app         RELEASED    total_pdus=500, payload_len=64, pdus_ok=500
-  instance mac         RELEASED    slot_budget=8, slots=256
+  instance mac         RELEASED    slot_budget=8, slots=247
   connection c_app_mac    sent 500, delivered 500, full 0, dropped 0, deadline misses 0
-  connection c_mac_phy    sent 500, delivered 500, full 0, dropped 0, deadline misses 0
+  connection c_mac_phy    sent 500, delivered 500, full 0, dropped 0, deadline misses 8
   connection c_phy_mac    sent 500, delivered 500, full 0, dropped 0, deadline misses 0
   connection c_mac_app    sent 500, delivered 500, full 0, dropped 0, deadline misses 0
   scheduling: 4 of 4 context(s) did not get the priority or affinity the model requests, for example app.gen: requested FIFO 20, got OTHER 0 (WF_RT_SCHED not set); no affinity requested, runs on 4 cpu(s) (every context: --json, key "sched")
@@ -1871,13 +1871,13 @@ Below, `timeout` sends the Ctrl+C (SIGINT) after 1.5 s to a run that would other
 
 ```
 $ timeout --preserve-status -s INT 1.5 wf run out/host_linux --duration-ms 30000 --set app.total_pdus=50000000
-run red8659758f52: RefWaveform / host_linux: INTERRUPTED by SIGINT (partial report) in 1.37 s
-  process apu_main     FAILED exit 1, stopped by sigterm: a component declared the run failed: app: stopped after 5396 of 50000000 PDUs returned (incomplete run)
-      app: 5396 of 50000000 PDUs returned intact; 0 lost, 0 duplicated, 0 corrupted; sent 5396, 0 full-queue retries
-      wf: apu_main: run result failed: app: stopped after 5396 of 50000000 PDUs returned (incomplete run)
-  instance phy         RELEASED    gain=1, loop_count=5396
-  instance app         RELEASED    total_pdus=50000000, payload_len=64, pdus_ok=5396
-  instance mac         RELEASED    slot_budget=8, slots=2701
+run r7788acd5108b: RefWaveform / host_linux: INTERRUPTED by SIGINT (partial report) in 1.399 s
+  process apu_main     FAILED exit 1, stopped by sigterm: a component declared the run failed: app: stopped after 5349 of 50000000 PDUs returned (incomplete run)
+      app: 5349 of 50000000 PDUs returned intact; 0 lost, 0 duplicated, 0 corrupted; sent 5353, 0 full-queue retries
+      wf: apu_main: run result failed: app: stopped after 5349 of 50000000 PDUs returned (incomplete run)
+  instance phy         RELEASED    gain=1, loop_count=5349
+  instance app         RELEASED    total_pdus=50000000, payload_len=64, pdus_ok=5349
+  instance mac         RELEASED    slot_budget=8, slots=2643
   scheduling: 4 of 4 context(s) did not get the priority or affinity the model requests, for example app.gen: requested FIFO 20, got OTHER 0 (WF_RT_SCHED not set); no affinity requested, runs on 4 cpu(s) (every context: --json, key "sched")
   heap guard on, heap violations 0
 wf run: interrupted by SIGINT: every process was stopped and the shared memory of the run was removed; the report above is partial
@@ -1966,5 +1966,5 @@ still valid; timing is then informational.
 
 ---
 
-*Built by `scripts/make_illustrated_guide.sh` on 2026-12-17 04:54 UTC with `wf 0.2.0`.
+*Built by `scripts/make_illustrated_guide.sh` on 2026-12-17 06:33 UTC with `wf 0.2.0`.
 88 commands were run; 41 pictures.*
