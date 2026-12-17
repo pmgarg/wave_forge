@@ -32,7 +32,6 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-MATCH_PROPERTY = "wf.instance"   # descriptor-only matching property, not a capacity
 # software packages of the facade's and the platform layer's own objects (executable devices, board
 # device, component factories): not components of the model's tables
 PLATFORM_PREFIXES = ("framework/", "platform/")
@@ -144,9 +143,7 @@ def verify(tables: dict, gen: Path) -> Checker:
             pkg = parse(spd_path)
             for uses in pkg.findall("usesdevice"):
                 device = (uses.get("id") or "")[len("uses."):]
-                for ref in uses.findall("propertyref"):
-                    if ref.get("refid") == MATCH_PROPERTY:
-                        continue
+                for ref in uses.findall("propertyref"):   # SCA-FINAL (S-06): every propertyref is a capacity
                     amount = overrides.get(ref.get("refid"), int(ref.get("value")))
                     external.append((ident, device, ref.get("refid"), amount))
             options = [{(r.get("refid"), r.get("value")) for r in impl.findall("dependency/propertyref")}

@@ -202,7 +202,9 @@ def test_domain_scenario_through_the_framework_interfaces(domain_build, tmp_path
     output = server.output()
     assert "DeviceManager.shutdown refused: shutdown host_sim_apu: an application exists" in output
     assert "the last device manager was shut down: ending" in output
-    assert "event channels: 4 event(s) pushed to remote consumers, 0 failed, 0 dropped" in output
+    # SCA-FINAL (S-06): 2 more than before, phy's usage state IDLE -> BUSY -> IDLE now that create()
+    # allocates its built-in users capacity (wf.users)
+    assert "event channels: 6 event(s) pushed to remote consumers, 0 failed, 0 dropped" in output
     result = server.result()
     assert result["status"] == "ok" and result["heap_violations"] == 0 and result["heap_guard"] is True, result
     assert result["transfer"] == "corba" and result["sca"] == {"entry": "corba domain server",

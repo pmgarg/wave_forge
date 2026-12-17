@@ -36,6 +36,7 @@ extern "C" {
 #include "wf_sca/ProcessAdapters.hpp"
 #include "wf_sca/RemoteControl.hpp"   // WP-F hook: components of other processes, over the control link
 #include "wf_sca/PlatformDeployment.hpp"   // SCA-REST hook: platform devices with execute parameters (SCA442)
+#include "wf_sca/DomainRegistration.hpp"   // SCA-FINAL hook (S-06): the DCD's domainmanager
 
 namespace fw = wf_sca::framework;
 
@@ -382,8 +383,8 @@ int run(const Options &opt, const char *run_id) {
                           manager->registerDevice(entry.identifier) == CF::FrameworkStatus::OK);
             }
         }
-        ok = ok && step("DomainManager.registerComponent", g_domain.lastError(),
-                        g_domain.registerComponent(manager->componentType()) == CF::FrameworkStatus::OK);
+        ok = ok && step("DomainManager.registerComponent", g_domain.lastError(),   // SCA-FINAL hook (S-06): through
+                        fw::registerWithDomainManager(g_domain, *manager) == CF::FrameworkStatus::OK);   // the DCD
     }
     if (ok && fw::platform::active()) {   // SCA-REST hook: executable devices of CPU domains without a DCD
         const char *failed = nullptr;

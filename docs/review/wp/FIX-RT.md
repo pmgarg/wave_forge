@@ -1,4 +1,4 @@
-# FIX-RT: runtime review findings R14, R20, R11, F-27, n4, n5
+# FIX-RT: runtime review findings R14, R20, R11, F-27, n4, n5, R15
 
 Status: implemented and tested; results at the end of this file.
 
@@ -142,6 +142,78 @@ Status: implemented and tested; results at the end of this file.
 - Tests: `runtime/tests/test_log_console.c` (format with time stamp, filtering, record kept in the
   log service); `tests/native/test_fix_rt.py::test_n5_log_level_option_and_environment`.
 
+## R15 REMOTE path inside the connection lock (review 02): FIXED
+
+Before: a REMOTE connection held its lock (`wf_osal_lock`: a critical section on FreeRTOS,
+interrupts masked on bare metal) while the user encoder ran and the transport's `try_send`
+copied the frame, once per commit and up to `queue_depth` times per flush.
+
+- New OSAL primitive, `wf_osal_mutex` (`wf_osal.h`, "sleeping mutex"): init, acquire, release,
+  destroy; not from interrupts, not recursive, never taken while a `wf_osal_lock` is held.
+  POSIX: a priority-inheritance pthread mutex (the lock's own setup, factored out). FreeRTOS:
+  `xSemaphoreCreateMutexStatic` (priority inheritance, static storage; before the scheduler
+  starts it is taken without waiting). Bare metal: one core and run-to-completion tasks never
+  contend, so it is an ownership flag; a second acquire (interrupt handler, nested use) is
+  counted in `wf_bm_stats.mutex_reentries` and not waited for. Bare metal also records the
+  longest outermost critical section, `wf_bm_stats.max_lock_held_us`.
+- `src/wf_conn.c`: each REMOTE connection has a sending mutex `tx` beside its short lock. `tx`
+  covers the encoder, the frame scratch buffer, the wire sequence, `tx_started` and `try_send`,
+  and orders every change of the FIFO (commit, the flushes, the eviction in a loan). The short
+  lock is held only to push, peek or pop and to link the connection on its context's flush
+  list. Lock order: `tx`, then the short lock. A flush peeks the head, sends it with the short
+  lock released, then pops it: the message keeps its FIFO place while it is sent.
+- Semantics unchanged: commit sends at once only when nothing waits, otherwise queues and
+  flushes; `return_full`, `drop_new` (dropped at commit when the transport refuses), and
+  `drop_oldest` / `keep_latest` (a loan holds `tx` through the eviction, so it never takes the
+  message being sent) behave as documented. `wf_conn_pending` takes only the short lock and
+  counts a message being sent. The rejected alternative, a per-connection "sending" flag,
+  would let a committer queue behind a sender of lower priority without inheritance and would
+  change when `drop_new` drops.
+- Logging (follow-up): `wf_log` formats its line into the static `WF_LOG_LINE_MAX` buffer under
+  a sleeping mutex (`wf_osal_mutex`, set up by `wf_runtime_init` or by the first `wf_log`) and
+  holds the console lock (a critical section on FreeRTOS) for the write only. Line format, the
+  8192-byte bound and the n5 time stamps of `wf_logl` are unchanged; no heap, no larger stack.
+  A caller that finds the mutex still being set up by another thread (possible only before
+  `wf_runtime_init`) formats into a 160-byte stack buffer. The runtime never calls `wf_log`
+  with a `wf_osal_lock` held (checked: wf_liveness.c, wf_shm_ring.c, wf_logsvc.c, the
+  generated C++ gates). `wf_osal.h` and runtime/README.md now list no exception.
+- Size (follow-up): `wf_osal_mutex` is 160 bytes (FreeRTOS `StaticSemaphore_t` plus its
+  handle). `WF_CONN_OPAQUE_BYTES` is raised from 640 to 768: a connection uses 640 bytes on
+  x86-64 and AArch64 (128 left) and 592 on Cortex-R5 (`arm-none-eabi-gcc -mcpu=cortex-r5`, 176
+  left); the static assert still fails a build when it does not fit (checked with 624). It is
+  a compile-time size only (runtime and generated code are built from the same wf.h); frames,
+  shared memory and `WF_RUNTIME_ABI` are unchanged. Nothing else hard-codes 640 (the frozen
+  `baseline/WaveForge-v0.2` spec still says 640 and was left as is). Each connection costs 128
+  bytes more of static memory.
+- Tests for the logging follow-up: new `runtime/tests/test_log_lock.c` (POSIX, `_freertos`,
+  `_baremetal`): 20 lines of 300 `%.17g` conversions (about 6 KB each), stdout to a file:
+  formatting took about 740 us in all, the console lock was held about 55 us in all (POSIX and
+  FreeRTOS; checked: the lock is held less than a quarter of the formatting time in at least 18
+  of 20 lines; bare metal has no console critical section and a 100 us clock, so only the line
+  checks run there); every line arrives whole; four contexts logging 200 lines each at once:
+  every line whole, in order per logger, none lost; `wf_log` before `wf_runtime_init`; bare
+  metal: no mutex re-entry. The hold time comes from the runtime's own measurement
+  (`wf_log_timing_`), so this test does not run against the old code the way the
+  connection test does.
+- Tests: new `runtime/tests/test_remote_lock.c`, built for POSIX (also ASan/UBSan and TSan),
+  the FreeRTOS simulator (`_freertos`) and bare metal (`_baremetal`):
+  - mutex exclusion and a sleeping waiter that gets it only after release; on bare metal a
+    re-entry is counted;
+  - lock hold time with a 30 ms encoder: a higher-priority context takes the short lock
+    (`wf_conn_pending`) 20 to 120 times during the encode, each in 1 to 21 us (also with four
+    busy loops loading the host; the check requires at least one read, the old code gives 0); bare metal: longest critical section below 2 ms (measured
+    0 us);
+  - order: four committers of different priorities, 3000 messages each, a transport refusing
+    every 7th frame: each sender's messages complete and in order, wire sequence without gaps,
+    no overlapping `try_send`, `sent == delivered`, nothing dropped;
+  - while a flush is sending: `drop_oldest` loan waits and evicts nothing; `return_full` loan
+    still gets `WF_FULL` (`full` 1), nothing is lost and everything arrives in order later;
+    `drop_new` still drops at commit.
+  Checked against the pre-R15 `wf_conn.c` in a scratch copy: the lock-time test fails on all
+  three platforms (POSIX: 0 reads, 29766 us; FreeRTOS: 0 reads; bare metal: 30000 us), the
+  order and policy tests pass on both, as they should. `test_conn` (all three platforms) keeps
+  the single-thread semantics of every policy.
+
 ## Files changed
 
 Runtime: `runtime/include/wf/wf.h` (wf_loan + calls, stale_loan_refused fields, heartbeat op,
@@ -156,6 +228,15 @@ Generators: `host/wf/generators/native/templates/{component.h.j2, component_gen.
 test_harness.c.j2, assembly.c.j2, wf_support.c.j2, wf_support.h.j2, wf_main.c.j2}`,
 `host/wf/generators/docs/__init__.py`; `host/wf/buildsys.py`.
 Tests: new `tests/native/test_fix_rt.py`, `tests/docs/test_ledger_stats.py`.
+R15: `runtime/include/wf/wf_osal.h` (wf_osal_mutex, exception list),
+`runtime/platform/posix/wf_osal_posix.c`, `runtime/platform/freertos/wf_osal_freertos.c`,
+`runtime/platform/baremetal/wf_osal_baremetal.c` and `wf_bm_port.h` (two stats fields appended,
+marked FIX-RT R15), `runtime/src/wf_conn.c`, `runtime/README.md`; new
+`runtime/tests/test_remote_lock.c`; `runtime/tests/CMakeLists.txt` and
+`tests/runtime/test_runtime.py` (name lists).
+R15 follow-ups: `runtime/src/wf_core.c` (wf_log), `runtime/src/wf_internal.h`
+(`wf_log_timing_`), `runtime/include/wf/wf.h` (`WF_CONN_OPAQUE_BYTES` 768, one hunk), new
+`runtime/tests/test_log_lock.c`.
 Docs: `docs/user-guide.md` (section 4 "Debugging your logic" and a hook rule on tagged loans,
 section 5 "Reading the run statistics").
 
@@ -189,7 +270,30 @@ on tagged loans; section 5 "Reading the run statistics"; the log line format and
 
 ## Test results (last runs)
 
-R20 unix_socket follow-up (latest):
+R15 follow-ups (wf_log outside the console lock, WF_CONN_OPAQUE_BYTES 768; latest):
+- Runtime ctest, full suite in my own builds: default 61/61 (with FreeRTOS simulator and bare
+  metal), ASan/UBSan 26/26, TSan 26/26 passed, no sanitizer report. `test_log_lock`,
+  `test_remote_lock` and `test_log_console`: 8 runs in a row in each build.
+- On a host loaded by other builds (load 8.6 on 4 cores) two timing checks failed once and
+  were relaxed: `test_remote_lock_freertos` saw 2 reads of the short lock during the encode
+  (now at least 1 is required; with the lock held across the encode it is always 0), and one
+  `test_log_lock` line was preempted inside its write for 1.3 ms (the summed-time check was
+  dropped; the per-line check, 18 of 20 lines, stays).
+- `pytest tests/runtime tests/native/test_fix_rt.py`: 24 passed.
+- One default-build link failure of `test_sca_baremetal` was another package editing
+  `test_sca.c` / `wf_app.c` during the build; it linked and passed on the next build.
+
+R15 connection fix:
+- Runtime ctest, full suite in my own builds: default 58/58 (with FreeRTOS simulator and bare
+  metal), ASan/UBSan 25/25, TSan 25/25 passed, no sanitizer report. `test_remote_lock` 15 runs
+  in a row in each of the three builds (all three platforms in the default build), and 10 runs
+  of the POSIX and FreeRTOS builds with four busy loops on the host: all passed.
+- `pytest tests/runtime tests/native/test_fix_rt.py`: 24 passed.
+- `pytest tests/native/test_end_to_end.py tests/tooling -k "split or remote or relay or tacnet"`:
+  12 passed, 1 skipped.
+- `wf test --strict` on the relay fixture's split deployment: PASS, heap violations 0.
+
+R20 unix_socket follow-up:
 - Runtime ctest, full suite in my own builds: default 53/53, ASan/UBSan 23/23, TSan 23/23 passed
   (`test_peer_liveness`, `test_unix_socket`, `test_sca_remote`, `test_review02_transports` in
   all three; `test_peer_liveness` also 5 runs in a row in the default build).

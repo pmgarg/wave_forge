@@ -15,7 +15,8 @@
  *      reset (the channels must pass through the resetting state, seen as state change
  *      events), and read the start time of the last burst;
  *   6. a strobed transmit burst: created first, then started by an application strobe; it
- *      must start exactly at the strobe time plus its delay.
+ *      must start exactly at the strobe time plus its delay. The run ends when that burst has
+ *      ended (its stop event), so every channel is idle when the run stops.
  * The delay from a receive stamp to its delivery depends on host scheduling: it is reported
  * (max_rx_lag_us) but not judged.
  */
@@ -41,7 +42,8 @@ enum { KIND_ABS = 1, KIND_REL, KIND_LATE, KIND_PROBE, KIND_RX, KIND_SILENCED, KI
 
 enum {
     PH_TUNE, PH_WAIT_TUNE, PH_WAIT_PROBE, PH_WAIT_T0, PH_SCHEDULE, PH_RUN, PH_WAIT_SIL_ON, PH_WAIT_SILENCED,
-    PH_WAIT_SIL_OFF, PH_WAIT_STOP, PH_WAIT_RESET, PH_WAIT_T1, PH_WAIT_STROBED_ACK, PH_WAIT_STROBED_START, PH_DONE
+    PH_WAIT_SIL_OFF, PH_WAIT_STOP, PH_WAIT_RESET, PH_WAIT_T1, PH_WAIT_STROBED_ACK, PH_WAIT_STROBED_START,
+    PH_WAIT_STROBED_END, PH_DONE
 };
 
 static uint64_t now_ns(void)
@@ -553,10 +555,18 @@ void XcvrLoopbackApp_on_events(XcvrLoopbackApp *self, const XcvrEvent *msg)
         s->ev_tx_started++;
         if (msg->burst_id == STROBED_ID && s->phase == PH_WAIT_STROBED_START) {
             s->strobed_ok = s->strobe_seen && msg->time_ns == s->strobe_ns + STROBE_DELAY_NS;
+            go(self, PH_WAIT_STROBED_END);
+        }
+        break;
+    case 2u:
+        s->ev_tx_stopped++;
+        /* XCVR3: finish once the strobed burst has ended, not when it starts: stopping the run
+         * while it is still on air left the transmit channel PROCESSING at the end (a flaky
+         * "all idle at the end" check under load). The phase timeout bounds the wait. */
+        if (msg->burst_id == STROBED_ID && s->phase == PH_WAIT_STROBED_END) {
             finish(self);
         }
         break;
-    case 2u: s->ev_tx_stopped++; break;
     case 3u: s->ev_rx_started++; break;
     case 4u: s->ev_rx_stopped++; break;
     case 8u: s->ev_tuned++; break;

@@ -306,7 +306,11 @@ typedef enum { WF_OVF_RETURN_FULL = 0, WF_OVF_DROP_NEW, WF_OVF_DROP_OLDEST, WF_O
  * LOCAL_QUEUE: the handler runs later in dst_ctx. REMOTE: the frame goes to a transport. */
 typedef enum { WF_CONN_DIRECT = 0, WF_CONN_LOCAL_QUEUE, WF_CONN_REMOTE } wf_conn_kind;
 
-#define WF_CONN_OPAQUE_BYTES 640u
+/* FIX-RT R15: 768 (was 640) leaves room to grow; in use: 640 bytes on 64-bit hosts (the
+ * REMOTE sending mutex is 160 of them), 592 on Cortex-R5. A compile-time size only: the
+ * runtime and the code that declares connections are built from the same wf.h; frames,
+ * shared memory and WF_RUNTIME_ABI do not change. */
+#define WF_CONN_OPAQUE_BYTES 768u
 typedef struct { WF_ALIGNAS(16) unsigned char opaque[WF_CONN_OPAQUE_BYTES]; } wf_conn;
 
 typedef struct {
@@ -421,6 +425,12 @@ void wf_ingress_get_stats(const wf_ingress *in, wf_ingress_stats *out);
 /* ---- components (SCA-shaped) ------------------------------------------ */
 /* Allocation-kind properties per component whose capacity the manager can track. */
 #define WF_CAPACITY_SLOTS 16u
+/* SCA-FINAL (S-06): the built-in capacity of a device that has no integer allocation property of
+ * its own. Its total is the number of distinct component instances that the connection table
+ * (wf_app.connections) connects to the device; it takes the capacity slot after the device's
+ * allocation properties. wf_app_allocate_capacity / wf_app_deallocate_capacity and
+ * wf_app_usage_state treat it as an allocation property of that id. */
+#define WF_USERS_CAPACITY_ID "wf.users"
 typedef enum { WF_KIND_APPLICATION = 0, WF_KIND_DEVICE = 1, WF_KIND_SERVICE = 2 } wf_component_kind;
 typedef enum {
     WF_STATE_NEW = 0, WF_STATE_INITIALIZED, WF_STATE_RUNNING, WF_STATE_STOPPED, WF_STATE_RELEASED, WF_STATE_FAILED
@@ -737,11 +747,16 @@ typedef enum { WF_OPER_ENABLED = 0, WF_OPER_DISABLED = 1 } wf_operational_state;
  *               operational state DISABLED. WF_INVALID: unknown component or property,
  *               or not an integer allocation property. WF_EXHAUSTED: the property is
  *               beyond the first WF_CAPACITY_SLOTS allocation properties.
+ *               SCA-FINAL: WF_USERS_CAPACITY_ID is accepted for a device without an integer
+ *               allocation property (see its definition), WF_INVALID for any other component.
  *   deallocate  WF_OK. WF_ERR_CAPACITY: more than is allocated, nothing changed.
  *               Allowed in every admin state.
  * Releasing the component clears its allocations. */
 wf_status wf_app_allocate_capacity(wf_app *app, const char *identifier, const char *prop, uint64_t amount);
 wf_status wf_app_deallocate_capacity(wf_app *app, const char *identifier, const char *prop, uint64_t amount);
+/* SCA-FINAL: the total of an allocation property (or of WF_USERS_CAPACITY_ID) as allocate counts it.
+ * WF_INVALID: unknown component or property, or not an integer allocation property. */
+wf_status wf_app_capacity_total(wf_app *app, const char *identifier, const char *prop, uint64_t *total);
 /* IDLE: nothing allocated. BUSY: something allocated and no allocation property has
  * capacity left. ACTIVE: otherwise. IDLE for an unknown component. */
 wf_usage_state wf_app_usage_state(wf_app *app, const char *identifier);

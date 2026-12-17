@@ -26,9 +26,8 @@ DOCTYPES = {
     "softwareassembly": "softwareassembly.4.1.dtd",
     "deviceconfiguration": "deviceconfiguration.4.1.dtd",
 }
-# Descriptor-only allocation property by which an application component names the device
-# instance it uses (usesdevice / propertyref). Model ids never contain '.', so no clash.
-DEVICE_MATCH_PROPERTY = "wf.instance"
+# SCA-FINAL (S-06): the former descriptor-only matching property wf.instance is gone; a device without an
+# integer allocation property of its own declares the runtime's built-in capacity (deployment_data.USERS_CAPACITY).
 FLOAT_LIMIT = {"f32": "3.4028235e+38", "f64": "1.7976931348623157e+308"}
 
 
@@ -285,23 +284,22 @@ def prf(view: View, comp: dict) -> Artifact | None:
             _kinds(node, prop)
     if has_builtin_tests(view, comp) and not any(p["id"] == PRODUCER_LOG_LEVEL for p in comp["properties"]):
         _producer_log_level(root)   # WP-B: SCA420
-    if needs_match_property(comp):
-        node = root.add("simple", [("id", DEVICE_MATCH_PROPERTY), ("type", "string"), ("name", "instance"),
+    if needs_users_capacity(comp):   # SCA-FINAL (S-06): the runtime's built-in capacity, not descriptor-only
+        users = deployment_data.USERS_CAPACITY
+        node = root.add("simple", [("id", users["id"]), ("type", PRF_SIMPLE_TYPES[users["type"]]), ("name", "users"),
                                    ("mode", "readonly")])
-        node.add("description", text=(
-            "Descriptor-only matching property, not a property of the runtime component: the id of the "
-            "component instance. The device configuration descriptor sets it per instance; an application "
-            "component that is connected to this instance names it in its usesdevice element."))
+        node.add("description", text=users["description"] + " The device computes the total from the connections "
+                 "of its instance (WF_USERS_CAPACITY_ID, wf/wf.h); allocateCapacity and deallocateCapacity accept it.")
         node.add("kind", [("kindtype", "allocation")])
-        node.add("action", [("type", "eq")])
+        node.add("action", [("type", "external")])
     _tests(view, root, comp)
     return _art(view.prf_name(comp["id"]), root, _header(view, f"Properties Descriptor of {comp['id']}"),
                 f"component:{comp['id']}")
 
 
-def needs_match_property(comp: dict) -> bool:
-    """WP-D (S-06): a device keeps the descriptor-only wf.instance only when it has no integer allocation
-    property that an application's usesdevice can name instead; a service never needs it."""
+def needs_users_capacity(comp: dict) -> bool:
+    """SCA-FINAL (S-06): a device declares the built-in users capacity when it has no integer allocation
+    property that an application's usesdevice can name; a service never does."""
     return comp["kind"] == "device" and not deployment_data.capacity_properties(comp)
 
 
@@ -487,18 +485,16 @@ def spd(view: View, comp: dict) -> Artifact:
     for dev in used_devices(view, comp["id"]):
         node = root.add("usesdevice", [("id", uses_id(dev["id"])), ("type", dev["component"])])
         if needs.get(dev["id"]):
-            # WP-D (S-06, row 64): the device's own allocation properties (action external, SCA71).
+            # WP-D (S-06, row 64): the device's own allocation properties (action external, SCA71), or
+            # SCA-FINAL: the runtime's built-in users capacity of a device that has none.
             node.comment(f"Instances of this component are connected to device instance {dev['id']} "
                          f"({dev['component']}); the assembly descriptor refers to it by this id. Each instance "
                          "asks the capacity below of the device's allocation property; the facade's create() "
                          "allocates it.")
             for prop_id, amount in needs[dev["id"]]:
                 node.add("propertyref", [("refid", prop_id), ("value", str(amount))])
-        else:
-            node.comment(f"Instances of this component are connected to device instance {dev['id']} "
-                         f"({dev['component']}); the assembly descriptor refers to it by this id. The device has "
-                         "no integer allocation property, so the descriptor-only property wf.instance names it.")
-            node.add("propertyref", [("refid", DEVICE_MATCH_PROPERTY), ("value", dev["id"])])
+        else:   # SCA-FINAL: unreachable while every device has a capacity (deployment_data.device_capacities)
+            raise ValueError(f"device instance {dev['id']} has no capacity that usesdevice can name")
     return _art(view.spd_name(comp["id"]), root, _header(view, f"Software Package Descriptor of {comp['id']}"),
                 f"component:{comp['id']}")
 
@@ -516,12 +512,12 @@ def _componentfiles(view: View, parent: Element, instances: list[dict]) -> None:
         node.add("localfile", [("name", view.spd_name(comp_id))])
 
 
-def _componentproperties(view: View, parent: Element, inst: dict, platform: bool) -> None:
+def _componentproperties(view: View, parent: Element, inst: dict) -> None:
+    # SCA-FINAL (S-06): no per-instance matching property any more (the former `platform` argument)
     overrides = view.overrides(inst)
-    platform = platform and needs_match_property(view.components[inst["component"]])   # WP-D (S-06)
-    if not overrides and not platform:
+    if not overrides:
         return
-    props = parent.add("componentproperties")
+    props = Element("componentproperties")   # SCA-FINAL: added below only when it holds an element
     for prop in overrides:
         ptype = prop["type"]
         if ptype == "struct":
@@ -551,8 +547,11 @@ def _componentproperties(view: View, parent: Element, inst: dict, platform: bool
                           f"{PRF_SIMPLE_TYPES[ptype]}; built into the executable, not written here.")
         else:
             props.add("simpleref", [("refid", prop["id"]), ("value", format_value(ptype, prop["value"]))])
-    if platform:
-        props.add("simpleref", [("refid", DEVICE_MATCH_PROPERTY), ("value", inst["id"])])
+    if any(isinstance(child, Element) for child in props.children):
+        parent.append(props)
+    else:   # SCA-FINAL: nothing the element can hold (its DTD needs one ref at least); the notes stay
+        for child in props.children:
+            parent.append(child)
 
 
 def _placement(view: View, parent: Element, inst: dict, in_sad: bool) -> None:
@@ -576,7 +575,7 @@ def _placement(view: View, parent: Element, inst: dict, in_sad: bool) -> None:
     ci = node.add("componentinstantiation", attrs)
     if not in_sad:
         ci.add("usagename", text=inst["id"])
-    _componentproperties(view, ci, inst, platform=not in_sad)
+    _componentproperties(view, ci, inst)   # SCA-FINAL (S-06)
     if not in_sad and has_framework(view):   # SCA-REST hook: componentfactoryref to the platform component factory
         from wf.generators.sca.framework import platform_factory
         platform_factory.componentfactoryref_hook(view, ci, inst)

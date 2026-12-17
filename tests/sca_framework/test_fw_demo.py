@@ -20,9 +20,13 @@ from fw_support import REF_MODEL, SHOWCASE_MODEL, build_demo, load_ir, plan_file
 # What the step log must show, in this order (regular expressions on the step titles).
 SEQUENCE = [
     r"Node\.boot: static assembly wired -> OK",
+    r"InitialReferences\.bind\(\w+, DomainManager\) -> OK",   # SCA-FINAL (S-06)
     r"DeviceManager\(\w+\)\.registerDevice\(\w+\) -> OK",
     r"DeviceManager\(\w+\)\.createFileSystem\(sca_fs/\w+\) -> OK",   # WP-E
-    r"DomainManager\.registerComponent\(DeviceManager \w+\) -> OK",
+    r"DomainManager\.registerComponent\(DeviceManager \w+\) -> OK, found through its DCD's domainmanager "
+    r"\(resolve_initial_reference \w+\)",   # SCA-FINAL (S-06)
+    r"registerWithDomainManager\(\w+\): type ior_string -> NOT_SUPPORTED, unbound name -> INVALID_OBJECT_REFERENCE, "
+    r"registered twice -> REGISTER_ERROR",   # SCA-FINAL (S-06)
     r"DomainManager\.fileMgr\.list\(/\) -> OK: /domain, /\w+ \(FILE_SYSTEM\)",   # WP-E
     r"DomainManager\.installApplication\([\w.]+\.sad\.xml\) -> OK",
     r"static deployment: fileMgr INVALID_FILE_NAME, event channel INVALID_OBJECT_REFERENCE",

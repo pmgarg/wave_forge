@@ -65,7 +65,9 @@ LIBRARY = ("framework/CMakeLists.txt", "framework/include/wf_sca/Framework.hpp",
            # SCA-REST: the platform component factory of the DCD (SCA449, SCA438, SCA416)
            "framework/include/wf_sca/PlatformComponentFactory.hpp", "framework/src/PlatformComponentFactory.cpp",
            # WINNF-TIME2: TS-3004-aligned time service queries (header only)
-           "framework/include/wf_sca/TimeService.hpp")
+           "framework/include/wf_sca/TimeService.hpp",
+           # SCA-FINAL (S-06): the DCD's domainmanager, resolved as an initial reference
+           "framework/include/wf_sca/DomainRegistration.hpp", "framework/src/DomainRegistration.cpp")
 DEMO = ("framework/demo/sca_demo.cpp", "framework/demo/sca_demo_factories.inc",
         "framework/demo/sca_demo_files.inc",   # WP-E
         "framework/demo/sca_demo_events.inc",  # WP-B
@@ -74,7 +76,8 @@ DEMO = ("framework/demo/sca_demo.cpp", "framework/demo/sca_demo_factories.inc",
         "framework/demo/sca_demo_screst.inc",   # SCA-REST: event-channel connections
         "framework/demo/sca_demo_time.inc",     # WINNF-TIME2: the time service steps
         "framework/demo/sca_demo_ports.inc",    # FIX-SCA S-08: a connection made at run time
-        "framework/demo/sca_demo_tests.inc")    # FIX-SCA S-09: the tests the model declares
+        "framework/demo/sca_demo_tests.inc",    # FIX-SCA S-09: the tests the model declares
+        "framework/demo/sca_demo_domain.inc")   # SCA-FINAL (S-06): registration through the DCD
 # WP-F: a Linux process on the build machine plus an RTOS-simulator process with components:
 # the control-link proxies and sca_split_demo.
 SPLIT = ("framework/include/wf_sca/RemoteResource.hpp", "framework/src/RemoteResource.cpp",

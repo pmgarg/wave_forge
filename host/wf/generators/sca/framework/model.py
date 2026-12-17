@@ -249,6 +249,14 @@ class FwView:
                         "device": comp["identifier"], "property": prop["id"], "amount": len(users),
                         "total": prop.get("value"),
                         "reason": "one unit per application component connected to the device: " + ", ".join(users)})
+            if comp["kind"] == "device" and not any("allocation" in kinds_of(p) and p["type"] in INTEGER_TYPES
+                                                    for p in comp["inst"]["properties"]):
+                # SCA-FINAL (S-06): the runtime's built-in users capacity (WF_USERS_CAPACITY_ID)
+                from wf.generators.sca import deployment_data
+                self.capacities.append({
+                    "device": comp["identifier"], "property": deployment_data.USERS_CAPACITY_ID, "amount": len(users),
+                    "total": len(deployment_data.users_of(view, comp["identifier"])),
+                    "reason": "one unit per application component connected to the device: " + ", ".join(users)})
 
     def _assembly_controller(self, sad_text: str | None) -> str | None:
         """The instance the SAD names as assembly controller; the first application instance otherwise."""

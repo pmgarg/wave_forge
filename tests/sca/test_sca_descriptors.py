@@ -29,12 +29,13 @@ PRF_TYPES_OF_THE_DTD = {"boolean", "char", "double", "float", "short", "long", "
 CF_BASE = ["IDL:CF/ComponentIdentifier:1.0", "IDL:CF/LifeCycle:1.0", "IDL:CF/ControllableInterface:1.0",
            "IDL:CF/PropertySet:1.0", "IDL:CF/TestableInterface:1.0", "IDL:CF/PortAccessor:1.0"]
 CF_DEVICE = ["IDL:CF/DeviceAttributes:1.0", "IDL:CF/AdministratableInterface:1.0", "IDL:CF/CapacityManagement:1.0"]
-MATCH_PROPERTY = "wf.instance"
+MATCH_PROPERTY = "wf.instance"   # SCA-FINAL (S-06): no longer written anywhere
+USERS_CAPACITY = "wf.users"       # SCA-FINAL (S-06): the runtime's built-in capacity (WF_USERS_CAPACITY_ID)
 CAPACITY_TYPES = ("u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64")
 
 
-def needs_match_property(comp: dict) -> bool:
-    """WP-D (S-06): only a device without an integer allocation property keeps wf.instance."""
+def needs_users_capacity(comp: dict) -> bool:
+    """SCA-FINAL (S-06): only a device without an integer allocation property declares wf.users."""
     return comp["kind"] == "device" and not any(
         "allocation" in (p.get("kinds") or []) and p["type"] in CAPACITY_TYPES for p in comp["properties"])
 DRAFT = "draft, unverified against the official files"
@@ -259,7 +260,8 @@ def test_spd_references_resolve_and_carry_the_honest_attributes(any_ir, any_file
             assert node.get("type") == dev_comp
             prf_root = parse(any_files[f"{dev_comp}.prf.xml"])
             prf_ids = {s.get("id"): s for s in prf_root.findall("simple")}
-            # WP-D (S-06): a real allocation property of the device where it has one, else wf.instance.
+            # WP-D (S-06): a real allocation property of the device where it has one, else (SCA-FINAL) the
+            # runtime's built-in users capacity, one unit per instance.
             capacity = [p["id"] for p in next(c for c in any_ir["components"] if c["id"] == dev_comp)["properties"]
                         if "allocation" in (p.get("kinds") or []) and p["type"] in ("u8", "u16", "u32", "u64",
                                                                                    "i8", "i16", "i32", "i64")]
@@ -267,13 +269,13 @@ def test_spd_references_resolve_and_carry_the_honest_attributes(any_ir, any_file
             if capacity:
                 assert [r.get("refid") for r in refs] == capacity
                 assert all(int(r.get("value")) >= 1 for r in refs)
-                assert MATCH_PROPERTY not in prf_ids
-                for r in refs:
-                    assert prf_ids[r.get("refid")].find("kind").get("kindtype") == "allocation"
+                assert MATCH_PROPERTY not in prf_ids and USERS_CAPACITY not in prf_ids
             else:
                 (ref,) = refs
-                assert ref.get("refid") == MATCH_PROPERTY and f"uses.{ref.get('value')}" == dev_id
-                assert MATCH_PROPERTY in prf_ids
+                assert ref.get("refid") == USERS_CAPACITY and ref.get("value") == "1"
+            for r in refs:
+                assert prf_ids[r.get("refid")].find("kind").get("kindtype") == "allocation"
+                assert prf_ids[r.get("refid")].find("action").get("type") == "external"
 
 
 def test_spd_takes_optional_version_and_author_from_the_model(helpers):
@@ -361,8 +363,9 @@ def test_prf_has_each_property_once_with_type_mode_kinds_and_default(any_ir, any
         top = [n for n in top if n.get("id") != "PRODUCER_LOG_LEVEL"]
         ids = [n.get("id") for n in top]
         expected = [p["id"] for p in comp["properties"]]
-        if needs_match_property(comp):
-            expected.append(MATCH_PROPERTY)
+        if needs_users_capacity(comp):
+            expected.append(USERS_CAPACITY)
+        assert MATCH_PROPERTY not in ids
         assert ids == expected
         for prop, node in zip(comp["properties"], top):
             kinds = kinds_of(prop)
@@ -448,12 +451,8 @@ def test_every_instance_is_placed_exactly_once_in_the_right_descriptor(any_ir, a
             assert ci.get("processcollocation") == inst["process"]
         if name.endswith(".dcd.xml"):
             assert ci.findtext("usagename") == inst["id"]
-            match = [r for r in ci.iter("simpleref") if r.get("refid") == MATCH_PROPERTY]
-            comp = next(c for c in any_ir["components"] if c["id"] == inst["component"])
-            if needs_match_property(comp):
-                assert len(match) == 1 and match[0].get("value") == inst["id"]
-            else:
-                assert not match
+            # SCA-FINAL (S-06): no per-instance matching property; the users capacity has no DCD value
+            assert not [r for r in ci.iter("simpleref") if r.get("refid") in (MATCH_PROPERTY, USERS_CAPACITY)]
         else:
             assert ci.find("usagename") is None
 
@@ -662,7 +661,8 @@ def test_platform_to_platform_connections_and_other_shapes(helpers):
     assert by_id["p_u64"].find("value") is None and by_id["p_i64"].find("value") is None
     assert "does not fit ulong" in by_id["p_u64"].findtext("description")
     overrides = {r.get("refid"): r.get("value") for r in placed["phy"][1].iter("simpleref")}
-    assert overrides == {"p_bool": "false", MATCH_PROPERTY: "phy"}
+    assert overrides == {"p_bool": "false"}   # SCA-FINAL (S-06): no wf.instance
+    assert by_id["wf.users"].get("type") == "ulong" and by_id["wf.users"].find("value") is None
     description = parse(files["PhyLoopback.spd.xml"]).findtext("description")
     assert description.startswith('Loop <back> & "quote" -- double dash  control.')
     validate_against_dtds(files, helpers)

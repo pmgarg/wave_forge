@@ -260,8 +260,8 @@ DEMO_TEXT = r"""// sca_demo_domain.inc - SCA-FINAL (S-06): steps of sca_demo for
 //
 // The program binds the DomainManager under its name (an initial reference); each DeviceManager
 // resolves the name of its DCD's domainmanager (type resolve_initial_reference, D-1 1.11.1.6) and
-// registers with what it finds (SCA 4.1 3.1.3.3). Included by sca_demo.cpp.
-#include "wf_sca/DomainRegistration.hpp"
+// registers with what it finds (SCA 4.1 3.1.3.3). Included by sca_demo.cpp, which includes
+// wf_sca/DomainRegistration.hpp.
 
 // Before the device managers start: the DomainManager as an initial reference.
 void scafinal_bind_domain() {

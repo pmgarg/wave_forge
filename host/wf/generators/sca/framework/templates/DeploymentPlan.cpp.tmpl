@@ -134,8 +134,8 @@ bool capacityTotal(wf_app &app, const char *device, const char *property, std::u
             desc = &component->properties[i];
         }
     }
-    if (desc == nullptr) {
-        return false;
+    if (desc == nullptr) {   // SCA-FINAL (S-06): the runtime's built-in users capacity (WF_USERS_CAPACITY_ID)
+        return wf_app_capacity_total(&app, device, property, &total) == WF_OK;
     }
     union {
         std::uint8_t u8; std::uint16_t u16; std::uint32_t u32; std::uint64_t u64;

@@ -29,6 +29,7 @@ PORTABLE_TESTS |= {"test_ctl"}   # WP-F: control plane between CPU domains (wf/w
 PORTABLE_TESTS |= {"test_conn_retarget"}   # FIX-SCA S-08: connections pointed at another port at run time
 PORTABLE_TESTS |= {"test_component_stop"}   # STOP-BUG: failed component stops, release after one
 PORTABLE_TESTS |= {"test_remote_lock"}   # FIX-RT R15: REMOTE encode and send outside the short lock
+PORTABLE_TESTS |= {"test_log_lock"}   # FIX-RT R15: wf_log formats outside the console lock
 # test_verdict reports a failed run: its process must exit with 1 although wf_main returns 0.
 EXPECTED_EXIT = {"test_verdict": 1}
 POSIX_TESTS = PORTABLE_TESTS | {"test_shm_ring", "test_unix_socket", "test_sca_remote", "test_heap_guard", "test_signal"}

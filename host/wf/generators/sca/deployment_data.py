@@ -34,6 +34,36 @@ def capacity_properties(component: dict) -> list[dict]:
     return [p for p in component.get("properties", []) if "allocation" in _kinds(p) and p["type"] in INTEGER_TYPES]
 
 
+# SCA-FINAL (S-06): the runtime's built-in capacity (WF_USERS_CAPACITY_ID in wf/wf.h) of a device without
+# an integer allocation property of its own: the distinct component instances connected to the device
+# instance. The PRF declares it so that usesdevice can name it; the runtime allocates it.
+USERS_CAPACITY_ID = "wf.users"
+USERS_CAPACITY = {"id": USERS_CAPACITY_ID, "type": "u32", "access": "readonly", "kinds": ["allocation"],
+                  "builtin": True,
+                  "description": "Built-in capacity of the device (no integer allocation property of its own): "
+                                 "the number of component instances the assembly connects to this device "
+                                 "instance. Each connected application component instance asks one unit."}
+
+
+def device_capacities(component: dict) -> list[dict]:
+    """The capacities a usesdevice can name: the device's own integer allocation properties, else the
+    runtime's built-in users capacity. Empty for anything that is not a device."""
+    if component.get("kind") != "device":
+        return []
+    return capacity_properties(component) or [USERS_CAPACITY]
+
+
+def users_of(view: View, device_instance: str) -> list[str]:
+    """Distinct instances connected to a device instance: the total of its built-in users capacity."""
+    out: list[str] = []
+    for conn in view.connections:
+        for mine, other in (("from", "to"), ("to", "from")):
+            peer = conn[other]["instance"]
+            if conn[mine]["instance"] == device_instance and peer != device_instance and peer not in out:
+                out.append(peer)
+    return out
+
+
 # ----------------------------------------------------------------------------- execution data
 def execution(contexts: list[dict] | None) -> dict | None:
     """SPD code stacksize / priority and SAD coreaffinity from the execution contexts of an implementation.
@@ -88,7 +118,7 @@ def device_requirements(view: View) -> list[dict]:
     rows = []
     for app, dev in sorted(users):
         device = view.instances[dev]
-        for prop in capacity_properties(view.components[device["component"]]):
+        for prop in device_capacities(view.components[device["component"]]):   # SCA-FINAL: or wf.users
             rows.append({"component": app, "app_component": view.instances[app]["component"],
                          "device": dev, "device_component": device["component"], "property": prop["id"],
                          "type": prop["type"], "amount": UNITS_PER_USER, "uses_id": f"uses.{dev}"})
@@ -110,4 +140,4 @@ def requirements_of_component(view: View, component: str) -> dict[str, list[tupl
 
 def device_has_capacity(view: View, device_instance: str) -> bool:
     inst = view.instances[device_instance]
-    return bool(capacity_properties(view.components[inst["component"]]))
+    return bool(device_capacities(view.components[inst["component"]]))   # SCA-FINAL: every device has one

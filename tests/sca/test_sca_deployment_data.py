@@ -111,6 +111,24 @@ def test_usesdevice_names_the_devices_allocation_property_not_wf_instance(helper
     validate(files, helpers)
 
 
+def test_a_device_without_a_capacity_is_named_by_the_built_in_users_capacity(helpers):
+    """SCA-FINAL (S-06): PhyLoopback has no integer allocation property; usesdevice names the runtime's
+    built-in capacity wf.users (WF_USERS_CAPACITY_ID), and wf.instance is written nowhere."""
+    ir = helpers.load_ir("host_linux", helpers.REF_MODEL)
+    files = helpers.plan_files(ir)
+    (uses,) = parse(files["MacScheduler.spd.xml"]).findall("usesdevice")
+    assert uses.get("id") == "uses.phy" and uses.get("type") == "PhyLoopback"
+    assert [(r.get("refid"), r.get("value")) for r in uses.findall("propertyref")] == [("wf.users", "1")]
+    prf = parse(files["PhyLoopback.prf.xml"])
+    users = next(s for s in prf.findall("simple") if s.get("id") == "wf.users")
+    assert users.get("type") == "ulong" and users.get("mode") == "readonly" and users.find("value") is None
+    assert users.find("kind").get("kindtype") == "allocation" and users.find("action").get("type") == "external"
+    assert not [name for name, text in files.items() if "wf.instance" in text]
+    dcd = parse(files["host_sim_apu.dcd.xml"])
+    assert dcd.find("domainmanager").get("type") == "resolve_initial_reference"   # SCA-FINAL (S-06)
+    validate(files, helpers)
+
+
 # ------------------------------------------------------------------------- SCD (row 67)
 def test_scd_componenttype_vocabulary(any_ir, any_files):
     for comp in any_ir["components"]:

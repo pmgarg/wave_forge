@@ -496,7 +496,9 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
         "3. SPD: `usesdevice` names the device's own integer allocation properties (for example a channel "
         "count) with the capacity each instance asks, one unit per connected application component instance; "
         "the SAD repeats the amounts as `deploymentdependencies`. A device without an integer allocation "
-        "property is still named by the descriptor-only matching property `wf.instance`. `code` carries "
+        "property declares the runtime's built-in capacity `wf.users` (action external; its total is the "   # SCA-FINAL
+        "number of instances the assembly connects to the device instance) and `usesdevice` names that. "
+        "`code` carries "
         "`stacksize` and `priority` (the largest stack and highest priority of the component's execution "
         "contexts) and the SAD `coreaffinity` the union of their cores; `dependency` repeats the "
         "implementation's `os` and `processor` as the D-1 Attachment 1 allocation properties os_name and "
@@ -516,8 +518,11 @@ def readme(view: View, artifacts: list[Artifact]) -> Artifact:
         "component as `domainfinder` with type `servicename`. `hostcollocation` groups instances per CPU "
         "domain and `processcollocation` names the process.",
         "8. DCD: " + ("`devicemanagersoftpkg` names `framework/DeviceManager.spd.xml`, the package of the "
-                      "generated in-process facade; `domainmanager/@type` is written as `in_process`, which is "
-                      "not a value a core framework knows."
+                      "generated in-process facade; `domainmanager` has `type=\"resolve_initial_reference\"` "   # SCA-FINAL
+                      "and the domain's name: the program binds the DomainManager as an initial reference of "
+                      "that name and each DeviceManager resolves it and registers "
+                      "(`framework/include/wf_sca/DomainRegistration.hpp`); `localfile` and `ior_string` need an "
+                      "ORB and are refused with NOT_SUPPORTED."
                       if fw else
                       f"`devicemanagersoftpkg` (`{EXTERNAL_DEVICE_MANAGER_SPD}`) and `domainmanager` "
                       f"(`{EXTERNAL_DOMAIN_MANAGER_NAME}`) are placeholders for an external core framework."),

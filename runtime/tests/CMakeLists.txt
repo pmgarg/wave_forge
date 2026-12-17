@@ -39,9 +39,11 @@ list(APPEND WF_PORTABLE_TESTS test_loan_tag)   # FIX-RT R14: stale loan handles 
 list(APPEND WF_PORTABLE_TESTS test_component_stop)   # STOP-BUG: failed stops, release after one (was never built)
 list(APPEND WF_PORTABLE_TESTS test_conn_retarget)   # FIX-SCA S-08: connections made at run time
 list(APPEND WF_PORTABLE_TESTS test_remote_lock)   # FIX-RT R15: REMOTE encode and send outside the short lock
+list(APPEND WF_PORTABLE_TESTS test_log_lock)   # FIX-RT R15: wf_log formats outside the console lock
 set(WF_TIMING_TESTS test_context test_conn)
 list(APPEND WF_TIMING_TESTS test_time)   # WINNF-TIME
 list(APPEND WF_TIMING_TESTS test_remote_lock)   # FIX-RT R15: measures lock hold times
+list(APPEND WF_TIMING_TESTS test_log_lock)   # FIX-RT R15: measures lock hold times; redirects stdout
 # WINNF-TIME2: nanosecond send stamps (frame header flag, wf_time_msg_stamp); timing-sensitive.
 list(APPEND WF_PORTABLE_TESTS test_time_stamps)
 list(APPEND WF_TIMING_TESTS test_time_stamps)
@@ -140,7 +142,7 @@ if(WF_SANITIZE STREQUAL "" AND TARGET wf_platform_baremetal_sim)
                                     test_time test_events test_ctl test_loan_tag
                                     test_time_stamps   # WINNF-TIME2
                                     test_conn_retarget)   # FIX-SCA S-08
-    list(APPEND WF_BAREMETAL_PORTABLE_TESTS test_remote_lock)   # FIX-RT R15
+    list(APPEND WF_BAREMETAL_PORTABLE_TESTS test_remote_lock test_log_lock)   # FIX-RT R15
     foreach(t IN LISTS WF_BAREMETAL_PORTABLE_TESTS)
         if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${t}.c)
             wf_test_target(${t}_baremetal ${t}.c wf_platform_baremetal_sim)
@@ -162,4 +164,7 @@ if(TARGET test_remote_lock_freertos)
 endif()
 if(TARGET test_remote_lock_baremetal)
     target_compile_definitions(test_remote_lock_baremetal PRIVATE WF_TEST_BAREMETAL)
+endif()
+if(TARGET test_log_lock_baremetal)
+    target_compile_definitions(test_log_lock_baremetal PRIVATE WF_TEST_BAREMETAL)
 endif()

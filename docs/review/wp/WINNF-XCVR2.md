@@ -141,7 +141,7 @@ is still covered by tests/sca_framework.
 | T1 transceiver as platform component | Partial | Partial | Host and RTOS models complete. No RF driver or PL transceiver (hardware, other package) |
 | T2 channels, duplex | Partial | **Covered** (host) | N Tx / M Rx configurable 1..4, per-channel bursts, state, gain and AGC, 2x2 test |
 | T3 sample streaming | Partial | **Covered** (software) | `stream` style with sample type, block size and rate; first-sample time and flags. Block capacity is fixed by the model; the length used per block (`count`) is set at run time |
-| T4 burst creation | Partial | **Covered** (software) | strobed creation added; PL time gate wiring is in the FPGA package |
+| T4 burst creation | Partial | **Covered** (software) | strobed creation added; PL burst timing is in the FPGA package (the core's own hold table, not `wf_axis_time_gate.sv`; XCVR3 note) |
 | T6 gain | Partial | **Covered** (simulation) | AGC model; a real AGC loop needs a front end |
 | T8 events, errors | Partial | **Covered** | per-error policy report / stop burst / reset channel |
 | T10 strobing | Missing | **Covered** (simulation) | management strobe and periodic strobe line; an electrical strobe input is hardware |

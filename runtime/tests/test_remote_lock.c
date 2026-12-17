@@ -271,8 +271,9 @@ static void test_short_lock_is_free_during_a_slow_encode(void)
     stop_ctx(0);
     CHECK_EQ(atomic_load(&g_job_status), WF_OK);
     CHECK(atomic_load(&g_encode_ended_us) - atomic_load(&g_encode_started_us) >= SLOW_US);
-    /* the short lock was taken and given back many times while the encoder ran */
-    CHECK(atomic_load(&g_probes) >= 5u);
+    /* the short lock was taken and given back while the encoder ran (with the lock held
+     * across the encode: never; usually dozens of times, at least once on a loaded host) */
+    CHECK(atomic_load(&g_probes) >= 1u);
     CHECK(atomic_load(&g_probe_max_us) < 5000u);
     wf_log("r15: %u reads of the short lock during a %u us encode, the longest took %lu us",
            (unsigned)atomic_load(&g_probes), (unsigned)SLOW_US, (unsigned long)atomic_load(&g_probe_max_us));

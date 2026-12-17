@@ -806,9 +806,72 @@ static bool integer_type(wf_prop_type t)
            t == WF_T_I32 || t == WF_T_I64;
 }
 
+/* SCA-FINAL (S-06): the built-in capacity WF_USERS_CAPACITY_ID of a device without an integer
+ * allocation property of its own (wf.h). USERS_INDEX stands for it where a property index goes. */
+#define USERS_INDEX UINT32_MAX
+
+static uint32_t allocation_count(const wf_component *c)
+{
+    uint32_t n = 0u;
+    for (uint32_t i = 0; c->properties != NULL && i < c->property_count; i++) {
+        n += (c->properties[i].kinds & WF_PK_ALLOCATION) != 0u ? 1u : 0u;
+    }
+    return n;
+}
+
+static bool has_users_capacity(const wf_component *c)
+{
+    if (c->kind != WF_KIND_DEVICE || (c->property_count > 0u && c->properties == NULL)) {
+        return false;
+    }
+    for (uint32_t i = 0; i < c->property_count; i++) {
+        if ((c->properties[i].kinds & WF_PK_ALLOCATION) != 0u && integer_type(c->properties[i].type)) {
+            return false;
+        }
+    }
+    return allocation_count(c) < WF_CAPACITY_SLOTS;
+}
+
+/* Distinct instances that the connection table connects to `c`. */
+static uint64_t users_total(const wf_app *app, const wf_component *c)
+{
+    uint64_t n = 0u;
+    for (uint32_t i = 0; app->connections != NULL && i < app->connection_count; i++) {
+        const wf_connection *k = &app->connections[i];
+        const char *peer = NULL;
+        if (k->from_instance != NULL && k->to_instance != NULL && strcmp(k->from_instance, c->identifier) == 0) {
+            peer = k->to_instance;
+        } else if (k->from_instance != NULL && k->to_instance != NULL && strcmp(k->to_instance, c->identifier) == 0) {
+            peer = k->from_instance;
+        }
+        if (peer == NULL || strcmp(peer, c->identifier) == 0) {
+            continue;
+        }
+        bool seen = false;
+        for (uint32_t j = 0; j < i && !seen; j++) {
+            const wf_connection *e = &app->connections[j];
+            if (e->from_instance == NULL || e->to_instance == NULL) {
+                continue;
+            }
+            seen = (strcmp(e->from_instance, c->identifier) == 0 && strcmp(e->to_instance, peer) == 0) ||
+                   (strcmp(e->to_instance, c->identifier) == 0 && strcmp(e->from_instance, peer) == 0);
+        }
+        n += seen ? 0u : 1u;
+    }
+    return n;
+}
+
 /* Resolves an allocation property to its property index and capacity slot. */
 static wf_status capacity_slot(const wf_component *c, const char *prop, uint32_t *index, uint32_t *slot)
 {
+    if (prop != NULL && strcmp(prop, WF_USERS_CAPACITY_ID) == 0 && find_property(c, prop, index) != WF_OK) {
+        if (!has_users_capacity(c)) {   /* SCA-FINAL (S-06) */
+            return WF_INVALID;
+        }
+        *index = USERS_INDEX;
+        *slot = allocation_count(c);
+        return WF_OK;
+    }
     if (find_property(c, prop, index) != WF_OK) {
         return WF_INVALID;
     }
@@ -830,8 +893,12 @@ static wf_status capacity_slot(const wf_component *c, const char *prop, uint32_t
 }
 
 /* The total capacity is the current value of the property; a negative value counts as 0. */
-static wf_status capacity_total(wf_component *c, uint32_t index, uint64_t *total)
+static wf_status capacity_total(const wf_app *app, wf_component *c, uint32_t index, uint64_t *total)
 {
+    if (index == USERS_INDEX) {   /* SCA-FINAL (S-06): the built-in capacity */
+        *total = users_total(app, c);
+        return WF_OK;
+    }
     if (c->ops == NULL || c->ops->query == NULL) {
         return WF_UNAVAILABLE;
     }
@@ -895,7 +962,7 @@ static wf_status allocate_capacity_(wf_app *app, const char *identifier, const c
         return WF_OK;
     }
     uint64_t total = 0u;
-    st = capacity_total(c, index, &total);
+    st = capacity_total(app, c, index, &total);
     if (st != WF_OK) {
         return st;
     }
@@ -907,6 +974,20 @@ static wf_status allocate_capacity_(wf_app *app, const char *identifier, const c
     } while (!__atomic_compare_exchange_n(&c->capacity_used[slot], &used, used + amount, true, __ATOMIC_ACQ_REL,
                                           __ATOMIC_ACQUIRE));
     return WF_OK;
+}
+
+/* SCA-FINAL: the total that allocate_capacity_ compares against. */
+wf_status wf_app_capacity_total(wf_app *app, const char *identifier, const char *prop, uint64_t *total)
+{
+    wf_component *c = wf_app_find(app, identifier);
+    uint32_t index = 0u, slot = 0u;
+    if (c == NULL || total == NULL || capacity_slot(c, prop, &index, &slot) != WF_OK) {
+        return WF_INVALID;
+    }
+    if (index != USERS_INDEX && !integer_type(c->properties[index].type)) {
+        return WF_INVALID;
+    }
+    return capacity_total(app, c, index, total);
 }
 
 static wf_status deallocate_capacity_(wf_app *app, const char *identifier, const char *prop, uint64_t amount) /* WP-B: wrapped */
@@ -955,9 +1036,14 @@ wf_usage_state wf_app_usage_state(wf_app *app, const char *identifier)
         if (used != 0u) {
             any_used = true;
         }
-        if (integer_type(d->type) && capacity_total(c, i, &total) == WF_OK && used < total) {
+        if (integer_type(d->type) && capacity_total(app, c, i, &total) == WF_OK && used < total) {
             any_left = true;
         }
+    }
+    if (has_users_capacity(c)) {   /* SCA-FINAL (S-06): the built-in capacity */
+        uint64_t used = __atomic_load_n(&c->capacity_used[allocation_count(c)], __ATOMIC_ACQUIRE);
+        any_used = any_used || used != 0u;
+        any_left = any_left || used < users_total(app, c);
     }
     if (!any_used) {
         return WF_USAGE_IDLE;

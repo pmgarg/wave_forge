@@ -400,8 +400,26 @@ thread while another thread sends; `wf_conn_set_enabled(conn, true)` reconnects.
 connection is enabled.
 
 Threading: any thread may use a connection, but the loan/commit order of one connection is
-only meaningful with one sender. The REMOTE frame scratch buffer is guarded by the
-connection's lock.
+only meaningful with one sender. FIX-RT R15: a REMOTE connection has two locks. The short
+lock (`wf_osal_lock`; a critical section on FreeRTOS and bare metal) is held only to push,
+peek or pop its FIFO. The user encoder, the frame scratch buffer, the wire sequence number
+and the transport's `try_send` are under the connection's sending mutex (`wf_osal_mutex`),
+so a second committer, a flush or a loan that has to evict waits for it, sleeping, while the
+first one encodes. The lock order is mutex, then short lock. A message keeps its place at
+the head of the FIFO while it is sent, and is popped after the transport took it, so the
+order of messages, the wire sequence and every overflow policy are what they were;
+`wf_conn_pending` takes only the short lock and counts a message that is being sent.
+The mutex is a priority-inheritance pthread mutex on POSIX and a FreeRTOS mutex on the
+simulator. On bare metal (one core, run-to-completion tasks) two tasks never contend for it,
+so it is an ownership flag: a second acquire can only come from an interrupt handler or a
+nested use, which is not allowed; it is counted in `wf_bm_stats.mutex_reentries` and not
+waited for. `wf_bm_stats.max_lock_held_us` records the longest critical section.
+Size: `WF_CONN_OPAQUE_BYTES` is 768 (was 640). A connection uses 640 bytes on 64-bit hosts,
+160 of them for the sending mutex, and 592 on Cortex-R5; a static assert in `wf_conn.c`
+stops the build when it no longer fits. The size is a compile-time contract only: the
+runtime and the code that declares connections must be built from the same `wf.h` (generated
+projects build the runtime from source); frames, shared memory and `WF_RUNTIME_ABI` are
+unchanged.
 
 Stopping the destination context: `wf_context_stop` lets the context deliver what is queued
 for `timeout_us`. Every message that is still waiting in a LOCAL_QUEUE connection when the
@@ -552,8 +570,14 @@ NEW --initialize--> INITIALIZED --start--> RUNNING --stop--> STOPPED --release--
 ### Console output
 
 - `wf_log(fmt, ...)` formats into one static line buffer of `WF_LOG_LINE_MAX` (8192) bytes
-  under the console lock and writes it with one newline at the end (added only when the text
-  has none). Longer output is truncated. Lines from different threads do not interleave.
+  and writes it with one newline at the end (added only when the text has none). Longer output
+  is truncated. Lines from different threads do not interleave. FIX-RT R15: the line is
+  formatted under a sleeping mutex (`wf_osal_mutex`, set up by `wf_runtime_init` or by the
+  first `wf_log`); only the write is under the console lock, which is a critical section on
+  FreeRTOS. A second caller waits asleep while a line is formatted. A caller that finds the
+  mutex still being set up by another thread (possible only before `wf_runtime_init`) formats
+  into a 160-byte buffer on its own stack instead. Do not call `wf_log` from an interrupt
+  handler.
 - `wf_write_line(text, len)` writes `len` bytes followed by a newline under the same lock,
   with no length limit, no formatting and no allocation. Partial writes are retried until
   everything is written. Use it for lines that may exceed the `wf_log` bound, such as the
@@ -834,17 +858,12 @@ malformed frame); they are not a security boundary against a hostile local proce
 - Every context needs `stack` and `stack_bytes`: NULL is refused with `WF_INVALID`, fewer
   than 64 stack words (512 bytes on the 64-bit host) with `WF_TOO_SMALL`. The simulator port runs each task on a host thread stack, so stack sizing is
   **not** exercised here.
-- Locks are critical sections, and not all of them are short. The connection lock of a
-  REMOTE connection is held while a message is encoded by the user codec and handed to the
-  transport: one encode and one frame copy in a commit, up to `queue_depth` of them when
-  waiting messages are flushed (`remote_xmit`, `remote_flush_locked`, `wf_conn_ctx_flush_all_`
-  in `src/wf_conn.c`); the first send can also reach the transport's attach (`shm_open`,
-  `mmap`). `wf_log` formats a line inside one. In the simulator this is only time during
-  which no other task runs. On a real target it would be interrupts off for that long, which
-  is not acceptable there: before a port, the REMOTE path has to take a message out under the
-  lock and encode and send it outside (with a per-connection "sending" flag so that order is
-  kept), or use a mutex of its own, and `wf_log` has to format before it enters its critical
-  section. `wf_osal.h` states the same exception.
+- Locks are critical sections, kept to a few instructions. FIX-RT R15: the REMOTE path no
+  longer encodes or calls the transport inside one; that work is under the connection's
+  sending mutex, a FreeRTOS mutex (priority inheritance) that other tasks wait on asleep, with
+  interrupts and the tick running (see Connections, Threading). `wf_log` formats its line
+  under a mutex too and holds the console's critical section for the write only (see Console
+  output). `wf_osal.h` lists no exception left.
 - The simulator port itself calls `malloc` when a task is created and `free` when it is
   deleted. That is third-party host emulation, outside the runtime. With `wf_heap_guard`
   linked those calls are counted; they are violations only if a strict thread makes them
@@ -881,6 +900,8 @@ malformed frame); they are not a security boundary against a hostile local proce
 | `test_freertos_sim` | a FreeRTOS-simulator process and a Linux process exchange 20000 request/response frames over two shm rings; clean exit on a stop request and on SIGTERM |
 | `test_time` (and `test_time_freertos`) | WINNF-TIME: terminal time never decreases over 10^6 reads and matches `wf_now_us`; unknown timebases before the first reference; conversion golden vectors (rate estimate, TAI ↔ terminal ↔ UTC round trips, leap second); uncertainty = base + resolution + ppb × elapsed, saturation; specific and transceiver times advance; one seqlock writer against two readers (20000 writes, no torn read; clean under ThreadSanitizer); one-shot timers, `wf_timer_start_at` before and after the context starts, in the past, and in TAI |
 | `test_loan_tag` (also `_freertos`, `_baremetal`) | R14 of review 02: a late release, commit or cancel through the `wf_loan` handle of an earlier loan of a re-loaned block (pool, DIRECT connection, eviction by `drop_oldest`) is refused and counted in `stale_loan_refused`, the new holder keeps its block; NULL and foreign handles are invalid, not stale; the 24-bit tag wraps after 2^24 loans; the pointer calls are unchanged |
+| `test_remote_lock` (also `_freertos`, `_baremetal`) | R15 of review 02 (FIX-RT): `wf_osal_mutex` exclusion (bare metal: a re-entry is counted in `mutex_reentries`); while a REMOTE commit runs a 30 ms encoder, another context takes the connection's short lock many times, each time in microseconds (bare metal: `max_lock_held_us` stays below 2 ms); four committers with a transport that refuses every 7th frame: every sender's messages arrive in order, the wire sequence has no gap, `try_send` never overlaps; while a flush is sending, a loan under `drop_oldest` waits and evicts nothing, under `return_full` it still gets `WF_FULL` with nothing lost; `drop_new` still drops at commit. Against the earlier `wf_conn.c` the lock-time checks fail on all three platforms |
+| `test_log_lock` (also `_freertos`, `_baremetal`) | R15 of review 02 (FIX-RT), logging: for 6 KB lines of 300 `%.17g` conversions the console lock is held for the write only, several times shorter than the formatting (POSIX and FreeRTOS; bare metal has no console critical section); four contexts logging at once: every line whole and in order per logger; `wf_log` before `wf_runtime_init` works; bare metal: no mutex re-entry |
 | `test_peer_liveness` | R20 of review 02 (Linux only): a shm_ring peer that stops beating while attached is `peer_lost` after the timeout and counted once, `alive` again when it beats (`peer_back`), `closed` (not lost) after an orderly stop; a forked peer process killed with SIGKILL is reported lost; unix_socket at either end: a hung peer is lost after the timeout and back when it runs again, a data frame counts as a beat, an orderly stop by either end is `closed`, records waiting unread give no verdict, a killed peer process is lost at once (well inside a 30 s timeout) and a restarted one is back (`peer_back`) with no data sent, control records never reach the caller, and heartbeat ticks alongside sending and receiving threads lose or reorder nothing (TSan build); a transport without heartbeat is `unsupported` |
 | `test_log_console` | n5 of review 04 (Linux only): a `wf_logl` console line carries a `[seconds.microseconds]` time stamp and the level; levels above `wf_log_set_level` are not printed but stay in the log service |
 

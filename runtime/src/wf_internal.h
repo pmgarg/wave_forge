@@ -127,6 +127,9 @@ void wf_heap_note_call_(void);   /* called by the allocator wrappers */
 
 /* ---- misc --------------------------------------------------------------- */
 void wf_app_runtime_init_(void);
+/* FIX-RT R15: for the last wf_log line, how long formatting took and how long the console
+ * lock was held (the write only), in ns (test_log_lock). */
+void wf_log_timing_(uint64_t *format_ns, uint64_t *held_ns);
 
 /* ---- WINNF-TIME: absolute time -> this domain's clock in us, rounded up (wf_time.c) ---- */
 wf_status wf_time_to_monotonic_us_(const wf_time *t, uint64_t *us);

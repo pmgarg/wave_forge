@@ -935,6 +935,58 @@ static const char *const g_many_ids[WF_CAPACITY_SLOTS + 3u] = {
 };
 static wf_property_desc g_many_props[WF_CAPACITY_SLOTS + 3u];
 
+/* SCA-FINAL (S-06): the built-in capacity of a device without an integer allocation property:
+ * the distinct instances the connection table connects to it. */
+static const wf_property_desc g_plain_props[] = {
+    { .id = "gain", .type = WF_T_U32, .readonly = false, .bytes = 4 },
+    { .id = "name", .type = WF_T_STRING, .readonly = false, .bytes = 8, .kinds = WF_PK_ALLOCATION },
+};
+
+static void test_users_capacity(void)
+{
+    reset_app();
+    static wf_connection links[4];
+    links[0] = (wf_connection){ .id = "a", .from_instance = "modem", .from_port = "out", .to_instance = "dev",
+                                .to_port = "in" };
+    links[1] = (wf_connection){ .id = "b", .from_instance = "dev", .from_port = "status", .to_instance = "modem",
+                                .to_port = "status" };   /* the same user again */
+    links[2] = (wf_connection){ .id = "c", .from_instance = "far", .from_port = "out", .to_instance = "dev",
+                                .to_port = "in" };       /* a user in another process */
+    links[3] = (wf_connection){ .id = "d", .from_instance = "ctl", .from_port = "out", .to_instance = "modem",
+                                .to_port = "in" };       /* not the device's */
+    g_app.connections = links;
+    g_app.connection_count = 4u;
+    CHECK_ST(wf_app_initialize(&g_app), WF_OK);
+    /* a device with an integer allocation property of its own has no built-in capacity */
+    CHECK_ST(wf_app_allocate_capacity(&g_app, "dev", WF_USERS_CAPACITY_ID, 1u), WF_INVALID);
+    g_comp[0].properties = g_plain_props;
+    g_comp[0].property_count = 2u;
+    CHECK_ST(wf_app_allocate_capacity(&g_app, "modem", WF_USERS_CAPACITY_ID, 1u), WF_INVALID);   /* not a device */
+    CHECK_EQ(wf_app_usage_state(&g_app, "dev"), WF_USAGE_IDLE);
+    uint64_t total = 0u;
+    CHECK_ST(wf_app_capacity_total(&g_app, "dev", WF_USERS_CAPACITY_ID, &total), WF_OK);
+    CHECK_EQ(total, 2u);
+    CHECK_ST(wf_app_capacity_total(&g_app, "dev", "name", &total), WF_INVALID);   /* not an integer */
+    CHECK_ST(wf_app_capacity_total(&g_app, "modem", WF_USERS_CAPACITY_ID, &total), WF_INVALID);
+    CHECK_ST(wf_app_allocate_capacity(&g_app, "dev", WF_USERS_CAPACITY_ID, 1u), WF_OK);
+    CHECK_EQ(wf_app_usage_state(&g_app, "dev"), WF_USAGE_ACTIVE);
+    CHECK_EQ(g_comp[0].capacity_used[1], 1u);   /* the slot after the one allocation property */
+    CHECK_ST(wf_app_allocate_capacity(&g_app, "dev", WF_USERS_CAPACITY_ID, 2u), WF_ERR_CAPACITY);   /* 2 users */
+    CHECK_ST(wf_app_allocate_capacity(&g_app, "dev", WF_USERS_CAPACITY_ID, 1u), WF_OK);
+    CHECK_EQ(wf_app_usage_state(&g_app, "dev"), WF_USAGE_BUSY);
+    CHECK_ST(wf_app_set_admin_state(&g_app, "dev", WF_ADMIN_LOCKED), WF_OK);
+    CHECK_EQ(wf_app_admin_state(&g_app, "dev"), WF_ADMIN_SHUTTING_DOWN);
+    CHECK_ST(wf_app_deallocate_capacity(&g_app, "dev", WF_USERS_CAPACITY_ID, 3u), WF_ERR_CAPACITY);
+    CHECK_ST(wf_app_deallocate_capacity(&g_app, "dev", WF_USERS_CAPACITY_ID, 2u), WF_OK);
+    CHECK_EQ(wf_app_admin_state(&g_app, "dev"), WF_ADMIN_LOCKED);
+    CHECK_EQ(wf_app_usage_state(&g_app, "dev"), WF_USAGE_IDLE);
+    /* no connection: no capacity */
+    g_app.connection_count = 0u;
+    CHECK_ST(wf_app_set_admin_state(&g_app, "dev", WF_ADMIN_UNLOCKED), WF_OK);
+    CHECK_ST(wf_app_allocate_capacity(&g_app, "dev", WF_USERS_CAPACITY_ID, 1u), WF_ERR_CAPACITY);
+    CHECK_ST(wf_app_release(&g_app), WF_OK);
+}
+
 static void test_capacity_limits(void)
 {
     reset_app();
@@ -1064,6 +1116,7 @@ int wf_main(int argc, char **argv)
     RUN(test_property_kinds);
     RUN(test_capacity);
     RUN(test_capacity_limits);
+    RUN(test_users_capacity);   /* SCA-FINAL */
     RUN(test_capacity_concurrent);
     wf_runtime_shutdown();
     return wf_test_finish("test_sca");

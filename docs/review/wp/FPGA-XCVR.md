@@ -45,8 +45,12 @@ here runs on the host: Verilator simulation, no FPGA hardware, no synthesis and 
      tune with presets and pending tunings; gain lock and AGC; reset; radio silence; strobes and strobe
      timeouts; the error reaction policy; time query (T9) from the PL counter; events, errors and gain
      reports.
-   - Sample blocks are held and released at air + loopback delay against `time_ns`. This is the PL time gate
-     of T4.
+   - Sample blocks are held and released at air + loopback delay against `time_ns`, by the core's own hold
+     table (32 blocks, earliest due first). (XCVR3 correction:) the core does not instantiate
+     `hdl/wf_axis_time_gate.sv`. That gate releases one stream in arrival order (head of line), while the
+     core holds blocks of several bursts and channels out of order and only starts rx0 once a block is due,
+     so the gate would change the release order that the C model fixes and would never wait. The gate is
+     tested on its own (`hdl/tb/tb_wf_axis_time_gate.cpp`) and is meant for a per-channel transmit path.
    - New library RTL: `hdl/wf_divu.sv` (sequential divider) and `hdl/wf_axis_msg_out.sv` (encoded message
      to an AXI4-Stream packet through a FIFO).
    - New deployment `host_fpga` in `examples/transceiver_loopback/model.json`. `xcvr` runs on the PL
@@ -106,7 +110,7 @@ here runs on the host: Verilator simulation, no FPGA hardware, no synthesis and 
 | F-3 / `W-LINK-02` (also T14 "no mailbox") | worked around (stream + warning) | **FULL** for messages ≤ 256 bytes | larger messages keep the stream fallback with `W-LINK-02`; the `irq` output is not routed to an interrupt controller (no PS model) |
 | S13 FPGA delivery of terminal time | PARTIAL (counter RTL only) | **FULL** (host simulation) | counter in the top, `time_ns` to cores, TUSER stamps, coupled to the terminal time and checked in every run |
 | S7 stamps | PARTIAL / Covered in software (WINNF-TIME2) | **FULL on the PL side** | PL packets carry ns stamps on TUSER. Software frames already carry them (WINNF-TIME2). |
-| T4 burst creation and termination | Covered (software) | **FULL** (software + PL simulation) | PL time gate wired into an FPGA Transceiver; same outcomes as the C model (differential test) |
+| T4 burst creation and termination | Covered (software) | **FULL** (software + PL simulation) | Bursts timed against the PL `time_ns` by the core's own hold table (not `wf_axis_time_gate.sv`; XCVR3 correction); same outcomes as the C model (differential test) |
 | T9 transceiver time | Partial | **FULL** (host simulation) | time query answered from the PL counter, coupled to terminal time (coupling 2) |
 
 "FULL" means implemented and tested in host simulation. Behaviour on silicon is not shown (see "What remains").

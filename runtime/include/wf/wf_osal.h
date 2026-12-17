@@ -49,10 +49,9 @@ uint32_t wf_osal_time_resolution_ns(void);
  * priority-inheritance mutex. RTOS: an interrupt-masking critical section.
  * Never held across a handler call or a blocking operation. Recursive use is
  * allowed for *different* locks (nesting), not for the same lock.
- * Known exception to "a few instructions", to be removed before a port to a
- * real RTOS target (README, "FreeRTOS simulator"): wf_log formats a line while
- * it holds its lock. (FIX-RT R15: a REMOTE connection no longer holds its lock
- * across the user encoder and try_send; that work is under a wf_osal_mutex.)
+ * No known exceptions (FIX-RT R15): a REMOTE connection encodes and calls
+ * try_send under a wf_osal_mutex, and wf_log formats under one; only queue
+ * operations and the console write are inside a critical section.
  * Bare metal records the longest hold (wf_bm_stats.max_lock_held_us). */
 wf_status wf_osal_lock_init(wf_osal_lock *lock);
 void wf_osal_lock_acquire(wf_osal_lock *lock);
@@ -116,7 +115,9 @@ void *wf_osal_tls_get(unsigned slot);
 void wf_osal_tls_set(unsigned slot, void *value);
 
 /* ---- console ---------------------------------------------------------- */
-/* wf_log formats into one static line buffer under this lock and then writes it. */
+/* Held for the write only: wf_log formats its line before, under a
+ * wf_osal_mutex (FIX-RT R15). POSIX: a mutex. FreeRTOS: a critical section.
+ * Bare metal: nothing (one core, run-to-completion tasks). */
 void wf_osal_console_lock(void);
 void wf_osal_console_unlock(void);
 void wf_osal_console_write(const char *buf, size_t len);
