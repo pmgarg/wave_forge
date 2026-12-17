@@ -20,6 +20,13 @@
 //    loopback_delay_ns, then sent on rx0 with time_ns = that time and flag 4. Blocks of a channel
 //    with no receive peer go on air but are not returned. A stop that cuts a held block trims it
 //    and measures its peak again over the samples it keeps (the AGC level of the C model).
+//  - Receive packets (XCVR-LAST, TS-0008 RxPacketsLengthControl): a released block goes out on
+//    rx0 as packets of rx_packet_length samples (rx_packets.set_length, 1..256, mailbox op 8 and
+//    reply 4), the last one shorter. The length is latched at the release: a new length applies
+//    from the next block. Packet k is stamped burst start + loopback delay + (first_sample + kL)
+//    / rate, computed by a second divider while the egress waits between packets; flag 1 stays
+//    on the first packet, flag 2 on the last, which also gets flag 8; payload words from the
+//    packet's count on are zero. The AGC measures the whole block once, at its release.
 //
 // Checked against the C model by a differential testbench (tests/fpga/xcvr): the same random
 // requests at the same times, every output and counter compared byte for byte.
@@ -95,6 +102,7 @@ module Transceiver_core #(
     output      logic [31:0]        prop_strobe_timeouts,
     output      logic [31:0]        prop_policy_actions,
     output      logic [31:0]        prop_agc_changes,
+    output      logic [31:0]        prop_rx_packet_length,
 
     // AXI4-Lite command mailbox
     input  wire logic               cmd_valid,
@@ -186,11 +194,12 @@ module Transceiver_core #(
                             ER_LATE_TUNING = 16'd5, ER_UNKNOWN_BURST = 16'd6, ER_BAD_PARAM = 16'd8,
                             ER_SILENCED = 16'd9, ER_STROBE_TIMEOUT = 16'd10, ER_BUSY = 16'd11;
     localparam logic [7:0]  STATE_IDLE = 8'd0, STATE_TUNING = 8'd1, STATE_PROCESSING = 8'd2, STATE_RESETTING = 8'd3;
-    localparam logic [7:0]  FLAG_START = 8'h01, FLAG_END = 8'h02, FLAG_TIME_VALID = 8'h04;
+    localparam logic [7:0]  FLAG_START = 8'h01, FLAG_END = 8'h02, FLAG_TIME_VALID = 8'h04, FLAG_LAST_PKT = 8'h08;
 
     // message sizes (bytes) of the commands
     localparam logic [15:0] LEN_CREATE = 16'd29, LEN_STOP = 16'd8, LEN_TUNE = 16'd32, LEN_LOCK = 16'd2,
-                            LEN_RESET = 16'd1, LEN_SILENCE = 16'd1, LEN_STROBE = 16'd9, LEN_TIME = 16'd1;
+                            LEN_RESET = 16'd1, LEN_SILENCE = 16'd1, LEN_STROBE = 16'd9, LEN_TIME = 16'd1,
+                            LEN_PKT_LEN = 16'd4;
 
     // ------------------------------------------------------------------ helpers
     function automatic logic [127:0] mk_event(input logic [7:0] kind, input logic [7:0] mask, input logic [31:0] id,
@@ -206,6 +215,12 @@ module Transceiver_core #(
     function automatic logic [111:0] mk_gain(input logic [7:0] ch, input logic [31:0] gain, input logic [63:0] from,
                                              input logic locked);
         return {7'd0, locked, from, gain, ch};
+    endfunction
+
+    // flags of a receive packet: burst start on the first packet of the block, burst end and
+    // "last packet of the block" on its last, time valid on all
+    function automatic logic [7:0] pkt_flags(input logic [7:0] hflags, input logic first, input logic last);
+        return FLAG_TIME_VALID | (first ? (hflags & FLAG_START) : 8'd0) | (last ? ((hflags & FLAG_END) | FLAG_LAST_PKT) : 8'd0);
     endfunction
 
     function automatic logic [63:0] max64(input logic [63:0] a, input logic [63:0] b);
@@ -231,6 +246,8 @@ module Transceiver_core #(
     logic [15:0] h_count [NH], h_peak [NH];
     logic [31:0] h_id [NH], h_seq [NH];
     logic [63:0] h_first [NH], h_release [NH];
+    logic [63:0] h_base [NH];                    // burst start + loopback delay (packet stamps)
+    logic [31:0] h_rate [NH];                    // the burst's sample rate (packet stamps)
     // presets and pending tunings
     logic        p_valid [NP];
     logic [63:0] p_carrier [NP];
@@ -259,6 +276,7 @@ module Transceiver_core #(
                  c_policy, c_agc, c_badcmd;
     logic [31:0] chan_states_q;
     logic [7:0]  tx_state_q, rx_state_q;
+    logic [8:0]  pkt_len_q;                      // receive packet length, 1..256 (rx_packets.set_length)
 
     logic [2:0] tx_n, rx_n;
     logic [7:0] all_tx, all_rx;
@@ -446,23 +464,45 @@ module Transceiver_core #(
     assign hd_count = in_hdr[223:208];
 
     // ------------------------------------------------------------------ rx0 egress
-    logic        eg_busy;
+    // One released block at a time, as packets of eg_len samples (latched at the release). The
+    // stamp of every packet after the first is divided by a second divider (u_div_eg) while the
+    // egress waits between packets (eg_wait, tvalid low).
+    logic        eg_busy;                        // from the release to the end of the block's last packet
+    logic        eg_wait;                        // between two packets: the next stamp is being divided
     logic [4:0]  eg_slot;
     logic [8:0]  eg_beat;
     logic [223:0] eg_hdr;
+    logic [8:0]  eg_len;                         // packet length, 1..256
+    logic [8:0]  eg_off;                         // first sample of the packet in its block
+    logic [15:0] eg_cnt;                         // samples of the packet
     logic        eg_fire, eg_done;
     logic [8:0]  eg_next;
-    assign m_rx0_tvalid = eg_busy;
+    logic [8:0]  eg_word;                        // payload word of this beat in the packet
+    assign m_rx0_tvalid = eg_busy && !eg_wait;
     assign m_rx0_tkeep  = '1;
     assign m_rx0_tlast  = eg_beat == 9'(BLK_WORDS - 1);
-    assign m_rx0_tdata  = eg_beat < 9'(HDR_WORDS) ? eg_hdr[32*eg_beat[2:0] +: 32] : mem_rdata;
+    assign eg_word      = eg_beat - 9'(HDR_WORDS);
+    assign m_rx0_tdata  = eg_beat < 9'(HDR_WORDS) ? eg_hdr[32*eg_beat[2:0] +: 32]
+                        : ({7'd0, eg_word} < eg_cnt ? mem_rdata : 32'd0);   // zero from count on
     assign eg_fire      = m_rx0_tvalid && m_rx0_tready;
-    assign eg_done      = eg_fire && m_rx0_tlast;
+    assign eg_done      = eg_fire && m_rx0_tlast;   // the end of a packet
     assign eg_next      = eg_fire ? eg_beat + 9'd1 : eg_beat;
-    // the word of the next beat is read one cycle ahead; the peak scan of a trimmed block takes the
-    // read port while the egress is idle (it waits for that, and no release starts meanwhile)
+    // the word of the next beat is read one cycle ahead (sample offset + word); the peak scan of a
+    // trimmed block takes the read port while the egress is idle (it waits for that, and no
+    // release starts meanwhile); past the count the word read is not used (its bit 8 neither)
+    logic [8:0]  eg_raddr;
+    assign eg_raddr     = eg_off + eg_next - 9'(HDR_WORDS);
     assign mem_raddr    = pk_act ? {pk_slot, pk_w[7:0]}
-                                 : {eg_slot, eg_next >= 9'(HDR_WORDS) ? 8'(eg_next - 9'(HDR_WORDS)) : 8'd0};
+                                 : {eg_slot, eg_next >= 9'(HDR_WORDS) ? eg_raddr[7:0] : 8'd0};
+
+    // the egress divider: (first_sample + offset) * 1e9 / rate for the stamp of the next packet
+    logic        ed_start, ed_busy, ed_done, ed_zero;
+    logic [63:0] ed_a, ed_q;
+    logic [31:0] ed_b, ed_r;
+    wf_divu #(.N(64), .D(32)) u_div_eg (
+        .clk (clk), .rst_n (rst_n), .start (ed_start), .dividend (ed_a), .divisor (ed_b),
+        .busy (ed_busy), .done (ed_done), .quotient (ed_q), .remainder (ed_r), .div_by_zero (ed_zero)
+    );
 
     // the earliest held block due now: {found, index}
     logic [5:0]  due_hold;
@@ -499,6 +539,7 @@ module Transceiver_core #(
         S_SI0, S_SI1,
         S_SB0, S_SB1,
         S_TM0,
+        S_PL0, S_PL_ACK,
         S_BADLEN, S_BADLEN_REP,
         S_TX0, S_TX_DIV, S_TX1, S_TXS, S_TXD,
         S_SV0, S_SV1, S_SV1A, S_SV1B, S_SV1C, S_SV2, S_SV2B, S_SV2C, S_SV3, S_SV3B, S_SV4, S_SV4B, S_SV4C, S_SV4D,
@@ -596,7 +637,7 @@ module Transceiver_core #(
             for (int k = 0; k < NH; k++) begin
                 h_used[k] <= 1'b0; h_fill[k] <= 1'b0; h_rel[k] <= 1'b0; h_chan[k] <= '0; h_flags[k] <= '0;
                 h_count[k] <= '0; h_peak[k] <= '0; h_id[k] <= '0; h_seq[k] <= '0; h_first[k] <= '0;
-                h_release[k] <= '0; h_trim[k] <= 1'b0;
+                h_release[k] <= '0; h_trim[k] <= 1'b0; h_base[k] <= '0; h_rate[k] <= '0;
             end
             for (int p = 0; p < NP; p++) begin
                 p_valid[p] <= 1'b0; p_carrier[p] <= '0; p_rate[p] <= '0; p_bw[p] <= '0; p_gain[p] <= '0;
@@ -623,6 +664,7 @@ module Transceiver_core #(
             c_started <= '0; c_done <= '0; c_late <= '0; c_txb <= '0; c_rxb <= '0; c_under <= '0; c_over <= '0;
             c_disc <= '0; c_strobes <= '0; c_stimeouts <= '0; c_policy <= '0; c_agc <= '0; c_badcmd <= '0;
             chan_states_q <= '0; tx_state_q <= STATE_IDLE; rx_state_q <= STATE_IDLE;
+            pkt_len_q <= 9'd256;
             now_q <= '0; op_q <= '0; len_q <= '0; args_q <= '0;
             rep_valid_q <= 1'b0; rep_op_q <= '0; rep_len_q <= '0; rep_data_q <= '0;
             ev_pend <= 1'b0; er_pend <= 1'b0; gn_pend <= 1'b0; ev_msg <= '0; er_msg <= '0; gn_msg <= '0;
@@ -639,6 +681,8 @@ module Transceiver_core #(
             tx_slot <= '0; tx_slot_ok <= 1'b0; tx_beats <= '0; tx_air <= '0; tx_peak <= '0;
             in_st <= IN_IDLE; in_beat <= '0; in_hdr <= '0; in_slot <= '0; in_slot_ok <= 1'b0; in_peak <= '0;
             eg_busy <= 1'b0; eg_slot <= '0; eg_beat <= '0; eg_hdr <= '0;
+            eg_wait <= 1'b0; eg_len <= 9'd256; eg_off <= '0; eg_cnt <= '0;
+            ed_start <= 1'b0; ed_a <= '0; ed_b <= '0;
             pk_act <= 1'b0; pk_rv <= 1'b0; pk_slot <= '0; pk_w <= '0; pk_n <= '0; pk_peak <= '0; pk_ret <= S_IDLE;
         end else begin
             dv_start <= 1'b0;
@@ -665,12 +709,33 @@ module Transceiver_core #(
                 in_st <= s_tx0_tlast ? IN_WAIT : IN_RX;
             end
 
-            // ---- rx0 egress
+            // ---- rx0 egress: the packets of the released block
+            ed_start <= 1'b0;
             if (eg_fire) eg_beat <= eg_beat + 9'd1;
             if (eg_done) begin
-                eg_busy <= 1'b0;
-                h_used[eg_slot] <= 1'b0;
-                h_rel[eg_slot]  <= 1'b0;
+                eg_beat <= '0;
+                if ({7'd0, eg_off} + {7'd0, eg_len} >= h_count[eg_slot]) begin   // the block's last packet
+                    eg_busy <= 1'b0;
+                    h_used[eg_slot] <= 1'b0;
+                    h_rel[eg_slot]  <= 1'b0;
+                end else begin                                                  // the next packet
+                    eg_off   <= eg_off + eg_len;
+                    eg_wait  <= 1'b1;
+                    ed_start <= 1'b1;
+                    ed_a     <= (h_first[eg_slot] + {55'd0, eg_off + eg_len}) * NS_PER_S;
+                    ed_b     <= h_rate[eg_slot];
+                end
+            end
+            if (eg_wait && ed_done) begin
+                logic [15:0] rest;
+                logic        last;
+                rest = h_count[eg_slot] - {7'd0, eg_off};
+                last = {7'd0, eg_len} >= rest;
+                eg_cnt  <= last ? rest : {7'd0, eg_len};
+                eg_hdr  <= {last ? rest : {7'd0, eg_len}, h_base[eg_slot] + (h_rate[eg_slot] == 32'd0 ? 64'd0 : ed_q),
+                            h_first[eg_slot] + {55'd0, eg_off}, h_seq[eg_slot], h_id[eg_slot],
+                            pkt_flags(h_flags[eg_slot], 1'b0, last), h_chan[eg_slot]};
+                eg_wait <= 1'b0;
             end
 
             // ---- engine
@@ -709,6 +774,7 @@ module Transceiver_core #(
                     MBOX_OP_MGMT_SILENCE:     want = LEN_SILENCE;
                     MBOX_OP_MGMT_STROBE:      want = LEN_STROBE;
                     MBOX_OP_TIME_CALL:        want = LEN_TIME;
+                    MBOX_OP_RX_PACKETS_SET_LENGTH: want = LEN_PKT_LEN;
                     default:                  want = 16'hFFFF;
                 endcase
                 if (want == 16'hFFFF) begin
@@ -726,6 +792,7 @@ module Transceiver_core #(
                         MBOX_OP_MGMT_RESET:       st_q <= S_RS0;
                         MBOX_OP_MGMT_SILENCE:     st_q <= S_SI0;
                         MBOX_OP_MGMT_STROBE:      st_q <= S_SB0;
+                        MBOX_OP_RX_PACKETS_SET_LENGTH: st_q <= S_PL0;
                         default:                  st_q <= S_TM0;
                     endcase
                 end
@@ -757,6 +824,12 @@ module Transceiver_core #(
                         rep_op_q    <= MBOX_REP_TIME_CALL_REPLY;
                         rep_len_q   <= 16'd14;
                         rep_data_q  <= {176'd0, 8'd0, TIME_UNC_NS, 64'd0, 8'd0};
+                    end
+                    MBOX_OP_RX_PACKETS_SET_LENGTH: begin   // status -1, the length in force
+                        rep_valid_q <= 1'b1;
+                        rep_op_q    <= MBOX_REP_RX_PACKETS_SET_LENGTH_REPLY;
+                        rep_len_q   <= 16'd8;
+                        rep_data_q  <= {224'd0, 23'd0, pkt_len_q, ST_BAD_PARAM};
                     end
                     default: ;
                 endcase
@@ -1198,6 +1271,28 @@ module Transceiver_core #(
                 st_q        <= S_IDLE;
             end
 
+            // ---- rx_packets.set_length: 1..256, else error 8 (detail 0) and status -1; the reply
+            // carries the length in force. Released blocks take it from the next release on.
+            S_PL0: if (!er_pend) begin
+                if (args_q[31:0] == 32'd0 || args_q[31:0] > 32'd256) begin
+                    er_pend  <= 1'b1;
+                    er_msg   <= mk_error(ER_BAD_PARAM, 8'd0, 32'd0, now_q, 64'd0);
+                    t_status <= ST_BAD_PARAM;
+                end else begin
+                    pkt_len_q <= args_q[8:0];
+                    t_status  <= ST_OK;
+                end
+                st_q <= S_PL_ACK;
+            end
+            S_PL_ACK: begin
+                rep_valid_q <= 1'b1;
+                rep_op_q    <= MBOX_REP_RX_PACKETS_SET_LENGTH_REPLY;
+                rep_len_q   <= 16'd8;
+                rep_data_q  <= {224'd0, 23'd0, pkt_len_q, t_status};
+                ret_pb      <= S_IDLE;
+                st_q        <= S_PB0;
+            end
+
             // ================================================================ a transmit block
             S_TX0: if (!er_pend) begin
                 logic [4:0] b;
@@ -1274,6 +1369,8 @@ module Transceiver_core #(
                 h_peak[tx_slot]    <= tx_peak;
                 h_trim[tx_slot]    <= 1'b0;
                 h_release[tx_slot] <= tx_air + {32'd0, prop_loopback_delay_ns};
+                h_base[tx_slot]    <= b_start[bx] + {32'd0, prop_loopback_delay_ns};
+                h_rate[tx_slot]    <= b_rate[bx];
                 h_flags[tx_slot]   <= (hd_flags & (FLAG_START | FLAG_END)) |
                                       (hd_first == 64'd0 ? FLAG_START : 8'd0) |
                                       ((b_len[bx] != 32'd0 && hd_first + {48'd0, hd_count} == {32'd0, b_len[bx]})
@@ -1438,12 +1535,18 @@ module Transceiver_core #(
                     if ({5'd0, rx_n} <= h_chan[k]) begin
                         h_used[k] <= 1'b0;               // no receive peer: on air, not returned
                     end else begin
+                        logic last;
+                        last     = {7'd0, pkt_len_q} >= h_count[k];   // the length is latched here
                         h_rel[k] <= 1'b1;
                         eg_busy  <= 1'b1;
+                        eg_wait  <= 1'b0;
                         eg_slot  <= k;
                         eg_beat  <= '0;
-                        eg_hdr   <= {h_count[k], h_release[k], h_first[k], h_seq[k], h_id[k],
-                                     h_flags[k] | FLAG_TIME_VALID, h_chan[k]};
+                        eg_len   <= pkt_len_q;
+                        eg_off   <= '0;
+                        eg_cnt   <= last ? h_count[k] : {7'd0, pkt_len_q};
+                        eg_hdr   <= {last ? h_count[k] : {7'd0, pkt_len_q}, h_release[k], h_first[k], h_seq[k],
+                                     h_id[k], pkt_flags(h_flags[k], 1'b1, last), h_chan[k]};
                         c_rxb    <= c_rxb + 32'd1;
                         if (prop_agc_enabled[0] && !lock_mask_q[h_chan[k][1:0]] && h_peak[k] != 16'd0) begin
                             ag_ch   <= h_chan[k][1:0];
@@ -1789,13 +1892,14 @@ module Transceiver_core #(
     assign prop_strobe_timeouts    = c_stimeouts;
     assign prop_policy_actions     = c_policy;
     assign prop_agc_changes        = c_agc;
+    assign prop_rx_packet_length   = {23'd0, pkt_len_q};
 
     // status: engine busy, block waiting, rx0 sending, silenced, unknown or malformed commands
     assign status = {c_badcmd[15:0], 8'd0, 3'd0, silenced_q, eg_busy, in_st == IN_WAIT, busy_cmd, st_q != S_IDLE};
 
     logic unused_ok;
     assign unused_ok = &{1'b0, s_tx0_tkeep, hd_time, cur_carrier, cur_bw, cur_gain, args_q[287:232], dv_r, dv_zero,
-                         dv_busy, ev_level, er_level, gn_level, tx_slot_ok,
+                         dv_busy, ev_level, er_level, gn_level, tx_slot_ok, ed_r, ed_zero, ed_busy, eg_raddr[8],
                          ag_m[63:62]};
 
 endmodule

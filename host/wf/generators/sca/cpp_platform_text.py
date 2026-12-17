@@ -138,7 +138,8 @@ public:
 
     // CF::LoadableInterface and CF::ExecutableInterface: NOT supported on a static image.
     //   load LOAD_FAIL (CF_ENOTSUP), unload INVALID_FILE_NAME, execute EXECUTE_FAIL (CF_ENOTSUP),
-    //   terminate INVALID_PROCESS; a null or empty file name gives INVALID_FILE_NAME.
+    //   terminate INVALID_PROCESS; a null or empty file name gives INVALID_FILE_NAME. SCA-LAST:
+    //   execute checks its options first: INVALID_OPTIONS (CF_EINVAL) when they do not comply (SCA287).
     CF::Status load(const void *fs, const char *fileName, CF::LoadableInterface::LoadType loadKind) noexcept override;
     CF::Status unload(const char *fileName) noexcept override;
     CF::Status execute(const char *filename, const CF::Properties &options, const CF::Properties &parameters,
@@ -603,14 +604,17 @@ CF::Status PlatformDevice::unload(const char *fileName) noexcept {
 CF::Status PlatformDevice::execute(const char *filename, const CF::Properties &options,
                                    const CF::Properties &parameters,
                                    CF::ExecutableInterface::ExecutionID_Type &executionId) noexcept {
-    (void)options;
     (void)parameters;
     executionId = CF::ExecutableInterface::ExecutionID_Type{0, 0, nullptr, nullptr, 0};
     if (emptyName(filename)) {
         last_errno_ = CF::CF_EINVAL;
         return CF::Status::INVALID_FILE_NAME;
     }
-    last_errno_ = CF::CF_ENOTSUP;
+    if (!CF::ExecutableInterface::optionsComply(options)) {   // SCA-LAST: SCA287
+        last_errno_ = CF::CF_EINVAL;
+        return CF::Status::INVALID_OPTIONS;
+    }
+    last_errno_ = CF::CF_ENOTSUP;   // SCA288: a static image has no execute function
     return CF::Status::EXECUTE_FAIL;
 }
 

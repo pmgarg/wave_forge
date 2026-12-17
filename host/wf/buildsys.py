@@ -721,8 +721,14 @@ def _controlled_processes(o: Output, plain: dict[str, Path], exes: dict[str, Pat
     if not facade:
         return set()
     controlled = set()
+    # XCVR-LAST: create() drives only the application components of a remote process, not its
+    # devices (wf.generators.sca.framework.split). A process that hosts devices only (the
+    # transceiver of examples/transceiver_loopback host_split) runs on its own, as its platform
+    # node would; with --control it would wait for a link the facade never opens.
+    kinds = {i["id"]: i.get("kind") for i in o.ir["instances"]}
     for pid, proc in procs.items():
         if (pid in exes and exes[pid] == plain[pid] and proc.get("instances")
+                and any(kinds.get(i) == "application" for i in proc["instances"])
                 and proc.get("execution") in ("freertos_posix_sim", "baremetal_host_sim")):   # BAREMETAL: also bare metal
             try:
                 if exes[pid].stat().st_size <= 256 * 1024 * 1024 and CONTROL_OPTION.encode() in exes[pid].read_bytes():
@@ -1493,6 +1499,16 @@ def print_run(report: dict, stream=None) -> None:
         if rep["problem"]:
             line += f": {rep['problem']}"
         print(line, file=stream)
+        # DEMO-AUDIT: a run under SCA (wf run --sca) says so in the text report too, not only in --json.
+        sca = (rep.get("result") or {}).get("sca") if isinstance(rep.get("result"), dict) else None
+        if isinstance(sca, dict) and sca.get("adapter_calls"):
+            calls = sca["adapter_calls"]
+            names = [f"{iid} (remote)" if isinstance(c, dict) and c.get("remote") else iid for iid, c in calls.items()]
+            once = all(isinstance(c, dict) and all(c.get(k) == 1 for k in ("initialize", "start", "stop", "release"))
+                       for c in calls.values())
+            print(f"      under SCA: {sca.get('entry', 'framework facade')}, application {sca.get('application', '?')}; "
+                  f"{', '.join(names)}: " + ("initialize, start, stop and release once each" if once
+                                             else "adapter calls in --json, key \"sca\""), file=stream)
         if not rep["ok"]:
             for text in (rep["log"] + rep["stderr"])[-12:]:
                 print(f"      {text[:2000]}", file=stream)
@@ -1503,13 +1519,16 @@ def print_run(report: dict, stream=None) -> None:
         print(f"  removed shared memory left by processes that were stopped without their clean-up: "
               f"{', '.join(report['leftover_shm_removed'])}", file=stream)
     s = report["summary"]
+    # DEMO-AUDIT: the name columns are as wide as the longest name, so long connection ids stay aligned.
+    iw = max([11] + [len(i) for i in s["instances"]])
+    cw = max([12] + [len(c) for c in s["connections"]])
     for iid, inst in s["instances"].items():
         props = ", ".join(f"{k}={json.dumps(v)}" for k, v in (inst.get("properties") or {}).items())
-        print(f"  instance {iid:11} {inst.get('state', '?'):11} {props}"
+        print(f"  instance {iid:{iw}} {inst.get('state', '?'):11} {props}"
               + (f"; while stopped: {inst['refused_while_stopped']} message(s) refused"
                  if inst.get("refused_while_stopped") else ""), file=stream)
     for cid, conn in s["connections"].items():
-        print(f"  connection {cid:12} sent {conn['sent']}, delivered {conn['delivered']}, full {conn['full']}, "
+        print(f"  connection {cid:{cw}} sent {conn['sent']}, delivered {conn['delivered']}, full {conn['full']}, "
               f"dropped {conn['dropped']}{' (' + conn['overflow'] + ': allowed)' if conn['dropped'] and conn.get('lossy') else ''}, "
               f"deadline misses {conn['deadline_miss']}"
               + (f", refused while disconnected {conn['refused']}" if conn.get("refused") else "")

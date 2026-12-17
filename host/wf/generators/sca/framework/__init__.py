@@ -112,6 +112,8 @@ def plan(view: View, backend_artifacts: list[Artifact]) -> list[Artifact]:
     out += model_tests.plan(fw, has_code, lambda path, text, origin: _art(path, text, origin))
     from wf.generators.sca.framework import domain_registration   # SCA-FINAL hook (S-06): the DCD's domainmanager
     out += domain_registration.plan(fw, has_code, by_path, lambda path, text, origin: _art(path, text, origin))
+    from wf.generators.sca.framework import exec_options   # SCA-LAST hook: STACK_SIZE / PRIORITY (SCA75, SCA226)
+    out += exec_options.plan(fw, has_code, by_path, lambda path, text, origin: _art(path, text, origin))
     out.append(_art("framework/README.md", readme.readme(fw, [a.path for a in out], skipped, REFERENCE), model))
     return out
 

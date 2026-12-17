@@ -904,6 +904,20 @@ def test_output_state_reports_generated_and_stale(studio, workdir):
     assert state["generated"] is True and state["stale"] is True
 
 
+
+def test_output_state_is_not_stale_for_a_model_with_operations(studio, workdir):
+    """DEMO-AUDIT: the manifest's digest is of the lowered model; the SCA showcase (request/reply and
+    operations interfaces) is not reported stale right after Generate."""
+    import shutil
+    shutil.copyfile(REPO / "examples" / "sca_showcase" / "model.json", workdir / "model.json")
+    studio.post("/api/generate", {"deployment": "host_linux"})
+    _, state = studio.get("/api/output?deployment=host_linux")
+    assert state["generated"] is True and state["stale"] is False, state
+    model = studio.model()
+    model["description"] = model.get("description", "") + " (changed)"
+    assert studio.put("/api/model", {"model": model})[1]["saved"] is True
+    assert studio.get("/api/output?deployment=host_linux")[1]["stale"] is True
+
 def test_test_endpoint_runs_wf_test(studio, workdir):
     import shutil
     _, session = studio.get("/api/session")

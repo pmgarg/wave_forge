@@ -107,8 +107,8 @@ and translated into transceiver time.
 | Transceiver (TS-0008), 15 items | 1 | 9 | 5 |
 | Time Service (TS-3004), 13 items | 0 | 5 | 8 |
 
-After implementation (section 8), the Transceiver stands at 3 Covered, 8 Covered on the host,
-1 Partial and 3 Needs hardware, and the Time Service at 4 Covered, 7 Covered on the host and
+After implementation (section 8), the Transceiver stands at 3 Covered, 9 Covered on the host and
+3 Needs hardware, and the Time Service at 4 Covered, 7 Covered on the host and
 2 Needs hardware, with no row Missing in either.
 
 **Top gaps:**
@@ -611,10 +611,11 @@ Done-checks (host only):
 
 ## 8. Status after implementation (16 December 2026)
 
-The rows below were changed by five work packages: WINNF-TIME and WINNF-TIME2 (Time Service),
-WINNF-XCVR and WINNF-XCVR2 (Transceiver) and FPGA-XCVR (command mailbox, PL time in the generated
-cores, FPGA Transceiver). Their status files are in `docs/review/wp/`. The tables in sections 2.2
-and 3.2 are left as they were: they are the record of the analysis. "Before" repeats their status.
+The rows below were changed by six work packages: WINNF-TIME and WINNF-TIME2 (Time Service),
+WINNF-XCVR and WINNF-XCVR2 (Transceiver), FPGA-XCVR (command mailbox, PL time in the generated
+cores, FPGA Transceiver) and XCVR-LAST (rows T3 and T8, 17 December 2026). Their status files
+are in `docs/review/wp/`. The tables in sections 2.2 and 3.2 are left as they were: they are the
+record of the analysis. "Before" repeats their status.
 Paths are relative to the repository root. WaveForge is TS-0008-aligned and TS-3004-aligned in the
 areas below; no third party has assessed it against either specification.
 
@@ -638,12 +639,12 @@ name was found with `grep` in the working tree on 16 December 2026 at about 23:0
 |---|---|---|---|---|
 | T1 Transceiver as a platform component | Partial | Needs hardware | Library device `Transceiver` with `linux_c`, `rtos_c` and `fpga_sv` implementations and a digital loopback. No RF front end is driven. | `library/components/transceiver.json`; `library/user/Transceiver/` (`Transceiver_logic.h`, `Transceiver_core.sv`); `tests/tooling/test_transceiver_loopback.py`; `tests/fpga/test_transceiver_fpga.py` |
 | T2 Tx/Rx channels, duplex | Partial | Covered on the host | `tx_channels`/`rx_channels` configurable 1..4, with per-channel bursts, tuning, gain and state. Overlap and half-duplex checks per channel. | `library/user/Transceiver/Transceiver_logic.h`; `library/user/Transceiver/test_Transceiver.c`; `tests/core/test_xcvr_rules.py` (`test_two_by_two_fits_the_host_model`) |
-| T3 Baseband sample streaming | Partial | Partial | `XcvrSampleBlock` carries first-sample index, `time_ns` and burst flags. New interface style `stream` (sample type, block size, rate), rule `E-STREAM-01`. Not done: run-time packet length (RxPacketsLengthControl): the block capacity is fixed at freeze, only `count` varies. | `host/wf/streams.py`; `schemas/model.schema.json`; `tests/core/test_stream_rules.py`; `tests/native/test_streams.py`; `tests/native/fixtures/stream/stream_only.json` |
+| T3 Baseband sample streaming | Partial | Covered on the host | `XcvrSampleBlock` carries first-sample index, `time_ns` and burst flags. New interface style `stream` (sample type, block size, rate), rule `E-STREAM-01`. Run-time receive packet length (XCVR-LAST, §3.1.10): `rx_packets.set_length` 1..256, readonly `rx_packet_length`; each released block comes back on rx0 as packets of that length, each with its own first sample and stamp. Out-of-range values are refused (error 8, length unchanged), in the C models and the RTL core. Differences: the length applies from the next released block (TS-0008: from the next Rx burst), and one length serves every receive channel. | `library/components/transceiver.json` (`XcvrRxPacketControl`); `library/user/Transceiver/Transceiver_logic.h` (`xcvr_deliver`), `Transceiver_core.sv`, `test_Transceiver.c`; `tests/fpga/xcvr/tb_xcvr_diff.cpp`; `tests/tooling/test_transceiver_loopback.py` (`test_receive_packets_in_the_run`); `host/wf/streams.py`; `tests/native/test_streams.py` |
 | T4 Burst creation and termination | Missing | Covered on the host | Now, relative, absolute and strobed creation, stop, late and overlap detection, in the C models and in the RTL core (held against the PL `time_ns`). A differential testbench compares RTL and C. | `library/user/Transceiver/Transceiver_logic.h`, `Transceiver_core.sv`; `tests/fpga/xcvr/tb_xcvr_diff.cpp`; `tests/fpga/test_transceiver_fpga.py` (`test_rtl_core_matches_the_c_reference_logic`); `hdl/wf_axis_time_gate.sv` with `hdl/tb/tb_wf_axis_time_gate.cpp` |
 | T5 Tuning | Partial | Needs hardware | Presets, tune now / at a time / store, 1 kHz and 500 mdB quantisation, late tuning refused and reported, in the host and RTL models. No front-end driver; tuning durations are not measured. | `library/user/Transceiver/Transceiver_logic.h`; `library/user/Transceiver/test_Transceiver.c`; `tests/tooling/test_transceiver_loopback.py` |
 | T6 Gain control | Missing | Covered on the host | Gain lock and `XcvrGainReport` stamped in transceiver time. Simulated AGC per receive channel (`agc_enabled`, attack and decay steps). | `library/components/transceiver.json`; `library/user/Transceiver/Transceiver_logic.h`; `tests/fpga/test_transceiver_fpga.py` |
 | T7 Reset, radio silence | Partial | Covered on the host | `mgmt.reset` aborts bursts through a RESETTING state; `mgmt.silence` refuses and counts transmit. | `library/user/Transceiver/Transceiver_logic.h`; `library/user/Transceiver/test_Transceiver.c`; `tests/tooling/test_transceiver_loopback.py` (`test_strobe_states_and_policy_in_the_run`) |
-| T8 Events, errors | Partial | Covered on the host | Event and error codes stamped in transceiver time, and a per-error reaction (`error_policy`: report, stop burst, reset channels). The FPGA mailbox has an `irq` output, not routed to an interrupt controller. | `library/components/transceiver.json` (`XcvrEvent`, `XcvrError`); `library/user/Transceiver/Transceiver_logic.h`; `tests/tooling/test_transceiver_loopback.py` (`test_bursts_stamps_and_errors_in_the_run`) |
+| T8 Events, errors | Partial | Covered on the host | Event and error codes stamped in transceiver time, and a per-error reaction (`error_policy`: report, stop burst, reset channels). The FPGA mailbox has an `irq` output, not routed to an interrupt controller. In the example (standard `sca`, lightweight) `c_events` names `XcvrEventChannel`: the SAD and DCD carry the channel connection, which the facade makes in create() and breaks in releaseObject() (XCVR-LAST). The event messages themselves still travel on the generated `c_events` transport. | `library/components/transceiver.json` (`XcvrEvent`, `XcvrError`); `library/user/Transceiver/Transceiver_logic.h`; `tests/tooling/test_transceiver_loopback.py` (`test_bursts_stamps_and_errors_in_the_run`); `examples/transceiver_loopback/model.json`; `tests/sca_framework/test_fw_event_connections.py` (`test_the_example_routes_c_events_through_its_channel`, `test_wf_run_sca_of_the_example_delivers_the_transceiver_events`) |
 | T9 Transceiver time, time coupling | Missing | Covered on the host | Time query (now, last start, last strobe) on terminal time, `WF_TB_XCVR0`, property `time_coupling`. On the PL the query is answered from the PL counter coupled to terminal time. | `library/user/Transceiver/Transceiver_logic.h` (`wf_time_now`, `WF_TB_XCVR0`); `host/wf/generators/fpga/templates/pl_sim_main.cpp.j2`; `tests/fpga/test_fpga_mailbox.py` (`test_pl_time_couples_to_the_terminal_time_or_falls_back`) |
 | T10 Strobing | Missing | Covered on the host | Strobed bursts, `mgmt.strobe` (`XcvrStrobe`), a simulated periodic strobe line, strobe timeout (error 10). An electrical strobe input needs a board. | `library/user/Transceiver/Transceiver_logic.h` (`XCVR_EV_STROBE`, `strobe_period_ns`, `strobe_timeout_ns`); `tests/tooling/test_transceiver_loopback.py` (`test_strobe_states_and_policy_in_the_run`) |
 | T11 Properties and expectations-versus-capabilities check | Partial | Covered | Standard read-only capability set on `Transceiver`. Compiler rule `E-XCVR-01` (note `I-XCVR-01`) checks an instance against the pack's `rf_frontends[]`. | `host/wf/rules_xcvr.py`; `host/wf/rules_deploy.py`; `host/wf/agent/checks.py`; `tests/core/test_xcvr_rules.py` |
@@ -677,11 +678,10 @@ name was found with `grep` in the working tree on 16 December 2026 at about 23:0
   (`host/wf/generators/sca/framework/time_service.py`) and the tests that generate and compile it.
 - The RTL Transceiver core holds sample blocks against `time_ns` with its own logic. It does not
   instantiate `hdl/wf_axis_time_gate.sv`, which is tested on its own.
-- The event channel `XcvrEventChannel` named in WINNF-XCVR2 exists only in a test variant of the
-  example (`tests/sca_framework/test_fw_event_connections.py`), not in
-  `examples/transceiver_loopback/model.json`.
-- WINNF-XCVR2 lists T3 as covered in software. This section keeps it Partial because the
-  run-time packet length control is documented there as not implemented.
+- The event channel `XcvrEventChannel` named in WINNF-XCVR2 is in
+  `examples/transceiver_loopback/model.json` since XCVR-LAST (standard `sca`, lightweight). The
+  channel connection is made by the facade; the event messages use the `c_events` transport.
+- T3 was kept Partial until XCVR-LAST added the run-time receive packet length (`rx_packets`).
 
 ### 8.3 Test run
 
@@ -721,7 +721,7 @@ Nothing below is simulated as if it were real.
 | Facility | When | Covered | Covered on the host | Partial | Missing | Needs hardware |
 |---|---|---|---|---|---|---|
 | Transceiver (TS-0008), 15 rows | before (section 2.2) | 1 | – | 9 | 5 | – |
-| Transceiver (TS-0008), 15 rows | now | 3 | 8 | 1 | 0 | 3 |
+| Transceiver (TS-0008), 15 rows | now | 3 | 9 | 0 | 0 | 3 |
 | Time Service (TS-3004), 13 rows | before (section 3.2) | 0 | – | 5 | 8 | – |
 | Time Service (TS-3004), 13 rows | now | 4 | 7 | 0 | 0 | 2 |
 

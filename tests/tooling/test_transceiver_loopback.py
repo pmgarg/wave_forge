@@ -58,7 +58,7 @@ def test_library_entry_has_the_transceiver_surface():
     fragment = json.loads(LIBRARY_ENTRY.read_text(encoding="utf-8"))
     interfaces = {i["id"]: i for i in fragment["interfaces"]}
     assert set(interfaces) == {"XcvrSamples", "XcvrBurstControl", "XcvrTuning", "XcvrManagement", "XcvrTime",
-                               "XcvrEvents", "XcvrErrors", "XcvrGain"}
+                               "XcvrEvents", "XcvrErrors", "XcvrGain", "XcvrRxPacketControl"}
     assert [o["id"] for o in interfaces["XcvrBurstControl"]["operations"]] == ["create", "stop"]
     block = next(m for m in fragment["messages"] if m["id"] == "XcvrSampleBlock")
     assert {"time_ns", "first_sample", "flags", "burst_id", "count", "iq"} <= {f["id"] for f in block["fields"]}
@@ -83,7 +83,13 @@ def test_library_entry_has_the_transceiver_surface():
     for counter in ("channel_states", "strobes", "strobe_timeouts", "policy_actions", "agc_changes"):
         assert props[counter]["access"] == "readonly", counter
     ranged = {m["id"] for m in fragment["messages"] if any("range" in f for f in m["fields"])}
-    assert {"XcvrSampleBlock", "XcvrBurstReq", "XcvrTuneReq", "XcvrStrobe"} <= ranged
+    assert {"XcvrSampleBlock", "XcvrBurstReq", "XcvrTuneReq", "XcvrStrobe", "XcvrRxPacketLength"} <= ranged
+    # XCVR-LAST: the received packet length (TS-0008 setRxPacketsLength), 1..256, read back as a property
+    assert [o["id"] for o in interfaces["XcvrRxPacketControl"]["operations"]] == ["set_length"]
+    length = next(m for m in fragment["messages"] if m["id"] == "XcvrRxPacketLength")
+    assert [(f["id"], f.get("range")) for f in length["fields"]] == [("length", {"min": 1, "max": 256})]
+    assert props["rx_packet_length"]["access"] == "readonly" and props["rx_packet_length"]["default"] == 256
+    assert {p["id"]: p["interface"] for p in comp["ports"]}["rx_packets"] == "XcvrRxPacketControl"
 
 
 def test_example_validates_without_diagnostics():
@@ -153,3 +159,14 @@ def test_strobe_states_and_policy_in_the_run(loopback_report):
     assert xcvr["policy_actions"] == 0, "error_policy 0 reports and takes no action"
     assert xcvr["agc_changes"] == 0, "AGC is off by default"
     assert xcvr["tx_state"] == 0 and xcvr["rx_state"] == 0 and xcvr["channel_states"] == 0, "all idle at the end"
+
+
+def test_receive_packets_in_the_run(loopback_report):
+    """XCVR-LAST: set_length(100) is accepted and 0 refused (error 8, length unchanged); the next
+    block of 256 samples comes back as 100 + 100 + 56 with per-packet stamps; the others stay whole."""
+    instances = loopback_report["system"]["run"]["summary"]["instances"]
+    app, xcvr = instances["app"]["properties"], instances["xcvr"]["properties"]
+    assert app["packets_ok"] is True and app["stamp_errors"] == 0
+    assert xcvr["rx_packet_length"] == 100, "the accepted length stays in force"
+    assert app["rx_packets"] == app["rx_blocks"] + 4, "two blocks of three packets, the others whole"
+    assert xcvr["rx_blocks"] == app["rx_blocks"] and xcvr["rx_overflows"] == 0

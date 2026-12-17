@@ -47,6 +47,7 @@ typedef struct wf_context_impl {
     uint64_t call_missed;         /* missed periods of the timer call in progress (context thread only) */
     uint64_t msg_tag;             /* WINNF-TIME2: tag of the message being handled, 0 none (context thread only) */
     bool ever_started;           /* the thread storage holds scheduling results */
+    uint32_t stack_storage;      /* SCA-LAST: bytes of the static stack storage (cfg.stack), 0: none */
     _Atomic uint64_t dispatched, posted, post_full, timer_fired, timer_overruns, max_handler_us;
     _Atomic uint32_t queue_high_water;
 } wf_context_impl;
@@ -328,6 +329,7 @@ wf_status wf_context_init(wf_context *ctx, const wf_context_config *cfg)
     if (c->cfg.name == NULL) {
         c->cfg.name = "wf";
     }
+    c->stack_storage = (cfg->stack != NULL) ? cfg->stack_bytes : 0u;   /* SCA-LAST */
     wf_status st = wf_osal_lock_init(&c->lock);
     if (st != WF_OK) {
         return st;
@@ -423,6 +425,7 @@ wf_status wf_context_get_sched(const wf_context *ctx, wf_context_sched *out)
         return WF_INVALID;
     }
     out->requested_priority = c->cfg.priority;
+    out->requested_stack_bytes = c->cfg.stack_bytes;   /* SCA-LAST */
     out->requested_cpus = (c->cfg.affinity != NULL) ? c->cfg.affinity_count : 0u;
     if (!c->ever_started) {
         out->priority_result = WF_SCHED_NOT_STARTED;
@@ -431,6 +434,42 @@ wf_status wf_context_get_sched(const wf_context *ctx, wf_context_sched *out)
     }
     out->started = true;
     wf_osal_thread_sched(&c->thread, out);
+    return WF_OK;
+}
+
+/* SCA-LAST: STACK_SIZE / PRIORITY before the thread exists. Called by the thread that starts the
+ * contexts (the application factory's create), before wf_context_start. */
+wf_status wf_context_exec_check_(const wf_context *ctx, uint32_t stack_bytes, uint32_t priority)
+{
+    const wf_context_impl *c = (const wf_context_impl *)(const void *)ctx;
+    if (ctx == NULL || c->magic != WF_CONTEXT_MAGIC || priority > WF_CONTEXT_PRIORITY_MAX ||
+        stack_bytes < WF_CONTEXT_STACK_MIN || stack_bytes > WF_CONTEXT_STACK_MAX) {
+        return WF_INVALID;
+    }
+    if (c->ever_started || atomic_load_explicit(&c->state, memory_order_acquire) != CTX_INIT) {
+        return WF_STATE;
+    }
+    if (c->stack_storage != 0u && stack_bytes > c->stack_storage) {
+        return WF_TOO_SMALL;   /* static storage is sized at generation: no heap to grow it */
+    }
+    return WF_OK;
+}
+
+const char *wf_context_name(const wf_context *ctx)
+{
+    const wf_context_impl *c = (const wf_context_impl *)(const void *)ctx;
+    return (ctx != NULL && c->magic == WF_CONTEXT_MAGIC) ? c->cfg.name : NULL;
+}
+
+wf_status wf_context_set_exec(wf_context *ctx, uint32_t stack_bytes, uint32_t priority)
+{
+    wf_status st = wf_context_exec_check_(ctx, stack_bytes, priority);
+    if (st != WF_OK) {
+        return st;
+    }
+    wf_context_impl *c = cimpl(ctx);
+    c->cfg.stack_bytes = stack_bytes;
+    c->cfg.priority = (uint8_t)priority;
     return WF_OK;
 }
 

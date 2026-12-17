@@ -275,7 +275,9 @@ function OutputEntryView({ entry }: { entry: OutputEntry }) {
           {entry.result.summary ? (
             <>
               <div className="muted">
-                backends: {entry.result.summary.backends.length ? entry.result.summary.backends.join(", ") : "none installed"} ·
+                {/* DEMO-AUDIT: the backends that wrote files, as `wf generate` prints them (fpga only with FPGA parts) */}
+                backends: {(entry.result.summary.backends_with_files ?? entry.result.summary.backends).length
+                  ? (entry.result.summary.backends_with_files ?? entry.result.summary.backends).join(", ") : "none installed"} ·
                 {" "}{entry.result.summary.kept_user_files.length} user file(s) kept · {entry.result.summary.removed.length} removed
                 {entry.result.summary.orphan_user_files.length ? ` · ${entry.result.summary.orphan_user_files.length} orphan user file(s)` : ""}
               </div>

@@ -990,6 +990,120 @@ wf_status wf_app_capacity_total(wf_app *app, const char *identifier, const char 
     return capacity_total(app, c, index, total);
 }
 
+/* SCA-LAST: the allocated amount of the capacity wf_app_capacity_total reads. */
+wf_status wf_app_capacity_used(wf_app *app, const char *identifier, const char *prop, uint64_t *used)
+{
+    wf_component *c = wf_app_find(app, identifier);
+    uint32_t index = 0u, slot = 0u;
+    if (c == NULL || used == NULL || capacity_slot(c, prop, &index, &slot) != WF_OK) {
+        return WF_INVALID;
+    }
+    *used = __atomic_load_n(&c->capacity_used[slot], __ATOMIC_ACQUIRE);
+    return WF_OK;
+}
+
+/* ---- SCA-LAST: execute options (STACK_SIZE, PRIORITY) of a component instance ---- */
+
+/* The context belongs to the instance: its name is "<identifier>.<context>". */
+static bool context_of(const wf_context *ctx, const char *identifier)
+{
+    const char *name = wf_context_name(ctx);
+    size_t n = strlen(identifier);
+    return name != NULL && strncmp(name, identifier, n) == 0 && name[n] == '.' && name[n + 1] != '\0';
+}
+
+/* The instance's contexts: count, largest stack and highest priority as requested now. */
+static wf_status exec_scan(wf_app *app, const char *identifier, uint32_t *count, uint32_t *stack, uint32_t *priority)
+{
+    *count = 0u;
+    *stack = 0u;
+    *priority = 0u;
+    if (app == NULL || identifier == NULL || identifier[0] == '\0' || wf_app_find(app, identifier) == NULL) {
+        return WF_INVALID;
+    }
+    for (uint32_t i = 0; app->contexts != NULL && i < app->context_count; i++) {
+        wf_context_sched s;
+        if (!context_of(app->contexts[i], identifier) || wf_context_get_sched(app->contexts[i], &s) != WF_OK) {
+            continue;
+        }
+        (*count)++;
+        *stack = (s.requested_stack_bytes > *stack) ? s.requested_stack_bytes : *stack;
+        *priority = (s.requested_priority > *priority) ? s.requested_priority : *priority;
+    }
+    return (*count > 0u) ? WF_OK : WF_UNAVAILABLE;
+}
+
+wf_status wf_app_exec_options(wf_app *app, const char *identifier, wf_exec_options *out)
+{
+    uint32_t count = 0u, stack = 0u, priority = 0u;
+    if (out == NULL) {
+        return WF_INVALID;
+    }
+    memset(out, 0, sizeof(*out));
+    wf_status st = exec_scan(app, identifier, &count, &stack, &priority);
+    if (st == WF_OK) {
+        *out = (wf_exec_options){ .set_stack = true, .stack_bytes = stack, .set_priority = true, .priority = priority };
+    }
+    return st;
+}
+
+/* The new stack and priority of one context. false: it would leave the model limits. */
+static bool exec_new(const wf_context_sched *s, const wf_exec_options *o, uint32_t largest, uint32_t highest,
+                     uint32_t *stack, uint32_t *priority)
+{
+    *stack = s->requested_stack_bytes;
+    *priority = s->requested_priority;
+    if (o->set_stack) {
+        /* the largest becomes o->stack_bytes exactly; the others keep their share of it */
+        uint64_t scaled = (largest == 0u) ? o->stack_bytes : (uint64_t)o->stack_bytes * s->requested_stack_bytes / largest;
+        if (scaled < WF_CONTEXT_STACK_MIN || scaled > WF_CONTEXT_STACK_MAX) {
+            return false;
+        }
+        *stack = (uint32_t)scaled;
+    }
+    if (o->set_priority) {
+        int64_t moved = (int64_t)s->requested_priority + (int64_t)o->priority - (int64_t)highest;
+        if (moved < 0 || moved > (int64_t)WF_CONTEXT_PRIORITY_MAX) {
+            return false;
+        }
+        *priority = (uint32_t)moved;
+    }
+    return true;
+}
+
+wf_status wf_app_set_exec_options(wf_app *app, const char *identifier, const wf_exec_options *options)
+{
+    uint32_t count = 0u, largest = 0u, highest = 0u;
+    if (options == NULL || (options->set_priority && options->priority > WF_CONTEXT_PRIORITY_MAX) ||
+        (options->set_stack && (options->stack_bytes < WF_CONTEXT_STACK_MIN ||
+                                options->stack_bytes > WF_CONTEXT_STACK_MAX))) {
+        return WF_INVALID;
+    }
+    wf_status st = exec_scan(app, identifier, &count, &largest, &highest);
+    if (st != WF_OK) {
+        return st;
+    }
+    /* check every context first: all or none */
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint32_t i = 0; i < app->context_count; i++) {
+            wf_context_sched s;
+            uint32_t stack = 0u, priority = 0u;
+            if (!context_of(app->contexts[i], identifier) || wf_context_get_sched(app->contexts[i], &s) != WF_OK) {
+                continue;
+            }
+            if (!exec_new(&s, options, largest, highest, &stack, &priority)) {
+                return WF_INVALID;
+            }
+            st = (pass == 0) ? wf_context_exec_check_(app->contexts[i], stack, priority)
+                             : wf_context_set_exec(app->contexts[i], stack, priority);
+            if (st != WF_OK) {
+                return st;   /* pass 1 cannot fail where pass 0 passed: the caller starts the contexts */
+            }
+        }
+    }
+    return WF_OK;
+}
+
 static wf_status deallocate_capacity_(wf_app *app, const char *identifier, const char *prop, uint64_t amount) /* WP-B: wrapped */
 {
     wf_component *c = wf_app_find(app, identifier);

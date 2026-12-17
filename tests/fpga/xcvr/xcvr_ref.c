@@ -78,6 +78,7 @@ int xref_command(unsigned op, const uint8_t *bytes, size_t len)
         XcvrSilence silence;
         XcvrStrobe strobe;
         XcvrTimeQuery time;
+        XcvrRxPacketLength pkt;
     } m;
     memset(&m, 0, sizeof m);
     switch (op) {
@@ -113,6 +114,10 @@ int xref_command(unsigned op, const uint8_t *bytes, size_t len)
         if (XcvrTimeQuery_decode(bytes, len, &m.time) != WF_OK) return -1;
         Transceiver_harness_inject_time_call(&m.time);
         return 0;
+    case XREF_OP_PKT_LEN:
+        if (XcvrRxPacketLength_decode(bytes, len, &m.pkt) != WF_OK) return -1;
+        Transceiver_harness_inject_rx_packets_set_length(&m.pkt);
+        return 0;
     default:
         return -1;
     }
@@ -140,6 +145,7 @@ uint32_t xref_count(unsigned stream)
     case XREF_EVENTS: return Transceiver_harness_events_count();
     case XREF_ERRORS: return Transceiver_harness_errors_count();
     case XREF_GAIN: return Transceiver_harness_gain_count();
+    case XREF_PKT_LEN_REPLY: return Transceiver_harness_rx_packets_set_length_reply_count();
     default: return 0u;
     }
 }
@@ -157,6 +163,10 @@ int xref_take(unsigned stream, uint32_t index, uint8_t *buf, size_t cap, size_t 
     case XREF_EVENTS: m = Transceiver_harness_events_at(index); enc = XcvrEvent_encode; break;
     case XREF_ERRORS: m = Transceiver_harness_errors_at(index); enc = XcvrError_encode; break;
     case XREF_GAIN: m = Transceiver_harness_gain_at(index); enc = XcvrGainReport_encode; break;
+    case XREF_PKT_LEN_REPLY:
+        m = Transceiver_harness_rx_packets_set_length_reply_at(index);
+        enc = XcvrRxPacketAck_encode;
+        break;
     default: return -1;
     }
     if (m == NULL || enc(m, buf, cap, len) != WF_OK) {
@@ -175,6 +185,7 @@ void xref_clear(void)
     Transceiver_harness_events_clear();
     Transceiver_harness_errors_clear();
     Transceiver_harness_gain_clear();
+    Transceiver_harness_rx_packets_set_length_reply_clear();
 }
 
 void xref_counters(xref_counters_t *c)
@@ -195,6 +206,7 @@ void xref_counters(xref_counters_t *c)
     c->strobe_timeouts = Transceiver_get_strobe_timeouts(self);
     c->policy_actions = Transceiver_get_policy_actions(self);
     c->agc_changes = Transceiver_get_agc_changes(self);
+    c->rx_packet_length = Transceiver_get_rx_packet_length(self);
 }
 
 uint64_t xref_refused_outputs(void)
@@ -202,5 +214,24 @@ uint64_t xref_refused_outputs(void)
     return Transceiver_harness_rx0_refused() + Transceiver_harness_burst_create_reply_refused() +
            Transceiver_harness_burst_stop_reply_refused() + Transceiver_harness_tuning_tune_reply_refused() +
            Transceiver_harness_time_call_reply_refused() + Transceiver_harness_events_refused() +
-           Transceiver_harness_errors_refused() + Transceiver_harness_gain_refused();
+           Transceiver_harness_errors_refused() + Transceiver_harness_gain_refused() +
+           Transceiver_harness_rx_packets_set_length_reply_refused();
+}
+
+uint32_t xref_pending_packets(void)
+{
+    const Transceiver_state *s = Transceiver_state_of(Transceiver_harness_self());
+    const uint32_t len = s->rx_packet_length;
+    uint32_t n = 0u;
+    for (uint32_t i = 0; i < XCVR_HOLD_BLOCKS; i++) {
+        if (s->hold[i].used) {
+            n += (s->hold[i].block.count + len - 1u) / len;
+        }
+    }
+    return n;
+}
+
+uint32_t xref_capture_max(unsigned stream)
+{
+    return stream == XREF_RX0 ? TRANSCEIVER_HARNESS_RX0_CAPTURE_MAX : 0u;
 }

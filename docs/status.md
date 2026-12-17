@@ -44,8 +44,8 @@ Run at 18:33 UTC (first at 18:00 UTC), deployment `host_linux`:
 | Check | Command | Result |
 |---|---|---|
 | Strict test | `wf test OUT --strict` | PASS. 3 component test programs (62 tests, 1259 checks, 0 failed); system run with `modem.frames_ok=400`, dropped 0, heap violations 0 |
-| SCA life cycle in the running program | `OUT/build/sca/framework/sca_demo --quiet` | Rerun at 22:58 UTC on a fresh `wf generate` and `wf build` (no `--strict`): every step OK, `SCA_DEMO_RESULT {"status": "ok", "steps": 118, "failed": 0, ...}`, heap violations 0 with the heap guard not linked. The count grows as packages add steps (45 at 19:20 UTC) |
-| CORBA server and client | see below | client `RESULT ok` after 24 steps; server `WF_RESULT` with `"status": "ok"`, `"transfer": "corba"`, heap violations 0 |
+| SCA life cycle in the running program | `OUT/build/sca/framework/sca_demo --quiet` | Rerun at 22:58 UTC on a fresh `wf generate` and `wf build` (no `--strict`): every step OK, `SCA_DEMO_RESULT {"status": "ok", "steps": 118, "failed": 0, ...}`, heap violations 0 with the heap guard not linked. The count grows as packages add steps (45 at 19:20 UTC). Rerun on 17 December at 03:06 UTC on a fresh `wf generate` and `wf build --strict`: 125 steps, 0 failed, heap violations 0; `sca_split_demo` on `host_split`: 37 steps, 0 failed |
+| CORBA server and client | see below | client `RESULT ok` after 24 steps; server `WF_RESULT` with `"status": "ok"`, `"transfer": "corba"`, heap violations 0. Rerun on 17 December at 03:06 UTC: the default scenario ends with `RESULT ok` after 65 steps (file manager, event channels, log and run-time connections were added), `--scenario domain` after 49 |
 
 `sca_demo` is built by `wf build` from `gen/sca/framework`, as a separate executable next to
 the process executables. It links the framework facade (`wf_sca::framework`: `DomainManager`,

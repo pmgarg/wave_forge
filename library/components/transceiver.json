@@ -1,15 +1,15 @@
 {
   "library_version": "0.1.0",
-  "version": "1.2.0",
-  "hash": "sha256:7d78978bc045fce39346a0ed4cfeefd098ded78513f4898f43e53eaaac457a67",
+  "version": "1.3.0",
+  "hash": "sha256:fdfa94188dc49d4071fcc5273dcd59f289a30b25986aae6c6ccf49473dfac479",
   "title": "Transceiver (host loopback model)",
-  "summary": "Baseband transceiver device in WaveForge terms (aligned with the WInnForum Transceiver Facility, TS-0008): sample blocks with first-sample time stamps, bursts started now, after the previous burst or at an absolute time, tuning presets, gain lock, radio silence, reset, time access, events and errors. The Linux and RTOS models and the FPGA implementation (RTL, simulated with Verilator) loop every transmitted block back to the receiver; there is no RF.",
+  "summary": "Baseband transceiver device in WaveForge terms (aligned with the WInnForum Transceiver Facility, TS-0008): sample blocks with first-sample time stamps, bursts started now, after the previous burst or at an absolute time, tuning presets, gain lock, radio silence, reset, time access, a receive packet length set at run time, events and errors. The Linux and RTOS models and the FPGA implementation (RTL, simulated with Verilator) loop every transmitted block back to the receiver; there is no RF.",
   "tags": ["transceiver", "device", "rf", "time", "burst"],
   "messages": [
     {
       "id": "XcvrSampleBlock",
-      "version": "0.2.0",
-      "description": "Block of complex baseband samples of one channel: iq holds count I/Q pairs (16-bit full scale). first_sample is the index of the first sample in its burst; time_ns is the transceiver time of that sample (receive side; ignored on transmit). flags: 1 burst start, 2 burst end, 4 time_ns valid",
+      "version": "0.3.0",
+      "description": "Block of complex baseband samples of one channel: iq holds count I/Q pairs (16-bit full scale; pairs after count are zero on receive). first_sample is the index of the first sample in its burst; time_ns is the transceiver time of that sample (receive side; ignored on transmit). On receive a block is delivered as packets of rx_packet_length samples, the last one shorter (rx_packets.set_length). flags: 1 burst start, 2 burst end, 4 time_ns valid, 8 last packet of the received block (receive side)",
       "fields": [
         {"id": "channel", "type": "u8", "range": {"max": 3}},
         {"id": "flags", "type": "u8"},
@@ -144,7 +144,7 @@
     {
       "id": "XcvrError",
       "version": "0.2.0",
-      "description": "A fault at transceiver time time_ns. code: 1 late start, 2 transmit underflow, 3 receive overflow, 4 burst overlap, 5 late tuning, 6 unknown burst, 7 not supported, 8 bad parameter, 9 transmit while silenced, 10 no strobe before the timeout, 11 busy (a channel is resetting). detail: how late in ns (saturated), the id of the overlapped burst, the timeout in ns, or a count",
+      "description": "A fault at transceiver time time_ns. code: 1 late start, 2 transmit underflow, 3 receive overflow, 4 burst overlap, 5 late tuning, 6 unknown burst, 7 not supported, 8 bad parameter, 9 transmit while silenced, 10 no strobe before the timeout, 11 busy (a channel is resetting). detail: how late in ns (saturated), the id of the overlapped burst, the timeout in ns, or a count (for a receive overflow: the packets lost)",
       "fields": [
         {"id": "code", "type": "u16"},
         {"id": "channel_mask", "type": "u8"},
@@ -160,6 +160,23 @@
       "fields": [
         {"id": "channel_mask", "type": "u8", "range": {"max": 15}},
         {"id": "time_ns", "type": "u64"}
+      ]
+    },
+    {
+      "id": "XcvrRxPacketLength",
+      "version": "0.1.0",
+      "description": "Length in samples of the packets the received blocks are delivered in, from the next block released on rx0 (TS-0008 setRxPacketsLength)",
+      "fields": [
+        {"id": "length", "type": "u32", "range": {"min": 1, "max": 256}}
+      ]
+    },
+    {
+      "id": "XcvrRxPacketAck",
+      "version": "0.1.0",
+      "description": "Answer to set_length. status: 0 accepted, -1 refused (outside 1 to 256, also reported as error 8). length: the length in force after the request",
+      "fields": [
+        {"id": "status", "type": "i32"},
+        {"id": "length", "type": "u32"}
       ]
     },
     {
@@ -198,6 +215,11 @@
      ]},
     {"id": "XcvrTime", "version": "0.1.0", "style": "request_reply", "request": "XcvrTimeQuery", "reply": "XcvrTimeReply",
      "description": "Read the transceiver time"},
+    {"id": "XcvrRxPacketControl", "version": "0.1.0", "style": "operations",
+     "description": "Length of the receive packets (TS-0008 RxPacketsLengthControl)",
+     "operations": [
+       {"id": "set_length", "request": "XcvrRxPacketLength", "reply": "XcvrRxPacketAck"}
+     ]},
     {"id": "XcvrEvents", "version": "0.2.0", "style": "push", "message": "XcvrEvent",
      "description": "Time-stamped notifications: processing started or stopped, silence, reset, tuning, channel state changes, strobes"},
     {"id": "XcvrErrors", "version": "0.2.0", "style": "push", "message": "XcvrError",
@@ -208,7 +230,7 @@
   "component": {
     "id": "Transceiver",
     "kind": "device",
-    "description": "Transceiver device with tx_channels transmit and rx_channels receive channels (1 to 4 each; tx0 and rx0 carry the blocks of every channel, each block names its channel). The software models are a digital loopback for host runs: a transmit block is held until its air time (burst start plus sample index over the sample rate) and returned on rx0, on the receive channel of the same number, stamped with that time plus loopback_delay_ns. Per channel state machine (idle, tuning, processing, resetting) with state change events, strobed bursts, an error reaction policy and a simulated automatic gain control. Transceiver time is the platform terminal time in ns. No RF hardware is driven.",
+    "description": "Transceiver device with tx_channels transmit and rx_channels receive channels (1 to 4 each; tx0 and rx0 carry the blocks of every channel, each block names its channel). The software models are a digital loopback for host runs: a transmit block is held until its air time (burst start plus sample index over the sample rate) and returned on rx0, on the receive channel of the same number, stamped with that time plus loopback_delay_ns, as packets of rx_packet_length samples (set at run time with rx_packets.set_length). Per channel state machine (idle, tuning, processing, resetting) with state change events, strobed bursts, an error reaction policy and a simulated automatic gain control. Transceiver time is the platform terminal time in ns. No RF hardware is driven.",
     "ports": [
       {"id": "tx0", "direction": "provides", "interface": "XcvrSamples"},
       {"id": "rx0", "direction": "uses", "interface": "XcvrSamples"},
@@ -216,6 +238,7 @@
       {"id": "tuning", "direction": "provides", "interface": "XcvrTuning"},
       {"id": "mgmt", "direction": "provides", "interface": "XcvrManagement"},
       {"id": "time", "direction": "provides", "interface": "XcvrTime"},
+      {"id": "rx_packets", "direction": "provides", "interface": "XcvrRxPacketControl"},
       {"id": "events", "direction": "uses", "interface": "XcvrEvents", "optional": true},
       {"id": "errors", "direction": "uses", "interface": "XcvrErrors", "optional": true},
       {"id": "gain", "direction": "uses", "interface": "XcvrGain", "optional": true}
@@ -249,14 +272,15 @@
       {"id": "bursts_done", "type": "u32", "default": 0, "access": "readonly", "description": "Bursts that ended (length reached or stopped)"},
       {"id": "late_requests", "type": "u32", "default": 0, "access": "readonly", "description": "Burst or tuning requests refused because their time had passed"},
       {"id": "tx_blocks", "type": "u32", "default": 0, "access": "readonly", "description": "Transmit blocks put on air"},
-      {"id": "rx_blocks", "type": "u32", "default": 0, "access": "readonly", "description": "Receive blocks delivered on rx0"},
+      {"id": "rx_blocks", "type": "u32", "default": 0, "access": "readonly", "description": "Receive blocks delivered on rx0 (every packet of the block)"},
       {"id": "tx_underflows", "type": "u32", "default": 0, "access": "readonly", "description": "Transmit blocks that arrived after their air time"},
-      {"id": "rx_overflows", "type": "u32", "default": 0, "access": "readonly", "description": "Blocks lost because rx0 or the transmit hold queue was full"},
+      {"id": "rx_overflows", "type": "u32", "default": 0, "access": "readonly", "description": "Blocks lost, whole or from a packet on, because rx0 or the transmit hold queue was full"},
       {"id": "tx_discarded", "type": "u32", "default": 0, "access": "readonly", "description": "Transmit blocks discarded: radio silence, reset, stop, unknown burst or bad block"},
       {"id": "strobes", "type": "u32", "default": 0, "access": "readonly", "description": "Strobes received (mgmt.strobe and the periodic source)"},
       {"id": "strobe_timeouts", "type": "u32", "default": 0, "access": "readonly", "description": "Strobed bursts dropped because no strobe came in time"},
       {"id": "policy_actions", "type": "u32", "default": 0, "access": "readonly", "description": "Bursts stopped or channels reset by the error reaction policy"},
-      {"id": "agc_changes", "type": "u32", "default": 0, "access": "readonly", "description": "Gain changes made by the simulated automatic gain control"}
+      {"id": "agc_changes", "type": "u32", "default": 0, "access": "readonly", "description": "Gain changes made by the simulated automatic gain control"},
+      {"id": "rx_packet_length", "type": "u32", "default": 256, "access": "readonly", "description": "Length in samples of the receive packets: a received block of count samples is delivered on rx0 as count / L packets of L samples and one of the remainder (rx_packets.set_length; kept by a reset)", "kinds": ["query"]}
     ],
     "implementations": [
       {
@@ -280,7 +304,8 @@
           {"port": "mgmt_reset", "context": "xcvr"},
           {"port": "mgmt_silence", "context": "xcvr"},
           {"port": "mgmt_strobe", "context": "xcvr"},
-          {"port": "time_call", "context": "xcvr"}
+          {"port": "time_call", "context": "xcvr"},
+          {"port": "rx_packets_set_length", "context": "xcvr"}
         ]
       },
       {
@@ -304,7 +329,8 @@
           {"port": "mgmt_reset", "context": "xcvr"},
           {"port": "mgmt_silence", "context": "xcvr"},
           {"port": "mgmt_strobe", "context": "xcvr"},
-          {"port": "time_call", "context": "xcvr"}
+          {"port": "time_call", "context": "xcvr"},
+          {"port": "rx_packets_set_length", "context": "xcvr"}
         ]
       },
       {

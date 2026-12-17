@@ -162,8 +162,11 @@ def cmd_deployments(args) -> int:
     if model is None:
         _print_diags(diags, False)
         return 2
+    # DEMO-AUDIT: columns as wide as the longest deployment id and board name, so the rows stay aligned.
+    iw = max([16] + [len(d["id"]) for d in model["deployments"]])
+    bw = max([10] + [len(d["board"]) for d in model["deployments"]])
     for dep in model["deployments"]:
-        print(f"{dep['id']:16} board={dep['board']:10} {dep.get('description', '')}")
+        print(f"{dep['id']:{iw}} board={dep['board']:{bw}} {dep.get('description', '')}")
     return 0
 
 

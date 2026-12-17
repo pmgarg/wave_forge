@@ -136,8 +136,8 @@ def test_factory_table_follows_the_dcds(case):
         assert int(count) == len(names) and on == ""   # no deployondevice
         assert f"{ident.removesuffix('_platform_component_factory')}_executable_device" in names
     # no component of the examples has a factoryparam property: no qualifier beyond DEVICE_ID / SERVICE_NAME
-    # and Composite_DEVICE_IOR
-    assert "nullptr, 0, nullptr, 0};" in cpp and "constexpr std::size_t kQualifierCapacity = 2;" in cpp
+    # and Composite_DEVICE_IOR (SCA-LAST: and the SPD's STACK_SIZE / PRIORITY, SCA226)
+    assert "nullptr, 0, nullptr, 0};" in cpp and "constexpr std::size_t kQualifierCapacity = 4;" in cpp
 
 
 def test_capacity_counts_the_factories(case):
@@ -201,7 +201,9 @@ def test_service_is_created_with_service_name(service_demo):
 # --------------------------------------------------------------------------- factoryparam qualifiers
 # RadioDevice of a copy of the showcase gets factoryparam properties: scalars with and without a range,
 # a string, a boolean, a u64 whose value does not fit the descriptor type (not passed by the DCD, still
-# checked by the factory) and a struct (stays as the process is built).
+# checked by the factory). SCA-LAST: a struct (structref) and a sequence (simplesequenceref) passed as
+# STRUCT / SEQUENCE qualifiers, a u64 and an i64 that fit ulong / long, and two that stay as the process is
+# built: a struct of kind configure and factoryparam, a sequence whose element does not fit ulong.
 FACTORYPARAMS = [
     {"id": "band", "type": "u8", "default": 1, "access": "readwrite", "kinds": ["factoryparam", "query"],
      "range": {"min": 1, "max": 4}, "description": "Band the device is built for"},
@@ -213,9 +215,23 @@ FACTORYPARAMS = [
     {"id": "span", "type": "u64", "default": 2 ** 40, "access": "readonly", "kinds": ["factoryparam"],
      "description": "Span"},
     {"id": "cal", "type": "struct", "access": "readonly", "kinds": ["factoryparam"], "description": "Calibration",
-     "fields": [{"id": "gain", "type": "u8", "default": 3}]},
+     "fields": [{"id": "gain", "type": "u8", "default": 3},
+                {"id": "mode", "type": "string", "max_length": 4, "default": "AUTO"}]},   # SCA-LAST
+    {"id": "hops", "type": "sequence", "elem": "u16", "max_count": 3, "default": [5, 6], "access": "readonly",
+     "kinds": ["factoryparam"], "range": {"min": 1, "max": 9}, "description": "Hops"},   # SCA-LAST
+    {"id": "depth", "type": "u64", "default": 7, "access": "readonly", "kinds": ["factoryparam"],
+     "description": "Depth"},   # SCA-LAST
+    {"id": "offset", "type": "i64", "default": -3, "access": "readonly", "kinds": ["factoryparam"],
+     "description": "Offset"},   # SCA-LAST
+    {"id": "tune", "type": "struct", "access": "readwrite", "kinds": ["configure", "factoryparam"],
+     "description": "Tune", "fields": [{"id": "step", "type": "u8", "default": 1}]},   # SCA-LAST: kept
+    {"id": "wide", "type": "sequence", "elem": "u64", "max_count": 2, "default": [2 ** 40], "access": "readonly",
+     "kinds": ["factoryparam"], "description": "Wide"},   # SCA-LAST: kept
 ]
-PASSED = [("band", "2"), ("profile", "ISM"), ("trim", "0.5"), ("agc", "true")]
+PASSED = [("band", "2"), ("profile", "ISM"), ("trim", "0.5"), ("agc", "true"), ("depth", "7"), ("offset", "-3")]
+# SCA-LAST: the struct and sequence values (in PRF order: after agc and span, before depth)
+STRUCT_PASSED = [("cal.gain", "3"), ("cal.mode", "AUTO")]
+SEQUENCE_PASSED = ["5", "6"]
 
 
 def factoryparam_variant(root: Path) -> Path:
@@ -248,11 +264,22 @@ def test_factoryparams_are_the_componentfactoryproperties(fp_files):
     ci = radio_ci(fp_files["files"])
     ref = ci.find("componentfactoryref")
     assert ref is not None and ref.get("refid") == "apu_platform_component_factory"
-    passed = [(s.get("refid"), s.get("value")) for s in ref.find("componentfactoryproperties").findall("simpleref")]
+    props = ref.find("componentfactoryproperties")
+    passed = [(s.get("refid"), s.get("value")) for s in props.findall("simpleref")]
     assert passed == PASSED
+    # SCA-LAST: a struct as structref (every member), a sequence as simplesequenceref
+    assert [c.tag for c in props] == ["simpleref"] * 4 + ["structref", "simplesequenceref"] + ["simpleref"] * 2
+    (struct,) = props.findall("structref")
+    assert struct.get("refid") == "cal"
+    assert [(m.get("refid"), m.get("value")) for m in struct.findall("simpleref")] == STRUCT_PASSED
+    (sequence,) = props.findall("simplesequenceref")
+    assert sequence.get("refid") == "hops" and [v.text for v in sequence.findall("values/value")] == SEQUENCE_PASSED
     text = fp_files["files"]["host_sim_apu.dcd.xml"]
     assert "factoryparam span (u64) is not passed as a qualifier: the value does not fit the descriptor type" in text
-    assert "factoryparam cal (struct) is not passed as a qualifier: a struct or sequence value" in text
+    assert ("factoryparam tune (struct) is not passed as a qualifier: a struct of kind configure and factoryparam"
+            in text)
+    assert "factoryparam wide (sequence) is not passed as a qualifier: an element does not fit the descriptor type" in text
+    assert "structsequenceref" not in text   # the model has no sequence of structs
     from test_fw_descriptors import load_dtd
     etree, dtd = load_dtd("deviceconfiguration.4.1.dtd")
     assert dtd.validate(etree.fromstring(text.encode("utf-8"))), "; ".join(str(e) for e in dtd.error_log)
@@ -265,9 +292,18 @@ def test_factoryparams_are_the_componentfactoryproperties(fp_files):
 def test_prf_declares_the_factoryparams(fp_files):
     prf = ET.fromstring(fp_files["files"]["RadioDevice.prf.xml"])
     kinds = {s.get("id"): [k.get("kindtype") for k in s.findall("kind")] for s in prf.iter("simple")}
-    assert all("factoryparam" in kinds[p] for p in ("band", "profile", "trim", "agc", "span"))
+    assert all("factoryparam" in kinds[p] for p in ("band", "profile", "trim", "agc", "span", "depth", "offset"))
     assert next(s for s in prf.iter("struct") if s.get("id") == "cal").find("configurationkind").get("kindtype") \
         == "factoryparam"
+    # SCA-LAST: the member ids the structref names; the sequence's kind
+    cal = next(s for s in prf.iter("struct") if s.get("id") == "cal")
+    assert [m.get("id") for m in cal.findall("simple")] == [m for m, _v in STRUCT_PASSED]
+    hops = next(s for s in prf.iter("simplesequence") if s.get("id") == "hops")
+    assert [k.get("kindtype") for k in hops.findall("kind")] == ["factoryparam"]
+    from test_fw_descriptors import load_dtd
+    etree, dtd = load_dtd("properties.4.1.dtd")
+    text = fp_files["files"]["RadioDevice.prf.xml"]
+    assert dtd.validate(etree.fromstring(text.encode("utf-8"))), "; ".join(str(e) for e in dtd.error_log)
 
 
 def test_factoryparam_tables(fp_files):
@@ -277,12 +313,38 @@ def test_factoryparam_tables(fp_files):
     assert params == [("band", "WF_T_U8", "0", '"1"', '"4"', "2"), ("profile", "WF_T_STRING", "7", "nullptr", "nullptr", "ISM"),
                       ("trim", "WF_T_F32", "0", "nullptr", "nullptr", "0.5"),
                       ("agc", "WF_T_BOOL", "0", "nullptr", "nullptr", "true"),
-                      ("span", "WF_T_U64", "0", "nullptr", "nullptr", str(2 ** 40))]
-    values = re.findall(r'^    \{"radio", "(\w+)", "([^"]*)", "(\w+)"\},$', cpp, re.M)
+                      ("span", "WF_T_U64", "0", "nullptr", "nullptr", str(2 ** 40)),
+                      ("depth", "WF_T_U64", "0", "nullptr", "nullptr", "7"),
+                      ("offset", "WF_T_I64", "0", "nullptr", "nullptr", "-3")]
+    values = re.findall(r'^    \{"radio", "(\w+)", "([^"]*)", "(componentfactoryproperties|componentproperties|PRF)"\},$',
+                        cpp, re.M)   # SCA-LAST: the source, unlike the rows of k_value_parts
     assert values == [(p, v, "componentfactoryproperties") for p, v in PASSED]
-    assert "constexpr std::size_t kQualifierCapacity = 6;" in cpp
+    # SCA-LAST: struct and sequence properties, their members / elements, and the DCD's values of them
+    composite = re.findall(r'^    \{"radio", "(\w+)", (WF_T_STRUCT|WF_T_SEQUENCE), (\d+)u, nullptr, nullptr, nullptr\},$',
+                           cpp, re.M)
+    assert composite == [("cal", "WF_T_STRUCT", "0"), ("hops", "WF_T_SEQUENCE", "3"), ("tune", "WF_T_STRUCT", "0"),
+                         ("wide", "WF_T_SEQUENCE", "2")]
+    parts = re.findall(r'^    \{"(\w+)", \{"radio", "([\w.]+)", (WF_T_\w+), (\d+)u, (nullptr|"[^"]*"), (nullptr|"[^"]*"), '
+                       r'"([^"]*)"\}\},$', cpp, re.M)
+    assert parts == [("cal", "cal.gain", "WF_T_U8", "0", "nullptr", "nullptr", "3"),
+                     ("cal", "cal.mode", "WF_T_STRING", "4", "nullptr", "nullptr", "AUTO"),
+                     ("hops", "hops", "WF_T_U16", "0", '"1"', '"9"', "5"), ("hops", "hops", "WF_T_U16", "0", '"1"', '"9"', "6"),
+                     ("tune", "tune.step", "WF_T_U8", "0", "nullptr", "nullptr", "1"),
+                     ("wide", "wide", "WF_T_U64", "0", "nullptr", "nullptr", str(2 ** 40))]
+    assert re.findall(r'^    \{"radio", "(\w+)", nullptr, "(componentfactoryproperties|componentproperties|PRF)"\},$',
+                      cpp, re.M) == [
+        ("cal", "componentfactoryproperties"), ("hops", "componentfactoryproperties")]
+    value_parts = re.findall(r'^    \{"radio", "(\w+)", (nullptr|"[\w.]+"), "(?!componentfactoryproperties")([^"]*)"\},$',
+                             cpp, re.M)
+    assert value_parts == [("cal", '"cal.gain"', "3"), ("cal", '"cal.mode"', "AUTO"), ("hops", "nullptr", "5"),
+                           ("hops", "nullptr", "6")]
+    # DEVICE_ID, Composite_DEVICE_IOR, STACK_SIZE, PRIORITY and 8 values; storage of 2 composites, 4 items
+    assert "constexpr std::size_t kQualifierCapacity = 12;" in cpp
+    assert "constexpr std::size_t kCompositeCapacity = 2;" in cpp and "constexpr std::size_t kCompositeItemCapacity = 4;" in cpp
     demo = fp_files["files"]["framework/demo/sca_demo_screst.inc"]
-    assert demo.count('{"radio", ') == 5 and "constexpr std::size_t kProbeItems = 8;" in demo
+    assert demo.count('{"radio", ') == 7 + 2 and "constexpr std::size_t kProbeItems = 16;" in demo
+    assert '{"radio", "cal", true, "4", 0u},' in demo and '{"radio", "hops", false, "6", 3u},' in demo
+    assert "constexpr std::size_t kCompositeProbeItems = 4;" in demo
 
 
 def test_qualifier_values_follow_the_d1_precedence():
@@ -312,6 +374,41 @@ def test_qualifier_values_follow_the_d1_precedence():
     assert platform_factory.qualifier_values(ci, "X.spd.xml", {"gen/sca/X.spd.xml": "<not xml"}) == []
 
 
+def test_struct_and_sequence_qualifier_values_follow_the_d1_precedence():
+    """SCA-LAST: structref and simplesequenceref values from componentfactoryproperties, then
+    componentproperties, then the PRF (a struct only when every member has a value); configure-kind ones
+    are never passed."""
+    prf = ('<properties>'
+           '<struct id="s"><simple id="s.a" type="ulong"><value>1</value></simple>'
+           '<simple id="s.b" type="string"><value>x</value></simple><configurationkind kindtype="factoryparam"/></struct>'
+           '<struct id="t"><simple id="t.a" type="ulong"><value>1</value></simple>'
+           '<configurationkind kindtype="factoryparam"/></struct>'
+           '<struct id="u"><simple id="u.a" type="ulong"/><configurationkind kindtype="factoryparam"/></struct>'
+           '<struct id="c"><simple id="c.a" type="ulong"><value>1</value></simple>'
+           '<configurationkind kindtype="configure"/></struct>'
+           '<simplesequence id="q" type="ushort"><values><value>5</value><value>6</value></values>'
+           '<kind kindtype="factoryparam"/></simplesequence>'
+           '<simplesequence id="r" type="ushort"><values><value>1</value></values>'
+           '<kind kindtype="factoryparam"/></simplesequence>'
+           '<simplesequence id="e" type="ushort"><kind kindtype="factoryparam"/></simplesequence>'
+           '</properties>')
+    spd = '<softpkg><propertyfile type="PRF"><localfile name="X.prf.xml"/></propertyfile></softpkg>'
+    ci = ET.fromstring('<componentinstantiation id="x"><componentproperties>'
+                       '<structref refid="s"><simpleref refid="s.a" value="2"/><simpleref refid="s.b" value="y"/></structref>'
+                       '<structref refid="c"><simpleref refid="c.a" value="9"/></structref>'
+                       '<simplesequenceref refid="q"><values><value>7</value></values></simplesequenceref>'
+                       '</componentproperties><componentfactoryref refid="f1"><componentfactoryproperties>'
+                       '<simplesequenceref refid="q"><values><value>8</value><value>9</value></values></simplesequenceref>'
+                       '</componentfactoryproperties></componentfactoryref></componentinstantiation>')
+    by_path = {"gen/sca/X.spd.xml": spd, "gen/sca/X.prf.xml": prf}
+    got = [(v["id"], v["kind"], v["value"], v["source"])
+           for v in platform_factory.qualifier_values(ci, "X.spd.xml", by_path)]
+    assert got == [("s", "struct", [("s.a", "2"), ("s.b", "y")], "componentproperties"),
+                   ("t", "struct", [("t.a", "1")], "PRF"),
+                   ("q", "sequence", ["8", "9"], "componentfactoryproperties"),
+                   ("r", "sequence", ["1"], "PRF")]
+
+
 @pytest.mark.parametrize("prop, expected", [
     ({"type": "u8", "value": 2, "range": {"min": 1, "max": 4}},
      {"other": "3", "outside": "5", "unreadable": "x", "wrong": "DOUBLE", "own": "OCTET", "image": "2"}),
@@ -328,7 +425,13 @@ def test_qualifier_values_follow_the_d1_precedence():
     ({"type": "string", "value": "ABC", "max_length": 3}, {"other": "yBC"}),
     ({"type": "string", "value": "yes", "max_length": 3}, {"other": "zes"}),
     ({"type": "string", "value": "", "max_length": 0}, {"other": None, "unreadable": "y"}),
-    ({"type": "u64", "value": 2 ** 64 - 1}, {"other": str(2 ** 64 - 2), "own": "ULONGLONG"}),
+    ({"type": "u64", "value": 2 ** 64 - 1}, {"other": str(2 ** 64 - 2), "own": "ULONGLONG", "prf": "ULONGLONG"}),
+    # SCA-LAST: the PRF's narrower type when it holds the value (u64 ulong, i64 long, i8 short)
+    ({"type": "u64", "value": 7}, {"own": "ULONGLONG", "prf": "ULONG"}),
+    ({"type": "i64", "value": -3}, {"own": "LONGLONG", "prf": "LONG"}),
+    ({"type": "i64", "value": -2 ** 40}, {"own": "LONGLONG", "prf": "LONGLONG"}),
+    ({"type": "i8", "value": -5}, {"own": "INT8", "prf": "SHORT"}),
+    ({"type": "u32", "value": 5}, {"own": "ULONG", "prf": "ULONG"}),
 ])
 def test_param_probe_values(prop, expected):
     probe = platform_factory.param_probe("c", {"id": "p", **prop})
@@ -349,10 +452,14 @@ def test_factoryparams_are_checked_by_the_factory(factoryparam_demo):
     assert code == 0 and result["status"] == "ok", "\n".join(lines[-60:])
     assert result["heap_violations"] == 0
     titles = [t for _n, t, ok in steps(lines) if ok]
-    passed = ", ".join(f"{p}={v} (componentfactoryproperties)" for p, v in PASSED)
+    shown = [f"{p}={v}" for p, v in PASSED[:4]] + ["cal={" + ", ".join(f"{m}={v}" for m, v in STRUCT_PASSED) + "}",
+                                                     "hops={" + ", ".join(SEQUENCE_PASSED) + "}"] \
+        + [f"{p}={v}" for p, v in PASSED[4:]]   # SCA-LAST: in PRF order, struct and sequence values too
+    passed = ", ".join(f"{v} (componentfactoryproperties)" for v in shown)
     assert f"factoryparam values the DeviceManager passed for radio: {passed}" in [line.strip() for line in lines]
     for prop, image, other, outside in (("band", "2", "3", "5"), ("profile", "ISM", "ISMx", "-"), ("trim", "0.5", "1.5", "-"),
-                                        ("agc", "true", "false", "-"), ("span", str(2 ** 40), str(2 ** 40 + 1), "-")):
+                                        ("agc", "true", "false", "-"), ("span", str(2 ** 40), str(2 ** 40 + 1), "-"),
+                                        ("depth", "7", "8", "-"), ("offset", "-3", "-2", "-")):
         assert (f"PlatformComponentFactory(apu_platform_component_factory).createComponent(radio) factoryparam "
                 f"{prop}={image}: refused {other} (other value), {outside} (out of range), unreadable, other CF type, "
                 f"undeclared; typed / DCD value: created already") in titles, prop
@@ -361,6 +468,20 @@ def test_factoryparams_are_checked_by_the_factory(factoryparam_demo):
     trace = [line.strip() for line in lines]
     assert "- createComponent band: invalid (factoryparam: outside the property's range)" in trace
     assert "- createComponent profile: invalid (factoryparam: longer than the property's max_length)" in trace
+    # SCA-LAST: u64 / i64 typed as the PRF declares them (ulong, long) are accepted; struct and sequence
+    # qualifiers (structref, simplesequenceref) are checked member by member, element by element
+    assert "factoryparam depth=7 typed as the PRF declares it (ulong): accepted" in trace
+    assert "factoryparam offset=-3 typed as the PRF declares it (long): accepted" in trace
+    assert ("PlatformComponentFactory(apu_platform_component_factory).createComponent(radio) structref "
+            "cal={cal.gain=3, cal.mode=AUTO}: refused cal.gain=4 (other value), a member missing, an unknown member, "
+            "other CF type; DCD value: created already") in titles
+    assert ("PlatformComponentFactory(apu_platform_component_factory).createComponent(radio) simplesequenceref "
+            "hops={5, 6}: refused first element 6 (other value), one element fewer, max_count + 1 elements, other CF "
+            "type; DCD value: created already") in titles
+    for why in ("a member of the struct is missing", "not a member of the struct",
+                "not the value the static image was built with (another number of elements)",
+                "more elements than the property's max_count"):
+        assert any(line.startswith("- createComponent ") and f"(factoryparam: {why})" in line for line in trace), why
 
 
 def test_a_dcd_value_the_image_does_not_hold_is_refused(factoryparam_demo):
@@ -382,5 +503,36 @@ def test_a_dcd_value_the_image_does_not_hold_is_refused(factoryparam_demo):
         assert any(t.startswith("DeviceManager(host_sim_apu).registerDevice(radio) -> REGISTER_ERROR") for t in failed), failed
         assert "reason: createComponent band: factoryparam: not the value the static image was built with " \
                "(runtime status: invalid)" in [line.strip() for line in lines]
+    finally:
+        cpp.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("old, new, why", [
+    ('{"radio", "cal", "cal.gain", "3"},', '{"radio", "cal", "cal.gain", "4"},',
+     "cal: factoryparam: not the value the static image was built with"),
+    ('{"radio", "cal", "cal.mode", "AUTO"},', '',
+     "cal: factoryparam: a member of the struct is missing"),
+    ('{"radio", "hops", nullptr, "6"},', '',
+     "hops: factoryparam: not the value the static image was built with (another number of elements)"),
+    # more elements than the storage generated for the DCD's values: passed without data, refused
+    ('{"radio", "hops", nullptr, "6"},', '{"radio", "hops", nullptr, "6"},\n    {"radio", "hops", nullptr, "7"},',
+     "hops: factoryparam: the value has another type than the property"),
+], ids=["struct_member_value", "struct_member_missing", "sequence_shorter", "sequence_beyond_storage"])
+def test_a_dcd_struct_or_sequence_value_the_image_does_not_hold_is_refused(factoryparam_demo, old, new, why):
+    """SCA-LAST: the DCD's structref / simplesequenceref values edited in the table read from it: the
+    factory refuses createComponent and registerDevice(radio) fails. Runs after the test above."""
+    cpp = factoryparam_demo["out"] / "gen" / "sca" / "framework" / "src" / "PlatformComponentFactory.cpp"
+    text = cpp.read_text(encoding="utf-8")
+    assert text.count(old) == 1
+    try:
+        cpp.write_text(text.replace(old, new), encoding="utf-8")
+        proc = subprocess.run(["cmake", "--build", str(factoryparam_demo["build"]), "--target", "sca_demo", "-j", "2"],
+                              capture_output=True, text=True, timeout=900)
+        assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+        code, lines, result = run_demo(factoryparam_demo["exe"])
+        assert code != 0 and result["status"] == "failed"
+        failed = [t for _n, t, ok in steps(lines) if not ok]
+        assert any(t.startswith("DeviceManager(host_sim_apu).registerDevice(radio) -> REGISTER_ERROR") for t in failed), failed
+        assert f"reason: createComponent {why} (runtime status: invalid)" in [line.strip() for line in lines]
     finally:
         cpp.write_text(text, encoding="utf-8")

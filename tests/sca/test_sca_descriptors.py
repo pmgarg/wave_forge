@@ -31,6 +31,7 @@ CF_BASE = ["IDL:CF/ComponentIdentifier:1.0", "IDL:CF/LifeCycle:1.0", "IDL:CF/Con
 CF_DEVICE = ["IDL:CF/DeviceAttributes:1.0", "IDL:CF/AdministratableInterface:1.0", "IDL:CF/CapacityManagement:1.0"]
 MATCH_PROPERTY = "wf.instance"   # SCA-FINAL (S-06): no longer written anywhere
 USERS_CAPACITY = "wf.users"       # SCA-FINAL (S-06): the runtime's built-in capacity (WF_USERS_CAPACITY_ID)
+USERS_ALLOCATED = "wf.users.allocated"   # SCA-LAST: what is allocated of it, returned by query
 CAPACITY_TYPES = ("u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64")
 
 
@@ -364,7 +365,7 @@ def test_prf_has_each_property_once_with_type_mode_kinds_and_default(any_ir, any
         ids = [n.get("id") for n in top]
         expected = [p["id"] for p in comp["properties"]]
         if needs_users_capacity(comp):
-            expected.append(USERS_CAPACITY)
+            expected += [USERS_CAPACITY, USERS_ALLOCATED]   # SCA-LAST: and what is allocated of it
         assert MATCH_PROPERTY not in ids
         assert ids == expected
         for prop, node in zip(comp["properties"], top):

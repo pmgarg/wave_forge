@@ -26,6 +26,14 @@
  *    It is held until air + loopback_delay_ns and then returned on rx0 with time_ns set to
  *    that time and flag 4 (time valid). A block that arrives after its air time is a
  *    transmit underflow: discarded, counted and reported.
+ *  - Receive packets (TS-0008 §3.1.8.1.8, §3.1.10): a released block of count samples goes out
+ *    on rx0 as count / L packets of L samples and one of the remainder, L being
+ *    rx_packet_length (rx_packets.set_length, 1..256, default 256: one packet per block).
+ *    Packet k starts at burst sample first_sample + k*L and is stamped at its own receive time;
+ *    flag 1 stays on the first packet, flag 2 on the last, which also gets flag 8 (last packet
+ *    of the block). The length is read when a block is released, so a new length applies from
+ *    the next block; a reset keeps it. TS-0008 latches it when a receive burst is created
+ *    (§2.3.2.1.3); receive bursts do not gate the loopback data of this model, so it cannot.
  *  - Channel state machine per direction and channel: IDLE, TUNING, PROCESSING (inside
  *    OPERATING) and RESETTING. A reset (mgmt.reset or the error policy) aborts the bursts of
  *    the channels, which stay RESETTING for reset_duration_ns; creation on them is refused
@@ -59,6 +67,7 @@
 #define XCVR_FLAG_BURST_START 0x01u
 #define XCVR_FLAG_BURST_END 0x02u
 #define XCVR_FLAG_TIME_VALID 0x04u
+#define XCVR_FLAG_LAST_PACKET 0x08u   /* receive: the last packet of a released block */
 
 #define XCVR_WHEN_NOW 0u
 #define XCVR_WHEN_RELATIVE 1u
@@ -293,6 +302,7 @@ static inline void xcvr_publish_counters(Transceiver *self)
     Transceiver_set_strobe_timeouts(self, s->strobe_timeouts);
     Transceiver_set_policy_actions(self, s->policy_actions);
     Transceiver_set_agc_changes(self, s->agc_changes);
+    Transceiver_set_rx_packet_length(self, s->rx_packet_length);
 }
 
 static inline void xcvr_error(Transceiver *self, uint16_t code, uint8_t mask, uint32_t burst_id, uint64_t time_ns,
@@ -555,6 +565,7 @@ static inline wf_status xcvr_initialize(Transceiver *self)
     Transceiver_state *s = Transceiver_state_of(self);
     memset(s, 0, sizeof *s);
     s->sample_rate_hz = XCVR_DEFAULT_RATE_HZ;
+    s->rx_packet_length = XCVR_BLOCK_MAX_SAMPLES;
     xcvr_publish_counters(self);
     return WF_OK;
 }
@@ -626,6 +637,56 @@ static inline uint32_t xcvr_strobe(Transceiver *self, uint8_t mask, uint64_t t, 
         scheduled++;
     }
     return scheduled;
+}
+
+/* ---- receive packets ------------------------------------------------------------------ */
+/* Deliver a released block on rx0 as packets of rx_packet_length samples (see the top of this
+ * file). The AGC measures the whole block once, with the first packet. When rx0 refuses a
+ * packet, the rest of the block is lost: one overflow, whose detail is the number of packets
+ * lost. When rx0 is not connected nothing is delivered and nothing counts as lost. */
+static inline void xcvr_deliver(Transceiver *self, const xcvr_hold *h, uint64_t now)
+{
+    Transceiver_state *s = Transceiver_state_of(self);
+    const XcvrSampleBlock *blk = &h->block;
+    const uint8_t ch = blk->channel;
+    const uint32_t len = s->rx_packet_length;   /* read at release: a new length applies from the next block */
+    const uint32_t count = blk->count;
+    const uint32_t packets = (count + len - 1u) / len;
+    for (uint32_t k = 0; k < packets; k++) {
+        const uint32_t off = k * len;
+        const uint32_t n = count - off < len ? count - off : len;
+        const bool last = k + 1u == packets;
+        XcvrSampleBlock *out = NULL;
+        const wf_status st = Transceiver_rx0_loan(self, &out);
+        if (st == WF_UNAVAILABLE) {
+            return;   /* rx0 not connected: nothing is delivered, nothing is lost */
+        }
+        bool sent = false;
+        if (st == WF_OK) {
+            memset(out, 0, sizeof *out);   /* the I/Q pairs after count are zero */
+            out->channel = ch;
+            out->burst_id = blk->burst_id;
+            out->block_seq = blk->block_seq;
+            out->first_sample = blk->first_sample + off;
+            /* base + sample index / rate: for k = 0 this is the block's release time */
+            out->time_ns = h->base_ns + xcvr_samples_ns(out->first_sample, h->rate_hz);
+            out->count = (uint16_t)n;
+            out->flags = (uint8_t)(XCVR_FLAG_TIME_VALID | (k == 0u ? (blk->flags & XCVR_FLAG_BURST_START) : 0u) |
+                                   (last ? ((blk->flags & XCVR_FLAG_BURST_END) | XCVR_FLAG_LAST_PACKET) : 0u));
+            memcpy(out->iq, &blk->iq[2u * off], 2u * n * sizeof out->iq[0]);
+            if (k == 0u) {
+                xcvr_agc(self, ch, blk, h->release_ns);
+            }
+            sent = Transceiver_rx0_commit(self, out) == WF_OK;
+        }
+        if (!sent) {
+            s->rx_overflows++;
+            xcvr_error(self, XCVR_ERR_OVERFLOW, (uint8_t)(1u << ch), h->burst_id, h->release_ns, packets - k);
+            xcvr_react(self, XCVR_ERR_OVERFLOW, h->burst_id, 1u, (uint8_t)(1u << ch), now);
+            return;
+        }
+    }
+    s->rx_blocks++;
 }
 
 /* ---- the gate: time moves forward --------------------------------------------------- */
@@ -707,33 +768,12 @@ static inline void xcvr_service(Transceiver *self, uint64_t now)
         if (next == NULL) {
             break;
         }
-        const uint8_t ch = next->block.channel;
         s->tx_blocks++;
-        next->used = false;
-        if (ch >= xcvr_channels(self, 1u)) {
+        next->used = false;   /* the slot is free; its contents stay valid for the delivery */
+        if (next->block.channel >= xcvr_channels(self, 1u)) {
             continue;   /* no receive channel of that number: on air, not returned */
         }
-        XcvrSampleBlock *out = NULL;
-        wf_status st = Transceiver_rx0_loan(self, &out);
-        bool overflow = false;
-        if (st == WF_OK) {
-            memcpy(out, &next->block, sizeof *out);
-            out->time_ns = next->release_ns;
-            out->flags = (uint8_t)(out->flags | XCVR_FLAG_TIME_VALID);
-            xcvr_agc(self, ch, out, next->release_ns);
-            if (Transceiver_rx0_commit(self, out) == WF_OK) {
-                s->rx_blocks++;
-            } else {
-                overflow = true;
-            }
-        } else if (st != WF_UNAVAILABLE) {
-            overflow = true;
-        }
-        if (overflow) {
-            s->rx_overflows++;
-            xcvr_error(self, XCVR_ERR_OVERFLOW, (uint8_t)(1u << ch), next->burst_id, next->release_ns, 1u);
-            xcvr_react(self, XCVR_ERR_OVERFLOW, next->burst_id, 1u, (uint8_t)(1u << ch), now);
-        }
+        xcvr_deliver(self, next, now);
     }
     xcvr_publish_counters(self);
 }
@@ -847,6 +887,8 @@ static inline void xcvr_on_tx(Transceiver *self, const XcvrSampleBlock *blk)
                 slot->burst_id = blk->burst_id;
                 slot->air_ns = air;
                 slot->release_ns = air + Transceiver_get_loopback_delay_ns(self);
+                slot->base_ns = b->start_ns + Transceiver_get_loopback_delay_ns(self);
+                slot->rate_hz = b->rate_hz;
                 memcpy(&slot->block, blk, sizeof slot->block);
                 slot->block.flags = (uint8_t)(blk->flags & (XCVR_FLAG_BURST_START | XCVR_FLAG_BURST_END));
                 if (blk->first_sample == 0u) {
@@ -1142,11 +1184,37 @@ static inline void xcvr_on_time(Transceiver *self, const XcvrTimeQuery *req)
     (void)Transceiver_time_call_reply_send(self, &r);
 }
 
+/* rx_packets.set_length (TS-0008 setRxPacketsLength): the length of the receive packets, from
+ * the next block released on rx0. A length outside 1..256 is refused: error 8 (detail 0), status
+ * -1. The reply carries the length in force either way. */
+static inline void xcvr_packet_length_ack(Transceiver *self, int32_t status)
+{
+    XcvrRxPacketAck ack;
+    memset(&ack, 0, sizeof ack);
+    ack.status = status;
+    ack.length = Transceiver_state_of(self)->rx_packet_length;
+    (void)Transceiver_rx_packets_set_length_reply_send(self, &ack);
+}
+
+static inline void xcvr_on_set_packet_length(Transceiver *self, const XcvrRxPacketLength *req)
+{
+    Transceiver_state *s = Transceiver_state_of(self);
+    if (req->length < 1u || req->length > XCVR_BLOCK_MAX_SAMPLES) {   /* also refused by the generated check */
+        xcvr_error(self, XCVR_ERR_BAD_PARAM, 0u, 0u, xcvr_now(self), 0u);
+        xcvr_packet_length_ack(self, XCVR_ST_BAD_PARAM);
+    } else {
+        s->rx_packet_length = req->length;
+        xcvr_packet_length_ack(self, XCVR_ST_OK);
+    }
+    xcvr_publish_counters(self);
+}
+
 /* ---- messages outside their declared field ranges ------------------------------------ */
 /* The generated receive shim checks the field ranges declared in the model (channel, count,
- * direction, when, channel_mask, preset, apply, sample_rate_hz, which) before on_<port>; a
- * message outside them arrives here instead. It is reported as error 8 (bad parameter) and every
- * request is still answered: status -1 for create and tune, valid false for a time query. */
+ * direction, when, channel_mask, preset, apply, sample_rate_hz, which, length) before on_<port>;
+ * a message outside them arrives here instead. It is reported as error 8 (bad parameter) and
+ * every request is still answered: status -1 for create, tune and set_length (with the length in
+ * force), valid false for a time query. */
 static inline void xcvr_out_of_range(Transceiver *self, const char *field, uint8_t mask, uint32_t burst_id)
 {
     wf_log("%s: message field '%s' outside its declared range", Transceiver_instance_id(self), field);
@@ -1196,6 +1264,15 @@ static inline void xcvr_on_time_out_of_range(Transceiver *self, const XcvrTimeQu
     r.uncertainty_ns = Transceiver_get_time_uncertainty_ns(self);
     r.valid = false;   /* no such time */
     (void)Transceiver_time_call_reply_send(self, &r);
+}
+
+static inline void xcvr_on_set_packet_length_out_of_range(Transceiver *self, const XcvrRxPacketLength *req,
+                                                          const char *field)
+{
+    (void)req;
+    xcvr_out_of_range(self, field, 0u, 0u);
+    xcvr_packet_length_ack(self, XCVR_ST_BAD_PARAM);
+    xcvr_publish_counters(self);
 }
 
 #endif /* TRANSCEIVER_LOGIC_H */

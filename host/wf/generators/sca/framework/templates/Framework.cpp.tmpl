@@ -14,6 +14,7 @@
 #include "wf_sca/EventConnections.hpp"   // SCA-REST hook: event-channel connections (SCA88, SCA89)
 #include "wf_sca/PlatformDeployment.hpp"   // SCA-REST hook: platform devices, execute parameters (SCA442)
 #include "wf_sca/PlatformComponentFactory.hpp"   // SCA-REST hook: PlatformComponentFactory (SCA449, SCA438)
+#include "wf_sca/ExecOptions.hpp"   // SCA-LAST hook: SPD stacksize / priority as execute options (SCA75)
 
 #include <cstring>
 
@@ -1061,6 +1062,17 @@ CF::FrameworkStatus ApplicationFactory::create(
             return refuse(CF::FrameworkStatus::CREATE_APPLICATION_ERROR, "allocateCapacity", entry.device,
                           st == WF_OK ? WF_EXHAUSTED : st,
                           "the device could not provide the capacity the application needs");
+        }
+    }
+
+    {   // SCA-LAST hook: each application component's SPD stacksize and priority as its execute
+        // options, set on its execution contexts before step 6 creates the threads (SCA75)
+        const char *failed = nullptr;
+        const wf_status st = execopts::applyApplicationSpd(*node_, *app, failed);
+        if (st != WF_OK) {
+            (void)a.teardown();
+            return refuse(CF::FrameworkStatus::CREATE_APPLICATION_ERROR, "executeOptions", failed, st,
+                          execopts::refusal(st));
         }
     }
 

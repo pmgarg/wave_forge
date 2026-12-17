@@ -17,7 +17,9 @@ typedef struct {
     uint32_t length;          /* samples */
     uint32_t blocks_total;
     uint32_t blocks_sent;
-    uint32_t blocks_rx;
+    uint32_t blocks_rx;       /* blocks back complete (their last packet, flag 8) */
+    uint32_t packets_rx;
+    uint32_t packet_len;      /* receive packet length in force for this burst (XCVR-LAST) */
     uint64_t planned_start_ns;
 } app_burst;
 
@@ -52,6 +54,14 @@ typedef struct {
     uint32_t unexpected;      /* replies, errors or events that should not have happened */
     uint32_t stamp_errors;
     uint32_t rx_blocks;
+    uint32_t rx_packets;
+    /* XCVR-LAST, the packet phase: rx_packets.set_length(100), a refused set_length(0), then a
+     * burst whose blocks come back as packets of 100, 100 and 56 samples. */
+    bool pkt_len_set;         /* set_length(100) answered with status 0 and length 100 */
+    bool pkt_refused_ack;     /* set_length(0) answered with status -1 and the length 100 in force */
+    bool pkt_refused_error;   /* ... and reported as error 8 */
+    bool pkt_stop_seen;       /* the stop event of the packet burst */
+    bool packets_ok;          /* the packet phase passed */
     uint32_t underflows;
     uint32_t accepted;
     uint32_t refused_late;

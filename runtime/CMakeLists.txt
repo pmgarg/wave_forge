@@ -149,6 +149,9 @@ if(EXISTS "${WF_FREERTOS_DIR}/tasks.c" AND EXISTS "${WF_FREERTOS_DIR}/portable/T
     add_library(wf_platform_freertos_sim INTERFACE)
     target_sources(wf_platform_freertos_sim INTERFACE $<TARGET_OBJECTS:wf_platform_freertos_sim_obj>)
     target_link_libraries(wf_platform_freertos_sim INTERFACE wf_runtime wf_freertos_kernel Threads::Threads)
+elseif(WF_FREERTOS_DIR STREQUAL "")
+    # DEMO-AUDIT: a deployment without an RTOS domain sets no kernel; say so instead of "not found in ;".
+    message(STATUS "WaveForge runtime: no FreeRTOS kernel needed by this deployment")
 else()
     message(STATUS "WaveForge runtime: FreeRTOS kernel not found in ${WF_FREERTOS_DIR}; "
                    "run third_party/fetch_freertos.sh to enable wf_platform_freertos_sim")

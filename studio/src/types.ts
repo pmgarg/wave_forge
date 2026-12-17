@@ -123,7 +123,7 @@ export interface SeededLogic { component: string; source: string; files: string[
 export interface GenerateResponse {
   ok: boolean; deployment?: string; out?: string; user_dir?: string; diagnostics: Diagnostic[]; message?: string;
   conflict?: string; board_qualification?: Qualification; seeded?: SeededLogic[];
-  summary?: { written: string[]; kept_user_files: string[]; removed: string[]; orphan_user_files: string[]; backends: string[] };
+  summary?: { written: string[]; kept_user_files: string[]; removed: string[]; orphan_user_files: string[]; backends: string[]; backends_with_files?: string[] };
 }
 export interface JobResponse {
   available: boolean; message?: string; exit_code?: number | null; timed_out?: boolean; duration_s?: number;

@@ -350,6 +350,16 @@ static const wf_port_entry app_ports[] = {
 };
 {% endif %}
 
+{% if p.contexts %}
+/* SCA-LAST: the components' execution contexts, named "<instance>.<context>", for the execute
+ * options STACK_SIZE and PRIORITY (wf_app_set_exec_options). The I/O context is the process's own. */
+static wf_context *const app_contexts[] = {
+{% for c in p.contexts %}
+    &{{ c.var }},
+{% endfor %}
+};
+
+{% endif %}
 wf_app wf_assembly_app = {
     .name = WF_MODEL_ID "." WF_PROCESS_ID,
     .components = app_components,
@@ -362,6 +372,10 @@ wf_app wf_assembly_app = {
 {% if p.ports %}
     .ports = app_ports,   /* FIX-SCA S-08 */
     .port_count = (uint32_t)COUNT_OF(app_ports),
+{% endif %}
+{% if p.contexts %}
+    .contexts = app_contexts,   /* SCA-LAST */
+    .context_count = (uint32_t)COUNT_OF(app_contexts),
 {% endif %}
 };
 {% if p.other_instances %}

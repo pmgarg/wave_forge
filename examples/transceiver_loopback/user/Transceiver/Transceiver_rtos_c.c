@@ -105,6 +105,11 @@ void Transceiver_on_time_call(Transceiver *self, const XcvrTimeQuery *msg)
     xcvr_on_time(self, msg);
 }
 
+void Transceiver_on_rx_packets_set_length(Transceiver *self, const XcvrRxPacketLength *msg)
+{
+    xcvr_on_set_packet_length(self, msg);
+}
+
 /* Messages outside the field ranges declared in the model: the generated code calls these
  * instead of the handlers above (see "messages outside their declared field ranges" in
  * Transceiver_logic.h). */
@@ -136,4 +141,10 @@ void Transceiver_on_mgmt_strobe_out_of_range(Transceiver *self, const XcvrStrobe
 void Transceiver_on_time_call_out_of_range(Transceiver *self, const XcvrTimeQuery *msg, const char *field)
 {
     xcvr_on_time_out_of_range(self, msg, field);
+}
+
+void Transceiver_on_rx_packets_set_length_out_of_range(Transceiver *self, const XcvrRxPacketLength *msg,
+                                                        const char *field)
+{
+    xcvr_on_set_packet_length_out_of_range(self, msg, field);
 }

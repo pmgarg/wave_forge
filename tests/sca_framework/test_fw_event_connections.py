@@ -43,6 +43,7 @@ def variant(root: Path, channels: dict[str, str] | None = None, edit=None) -> Pa
     model["standard"] = json.loads(SHOWCASE_MODEL.read_text(encoding="utf-8"))["standard"]
     channels = {"c_events": NEW_CHANNEL, "c_errors": "IDM_Channel"} if channels is None else channels
     for conn in model["assembly"]["connections"]:
+        conn.pop("event_channel", None)   # XCVR-LAST: the example routes c_events itself; start from none
         if conn["id"] in channels:
             conn["event_channel"] = channels[conn["id"]]
     if edit is not None:
@@ -245,3 +246,63 @@ def test_generated_connect_code_failure_and_edge_cases(built, tmp_path):
     assert proc.returncode == 0 and not failed, "\n".join(failed) or proc.stdout[-3000:]
     result = json.loads(proc.stdout.splitlines()[-1][len("EVENT_CHECK_RESULT "):])
     assert result["failed"] == 0 and result["checks"] >= 20
+
+
+# --------------------------------------------------------------------------- XCVR-LAST: the example itself
+# examples/transceiver_loopback has standard "sca" (lightweight) and routes c_events through
+# XcvrEventChannel; c_errors and c_gain stay point-to-point. The channel connection is made and
+# broken by the facade (a push through it reaches the application's consumer); the transceiver's
+# event messages travel on the c_events transport in every build.
+
+def test_the_example_routes_c_events_through_its_channel():
+    model = json.loads((XCVR / "model.json").read_text(encoding="utf-8"))
+    assert model["standard"] == {"name": "sca", "version": "4.1", "profile": "lightweight"}
+    routed = {c["id"]: c["event_channel"] for c in model["assembly"]["connections"] if "event_channel" in c}
+    assert routed == {"c_events": NEW_CHANNEL}
+    files = plan(XCVR / "model.json")
+    sad, dcd = connects(one(files, ".sad.xml")), connects(one(files, ".dcd.xml"))
+    assert "c_events" not in sad and {"c_errors", "c_gain"} <= set(sad)
+    consumer = sad["c_events.consumer"]
+    finder = consumer.find("usesport").find("domainfinder")
+    assert finder.get("type") == "eventchannel" and finder.get("name") == NEW_CHANNEL
+    assert consumer.find("providesport").findtext("identifier") == "events"
+    assert consumer.find("providesport").find("componentinstantiationref").get("refid") == "app"
+    supplier = dcd["c_events.supplier"]
+    assert supplier.find("usesport").findtext("identifier") == "events"
+    assert supplier.find("usesport").find("componentinstantiationref").get("refid") == "xcvr"
+    assert supplier.find("providesport").find("domainfinder").get("name") == NEW_CHANNEL
+    halves = [i for i in list(sad) + list(dcd) if i.endswith((".supplier", ".consumer"))]
+    assert sorted(halves) == ["c_events.consumer", "c_events.supplier"]
+
+
+@pytest.fixture(scope="module")
+def built_example(tmp_path_factory):
+    return build_demo(tmp_path_factory.mktemp("ev_example"), XCVR / "model.json", "host_linux", strict=True)
+
+
+def test_the_example_demo_pushes_through_its_channel(built_example):
+    code, lines, result = run_demo(built_example["exe"])
+    assert code == 0 and result["status"] == "ok" and result["heap_violations"] == 0, "\n".join(lines[-40:])
+    titles = [t for _n, t, ok in steps(lines) if ok]
+    made = [t for t in titles if t.startswith("create: 2 event-channel connection(s)")]
+    assert made and "1 channel(s) created" in made[0] and "push reached 1/1 consumer(s)" in made[0], titles
+    assert any(t.startswith("releaseObject: the event-channel connections of create() are broken") for t in titles)
+    text = "\n".join(lines)
+    assert f"c_events.consumer: PushConsumer app.events <- {NEW_CHANNEL} (channel created by create(), SCA89)" in text
+    assert f"c_events.supplier: PushSupplier xcvr.events -> {NEW_CHANNEL}" in text
+
+
+def test_wf_run_sca_of_the_example_delivers_the_transceiver_events(built_example):
+    """`wf run --sca` (the facade starts the application): the application sees the transceiver's events
+    and passes all of its checks, the receive packets included."""
+    from fw_support import wf
+    proc = wf("run", built_example["out"], "--sca", "--json", timeout=300)
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    report = json.loads(proc.stdout)
+    assert report["ok"], json.dumps(report)[:3000]
+    (res,) = [p["result"] for p in report["processes"].values() if p["result"] and "sca" in p["result"]]
+    assert res["status"] == "ok" and res["heap_violations"] == 0
+    app, xcvr = res["instances"]["app"]["properties"], res["instances"]["xcvr"]["properties"]
+    assert app["done"] is True and app["events_seen"] > 0 and app["state_events_seen"] > 0
+    assert app["strobed_ok"] is True and app["packets_ok"] is True and app["stamp_errors"] == 0
+    assert xcvr["rx_packet_length"] == 100 and xcvr["rx_overflows"] == 0

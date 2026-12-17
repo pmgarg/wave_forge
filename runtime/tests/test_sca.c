@@ -971,13 +971,23 @@ static void test_users_capacity(void)
     CHECK_ST(wf_app_allocate_capacity(&g_app, "dev", WF_USERS_CAPACITY_ID, 1u), WF_OK);
     CHECK_EQ(wf_app_usage_state(&g_app, "dev"), WF_USAGE_ACTIVE);
     CHECK_EQ(g_comp[0].capacity_used[1], 1u);   /* the slot after the one allocation property */
+    uint64_t used = 9u;   /* SCA-LAST: what is allocated, read back */
+    CHECK_ST(wf_app_capacity_used(&g_app, "dev", WF_USERS_CAPACITY_ID, &used), WF_OK);
+    CHECK_EQ(used, 1u);
+    CHECK_ST(wf_app_capacity_used(&g_app, "dev", "name", &used), WF_INVALID);   /* not an integer */
+    CHECK_ST(wf_app_capacity_used(&g_app, "modem", WF_USERS_CAPACITY_ID, &used), WF_INVALID);
+    CHECK_ST(wf_app_capacity_used(&g_app, "dev", WF_USERS_CAPACITY_ID, NULL), WF_INVALID);
     CHECK_ST(wf_app_allocate_capacity(&g_app, "dev", WF_USERS_CAPACITY_ID, 2u), WF_ERR_CAPACITY);   /* 2 users */
     CHECK_ST(wf_app_allocate_capacity(&g_app, "dev", WF_USERS_CAPACITY_ID, 1u), WF_OK);
+    CHECK_ST(wf_app_capacity_used(&g_app, "dev", WF_USERS_CAPACITY_ID, &used), WF_OK);
+    CHECK_EQ(used, 2u);
     CHECK_EQ(wf_app_usage_state(&g_app, "dev"), WF_USAGE_BUSY);
     CHECK_ST(wf_app_set_admin_state(&g_app, "dev", WF_ADMIN_LOCKED), WF_OK);
     CHECK_EQ(wf_app_admin_state(&g_app, "dev"), WF_ADMIN_SHUTTING_DOWN);
     CHECK_ST(wf_app_deallocate_capacity(&g_app, "dev", WF_USERS_CAPACITY_ID, 3u), WF_ERR_CAPACITY);
     CHECK_ST(wf_app_deallocate_capacity(&g_app, "dev", WF_USERS_CAPACITY_ID, 2u), WF_OK);
+    CHECK_ST(wf_app_capacity_used(&g_app, "dev", WF_USERS_CAPACITY_ID, &used), WF_OK);   /* SCA-LAST */
+    CHECK_EQ(used, 0u);
     CHECK_EQ(wf_app_admin_state(&g_app, "dev"), WF_ADMIN_LOCKED);
     CHECK_EQ(wf_app_usage_state(&g_app, "dev"), WF_USAGE_IDLE);
     /* no connection: no capacity */
@@ -985,6 +995,120 @@ static void test_users_capacity(void)
     CHECK_ST(wf_app_set_admin_state(&g_app, "dev", WF_ADMIN_UNLOCKED), WF_OK);
     CHECK_ST(wf_app_allocate_capacity(&g_app, "dev", WF_USERS_CAPACITY_ID, 1u), WF_ERR_CAPACITY);
     CHECK_ST(wf_app_release(&g_app), WF_OK);
+}
+
+/* SCA-LAST: STACK_SIZE / PRIORITY execute options on an instance's contexts before they start. */
+static wf_event g_xq[4][4];
+static WF_ALIGNAS(16) uint8_t g_xstack[8192];
+static wf_context g_xctx[4];
+
+static void xsched(int i, uint32_t *stack, uint32_t *priority)
+{
+    wf_context_sched s;
+    CHECK_ST(wf_context_get_sched(&g_xctx[i], &s), WF_OK);
+    *stack = s.requested_stack_bytes;
+    *priority = s.requested_priority;
+}
+
+static void x_handler(void *instance, void *msg, uint64_t arg) { (void)instance; (void)msg; (void)arg; }
+
+static void test_exec_options(void)
+{
+    reset_app();
+    const wf_context_config cfg[4] = {
+        { .name = "dev.a", .priority = 50u, .stack_bytes = 65536u, .queue_storage = g_xq[0], .queue_capacity = 4u },
+        { .name = "dev.b", .priority = 40u, .stack_bytes = 32768u, .queue_storage = g_xq[1], .queue_capacity = 4u },
+        { .name = "devx.c", .priority = 10u, .stack_bytes = 8192u, .queue_storage = g_xq[2], .queue_capacity = 4u },
+        /* static stack storage of 8192 bytes, as on an RTOS */
+        { .name = "ctl.s", .priority = 20u, .stack_bytes = 8192u, .stack = g_xstack, .queue_storage = g_xq[3],
+          .queue_capacity = 4u },
+    };
+    static wf_context *const table[4] = { &g_xctx[0], &g_xctx[1], &g_xctx[2], &g_xctx[3] };
+    for (int i = 0; i < 4; i++) {
+        CHECK_ST(wf_context_init(&g_xctx[i], &cfg[i]), WF_OK);
+    }
+    g_app.contexts = table;
+    g_app.context_count = 4u;
+    uint32_t stack = 0u, priority = 0u;
+    wf_exec_options got;
+    CHECK_ST(wf_app_exec_options(&g_app, "dev", &got), WF_OK);   /* what the SPD describes */
+    CHECK(got.set_stack && got.stack_bytes == 65536u && got.set_priority && got.priority == 50u);
+    CHECK_ST(wf_app_exec_options(&g_app, "nobody", &got), WF_INVALID);
+    CHECK_ST(wf_app_exec_options(&g_app, "modem", &got), WF_UNAVAILABLE);   /* "devx.c" is not modem's or dev's */
+    CHECK_ST(wf_app_exec_options(&g_app, "dev", NULL), WF_INVALID);
+
+    /* the SPD's own values change nothing */
+    wf_exec_options o = { .set_stack = true, .stack_bytes = 65536u, .set_priority = true, .priority = 50u };
+    CHECK_ST(wf_app_set_exec_options(&g_app, "dev", &o), WF_OK);
+    xsched(0, &stack, &priority);
+    CHECK(stack == 65536u && priority == 50u);
+    xsched(1, &stack, &priority);
+    CHECK(stack == 32768u && priority == 40u);
+    /* PRIORITY moves the highest, the others keep their distance; STACK_SIZE scales */
+    o = (wf_exec_options){ .set_stack = true, .stack_bytes = 131072u, .set_priority = true, .priority = 60u };
+    CHECK_ST(wf_app_set_exec_options(&g_app, "dev", &o), WF_OK);
+    xsched(0, &stack, &priority);
+    CHECK(stack == 131072u && priority == 60u);
+    xsched(1, &stack, &priority);
+    CHECK(stack == 65536u && priority == 50u);
+    xsched(2, &stack, &priority);
+    CHECK(stack == 8192u && priority == 10u);   /* another instance's context: untouched */
+    /* only one of them */
+    o = (wf_exec_options){ .set_priority = true, .priority = 55u };
+    CHECK_ST(wf_app_set_exec_options(&g_app, "dev", &o), WF_OK);
+    xsched(1, &stack, &priority);
+    CHECK(stack == 65536u && priority == 45u);
+    /* refused, nothing changed: out of the model limits, or a context would leave them */
+    o = (wf_exec_options){ .set_priority = true, .priority = 100u };
+    CHECK_ST(wf_app_set_exec_options(&g_app, "dev", &o), WF_INVALID);
+    o = (wf_exec_options){ .set_priority = true, .priority = 5u };   /* dev.b would be -5 */
+    CHECK_ST(wf_app_set_exec_options(&g_app, "dev", &o), WF_INVALID);
+    o = (wf_exec_options){ .set_stack = true, .stack_bytes = 512u };
+    CHECK_ST(wf_app_set_exec_options(&g_app, "dev", &o), WF_INVALID);
+    o = (wf_exec_options){ .set_stack = true, .stack_bytes = WF_CONTEXT_STACK_MAX + 1u };
+    CHECK_ST(wf_app_set_exec_options(&g_app, "dev", &o), WF_INVALID);
+    o = (wf_exec_options){ .set_stack = true, .stack_bytes = 1024u, .set_priority = true, .priority = 99u };   /* b: 512 */
+    CHECK_ST(wf_app_set_exec_options(&g_app, "dev", &o), WF_INVALID);
+    xsched(0, &stack, &priority);
+    CHECK(stack == 131072u && priority == 55u);
+    xsched(1, &stack, &priority);
+    CHECK(stack == 65536u && priority == 45u);
+    CHECK_ST(wf_app_set_exec_options(&g_app, "dev", NULL), WF_INVALID);
+    CHECK_ST(wf_app_set_exec_options(&g_app, "nobody", &o), WF_INVALID);
+    o = (wf_exec_options){ .set_priority = true, .priority = 30u };
+    CHECK_ST(wf_app_set_exec_options(&g_app, "modem", &o), WF_UNAVAILABLE);
+    /* static stack storage: smaller fits, larger does not (no heap to grow it) */
+    o = (wf_exec_options){ .set_stack = true, .stack_bytes = 16384u };
+    CHECK_ST(wf_app_set_exec_options(&g_app, "ctl", &o), WF_TOO_SMALL);
+    o = (wf_exec_options){ .set_stack = true, .stack_bytes = 4096u, .set_priority = true, .priority = 30u };
+    CHECK_ST(wf_app_set_exec_options(&g_app, "ctl", &o), WF_OK);
+    xsched(3, &stack, &priority);
+    CHECK(stack == 4096u && priority == 30u);
+    /* direct calls */
+    CHECK(strcmp(wf_context_name(&g_xctx[3]), "ctl.s") == 0);
+    CHECK(wf_context_name(NULL) == NULL);
+    CHECK_ST(wf_context_set_exec(NULL, 4096u, 1u), WF_INVALID);
+    CHECK_ST(wf_context_set_exec(&g_xctx[2], 4096u, 100u), WF_INVALID);
+    CHECK_ST(wf_context_set_exec(&g_xctx[2], 1023u, 1u), WF_INVALID);
+    CHECK_ST(wf_context_set_exec(&g_xctx[2], 16384u, 12u), WF_OK);
+    /* once its thread exists the image runs: refused, nothing changed */
+    CHECK_ST(wf_context_start(&g_xctx[2]), WF_OK);
+    CHECK_ST(wf_context_set_exec(&g_xctx[2], 32768u, 13u), WF_STATE);
+    wf_context_sched s;
+    CHECK_ST(wf_context_get_sched(&g_xctx[2], &s), WF_OK);
+    CHECK(s.started && s.requested_stack_bytes == 16384u && s.requested_priority == 12u);
+    o = (wf_exec_options){ .set_priority = true, .priority = 11u };
+    CHECK_ST(wf_app_set_exec_options(&g_app, "devx", &o), WF_INVALID);   /* not a component of the app */
+    CHECK_ST(wf_context_start(&g_xctx[0]), WF_OK);
+    o = (wf_exec_options){ .set_priority = true, .priority = 50u };
+    CHECK_ST(wf_app_set_exec_options(&g_app, "dev", &o), WF_STATE);   /* dev.a runs: dev.b unchanged too */
+    xsched(1, &stack, &priority);
+    CHECK(stack == 65536u && priority == 45u);
+    wf_event ev = { .fn = x_handler };
+    CHECK_ST(wf_context_post(&g_xctx[0], &ev), WF_OK);
+    CHECK_ST(wf_context_stop(&g_xctx[0], 1000000u), WF_OK);
+    CHECK_ST(wf_context_stop(&g_xctx[2], 1000000u), WF_OK);
+    CHECK_ST(wf_context_set_exec(&g_xctx[0], 65536u, 50u), WF_STATE);   /* stopped: it has run */
 }
 
 static void test_capacity_limits(void)
@@ -1117,6 +1241,7 @@ int wf_main(int argc, char **argv)
     RUN(test_capacity);
     RUN(test_capacity_limits);
     RUN(test_users_capacity);   /* SCA-FINAL */
+    RUN(test_exec_options);     /* SCA-LAST */
     RUN(test_capacity_concurrent);
     wf_runtime_shutdown();
     return wf_test_finish("test_sca");

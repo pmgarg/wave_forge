@@ -123,6 +123,12 @@ def test_a_device_without_a_capacity_is_named_by_the_built_in_users_capacity(hel
     users = next(s for s in prf.findall("simple") if s.get("id") == "wf.users")
     assert users.get("type") == "ulong" and users.get("mode") == "readonly" and users.find("value") is None
     assert users.find("kind").get("kindtype") == "allocation" and users.find("action").get("type") == "external"
+    # SCA-LAST: query returns the total (kind configure, readonly: query only, D-1.8.1.1.6) and, in
+    # wf.users.allocated, what is allocated of it now
+    assert [k.get("kindtype") for k in users.findall("kind")] == ["allocation", "configure"]
+    allocated = next(s for s in prf.findall("simple") if s.get("id") == "wf.users.allocated")
+    assert allocated.get("type") == "ulong" and allocated.get("mode") == "readonly"
+    assert [k.get("kindtype") for k in allocated.findall("kind")] == ["configure"] and allocated.find("action") is None
     assert not [name for name, text in files.items() if "wf.instance" in text]
     dcd = parse(files["host_sim_apu.dcd.xml"])
     assert dcd.find("domainmanager").get("type") == "resolve_initial_reference"   # SCA-FINAL (S-06)

@@ -419,7 +419,8 @@ enum class Status : std::uint8_t {
     INVALID_LOAD_KIND,      // LoadableInterface::InvalidLoadKind
     EXECUTE_FAIL,           // ExecutableInterface::ExecuteFail
     INVALID_PROCESS,        // ExecutableInterface::InvalidProcess
-    INVALID_OBJECT_REFERENCE  // CF::InvalidObjectReference: the adapter is not bound to a component
+    INVALID_OBJECT_REFERENCE,  // CF::InvalidObjectReference: the adapter is not bound to a component
+    INVALID_OPTIONS            // ExecutableInterface::InvalidOptions (SCA-LAST, SCA287)
 };
 
 constexpr bool succeeded(Status s) noexcept {
@@ -450,6 +451,7 @@ constexpr const char *to_string(Status s) noexcept {
     case Status::EXECUTE_FAIL: return "EXECUTE_FAIL";
     case Status::INVALID_PROCESS: return "INVALID_PROCESS";
     case Status::INVALID_OBJECT_REFERENCE: return "INVALID_OBJECT_REFERENCE";
+    case Status::INVALID_OPTIONS: return "INVALID_OPTIONS";
     }
     return "?";
 }
@@ -824,14 +826,63 @@ public:
     static constexpr const char *CORE_AFFINITY_ID = "CORE_AFFINITY";
 
     // IDL: ExecutionID_Type execute(in string filename, in Properties options, in Properties parameters).
-    // Returns OK, INVALID_STATE, INVALID_FILE_NAME or EXECUTE_FAIL.
+    // Returns OK, INVALID_STATE, INVALID_FILE_NAME, INVALID_OPTIONS (SCA287: see optionsComply) or
+    // EXECUTE_FAIL.
     virtual Status execute(const char *filename, const Properties &options, const Properties &parameters,
                            ExecutionID_Type &executionId) noexcept = 0;
+
+    // SCA-LAST (SCA287): whether execute options comply with 3.1.3.4.1.6.3.6 - .11. STACK_SIZE and
+    // PRIORITY: ULONG within the limits of the model (stack 1024 .. 16777216 bytes, priority 0 .. 99,
+    // the runtime's WF_CONTEXT_* limits); PROCESS_COLLOCATION and ENTRY_POINT: STRING; CORE_AFFINITY:
+    // SEQUENCE (CF::ULongSeq). Any other id, or an id given twice, does not comply. Each entry that
+    // does not comply gets `invalid` (the invalidOpts of InvalidOptions).
+    static constexpr std::uint32_t STACK_SIZE_MIN = 1024;
+    static constexpr std::uint32_t STACK_SIZE_MAX = 16777216;
+    static constexpr std::uint32_t PRIORITY_MAX = 99;
+    static bool optionsComply(const Properties &options) noexcept {
+        bool all = true;
+        for (std::size_t i = 0; i < options.length && options.items != nullptr; ++i) {
+            DataType &item = options.items[i];
+            const char *id = item.id != nullptr ? item.id : "";
+            bool ok = true;
+            for (std::size_t k = 0; k < i && ok; ++k) {
+                ok = !idIs(options.items[k].id, id);
+            }
+            if (idIs(id, STACK_SIZE_ID)) {
+                ok = ok && item.type == PropertyType::ULONG && item.value.ulong_value >= STACK_SIZE_MIN
+                    && item.value.ulong_value <= STACK_SIZE_MAX;
+            } else if (idIs(id, PRIORITY_ID)) {
+                ok = ok && item.type == PropertyType::ULONG && item.value.ulong_value <= PRIORITY_MAX;
+            } else if (idIs(id, PROCESS_COLLOCATION_ID) || idIs(id, ENTRY_POINT_ID)) {
+                ok = ok && item.type == PropertyType::STRING && item.data != nullptr;
+            } else if (idIs(id, CORE_AFFINITY_ID)) {
+                ok = ok && item.type == PropertyType::SEQUENCE && item.data != nullptr
+                    && item.bytes >= sizeof(std::uint32_t);
+            } else {
+                ok = false;
+            }
+            item.invalid = !ok;
+            all = all && ok;
+        }
+        return all;
+    }
     // Returns OK, INVALID_PROCESS or INVALID_STATE.
     virtual Status terminate(const ExecutionID_Type &executionId) noexcept = 0;
 
 protected:
     ~ExecutableInterface() = default;
+
+private:
+    static bool idIs(const char *a, const char *b) noexcept {   // strcmp without <cstring>
+        if (a == nullptr || b == nullptr) {
+            return false;
+        }
+        while (*a != '\0' && *a == *b) {
+            ++a;
+            ++b;
+        }
+        return *a == *b;
+    }
 };
 
 // ---- CF::AggregateDevice / CF::AggregateDeviceAttributes (WP-C) ---------------

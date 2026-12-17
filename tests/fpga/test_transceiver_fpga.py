@@ -12,9 +12,11 @@ time counter.
   * the differential testbench tests/fpga/xcvr: the RTL core and the C reference logic (in its
     generated unit-test harness) get the same random requests at the same times, and every output
     and counter must be identical, byte for byte; it also checks the requests that have no C
-    equivalent (wrong lengths, unknown ops, packets of the wrong length). A mutated core must fail;
+    equivalent (wrong lengths, unknown ops, packets of the wrong length) and the receive packets
+    (rx_packets.set_length) against values it works out itself. A mutated core must fail;
   * end to end: `wf build --strict` and `wf test --strict` of host_fpga, with the example
-    application's checks (bursts, late refusal, underflow, receive stamps, strobe, reset, time).
+    application's checks (bursts, late refusal, underflow, receive stamps, strobe, reset, time,
+    receive packets).
 """
 from __future__ import annotations
 
@@ -42,8 +44,9 @@ needs_full_flow = pytest.mark.skipif(
     reason="verilator, cmake, ninja, gcc and a ready runtime (runtime/BUILD_READY) are needed")
 
 OPS = ["BURST_CREATE", "BURST_STOP", "TUNING_TUNE", "TUNING_LOCK_GAIN", "MGMT_RESET", "MGMT_SILENCE",
-       "MGMT_STROBE", "TIME_CALL"]
-REPLIES = ["BURST_CREATE_REPLY", "BURST_STOP_REPLY", "TUNING_TUNE_REPLY", "TIME_CALL_REPLY"]
+       "MGMT_STROBE", "TIME_CALL", "RX_PACKETS_SET_LENGTH"]
+REPLIES = ["BURST_CREATE_REPLY", "BURST_STOP_REPLY", "TUNING_TUNE_REPLY", "TIME_CALL_REPLY",
+           "RX_PACKETS_SET_LENGTH_REPLY"]
 STAMPED = ["rx0", "events", "errors", "gain"]
 
 
@@ -81,7 +84,7 @@ def test_the_library_entry_and_the_example_have_the_fpga_implementation():
     placements = {p["instance"]: (p["domain"], p["implementation"]) for p in dep["placements"]}
     assert placements == {"xcvr": ("pl", "fpga_sv"), "app": ("apu", "linux_c")}
     lite = {b["connection"] for b in dep["bindings"] if b["transport"] == "axi_lite"}
-    assert lite == {"c_burst", "c_tuning", "c_mgmt", "c_time"}
+    assert lite == {"c_burst", "c_tuning", "c_mgmt", "c_time", "c_rx_packets"}
     assert (EXAMPLE / "user" / "Transceiver" / "Transceiver_core.sv").read_bytes() == CORE.read_bytes()
 
 
@@ -117,7 +120,7 @@ def test_generated_register_testbench_passes(fpga_gen):
     proc = run(["make", "-C", fpga_gen["sim"], "test"], timeout=900)
     assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-4000:]
     line = next(ln for ln in proc.stdout.splitlines() if ln.startswith("PASS tb_Transceiver"))
-    assert "errors=0" in line and "registers=42" in line
+    assert "errors=0" in line and "registers=43" in line   # rx_packet_length is the 43rd
 
 
 # ---- differential testbench: RTL against the C reference logic ------------------------------------
@@ -187,17 +190,26 @@ def test_rtl_core_matches_the_c_reference_logic(differential_tb, seed, config):
 
 @needs_full_flow
 def test_differential_testbench_reaches_every_outcome(differential_tb):
-    proc = run([differential_tb, "seed=9", "steps=4000", "config=1", "-v"], timeout=900)
+    # seed 7: its random properties reach every outcome below (error 10 and 11 depend on them)
+    proc = run([differential_tb, "seed=7", "steps=4000", "config=1", "-v"], timeout=900)
     assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-6000:]
     hist = {}
-    for name in ("error codes", "event kinds", "create status (negated)"):
+    for name in ("error codes", "event kinds", "create status (negated)", "set_length", "rx0 packets"):
         line = next(ln for ln in proc.stdout.splitlines() if ln.strip().startswith(name + ":"))
-        hist[name] = {int(k): int(v) for k, v in (kv.split(":") for kv in line.split(":", 1)[1].split())}
+        body = line.split(":", 1)[1]
+        if name in ("set_length", "rx0 packets"):   # "label count" pairs
+            words = body.split()
+            hist[name] = {words[i]: int(words[i + 1]) for i in range(0, len(words), 2)}
+            continue
+        hist[name] = {int(k): int(v) for k, v in (kv.split(":") for kv in body.split())}
     # every error code the C model reports (7, unsupported, it never reports)
     assert all(hist["error codes"][c] > 0 for c in (1, 2, 3, 4, 5, 6, 8, 9, 10, 11)), hist["error codes"]
     assert all(hist["event kinds"][k] > 0 for k in range(1, 11)), hist["event kinds"]
     # create: ok, bad parameter, late, overlap, silenced, no room, busy
     assert all(hist["create status (negated)"][st] > 0 for st in (0, 1, 2, 3, 4, 7, 8)), hist
+    # set_length: refused, short and long lengths in force; blocks split into several packets
+    assert all(v > 0 for v in hist["set_length"].values()) and len(hist["set_length"]) == 4, hist["set_length"]
+    assert hist["rx0 packets"]["earlier"] > 20 and hist["rx0 packets"]["last"] > 20, hist["rx0 packets"]
 
 
 @needs_full_flow
@@ -214,6 +226,22 @@ def test_differential_testbench_catches_a_wrong_core(reference_build, fpga_gen, 
     assert proc.returncode != 0
     assert diff_summary(proc.stdout)["verdict"] == "FAIL"
     assert "errors #" in proc.stderr and "differs" in proc.stderr
+
+
+@needs_full_flow
+def test_differential_testbench_catches_a_wrong_packet_stamp(reference_build, fpga_gen, tmp_path):
+    """The stamp of a block's second and later packets one nanosecond late: the testbench must fail."""
+    text = CORE.read_text()
+    old = "h_base[eg_slot] + (h_rate[eg_slot] == 32'd0 ? 64'd0 : ed_q)"
+    assert text.count(old) == 1
+    core = tmp_path / "mut" / "Transceiver_core.sv"
+    core.parent.mkdir()
+    core.write_text(text.replace(old, old.replace("ed_q)", "ed_q + 64'd1)")))
+    tb = build_differential(reference_build, fpga_gen["fpga"], core, tmp_path / "obj")
+    proc = run([tb, "seed=1", "steps=3000", "config=0"], timeout=900)
+    assert proc.returncode != 0
+    assert diff_summary(proc.stdout)["verdict"] == "FAIL"
+    assert "packets of 100 from a block of 256: packet 1" in proc.stderr
 
 
 # ---- end to end: wf build --strict / wf test --strict of host_fpga ---------------------------------
@@ -253,11 +281,12 @@ def test_requests_and_replies_cross_the_mailbox(host_fpga_report):
     pl = procs["pl_sim"]["result"]["connections"]
     apu = procs["apu_main"]["result"]["connections"]
     for conn in ("c_burst__create", "c_burst__stop", "c_tuning__tune", "c_tuning__lock_gain", "c_mgmt__reset",
-                 "c_mgmt__silence", "c_mgmt__strobe", "c_time__call"):
+                 "c_mgmt__silence", "c_mgmt__strobe", "c_time__call", "c_rx_packets__set_length"):
         c = pl[conn]
         assert c["via"] == "axi_lite_mailbox" and c["beats"] == 0, conn
         assert c["delivered"] == apu[conn]["sent"] > 0 and c["malformed"] == 0 and c["abandoned"] == 0, conn
-    for conn in ("c_burst__create_reply", "c_burst__stop_reply", "c_tuning__tune_reply", "c_time__call_reply"):
+    for conn in ("c_burst__create_reply", "c_burst__stop_reply", "c_tuning__tune_reply", "c_time__call_reply",
+                 "c_rx_packets__set_length_reply"):
         c = pl[conn]
         assert c["via"] == "axi_lite_mailbox" and c["errors"] == 0, conn
         assert c["delivered"] == apu[conn]["delivered"] > 0, conn
@@ -291,3 +320,6 @@ def test_application_checks_pass_on_the_fpga_transceiver(host_fpga_report):
     assert app["state_events_seen"] > 0 and xcvr["policy_actions"] == 0 and xcvr["agc_changes"] == 0
     assert xcvr["tx_state"] == 0 and xcvr["rx_state"] == 0 and xcvr["channel_states"] == 0, "all idle at the end"
     assert xcvr["time_coupling"] == 2 and xcvr["tx_blocks"] >= xcvr["rx_blocks"] == app["rx_blocks"]
+    # receive packets: set_length(100) accepted, 0 refused, then a block of 256 comes back as 100 + 100 + 56
+    assert app["packets_ok"] is True and xcvr["rx_packet_length"] == 100
+    assert app["rx_packets"] == app["rx_blocks"] + 4, "two blocks of three packets, the others whole"

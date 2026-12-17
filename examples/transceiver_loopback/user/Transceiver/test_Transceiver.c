@@ -233,7 +233,8 @@ static void test_blocks_loop_back_with_exact_stamps(void)
     WF_TEST_CHECK(Transceiver_harness_rx0_count() == 1u);
     const XcvrSampleBlock *rx = Transceiver_harness_rx0_at(0);
     WF_TEST_CHECK(rx != NULL && rx->time_ns == T0 + 2 * MS + 20 * US);
-    WF_TEST_CHECK(rx != NULL && rx->flags == (XCVR_FLAG_BURST_START | XCVR_FLAG_TIME_VALID));
+    /* one packet per block at the default packet length: also the last packet of its block */
+    WF_TEST_CHECK(rx != NULL && rx->flags == (XCVR_FLAG_BURST_START | XCVR_FLAG_TIME_VALID | XCVR_FLAG_LAST_PACKET));
     WF_TEST_CHECK(rx != NULL && rx->iq[0] == 100 && rx->iq[511] == -100 && rx->count == 256u);
     tick(T0 + 2 * MS + 300 * US);
     WF_TEST_CHECK(Transceiver_harness_rx0_count() == 2u);
@@ -380,6 +381,7 @@ static void test_receive_queue_full_is_an_overflow(void)
     tick(T0 + 3 * MS);
     WF_TEST_CHECK(Transceiver_get_rx_overflows(Transceiver_harness_self()) == 1u);
     WF_TEST_CHECK(last_error() != NULL && last_error()->code == XCVR_ERR_OVERFLOW);
+    WF_TEST_CHECK(last_error() != NULL && last_error()->detail == 1u);    /* packets lost: the whole block */
     Transceiver_harness_rx0_set_full(false);
 }
 
@@ -938,6 +940,196 @@ static void test_out_of_range_requests_are_answered(void)
     WF_TEST_CHECK(errors_of(XCVR_ERR_BAD_PARAM) == 10u);
 }
 
+/* ---- receive packets (TS-0008 RxPacketsLengthControl, XCVR-LAST) ---------------------- */
+static void set_packet_length(uint32_t length)
+{
+    XcvrRxPacketLength req;
+    memset(&req, 0, sizeof req);
+    req.length = length;
+    Transceiver_harness_inject_rx_packets_set_length(&req);
+}
+
+static const XcvrRxPacketAck *last_packet_ack(void)
+{
+    uint32_t n = Transceiver_harness_rx_packets_set_length_reply_count();
+    return n == 0u ? NULL : Transceiver_harness_rx_packets_set_length_reply_at(n - 1u);
+}
+
+/* A block whose sample j of the burst is (I, Q) = (j + 1, -(j + 1)), count samples. */
+static void send_ramp_block(uint32_t burst_id, uint32_t index, uint16_t count)
+{
+    static XcvrSampleBlock blk;
+    memset(&blk, 0, sizeof blk);
+    blk.burst_id = burst_id;
+    blk.block_seq = index;
+    blk.first_sample = (uint64_t)index * 256u;
+    blk.count = count;
+    for (uint32_t i = 0; i < 256u; i++) {
+        const int16_t v = (int16_t)(blk.first_sample + i + 1u);
+        blk.iq[2u * i] = v;
+        blk.iq[2u * i + 1u] = (int16_t)-v;
+    }
+    Transceiver_harness_inject_tx0(&blk);
+}
+
+/* rx0 message `at` is the packet of `count` samples from burst sample `first`, stamped at
+ * start + first / rate (1 MHz) + the loopback delay (20 us), with the ramp, zero after count. */
+static bool packet_is(uint32_t at, uint64_t start, uint64_t first, uint16_t count, uint8_t flags)
+{
+    const XcvrSampleBlock *rx = Transceiver_harness_rx0_at(at);
+    if (rx == NULL || rx->first_sample != first || rx->count != count || rx->flags != flags ||
+        rx->time_ns != start + first * US + 20 * US) {
+        return false;
+    }
+    for (uint32_t i = 0; i < 256u; i++) {
+        const int16_t want = i < count ? (int16_t)(first + i + 1u) : 0;
+        if (rx->iq[2u * i] != want || rx->iq[2u * i + 1u] != (int16_t)-want) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void test_packet_length_splits_blocks(void)
+{
+    Transceiver *self;
+    XcvrBurstStop stop;
+    const uint8_t tv = XCVR_FLAG_TIME_VALID;
+    up();
+    self = Transceiver_harness_self();
+    WF_TEST_CHECK(Transceiver_get_rx_packet_length(self) == 256u);       /* the default: one packet per block */
+    set_packet_length(100u);
+    WF_TEST_CHECK(Transceiver_harness_rx_packets_set_length_reply_count() == 1u);
+    WF_TEST_CHECK(last_packet_ack()->status == 0 && last_packet_ack()->length == 100u);
+    WF_TEST_CHECK(Transceiver_get_rx_packet_length(self) == 100u);
+    WF_TEST_CHECK(Transceiver_harness_errors_count() == 0u);
+
+    create(90u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 512u);
+    send_ramp_block(90u, 0u, 256u);
+    send_ramp_block(90u, 1u, 256u);
+    tick(T0 + 2 * MS + 20 * US);                                          /* the first block: 100 + 100 + 56 */
+    WF_TEST_CHECK(Transceiver_harness_rx0_count() == 3u);
+    WF_TEST_CHECK(packet_is(0u, T0 + 2 * MS, 0u, 100u, (uint8_t)(tv | XCVR_FLAG_BURST_START)));
+    WF_TEST_CHECK(packet_is(1u, T0 + 2 * MS, 100u, 100u, tv));
+    WF_TEST_CHECK(packet_is(2u, T0 + 2 * MS, 200u, 56u, (uint8_t)(tv | XCVR_FLAG_LAST_PACKET)));
+    WF_TEST_CHECK(Transceiver_harness_rx0_at(1)->burst_id == 90u && Transceiver_harness_rx0_at(1)->block_seq == 0u);
+    WF_TEST_CHECK(Transceiver_get_rx_blocks(self) == 1u && Transceiver_get_tx_blocks(self) == 1u);
+    tick(T0 + 2 * MS + 276 * US);                                         /* the second: the burst end on its last packet */
+    WF_TEST_CHECK(Transceiver_harness_rx0_count() == 6u);
+    WF_TEST_CHECK(packet_is(3u, T0 + 2 * MS, 256u, 100u, tv));
+    WF_TEST_CHECK(packet_is(4u, T0 + 2 * MS, 356u, 100u, tv));
+    WF_TEST_CHECK(packet_is(5u, T0 + 2 * MS, 456u, 56u, (uint8_t)(tv | XCVR_FLAG_BURST_END | XCVR_FLAG_LAST_PACKET)));
+    WF_TEST_CHECK(Transceiver_harness_rx0_at(5)->block_seq == 1u);
+    WF_TEST_CHECK(Transceiver_get_rx_blocks(self) == 2u);
+
+    /* a block cut by a stop: 300 samples of a 512-sample burst leave 44 in the second block */
+    set_packet_length(32u);
+    create(91u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 10 * MS, 0u, 512u);
+    send_ramp_block(91u, 0u, 256u);
+    send_ramp_block(91u, 1u, 256u);
+    memset(&stop, 0, sizeof stop);
+    stop.burst_id = 91u;
+    stop.after_samples = 300u;
+    Transceiver_harness_inject_burst_stop(&stop);
+    tick(T0 + 10 * MS + 276 * US);
+    WF_TEST_CHECK(Transceiver_harness_rx0_count() == 6u + 8u + 2u);       /* 256 / 32 = 8, then 32 + 12 */
+    WF_TEST_CHECK(packet_is(6u, T0 + 10 * MS, 0u, 32u, (uint8_t)(tv | XCVR_FLAG_BURST_START)));
+    WF_TEST_CHECK(packet_is(13u, T0 + 10 * MS, 224u, 32u, (uint8_t)(tv | XCVR_FLAG_LAST_PACKET)));
+    WF_TEST_CHECK(packet_is(14u, T0 + 10 * MS, 256u, 32u, tv));
+    WF_TEST_CHECK(packet_is(15u, T0 + 10 * MS, 288u, 12u, (uint8_t)(tv | XCVR_FLAG_BURST_END | XCVR_FLAG_LAST_PACKET)));
+    WF_TEST_CHECK(Transceiver_get_rx_blocks(self) == 4u && Transceiver_get_rx_overflows(self) == 0u);
+}
+
+static void test_packet_length_applies_from_the_next_block(void)
+{
+    Transceiver *self;
+    XcvrReset rst;
+    up();
+    self = Transceiver_harness_self();
+    create(92u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 768u);
+    send_ramp_block(92u, 0u, 256u);
+    send_ramp_block(92u, 1u, 256u);
+    send_ramp_block(92u, 2u, 3u);                                         /* a short last block */
+    tick(T0 + 2 * MS + 20 * US);
+    WF_TEST_CHECK(Transceiver_harness_rx0_count() == 1u);                 /* released at the length 256 */
+    set_packet_length(128u);                                              /* the held blocks take the new length */
+    WF_TEST_CHECK(Transceiver_harness_rx0_count() == 1u);
+    tick(T0 + 2 * MS + 276 * US);
+    WF_TEST_CHECK(Transceiver_harness_rx0_count() == 3u);
+    WF_TEST_CHECK(packet_is(1u, T0 + 2 * MS, 256u, 128u, XCVR_FLAG_TIME_VALID));
+    WF_TEST_CHECK(packet_is(2u, T0 + 2 * MS, 384u, 128u, XCVR_FLAG_TIME_VALID | XCVR_FLAG_LAST_PACKET));
+    set_packet_length(1u);                                                /* one sample per packet */
+    memset(&rst, 0, sizeof rst);
+    Transceiver_harness_inject_mgmt_reset(&rst);                          /* a reset keeps the length */
+    WF_TEST_CHECK(Transceiver_get_rx_packet_length(self) == 1u);
+    tick(T0 + 3 * MS);
+    create(93u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 5 * MS, 0u, 3u);
+    send_ramp_block(93u, 0u, 3u);
+    tick(T0 + 5 * MS + 20 * US);
+    WF_TEST_CHECK(Transceiver_harness_rx0_count() == 6u);
+    WF_TEST_CHECK(packet_is(3u, T0 + 5 * MS, 0u, 1u, XCVR_FLAG_TIME_VALID | XCVR_FLAG_BURST_START));
+    WF_TEST_CHECK(packet_is(4u, T0 + 5 * MS, 1u, 1u, XCVR_FLAG_TIME_VALID));
+    WF_TEST_CHECK(packet_is(5u, T0 + 5 * MS, 2u, 1u,
+                            XCVR_FLAG_TIME_VALID | XCVR_FLAG_BURST_END | XCVR_FLAG_LAST_PACKET));
+    set_packet_length(256u);
+    WF_TEST_CHECK(last_packet_ack()->status == 0 && Transceiver_get_rx_packet_length(self) == 256u);
+}
+
+static void test_packet_length_refused_outside_its_range(void)
+{
+    Transceiver *self;
+    XcvrRxPacketLength req;
+    const uint32_t bad[] = {0u, 257u, 1000u, 0xFFFFFFFFu};
+    up();
+    self = Transceiver_harness_self();
+    set_packet_length(64u);
+    for (uint32_t i = 0; i < 4u; i++) {
+        set_packet_length(bad[i]);                                        /* refused by the generated check */
+        WF_TEST_CHECK(Transceiver_harness_rx_packets_set_length_reply_count() == 2u + i);
+        WF_TEST_CHECK(last_packet_ack()->status == XCVR_ST_BAD_PARAM && last_packet_ack()->length == 64u);
+        WF_TEST_CHECK(last_error() != NULL && last_error()->code == XCVR_ERR_BAD_PARAM && last_error()->detail == 0u);
+        WF_TEST_CHECK(last_error() != NULL && last_error()->channel_mask == 0u && last_error()->time_ns == T0);
+    }
+    WF_TEST_CHECK(Transceiver_harness_out_of_range_messages() == 4u);
+    WF_TEST_CHECK(errors_of(XCVR_ERR_BAD_PARAM) == 4u);
+    /* the handler refuses them too, whatever calls it */
+    memset(&req, 0, sizeof req);
+    req.length = 300u;
+    xcvr_on_set_packet_length(self, &req);
+    WF_TEST_CHECK(last_packet_ack()->status == XCVR_ST_BAD_PARAM && last_packet_ack()->length == 64u);
+    WF_TEST_CHECK(errors_of(XCVR_ERR_BAD_PARAM) == 5u && Transceiver_get_rx_packet_length(self) == 64u);
+    set_packet_length(256u);                                              /* the bounds are accepted */
+    WF_TEST_CHECK(last_packet_ack()->status == 0 && last_packet_ack()->length == 256u);
+    set_packet_length(1u);
+    WF_TEST_CHECK(last_packet_ack()->status == 0 && last_packet_ack()->length == 1u);
+}
+
+static void test_packet_overflow_and_agc_per_block(void)
+{
+    Transceiver *self;
+    up();
+    self = Transceiver_harness_self();
+    tune(1u, 0u, 100000000u, 30000, 1000000u, 0u, 0u);                   /* gain 30 dB */
+    WF_TEST_STATUS(Transceiver_harness_configure_agc_enabled(true), WF_OK);
+    set_packet_length(64u);
+    create(94u, 0u, XCVR_WHEN_ABSOLUTE, T0 + 2 * MS, 0u, 0u);
+    send_block_on(94u, 0u, 0u, 16384);                                    /* -6.02 dBFS */
+    send_block_on(94u, 0u, 1u, 16384);
+    tick(T0 + 2 * MS + 20 * US);
+    /* four packets, one AGC step for the whole block (as with one packet per block) */
+    WF_TEST_CHECK(Transceiver_harness_rx0_count() == 4u);
+    WF_TEST_CHECK(Transceiver_get_agc_changes(self) == 1u && last_gain()->gain_mdb == 27000);
+    WF_TEST_CHECK(last_gain()->from_ns == T0 + 2 * MS + 20 * US);
+    /* rx0 full: the four packets of the next block are lost, reported once */
+    Transceiver_harness_rx0_set_full(true);
+    tick(T0 + 2 * MS + 276 * US);
+    Transceiver_harness_rx0_set_full(false);
+    WF_TEST_CHECK(Transceiver_get_rx_overflows(self) == 1u && Transceiver_get_rx_blocks(self) == 1u);
+    WF_TEST_CHECK(last_error() != NULL && last_error()->code == XCVR_ERR_OVERFLOW && last_error()->detail == 4u);
+    WF_TEST_CHECK(last_error() != NULL && last_error()->time_ns == T0 + 2 * MS + 276 * US);
+    WF_TEST_CHECK(Transceiver_get_agc_changes(self) == 1u);               /* nothing delivered: no AGC step */
+}
+
 void Transceiver_user_tests(void)
 {
     Transceiver_harness_run("tune_quantises_and_applies", test_tune_quantises_and_applies);
@@ -972,4 +1164,8 @@ void Transceiver_user_tests(void)
     Transceiver_harness_run("agc_attack_decay_and_lock", test_agc_attack_decay_and_lock);
     Transceiver_harness_run("agc_limits_disabled_and_per_channel", test_agc_limits_disabled_and_per_channel);
     Transceiver_harness_run("out_of_range_requests_are_answered", test_out_of_range_requests_are_answered);
+    Transceiver_harness_run("packet_length_splits_blocks", test_packet_length_splits_blocks);
+    Transceiver_harness_run("packet_length_applies_from_the_next_block", test_packet_length_applies_from_the_next_block);
+    Transceiver_harness_run("packet_length_refused_outside_its_range", test_packet_length_refused_outside_its_range);
+    Transceiver_harness_run("packet_overflow_and_agc_per_block", test_packet_overflow_and_agc_per_block);
 }

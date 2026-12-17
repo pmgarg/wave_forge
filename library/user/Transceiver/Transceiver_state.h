@@ -38,6 +38,8 @@ typedef struct {
     uint32_t burst_id;
     uint64_t air_ns;            /* transceiver time of the block's first sample on air */
     uint64_t release_ns;        /* air_ns + loopback delay: when it is returned on rx0 */
+    uint64_t base_ns;           /* burst start + loopback delay: receive time of burst sample 0 */
+    uint32_t rate_hz;           /* the burst's sample rate (the stamps of the later packets) */
     XcvrSampleBlock block;
 } xcvr_hold;
 
@@ -72,6 +74,7 @@ typedef struct {
     int32_t gain_mdb;
     uint8_t gain_lock_mask;    /* receive channels whose gain is locked */
     bool silenced;
+    uint32_t rx_packet_length;  /* samples per receive packet (rx_packets.set_length), 1..256 */
 
     /* Simulated AGC: receive gain per channel (starts at the tuned gain). */
     int32_t rx_gain_mdb[XCVR_MAX_CHANNELS];

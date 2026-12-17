@@ -9,8 +9,10 @@ componentinstantiation of
     the board aggregate): the aggregate is built through the factory (SCA438: DEVICE_ID and
     Composite_DEVICE_IOR);
   - each device and service of the facade's process in that DCD (SCA438 DEVICE_ID, SCA439 SERVICE_NAME).
-A component's factoryparam properties (model kind "factoryparam", scalar or string) are written as
-componentfactoryproperties of its componentfactoryref, with the value the instance is built with.
+A component's factoryparam properties (model kind "factoryparam", scalar or string; SCA-LAST: a struct of
+them as structref, a sequence of one of them as simplesequenceref) are written as componentfactoryproperties
+of its componentfactoryref, with the value the instance is built with. The model has no sequence of structs,
+so no structsequenceref is written.
 
 Generated code (read back from the DCDs and the PRFs, like PlatformDeployment):
 
@@ -35,12 +37,13 @@ import xml.etree.ElementTree as ET
 
 FACTORY_SPD = "framework/PlatformComponentFactory.spd.xml"
 FILE_ID = "spd.wf.PlatformComponentFactory"
-# Model types a factoryparam qualifier can carry (CF::DataType of a simple value); struct and sequence
-# factoryparam properties stay built into the image and are not passed.
+# Model types a factoryparam qualifier can carry (CF::DataType of a simple value). SCA-LAST: a struct of
+# them (structref, CF::DataType STRUCT) and a sequence of one of them (simplesequenceref, SEQUENCE) are
+# passed too; the model has no sequence of structs, so a structsequenceref is never written.
 PARAM_TYPES = ("u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "bool", "f32", "f64", "string")
 WF_TYPES = {"u8": "WF_T_U8", "u16": "WF_T_U16", "u32": "WF_T_U32", "u64": "WF_T_U64", "i8": "WF_T_I8",
             "i16": "WF_T_I16", "i32": "WF_T_I32", "i64": "WF_T_I64", "bool": "WF_T_BOOL", "f32": "WF_T_F32",
-            "f64": "WF_T_F64", "string": "WF_T_STRING"}
+            "f64": "WF_T_F64", "string": "WF_T_STRING", "struct": "WF_T_STRUCT", "sequence": "WF_T_SEQUENCE"}
 TYPE_LIMITS = {"u8": (0, 2 ** 8 - 1), "u16": (0, 2 ** 16 - 1), "u32": (0, 2 ** 32 - 1), "u64": (0, 2 ** 64 - 1),
                "i8": (-2 ** 7, 2 ** 7 - 1), "i16": (-2 ** 15, 2 ** 15 - 1), "i32": (-2 ** 31, 2 ** 31 - 1),
                "i64": (-2 ** 63, 2 ** 63 - 1)}
@@ -58,11 +61,35 @@ def factory_domains(view) -> list[str]:
     return [d for d in view.dcd_domains if view.domains[d]["kind"] != "fpga"]
 
 
+def kept_reason(p: dict) -> str | None:
+    """Why a factoryparam property is not passed as a qualifier, or None when it is (SCA-LAST: struct and
+    sequence values too)."""
+    from wf.generators.sca.common import prf_fits, property_kinds
+    if p["type"] == "struct":
+        if "configure" in property_kinds(p):
+            return ("a struct of kind configure and factoryparam: the properties descriptor gives a struct one "
+                    "configurationkind, configure")
+        if any(f["type"] not in PARAM_TYPES or not prf_fits(f["type"], p["value"][f["id"]]) for f in p["fields"]):
+            return "a member value does not fit the descriptor type"
+        return None
+    if p["type"] == "sequence":
+        if p["elem"] not in PARAM_TYPES:
+            return "the element type cannot be a qualifier"
+        if not p["value"]:
+            return "an empty sequence, which simplesequenceref cannot express"
+        if not all(prf_fits(p["elem"], v) for v in p["value"]):
+            return "an element does not fit the descriptor type"
+        return None
+    if p["type"] not in PARAM_TYPES:
+        return "the type cannot be a qualifier"
+    return None if prf_fits(p["type"], p["value"]) else "the value does not fit the descriptor type"
+
+
 def factoryparams(inst: dict) -> tuple[list[dict], list[dict]]:
     """The factoryparam properties of an instance: (passed as qualifiers, kept in the image)."""
-    from wf.generators.sca.common import prf_fits, property_kinds
+    from wf.generators.sca.common import property_kinds
     params = [p for p in inst.get("properties", []) if "factoryparam" in property_kinds(p)]
-    passed = [p for p in params if p["type"] in PARAM_TYPES and prf_fits(p["type"], p["value"])]
+    passed = [p for p in params if kept_reason(p) is None]
     return passed, [p for p in params if p not in passed]
 
 
@@ -99,13 +126,22 @@ def componentfactoryref_hook(view, ci, inst: dict) -> None:
                   "built with; the factory refuses other values." if passed else ""))
     ref = ci.add("componentfactoryref", [("refid", factory_id(domain))])
     for p in kept:
-        ref.comment(f"factoryparam {p['id']} ({p['type']}) is not passed as a qualifier: "
-                    + ("a struct or sequence value" if p["type"] not in PARAM_TYPES else
-                       "the value does not fit the descriptor type") + "; it stays as the process is built.")
+        ref.comment(f"factoryparam {p['id']} ({p['type']}) is not passed as a qualifier: {kept_reason(p)}; "
+                    "it stays as the process is built.")
     if passed:
         props = ref.add("componentfactoryproperties")
         for p in passed:
-            props.add("simpleref", [("refid", p["id"]), ("value", format_value(p["type"], p["value"]))])
+            if p["type"] == "struct":   # SCA-LAST: every member, ids "<property>.<member>" as in the PRF
+                node = props.add("structref", [("refid", p["id"])])
+                for f in p["fields"]:
+                    node.add("simpleref", [("refid", f"{p['id']}.{f['id']}"),
+                                           ("value", format_value(f["type"], p["value"][f["id"]]))])
+            elif p["type"] == "sequence":   # SCA-LAST
+                values = props.add("simplesequenceref", [("refid", p["id"])]).add("values")
+                for v in p["value"]:
+                    values.add("value", text=format_value(p["elem"], v))
+            else:
+                props.add("simpleref", [("refid", p["id"]), ("value", format_value(p["type"], p["value"]))])
 
 
 def _placement_of(part, file_id: str):
@@ -162,40 +198,64 @@ def _localfile(node) -> str | None:
     return local.get("name") if local is not None else None
 
 
-def prf_factoryparams(spd_name: str | None, by_path: dict[str, str]) -> dict[str, str | None]:
-    """The simple properties of kind factoryparam that the PRF of an SPD declares: id -> its value
-    element (None: no value)."""
+def prf_factoryparams(spd_name: str | None, by_path: dict[str, str]) -> dict[str, tuple[str, object]]:
+    """The properties of kind factoryparam that the PRF of an SPD declares: id -> (kind, value), value
+    None when the PRF gives none. kind "simple": the value's text; SCA-LAST: "struct" (configurationkind
+    factoryparam): the list of (member id, text), when every member has a value; "sequence"
+    (simplesequence): the list of its texts."""
     spd = _parse(by_path.get(f"gen/sca/{spd_name}", "")) if spd_name else None
     prf = _parse(by_path.get(f"gen/sca/{_localfile(spd.find('propertyfile'))}", "")) if spd is not None else None
     if prf is None:
         return {}
-    out = {}
-    for simple in prf.iter("simple"):
-        if any(k.get("kindtype") == "factoryparam" for k in simple.findall("kind")):
-            out[simple.get("id")] = simple.findtext("value")
+    out: dict[str, tuple[str, object]] = {}
+    for node in prf:
+        factoryparam = any(k.get("kindtype") == "factoryparam" for k in node.findall("kind"))
+        if node.tag == "simple" and factoryparam:
+            out[node.get("id")] = ("simple", node.findtext("value"))
+        elif node.tag == "simplesequence" and factoryparam:
+            out[node.get("id")] = ("sequence", [v.text or "" for v in node.findall("values/value")] or None)
+        elif node.tag == "struct" and node.find("configurationkind") is not None \
+                and node.find("configurationkind").get("kindtype") == "factoryparam":
+            members = [(m.get("id"), m.findtext("value")) for m in node.findall("simple")]
+            out[node.get("id")] = ("struct", members if all(v is not None for _i, v in members) else None)
     return out
+
+
+def _given(node, pid: str, kind: str):
+    """The value `node` (componentfactoryproperties or componentproperties) gives property `pid` of
+    `kind` (a text, a list of (member, text), a list of texts), or None."""
+    if node is None:
+        return None
+    if kind == "struct":
+        ref = node.find(f"structref[@refid='{pid}']")
+        return [(m.get("refid"), m.get("value")) for m in ref.findall("simpleref")] if ref is not None else None
+    if kind == "sequence":
+        ref = node.find(f"simplesequenceref[@refid='{pid}']")
+        return [v.text or "" for v in ref.findall("values/value")] if ref is not None else None
+    ref = node.find(f"simpleref[@refid='{pid}']")
+    return ref.get("value") if ref is not None else None
 
 
 def qualifier_values(ci, spd_name: str | None, by_path: dict[str, str]) -> list[dict]:
     """The factoryparam values the device manager passes for one componentinstantiation (SCA438 3.,
-    SCA439 2.): the PRF's factoryparam simple properties, each from the first of componentfactoryref /
+    SCA439 2.): the PRF's factoryparam properties, each from the first of componentfactoryref /
     componentfactoryproperties, componentproperties and the PRF value (D-1.11.1.4.1.5.1); a property
-    with no value is discarded."""
+    with no value is discarded. "kind": simple, struct or sequence (SCA-LAST)."""
     declared = prf_factoryparams(spd_name, by_path)
     sources = [("componentfactoryproperties", ci.find("componentfactoryref/componentfactoryproperties")),
                ("componentproperties", ci.find("componentproperties"))]
     out = []
-    for pid, prf_value in declared.items():
+    for pid, (kind, prf_value) in declared.items():
         value, source = None, None
         for name, node in sources:
-            ref = node.find(f"simpleref[@refid='{pid}']") if node is not None else None
-            if ref is not None:
-                value, source = ref.get("value"), name
+            given = _given(node, pid, kind)
+            if given is not None:
+                value, source = given, name
                 break
         if value is None and prf_value is not None:
             value, source = prf_value, "PRF"
         if value is not None:
-            out.append({"component": ci.get("id"), "id": pid, "value": value, "source": source})
+            out.append({"component": ci.get("id"), "id": pid, "value": value, "source": source, "kind": kind})
     return out
 
 
@@ -230,24 +290,43 @@ def rows(fw, by_path: dict[str, str]) -> list[dict]:
     return out
 
 
+def _param_row(component: str, pid: str, ptype: str, value, max_length: int, rng: dict | None) -> dict:
+    from wf.generators.sca.common import format_value
+    lo, hi = (rng or {}).get("min"), (rng or {}).get("max")
+    return {"component": component, "id": pid, "type": ptype,
+            "max_length": max_length if ptype == "string" else 0,
+            "min": None if lo is None or ptype in ("string", "bool") else format_value(ptype, lo),
+            "max": None if hi is None or ptype in ("string", "bool") else format_value(ptype, hi),
+            "value": format_value(ptype, value)}
+
+
 def declared_params(fw, factories: list[dict]) -> list[dict]:
-    """The factoryparam properties (scalar or string) of the model components the factories create,
-    with the value the process is built with: what createComponent checks a qualifier against."""
-    from wf.generators.sca.common import format_value, property_kinds
+    """The factoryparam properties of the model components the factories create, with the value the
+    process is built with: what createComponent checks a qualifier against. Scalar or string; SCA-LAST:
+    a struct of them ("parts": one row per member, id "<property>.<member>") and a sequence of one of
+    them ("parts": one row per element of the value, "max_count")."""
+    from wf.generators.sca.common import property_kinds
     created = {c for f in factories for c in f["components"]}
     out = []
     for inst in fw.view.ir["instances"]:
         if inst["id"] not in created:
             continue
         for p in inst.get("properties", []):
-            if p["type"] not in PARAM_TYPES or "factoryparam" not in property_kinds(p):
+            if "factoryparam" not in property_kinds(p):
                 continue
-            lo, hi = (p.get("range") or {}).get("min"), (p.get("range") or {}).get("max")
-            out.append({"component": inst["id"], "id": p["id"], "type": p["type"],
-                        "max_length": p.get("max_length", 0) if p["type"] == "string" else 0,
-                        "min": None if lo is None else format_value(p["type"], lo),
-                        "max": None if hi is None else format_value(p["type"], hi),
-                        "value": format_value(p["type"], p["value"])})
+            if p["type"] == "struct" and all(f["type"] in PARAM_TYPES for f in p["fields"]):
+                parts = [_param_row(inst["id"], f"{p['id']}.{f['id']}", f["type"], p["value"][f["id"]],
+                                    f.get("max_length", 0), f.get("range")) for f in p["fields"]]
+                out.append({"component": inst["id"], "id": p["id"], "type": "struct", "max_length": 0,
+                            "min": None, "max": None, "value": None, "parts": parts})
+            elif p["type"] == "sequence" and p["elem"] in PARAM_TYPES:
+                parts = [_param_row(inst["id"], p["id"], p["elem"], v, p.get("max_length", 0), p.get("range"))
+                         for v in p["value"]]
+                out.append({"component": inst["id"], "id": p["id"], "type": "sequence",
+                            "max_length": p["max_count"], "min": None, "max": None, "value": None, "parts": parts})
+            elif p["type"] in PARAM_TYPES:
+                out.append(_param_row(inst["id"], p["id"], p["type"], p["value"], p.get("max_length", 0),
+                                      p.get("range")))
     return out
 
 
@@ -308,21 +387,38 @@ struct FactoryEntry {
 struct FactoryParam {
     const char *component;     // componentinstantiation id
     const char *id;            // property id
-    wf_prop_type type;         // a scalar type or WF_T_STRING
-    std::uint32_t maxLength;   // WF_T_STRING: characters at most
+    wf_prop_type type;         // a scalar type or WF_T_STRING; SCA-LAST: WF_T_STRUCT, WF_T_SEQUENCE
+    std::uint32_t maxLength;   // WF_T_STRING: characters at most; WF_T_SEQUENCE: elements at most
     const char *min;           // the property's range as text, or null
     const char *max;
-    const char *value;
+    const char *value;         // null for WF_T_STRUCT and WF_T_SEQUENCE: their parts hold the value
+};
+
+// SCA-LAST: a member of a struct factoryparam property (id "<property>.<member>", as in the PRF) or an
+// element of a sequence factoryparam property (id the property's, in order), with the image's value.
+struct FactoryParamPart {
+    const char *param;         // the struct or sequence property id
+    FactoryParam part;
 };
 
 // A factoryparam value of the DCD for one componentinstantiation, which the device manager passes as
 // a STRING qualifier (SCA438 3., SCA439 2.). `source`: componentfactoryproperties, componentproperties
-// or PRF (the precedence of D-1.11.1.4.1.5.1).
+// or PRF (the precedence of D-1.11.1.4.1.5.1). SCA-LAST: `value` null: a struct (structref) or sequence
+// (simplesequenceref) value, passed as a STRUCT or SEQUENCE qualifier whose `data` is a CF::Properties
+// (`bytes` its size) of STRING items: the members, ids "<property>.<member>", or the elements in order.
 struct QualifierValue {
     const char *component;
     const char *id;
     const char *value;
     const char *source;
+};
+
+// SCA-LAST: a member (`member` its id) or an element (`member` null) of a struct or sequence value.
+struct QualifierPart {
+    const char *component;
+    const char *id;
+    const char *member;
+    const char *value;
 };
 
 struct Tables {
@@ -332,6 +428,10 @@ struct Tables {
     std::size_t paramCount;
     const QualifierValue *values;
     std::size_t valueCount;
+    const FactoryParamPart *parts;        // SCA-LAST
+    std::size_t partCount;
+    const QualifierPart *valueParts;      // SCA-LAST
+    std::size_t valuePartCount;
 };
 
 const Tables &tables() noexcept;
@@ -377,8 +477,12 @@ public:
     // for a device without compositepartofdevice, missing for one with it, or does not name the
     // aggregate device of its compositepartofdevice; another qualifier is not a factoryparam property
     // of the component, or its value has another type, is not a value of the property's type, is
-    // outside its range or max_length, or is not the value the static image holds; the component was
-    // created already; a child platform device does not start (it is released again).
+    // outside its range or max_length, or is not the value the static image holds; SCA-LAST (SCA226):
+    // STACK_SIZE or PRIORITY is no ULONG, outside the model's limits or given twice, or cannot be
+    // honoured (the component's threads run, it has no execution context here, a static stack is
+    // too small); the component was created already; a child platform device does not start (it is
+    // released again). STACK_SIZE / PRIORITY are set on the component's execution contexts before
+    // their threads start (wf_sca/ExecOptions.hpp).
     // `component` receives the component's identifier, profile, type and object.
     CF::FrameworkStatus createComponent(const char *componentId, const CF::Properties &qualifiers,
                                         CF::ComponentType &component) noexcept override;
@@ -416,7 +520,8 @@ CF::FrameworkStatus deploy(DeviceManager &manager, Node &node, const FactoryEntr
 const CF::Properties *execParams(const char *identifier) noexcept;
 // The qualifiers of SCA438 / SCA439 for a model device or service: DEVICE_ID (and Composite_DEVICE_IOR
 // when the DCD makes it part of a started aggregate device) or SERVICE_NAME, then the DCD's factoryparam
-// values (static storage, valid until the next call of qualifiers or childQualifiers).
+// values, then (SCA-LAST, SCA226) STACK_SIZE and PRIORITY with its SPD's code stacksize and priority
+// (static storage, valid until the next call of qualifiers or childQualifiers).
 CF::Properties qualifiers(const ComponentEntry &component) noexcept;
 // The qualifiers of SCA438 for a child platform device: DEVICE_ID, Composite_DEVICE_IOR (`composite`,
 // copied; null: not given) and the DCD's factoryparam values.
@@ -463,11 +568,68 @@ void putString(CF::Properties &p, const char *id, const char *value) noexcept {
     }
 }
 
+// SCA-LAST: storage of the struct and sequence values of one qualifiers() / childQualifiers() call
+CF::Properties g_composites[kCompositeCapacity];
+CF::DataType g_composite_items[kCompositeItemCapacity];
+
+// A struct or sequence value of the DCD: a STRUCT or SEQUENCE qualifier over a CF::Properties of its
+// members (ids "<property>.<member>") or elements, as STRING items.
+void putComposite(CF::Properties &p, const pcf::QualifierValue &v, std::size_t &composites,
+                  std::size_t &items) noexcept {
+    if (p.length >= p.capacity) {
+        return;
+    }
+    std::size_t needed = 0;
+    for (std::size_t k = 0; k < k_tables.valuePartCount; k++) {
+        needed += same(k_tables.valueParts[k].component, v.component) && same(k_tables.valueParts[k].id, v.id) ? 1u : 0u;
+    }
+    if (composites >= kCompositeCapacity || items + needed > kCompositeItemCapacity) {
+        // no room (the tables were changed after generation): a value without data, which the factory
+        // refuses, rather than a part of the DCD's value
+        CF::DataType &item = p.items[p.length++];
+        item = CF::DataType{};
+        item.id = v.id;
+        item.type = CF::PropertyType::SEQUENCE;
+        return;
+    }
+    CF::Properties &value = g_composites[composites];
+    value = {g_composite_items + items, 0, 0};
+    bool member = false;
+    for (std::size_t k = 0; k < k_tables.valuePartCount; k++) {
+        const pcf::QualifierPart &part = k_tables.valueParts[k];
+        if (!same(part.component, v.component) || !same(part.id, v.id)) {
+            continue;
+        }
+        CF::DataType &item = value.items[value.length++];
+        item = CF::DataType{};
+        item.id = part.member != nullptr ? part.member : part.id;
+        item.type = CF::PropertyType::STRING;
+        item.data = const_cast<char *>(part.value);
+        item.bytes = std::strlen(part.value) + 1;
+        member = part.member != nullptr;
+    }
+    value.capacity = value.length;
+    items += value.length;
+    composites++;
+    CF::DataType &item = p.items[p.length++];
+    item = CF::DataType{};
+    item.id = v.id;
+    item.type = member ? CF::PropertyType::STRUCT : CF::PropertyType::SEQUENCE;
+    item.data = &value;
+    item.bytes = sizeof value;
+}
+
 // SCA438 3. / SCA439 2.: the factoryparam values the DCD gives `component`.
 void putFactoryParams(CF::Properties &p, const char *component) noexcept {
+    std::size_t composites = 0;
+    std::size_t items = 0;
     for (std::size_t i = 0; i < k_tables.valueCount; i++) {
         if (same(k_tables.values[i].component, component)) {
-            putString(p, k_tables.values[i].id, k_tables.values[i].value);
+            if (k_tables.values[i].value == nullptr) {   // SCA-LAST: a structref or simplesequenceref
+                putComposite(p, k_tables.values[i], composites, items);
+            } else {
+                putString(p, k_tables.values[i].id, k_tables.values[i].value);
+            }
         }
     }
 }
@@ -561,9 +723,22 @@ bool parseText(wf_prop_type t, const char *text, Number &out) noexcept {
     return false;
 }
 
-// A typed value of the CF type of `t` (cfTypeOf).
+// A typed value of the CF type of `t` (cfTypeOf), or (SCA-LAST) of the simple type the PRF declares
+// it with, as a DeviceManager converts a DCD value: ulong for u64, long for i64, short for i8.
 bool fromValue(wf_prop_type t, const CF::DataType &item, Number &out) noexcept {
     out = Number{};
+    if (t == WF_T_U64 && item.type == CF::PropertyType::ULONG) {
+        out.u = item.value.ulong_value;
+        return true;
+    }
+    if (t == WF_T_I64 && item.type == CF::PropertyType::LONG) {
+        out.s = item.value.long_value;
+        return true;
+    }
+    if (t == WF_T_I8 && item.type == CF::PropertyType::SHORT) {
+        out.s = item.value.short_value;
+        return out.s >= INT8_MIN && out.s <= INT8_MAX;
+    }
     if (item.type != cfTypeOf(t)) {
         return false;
     }
@@ -597,8 +772,13 @@ int compare(wf_prop_type t, const Number &a, const Number &b) noexcept {
     return a.b == b.b ? 0 : 1;
 }
 
+const char *checkComposite(const pcf::FactoryParam &param, const CF::DataType &item) noexcept;
+
 // Why a factoryparam qualifier is refused, or null when it may create the component.
 const char *checkParam(const pcf::FactoryParam &param, const CF::DataType &item) noexcept {
+    if (param.type == WF_T_STRUCT || param.type == WF_T_SEQUENCE) {   // SCA-LAST
+        return checkComposite(param, item);
+    }
     if (param.type == WF_T_STRING) {
         if (item.type != CF::PropertyType::STRING || item.data == nullptr) {
             return "factoryparam: the value has another type than the property";
@@ -625,6 +805,67 @@ const char *checkParam(const pcf::FactoryParam &param, const CF::DataType &item)
     Number image = {};
     if (!parseText(param.type, param.value, image) || compare(param.type, given, image) != 0) {
         return "factoryparam: not the value the static image was built with";
+    }
+    return nullptr;
+}
+
+// SCA-LAST: a struct value (members, any order, each once, all of them) or a sequence value (the
+// elements in order, no more than max_count): each checked like a scalar factoryparam.
+const char *checkComposite(const pcf::FactoryParam &param, const CF::DataType &item) noexcept {
+    const bool structure = param.type == WF_T_STRUCT;
+    if (item.type != (structure ? CF::PropertyType::STRUCT : CF::PropertyType::SEQUENCE) || item.data == nullptr
+        || item.bytes != sizeof(CF::Properties)) {
+        return "factoryparam: the value has another type than the property";
+    }
+    const CF::Properties &given = *static_cast<const CF::Properties *>(item.data);
+    if (given.length != 0 && given.items == nullptr) {
+        return "factoryparam: the value has another type than the property";
+    }
+    std::size_t parts = 0;
+    for (std::size_t k = 0; k < k_tables.partCount; k++) {
+        parts += same(k_tables.parts[k].part.component, param.component) && same(k_tables.parts[k].param, param.id)
+            ? 1u : 0u;
+    }
+    if (structure) {
+        for (std::size_t i = 0; i < given.length; i++) {
+            const pcf::FactoryParam *member = nullptr;
+            for (std::size_t k = 0; k < k_tables.partCount && member == nullptr; k++) {
+                const pcf::FactoryParamPart &part = k_tables.parts[k];
+                if (same(part.part.component, param.component) && same(part.param, param.id)
+                    && same(part.part.id, given.items[i].id)) {
+                    member = &part.part;
+                }
+            }
+            if (member == nullptr) {
+                return "factoryparam: not a member of the struct";
+            }
+            for (std::size_t j = 0; j < i; j++) {
+                if (same(given.items[j].id, given.items[i].id)) {
+                    return "factoryparam: a member of the struct given twice";
+                }
+            }
+            const char *why = checkParam(*member, given.items[i]);
+            if (why != nullptr) {
+                return why;
+            }
+        }
+        return given.length == parts ? nullptr : "factoryparam: a member of the struct is missing";
+    }
+    if (given.length > param.maxLength) {
+        return "factoryparam: more elements than the property's max_count";
+    }
+    if (given.length != parts) {
+        return "factoryparam: not the value the static image was built with (another number of elements)";
+    }
+    std::size_t at = 0;
+    for (std::size_t k = 0; k < k_tables.partCount; k++) {
+        const pcf::FactoryParamPart &part = k_tables.parts[k];
+        if (same(part.part.component, param.component) && same(part.param, param.id)) {
+            const char *why = checkParam(part.part, given.items[at++]);
+            if (why != nullptr) {
+                return why;
+            }
+        }
     }
     return nullptr;
 }
@@ -664,7 +905,8 @@ bool isService(CF::ComponentEnumType type) noexcept {
 
 bool knownQualifier(const char *id) noexcept {
     return same(id, pcf::QUALIFIER_DEVICE_ID) || same(id, pcf::QUALIFIER_SERVICE_NAME)
-        || same(id, pcf::QUALIFIER_COMPOSITE_DEVICE_IOR) || same(id, pcf::QUALIFIER_COMPOSITE_DEVICE_IOR_ALT);
+        || same(id, pcf::QUALIFIER_COMPOSITE_DEVICE_IOR) || same(id, pcf::QUALIFIER_COMPOSITE_DEVICE_IOR_ALT)
+        || execopts::isOptionId(id);   // SCA-LAST: STACK_SIZE, PRIORITY (SCA226)
 }
 
 }  // namespace
@@ -881,6 +1123,13 @@ CF::FrameworkStatus pcf::PlatformComponentFactory::createComponent(const char *c
             return refuse(qualifiers.items[i].id, why);
         }
     }
+    wf_exec_options options = {};   // SCA-LAST hook: the STACK_SIZE and PRIORITY qualifiers (SCA226)
+    {
+        const char *why = nullptr;
+        if (!execopts::read(qualifiers, options, why)) {
+            return refuse(componentId, why);
+        }
+    }
     for (std::size_t i = 0; i < created_.length; i++) {
         if (same(created_.items[i].identifier, componentId)) {
             return refuse(componentId, "created already: the static image holds one instance");
@@ -888,6 +1137,18 @@ CF::FrameworkStatus pcf::PlatformComponentFactory::createComponent(const char *c
     }
     if (created_.length == sizeof created_.items / sizeof created_.items[0]) {
         return refuse(componentId, "the factory's table is full");
+    }
+    if (options.set_stack || options.set_priority) {   // SCA-LAST hook: set before the threads start
+        if (child != nullptr || !target->local) {
+            return refuse(componentId, "STACK_SIZE / PRIORITY given: the component has no execution context in this "
+                                       "process");
+        }
+        const wf_status st = execopts::apply(node_->app(), componentId, options);
+        node_->trace("executeOptions", componentId, st, st == WF_OK ? "STACK_SIZE / PRIORITY qualifiers (SCA226)"
+                                                                     : execopts::refusal(st));
+        if (st != WF_OK) {
+            return refuse(componentId, execopts::refusal(st));
+        }
     }
     if (child != nullptr) {   // the factory starts the device: identifier, initialize, joins its parent
         wf_sca::PlatformDevice *dev = platform::device(componentId);
@@ -988,6 +1249,7 @@ CF::Properties pcf::qualifiers(const ComponentEntry &component) noexcept {
         }
     }
     putFactoryParams(out, component.identifier);   // SCA438 3. / SCA439 2.
+    execopts::putSpdQualifiers(out, component.identifier);   // SCA-LAST: SCA226, the SPD stacksize / priority
     return out;
 }
 
@@ -1035,6 +1297,7 @@ def source(fw, factories: list[dict]) -> str:
              '#include "wf_sca/PlatformComponentFactory.hpp"', "",
              "#include <cerrno>", "#include <cfloat>", "#include <cmath>", "#include <cstdint>", "#include <cstdio>",
              "#include <cstdlib>", "#include <cstring>", "#include <new>", "",
+             '#include "wf_sca/ExecOptions.hpp"',   # SCA-LAST: STACK_SIZE / PRIORITY qualifiers (SCA226)
              '#include "wf_sca/ExecParams.hpp"', '#include "wf_sca/PlatformDeployment.hpp"', "",
              "using namespace wf_sca::framework;", "", "namespace {", ""]
     for n, f in enumerate(factories):
@@ -1066,20 +1329,64 @@ def source(fw, factories: list[dict]) -> str:
         tables += ", nullptr, 0"
     values = [v for f in factories for v in f["values"]]
     if values:
-        lines += ["// The factoryparam values the DCDs give (componentfactoryproperties, componentproperties, PRF).",
+        lines += ["// The factoryparam values the DCDs give (componentfactoryproperties, componentproperties, PRF);",
+                  "// a struct or sequence value (value null) is in k_value_parts.",
                   "const pcf::QualifierValue k_values[] = {"]
         for v in values:
-            lines.append(f"    {{{c_string(v['component'])}, {c_string(v['id'])}, {c_string(v['value'])}, "
+            text = v["value"] if v.get("kind", "simple") == "simple" else None
+            lines.append(f"    {{{c_string(v['component'])}, {c_string(v['id'])}, {c_string(text)}, "
                          f"{c_string(v['source'])}}},")
         lines.append("};")
         tables += ", k_values, sizeof k_values / sizeof k_values[0]"
     else:
         lines.append("// No DCD gives a factoryparam value.")
         tables += ", nullptr, 0"
-    most = max([sum(1 for v in values if v["component"] == c) for f in factories for c in f["components"]] + [0])
+    # SCA-LAST: the members of the struct and the elements of the sequence factoryparam properties, and
+    # of the values the DCDs give them
+    parts = [part for p in params for part in p.get("parts", [])]
+    owners = [p["id"] for p in params for _part in p.get("parts", [])]
+    if parts:
+        lines += ["// The members (id \"<property>.<member>\") of each struct factoryparam property and the elements",
+                  "// of each sequence factoryparam property (id the property's), with the image's values.",
+                  "const pcf::FactoryParamPart k_parts[] = {"]
+        for owner, part in zip(owners, parts):
+            lines.append(f"    {{{c_string(owner)}, {{{c_string(part['component'])}, {c_string(part['id'])}, "
+                         f"{WF_TYPES[part['type']]}, {part['max_length']}u, {c_string(part['min'])}, "
+                         f"{c_string(part['max'])}, {c_string(part['value'])}}}}},")
+        lines.append("};")
+        tables += ", k_parts, sizeof k_parts / sizeof k_parts[0]"
+    else:
+        lines.append("// No struct or sequence factoryparam property.")
+        tables += ", nullptr, 0"
+    value_parts = []
+    for v in values:
+        if v.get("kind") == "struct":
+            value_parts += [(v, member, text) for member, text in v["value"]]
+        elif v.get("kind") == "sequence":
+            value_parts += [(v, None, text) for text in v["value"]]
+    if value_parts:
+        lines += ["// The members (structref) and elements (simplesequenceref) of the struct and sequence values.",
+                  "const pcf::QualifierPart k_value_parts[] = {"]
+        for v, member, text in value_parts:
+            lines.append(f"    {{{c_string(v['component'])}, {c_string(v['id'])}, {c_string(member)}, "
+                         f"{c_string(text)}}},")
+        lines.append("};")
+        tables += ", k_value_parts, sizeof k_value_parts / sizeof k_value_parts[0]"
+    else:
+        lines.append("// No DCD gives a struct or sequence factoryparam value.")
+        tables += ", nullptr, 0"
+    components = [c for f in factories for c in f["components"]]
+    most = max([sum(1 for v in values if v["component"] == c) for c in components] + [0])
+    composites = max([sum(1 for v in values if v["component"] == c and v.get("kind", "simple") != "simple")
+                      for c in components] + [0])
+    items = max([sum(1 for v, _m, _t in value_parts if v["component"] == c) for c in components] + [0])
     lines += [f"const pcf::Tables k_tables = {{{tables}}};",
-              "// DEVICE_ID or SERVICE_NAME, Composite_DEVICE_IOR, and the most factoryparam values of one component",
-              f"constexpr std::size_t kQualifierCapacity = {2 + most};", "", "}  // namespace"]
+              "// DEVICE_ID or SERVICE_NAME, Composite_DEVICE_IOR, STACK_SIZE and PRIORITY (SCA-LAST, SCA226), and",
+              "// the most factoryparam values of one component",
+              f"constexpr std::size_t kQualifierCapacity = {4 + most};",
+              "// SCA-LAST: the most struct and sequence values of one component, and their members and elements",
+              f"constexpr std::size_t kCompositeCapacity = {max(composites, 1)};",
+              f"constexpr std::size_t kCompositeItemCapacity = {max(items, 1)};", "", "}  // namespace"]
     return "\n".join(lines) + "\n" + SOURCE.replace("@FACTORY_SPD@", FACTORY_SPD)
 
 
@@ -1117,6 +1424,7 @@ struct ParamProbe {
     CF::PropertyType wrongType;
     CF::PropertyType ownType;
     const char *image;          // the value the image holds
+    CF::PropertyType prfType;   // SCA-LAST: the type the PRF declares it with (u64 ulong, i64 long, i8 short)
 };
 @PARAM_PROBES@
 constexpr std::size_t kProbeItems = @PROBE_ITEMS@;
@@ -1234,9 +1542,27 @@ const char *givenValues(const char *component, char *out, std::size_t bytes) {
     const pcf::Tables &t = pcf::tables();
     for (std::size_t i = 0; i < t.valueCount; i++) {
         if (std::strcmp(t.values[i].component, component) == 0) {
-            const std::size_t used = std::strlen(out);
-            (void)std::snprintf(out + used, bytes - used, "%s%s=%s (%s)", used ? ", " : "", t.values[i].id,
-                                t.values[i].value, t.values[i].source);
+            std::size_t used = std::strlen(out);
+            if (t.values[i].value != nullptr) {
+                (void)std::snprintf(out + used, bytes - used, "%s%s=%s (%s)", used ? ", " : "", t.values[i].id,
+                                    t.values[i].value, t.values[i].source);
+                continue;
+            }
+            // SCA-LAST: a struct or sequence value, "{member=value, ...}" or "{element, ...}"
+            (void)std::snprintf(out + used, bytes - used, "%s%s={", used ? ", " : "", t.values[i].id);
+            bool first = true;
+            for (std::size_t k = 0; k < t.valuePartCount; k++) {
+                const pcf::QualifierPart &part = t.valueParts[k];
+                if (std::strcmp(part.component, component) == 0 && std::strcmp(part.id, t.values[i].id) == 0) {
+                    used = std::strlen(out);
+                    (void)std::snprintf(out + used, bytes - used, "%s%s%s%s", first ? "" : ", ",
+                                        part.member != nullptr ? part.member : "", part.member != nullptr ? "=" : "",
+                                        part.value);
+                    first = false;
+                }
+            }
+            used = std::strlen(out);
+            (void)std::snprintf(out + used, bytes - used, "} (%s)", t.values[i].source);
         }
     }
     return out[0] != '\0' ? out : "none";
@@ -1290,7 +1616,7 @@ void screst_factory_params(const wf_sca::framework::pcf::FactoryEntry &e, wf_sca
             step(false, "factoryparam %s of %s: no such component", p.id, p.component);
             continue;
         }
-        char given[256];
+        char given[640];   // SCA-LAST: struct and sequence values too
         wf_log("       factoryparam values the DeviceManager passed for %s: %s", p.component,
                screst_pcf::givenValues(p.component, given, sizeof given));
         const CF::Properties base = pcf::qualifiers(*c);
@@ -1301,13 +1627,142 @@ void screst_factory_params(const wf_sca::framework::pcf::FactoryEntry &e, wf_sca
         const bool unreadable = refusedFor(f, p.component, variant(base, p.id, p.unreadable), p.unreadableWhy);
         const bool typed = refusedFor(f, p.component, variant(base, p.id, nullptr, p.wrongType), "another type");
         const bool own = refusedFor(f, p.component, variant(base, p.id, nullptr, p.ownType, p.image), "created already");
+        // SCA-LAST: the image's value with the PRF's narrower type, as a DeviceManager converts the DCD's text
+        const bool prf = p.prfType == p.ownType
+            || refusedFor(f, p.component, variant(base, p.id, nullptr, p.prfType, p.image), "created already");
+        if (p.prfType != p.ownType) {
+            wf_log("       factoryparam %s=%s typed as the PRF declares it (%s): %s", p.id, p.image,
+                   p.prfType == CF::PropertyType::ULONG ? "ulong" : p.prfType == CF::PropertyType::LONG ? "long" : "short",
+                   prf ? "accepted" : "refused");
+        }
         const bool unknown = refusedFor(f, p.component, variant(base, "FACTORY_PARAM_X", "1"), "unknown qualifier");
         const bool again = refusedFor(f, p.component, base, "created already");
-        step(other && outside && unreadable && typed && own && unknown && again,
+        step(other && outside && unreadable && typed && own && prf && unknown && again,
              "PlatformComponentFactory(%s).createComponent(%s) factoryparam %s=%s: refused %s (other value), %s "
              "(out of range), unreadable, other CF type, undeclared; typed / DCD value: created already",
              e.identifier, p.component, p.id, p.image, p.other != nullptr ? p.other : "-",
              p.outside != nullptr ? p.outside : "-");
+    }
+}
+
+// SCA-LAST: the struct (structref) and sequence (simplesequenceref) factoryparam qualifiers: the DCD's
+// value passes the checks (the component is created already), other values are refused for their reason.
+namespace scalast_pcf {
+
+// A struct or sequence factoryparam property of a component a factory creates (generated from the
+// model): `other` a value for its first member or element that the image does not hold (null: none),
+// `maxCount` the sequence's max_count (0: a struct, or too many elements to probe).
+struct CompositeProbe {
+    const char *component;
+    const char *id;
+    bool structure;
+    const char *other;
+    std::size_t maxCount;
+};
+@COMPOSITE_PROBES@
+constexpr std::size_t kCompositeProbeItems = @COMPOSITE_ITEMS@;
+CF::DataType g_value_items[kCompositeProbeItems];
+CF::Properties g_value;
+CF::DataType g_qualifiers[screst_pcf::kProbeItems];
+
+// `base` with qualifier `id` of type `type` over `value` (null: no data).
+CF::Properties withValue(const CF::Properties &base, const char *id, CF::PropertyType type, const CF::Properties *value) {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < base.length && n < screst_pcf::kProbeItems; i++) {
+        g_qualifiers[n] = base.items[i];
+        if (std::strcmp(base.items[i].id, id) == 0) {
+            g_qualifiers[n].type = type;
+            g_qualifiers[n].data = const_cast<CF::Properties *>(value);
+            g_qualifiers[n].bytes = value != nullptr ? sizeof *value : 0;
+        }
+        n++;
+    }
+    return {g_qualifiers, n, screst_pcf::kProbeItems};
+}
+
+enum class Change { OTHER, FEWER, MORE };
+
+// A copy of `image` changed: OTHER, the first item is `p.other`; FEWER, without the last item; MORE, a
+// struct with a member id it does not have, a sequence of max_count + 1 elements.
+const CF::Properties *changed(const CF::Properties &image, const CompositeProbe &p, Change change) {
+    std::size_t n = 0;
+    const std::size_t count = change == Change::MORE && !p.structure ? p.maxCount + 1 : image.length;
+    for (std::size_t i = 0; i < count && n < kCompositeProbeItems && image.length != 0; i++) {
+        g_value_items[n++] = image.items[i % image.length];
+    }
+    if (change == Change::OTHER && n != 0) {
+        g_value_items[0].type = CF::PropertyType::STRING;
+        g_value_items[0].data = const_cast<char *>(p.other);
+        g_value_items[0].bytes = std::strlen(p.other) + 1;
+    } else if (change == Change::FEWER && n != 0) {
+        n--;
+    } else if (change == Change::MORE && p.structure && n != 0) {
+        g_value_items[0].id = "no_such_member";
+    }
+    g_value = {g_value_items, n, kCompositeProbeItems};
+    return &g_value;
+}
+
+// "{member=value, ...}" or "{element, ...}" of a value of STRING items.
+const char *text(const CF::Properties &value, bool structure, char *out, std::size_t bytes) {
+    (void)std::snprintf(out, bytes, "{");
+    for (std::size_t i = 0; i < value.length; i++) {
+        const std::size_t used = std::strlen(out);
+        const CF::DataType &item = value.items[i];
+        (void)std::snprintf(out + used, bytes - used, "%s%s%s%s", i != 0 ? ", " : "", structure ? item.id : "",
+                            structure ? "=" : "", item.type == CF::PropertyType::STRING && item.data != nullptr
+                                ? static_cast<const char *>(item.data) : "?");
+    }
+    const std::size_t used = std::strlen(out);
+    (void)std::snprintf(out + used, bytes - used, "}");
+    return out;
+}
+
+}  // namespace scalast_pcf
+
+void scalast_factory_composites(const wf_sca::framework::pcf::FactoryEntry &e, wf_sca::framework::pcf::PlatformComponentFactory &f) {
+    namespace pcf = wf_sca::framework::pcf;
+    namespace sp = scalast_pcf;
+    using screst_pcf::refusedFor;
+    for (const sp::CompositeProbe &p : sp::k_composite_probes) {
+        if (p.component == nullptr || pcf::entryOf(p.component) != &e) {
+            continue;
+        }
+        const fw::ComponentEntry *c = g_node.findComponent(p.component);
+        const CF::Properties base = c != nullptr ? pcf::qualifiers(*c) : CF::Properties{};
+        const CF::DataType *given = nullptr;
+        for (std::size_t i = 0; i < base.length; i++) {
+            given = std::strcmp(base.items[i].id, p.id) == 0 ? &base.items[i] : given;
+        }
+        const CF::PropertyType type = p.structure ? CF::PropertyType::STRUCT : CF::PropertyType::SEQUENCE;
+        if (given == nullptr || given->type != type || given->data == nullptr) {
+            step(false, "factoryparam %s of %s: the DeviceManager passed no %s value", p.id, p.component,
+                 p.structure ? "struct" : "sequence");
+            continue;
+        }
+        const CF::Properties &image = *static_cast<const CF::Properties *>(given->data);
+        char shown[160];
+        (void)sp::text(image, p.structure, shown, sizeof shown);
+        const bool other = p.other == nullptr || refusedFor(f, p.component,
+            sp::withValue(base, p.id, type, sp::changed(image, p, sp::Change::OTHER)), "not the value the static image");
+        const bool fewer = refusedFor(f, p.component, sp::withValue(base, p.id, type, sp::changed(image, p, sp::Change::FEWER)),
+                                      p.structure ? "a member of the struct is missing" : "another number of elements");
+        const bool more = (!p.structure && p.maxCount == 0) || refusedFor(f, p.component,
+            sp::withValue(base, p.id, type, sp::changed(image, p, sp::Change::MORE)),
+            p.structure ? "not a member of the struct" : "more elements than the property's max_count");
+        const bool typed = refusedFor(f, p.component, sp::withValue(base, p.id, CF::PropertyType::ULONG, nullptr),
+                                      "another type");
+        const bool again = refusedFor(f, p.component, base, "created already");
+        char changedText[96] = "-";
+        if (p.other != nullptr) {
+            (void)std::snprintf(changedText, sizeof changedText, "%s%s%s (other value)",
+                                p.structure ? image.items[0].id : "first element ", p.structure ? "=" : "", p.other);
+        }
+        step(other && fewer && more && typed && again,
+             "PlatformComponentFactory(%s).createComponent(%s) %s %s=%s: refused %s, %s, %s, other CF type; "
+             "DCD value: created already", e.identifier, p.component, p.structure ? "structref" : "simplesequenceref",
+             p.id, shown, changedText, p.structure ? "a member missing" : "one element fewer",
+             p.structure ? "an unknown member" : (p.maxCount != 0 ? "max_count + 1 elements" : "-"));
     }
 }
 
@@ -1394,6 +1849,7 @@ void screst_factories() {
         }
 
         screst_factory_params(e, *f);   // SCA438 3. / SCA439 2.: factoryparam qualifiers
+        scalast_factory_composites(e, *f);   // SCA-LAST: struct and sequence factoryparam qualifiers
 
         if (service != nullptr) {   // SCA439: SERVICE_NAME "<usagename>\<type>"
             char other[96];
@@ -1469,6 +1925,10 @@ def param_probe(inst_id: str, prop: dict) -> dict:
     probe = {"component": inst_id, "id": prop["id"], "image": format_value(t, v), "own": CF_TYPES[t],
              "wrong": "DOUBLE" if t != "f64" else "LONG", "unreadable": "x",
              "why": "not a value of the property's type", "other": None, "outside": None}
+    # SCA-LAST: the PRF's type when it is narrower (u64 ulong, i64 long, i8 short) and holds the value
+    from wf.generators.sca.common import prf_fits
+    narrower = {"u64": "ULONG", "i64": "LONG", "i8": "SHORT"}
+    probe["prf"] = narrower[t] if t in narrower and prf_fits(t, v) else CF_TYPES[t]
     if t == "string":
         most = prop.get("max_length", 0)
         probe.update(unreadable="y" * (most + 1), why="longer than the property's max_length", wrong="ULONG")
@@ -1507,18 +1967,65 @@ def param_probes(fw) -> list[dict]:
     return out
 
 
+def _scalar_table(probes: list[dict]) -> str:
+    from wf.generators.sca.framework.code import c_string
+    rows = [f"    {{{c_string(p['component'])}, {c_string(p['id'])}, {c_string(p['other'])}, {c_string(p['outside'])}, "
+            f"{c_string(p['unreadable'])}, {c_string(p['why'])}, CF::PropertyType::{p['wrong']}, "
+            f"CF::PropertyType::{p['own']}, {c_string(p['image'])}, CF::PropertyType::{p['prf']}}}," for p in probes]
+    return ("const ParamProbe k_param_probes[] = {\n" + "\n".join(rows) + "\n};" if rows else
+            "const ParamProbe k_param_probes[1] = {{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, "
+            "CF::PropertyType::STRING, CF::PropertyType::STRING, nullptr, CF::PropertyType::STRING}};"
+            "   // no factoryparam property")
+
+
 def demo_text(fw) -> str:
     """DEMO_TEXT with the factoryparam probes of this deployment."""
     from wf.generators.sca.framework.code import c_string
     probes = param_probes(fw)
-    rows = [f"    {{{c_string(p['component'])}, {c_string(p['id'])}, {c_string(p['other'])}, {c_string(p['outside'])}, "
-            f"{c_string(p['unreadable'])}, {c_string(p['why'])}, CF::PropertyType::{p['wrong']}, "
-            f"CF::PropertyType::{p['own']}, {c_string(p['image'])}}}," for p in probes]
-    table = ("const ParamProbe k_param_probes[] = {\n" + "\n".join(rows) + "\n};" if rows else
-             "const ParamProbe k_param_probes[1] = {{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, "
-             "CF::PropertyType::STRING, CF::PropertyType::STRING, nullptr}};   // no factoryparam property")
-    most = max([sum(1 for p in probes if p["component"] == c) for c in {p["component"] for p in probes}] + [0])
-    return DEMO_TEXT.replace("@PARAM_PROBES@", table).replace("@PROBE_ITEMS@", str(3 + most))
+    # SCA-LAST: the factoryparam values of one component, struct and sequence ones too, and 2 more for
+    # STACK_SIZE and PRIORITY in the qualifiers a probe starts from
+    from wf.generators.sca.common import property_kinds
+    instances = [i for d in factory_domains(fw.view) for i in deployed_by_factory(fw.view, d)]
+    most = max([sum(1 for p in i.get("properties", []) if "factoryparam" in property_kinds(p)) for i in instances]
+               + [sum(1 for p in probes if p["component"] == c) for c in {p["component"] for p in probes}] + [0])
+    composites = composite_probes(fw)
+    rows = [f"    {{{c_string(p['component'])}, {c_string(p['id'])}, {'true' if p['structure'] else 'false'}, "
+            f"{c_string(p['other'])}, {p['max_count']}u}}," for p in composites]
+    table = ("const CompositeProbe k_composite_probes[] = {\n" + "\n".join(rows) + "\n};" if rows else
+             "const CompositeProbe k_composite_probes[1] = {{nullptr, nullptr, false, nullptr, 0u}};   "
+             "// no struct or sequence factoryparam property")
+    items = max([p["items"] for p in composites] + [1])
+    return (DEMO_TEXT.replace("@PARAM_PROBES@", _scalar_table(probes))
+            .replace("@PROBE_ITEMS@", str(5 + most)).replace("@COMPOSITE_PROBES@", table)
+            .replace("@COMPOSITE_ITEMS@", str(items)))
+
+
+# SCA-LAST: a sequence with more elements than this is not probed with max_count + 1 elements
+COMPOSITE_PROBE_MOST = 64
+
+
+def composite_probes(fw) -> list[dict]:
+    """The struct and sequence factoryparam properties the DCD passes (structref, simplesequenceref):
+    another value for the first member or element, the sequence's max_count, the items a probe needs."""
+    out = []
+    for domain in factory_domains(fw.view):
+        for inst in deployed_by_factory(fw.view, domain):
+            passed, _kept = factoryparams(inst)
+            for p in passed:
+                if p["type"] == "struct":
+                    first = p["fields"][0]
+                    other = param_probe(inst["id"], {**first, "id": f"{p['id']}.{first['id']}",
+                                                     "value": p["value"][first["id"]]})["other"]
+                    out.append({"component": inst["id"], "id": p["id"], "structure": True, "other": other,
+                                "max_count": 0, "items": len(p["fields"])})
+                elif p["type"] == "sequence":
+                    other = param_probe(inst["id"], {"id": p["id"], "type": p["elem"], "value": p["value"][0],
+                                                     "range": p.get("range"),
+                                                     "max_length": p.get("max_length", 0)})["other"]
+                    most = p["max_count"] if p["max_count"] < COMPOSITE_PROBE_MOST else 0
+                    out.append({"component": inst["id"], "id": p["id"], "structure": False, "other": other,
+                                "max_count": most, "items": max(len(p["value"]), most + 1)})
+    return out
 
 
 def library_sources(fw) -> list[str]:

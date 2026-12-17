@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 import uuid
+import xml.etree.ElementTree as ET   # SCA-LAST
 
 import pytest
 
@@ -56,6 +57,24 @@ def test_showcase_split_demo_text():
     for iface in ("CF::LifeCycle", "CF::ControllableInterface", "CF::PropertySet", "CF::TestableInterface"):
         assert iface in header
     assert "hardware-dependent" in header
+
+
+@pytest.mark.parametrize("model", [SHOWCASE_MODEL, REF_MODEL], ids=["sca_showcase", "ref_waveform"])
+def test_split_demo_registers_through_the_dcd(model):
+    """SCA-LAST: every DeviceManager of sca_split_demo finds the DomainManager through its DCD's
+    domainmanager (resolve_initial_reference, bound under the domain's name), as sca_demo and sca_main do;
+    no direct registerComponent call is left. Each DCD of the deployment has its reference."""
+    files = plan_files(model, "host_split")
+    demo = files["framework/demo/sca_split_demo.cpp"]
+    assert '#include "wf_sca/DomainRegistration.hpp"' in demo
+    assert "fw::bindDomainManager(g_domain)" in demo and "fw::registerWithDomainManager(*manager)" in demo
+    assert "g_domain.registerComponent(" not in demo and "->registerComponent(" not in demo
+    table = files["framework/src/DomainRegistration.cpp"]
+    for name, text in files.items():
+        if name.endswith(".dcd.xml") and "/" not in name:
+            ref = ET.fromstring(text).find("domainmanager")
+            assert ref.get("type") == "resolve_initial_reference"
+            assert f'"{name}", "resolve_initial_reference", "{ref.get("name")}"}}' in table, name
 
 
 def _native_files(model, deployment):
@@ -140,6 +159,11 @@ def test_split_demo_drives_the_remote_component(built):
 
     assert any(t.startswith("DomainManager has 2 DeviceManagers") for t in titles)
     assert any("registerComponent(DeviceManager" in t and "over the control link" in t for t in titles)
+    # SCA-LAST: the DomainManager bound as an initial reference; both managers find it through their DCD
+    assert has("InitialReferences.bind(") and any(t.endswith(", DomainManager) -> OK") for t in titles)
+    found = [t for t in titles if t.startswith("DomainManager.registerComponent(DeviceManager")]
+    assert len(found) == 2 and all("-> OK, found through its DCD's domainmanager (resolve_initial_reference "
+                                   in t for t in found), found
     assert has("registration over the control link: process rpu_main, domain rpu")
     for op in ("configure(", "query(", "runTest("):
         assert any(t.startswith("RemoteResource(") and f").{op}" in t for t in titles), op

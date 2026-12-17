@@ -3,12 +3,17 @@
 // Both receive the same random request sequence as wire bytes, at the same transceiver time.
 // Time is frozen while the RTL works on a request; the C model gets its service pass (the gate
 // timer) at that same time, which the RTL's continuous service loop also performs. After every
-// step, every output stream (rx0, the four replies, events, errors, gain reports) and every
+// step, every output stream (rx0, the five replies, events, errors, gain reports) and every
 // counter property must be identical, byte for byte. Outputs see random back-pressure and long
 // stalls; the testbench also resets the core and the C model in the middle of a run.
 //
 // A second part checks what has no C equivalent: mailbox commands of the wrong length or with an
-// unknown op, transmit packets of the wrong length, enable low.
+// unknown op, transmit packets of the wrong length, enable low; and it checks the receive packets
+// (rx_packets.set_length) against values worked out here rather than against the C model.
+//
+// A step's rx0 messages are compared through the C harness, which keeps 64 of them: before a step
+// that can release blocks, the testbench sets the packet length back to 256 when the blocks held
+// would come out as more than 64 packets.
 //
 // Usage: tb_xcvr_diff [seed=N] [steps=N] [config=N] [-v]
 //   config 0: the component's default properties; other values: random properties per seed.
@@ -31,10 +36,11 @@
 using Bytes = std::vector<uint8_t>;
 
 static const char *kStreamName[XREF_STREAMS] = {"rx0", "create_reply", "stop_reply", "tune_reply",
-                                                "time_reply", "events", "errors", "gain"};
-static const size_t kMsgBytes[XREF_STREAMS] = {1052, 16, 16, 34, 14, 16, 19, 14};
-static const size_t kReqBytes[8] = {29, 8, 32, 2, 1, 1, 9, 1};
-static const char *kOpName[8] = {"create", "stop", "tune", "lock_gain", "reset", "silence", "strobe", "time"};
+                                                "time_reply", "events", "errors", "gain", "pkt_len_reply"};
+static const size_t kMsgBytes[XREF_STREAMS] = {1052, 16, 16, 34, 14, 16, 19, 14, 8};
+static const size_t kReqBytes[XREF_OPS] = {29, 8, 32, 2, 1, 1, 9, 1, 4};
+static const char *kOpName[XREF_OPS] = {"create", "stop", "tune", "lock_gain", "reset", "silence", "strobe", "time",
+                                        "set_length"};
 
 static VTransceiver_core *top;
 static std::mt19937_64 rng;
@@ -43,6 +49,8 @@ static uint64_t failures = 0;
 static std::deque<Bytes> rtl_out[XREF_STREAMS];
 static uint64_t compared[XREF_STREAMS];
 static uint64_t err_hist[16], ev_hist[16], ack_hist[16];
+static uint64_t len_hist[4];           // set_length: refused, 1..63, 64..255, 256
+static uint64_t rx0_hist[2];           // rx0 messages: the last packet of a block, an earlier one
 static int32_t last_create_status = 1;
 static int32_t st_of(const std::vector<uint8_t> &b, size_t at);
 static uint64_t passes = 0;            // RTL engine pass boundaries (status bit 0 low)
@@ -151,8 +159,9 @@ static void cycle()
         activity = true;
     }
     if (top->rep_valid && top->rep_ready) {
-        static const unsigned map[4] = {XREF_CREATE_REPLY, XREF_STOP_REPLY, XREF_TUNE_REPLY, XREF_TIME_REPLY};
-        if (top->rep_op > 3) {
+        static const unsigned map[5] = {XREF_CREATE_REPLY, XREF_STOP_REPLY, XREF_TUNE_REPLY, XREF_TIME_REPLY,
+                                        XREF_PKT_LEN_REPLY};
+        if (top->rep_op > 4) {
             fail("reply with an unknown op");
         } else {
             const unsigned s = map[top->rep_op];
@@ -323,6 +332,11 @@ static void compare(const char *what)
         for (const Bytes &b : ref) {
             if (s == XREF_ERRORS) err_hist[b[0] < 16 ? b[0] : 15]++;
             if (s == XREF_EVENTS) ev_hist[b[0] < 16 ? b[0] : 15]++;
+            if (s == XREF_RX0) rx0_hist[(b[1] & 8) ? 0 : 1]++;
+            if (s == XREF_PKT_LEN_REPLY) {
+                const uint32_t len = (uint32_t)st_of(b, 4);
+                len_hist[st_of(b, 0) != 0 ? 0 : len < 64 ? 1 : len < 256 ? 2 : 3]++;
+            }
             if (s == XREF_CREATE_REPLY) {
                 ack_hist[(uint8_t)-st_of(b, 4) & 15]++;
                 last_create_status = st_of(b, 4);
@@ -333,17 +347,20 @@ static void compare(const char *what)
     xref_clear();
     xref_counters_t c;
     xref_counters(&c);
-    const uint32_t r[15] = {top->prop_tx_state, top->prop_rx_state, top->prop_channel_states, top->prop_bursts_started,
+    const uint32_t r[16] = {top->prop_tx_state, top->prop_rx_state, top->prop_channel_states, top->prop_bursts_started,
                             top->prop_bursts_done, top->prop_late_requests, top->prop_tx_blocks, top->prop_rx_blocks,
                             top->prop_tx_underflows, top->prop_rx_overflows, top->prop_tx_discarded, top->prop_strobes,
-                            top->prop_strobe_timeouts, top->prop_policy_actions, top->prop_agc_changes};
-    const uint32_t e[15] = {c.tx_state, c.rx_state, c.channel_states, c.bursts_started, c.bursts_done,
+                            top->prop_strobe_timeouts, top->prop_policy_actions, top->prop_agc_changes,
+                            top->prop_rx_packet_length};
+    const uint32_t e[16] = {c.tx_state, c.rx_state, c.channel_states, c.bursts_started, c.bursts_done,
                             c.late_requests, c.tx_blocks, c.rx_blocks, c.tx_underflows, c.rx_overflows,
-                            c.tx_discarded, c.strobes, c.strobe_timeouts, c.policy_actions, c.agc_changes};
-    static const char *names[15] = {"tx_state", "rx_state", "channel_states", "bursts_started", "bursts_done",
+                            c.tx_discarded, c.strobes, c.strobe_timeouts, c.policy_actions, c.agc_changes,
+                            c.rx_packet_length};
+    static const char *names[16] = {"tx_state", "rx_state", "channel_states", "bursts_started", "bursts_done",
                                     "late_requests", "tx_blocks", "rx_blocks", "tx_underflows", "rx_overflows",
-                                    "tx_discarded", "strobes", "strobe_timeouts", "policy_actions", "agc_changes"};
-    for (int i = 0; i < 15; i++) {
+                                    "tx_discarded", "strobes", "strobe_timeouts", "policy_actions", "agc_changes",
+                                    "rx_packet_length"};
+    for (int i = 0; i < 16; i++) {
         if (r[i] != e[i]) {
             char m[160];
             std::snprintf(m, sizeof m, "property %s after %s: C model %u, RTL %u", names[i], what, e[i], r[i]);
@@ -509,6 +526,19 @@ static Bytes gen_strobe()
 
 static Bytes gen_time() { return Packer().u8(chance(92) ? urand(0, 2) : urand(3, 255)).b; }
 
+static Bytes gen_set_length()
+{
+    static const uint32_t edges[] = {1, 2, 4, 64, 100, 127, 128, 255, 256};
+    static const uint32_t refused[] = {0, 257, 0xFFFFFFFFu};
+    const unsigned k = rng() % 100;
+    uint32_t len;
+    if (k < 40) len = edges[rng() % 9];
+    else if (k < 88) len = (uint32_t)urand(1, 256);
+    else if (k < 96) len = refused[rng() % 3];
+    else len = (uint32_t)urand(258, 0xFFFFFFFEu);   // outside the declared range
+    return Packer().u32(len).b;
+}
+
 static Bytes gen_block()
 {
     Known *k = nullptr;
@@ -557,8 +587,19 @@ static void step_command(unsigned op, const Bytes &b)
     }
 }
 
+// Keep the rx0 messages of the next step within the C harness's capture: when the blocks held
+// (plus `extra` packets) would come out as more packets than it keeps, set the length to 256 first
+// (a full block is then one packet, and the hold queue has 32 places).
+static void guard_packets(uint32_t extra)
+{
+    if (xref_pending_packets() + extra <= xref_capture_max(XREF_RX0)) return;
+    step_command(XREF_OP_PKT_LEN, Packer().u32(256).b);
+}
+
 static void step_block(const Bytes &b)
 {
+    const uint32_t count = (uint32_t)(b[26] | b[27] << 8), len = top->prop_rx_packet_length;
+    guard_packets(count >= 1 && count <= 256 && len != 0 ? (count + len - 1) / len : 0);
     char h[160];
     std::snprintf(h, sizeof h, "T=%" PRIu64 " tx0 %s", T, hex(b, 28).c_str());
     note(h);
@@ -569,6 +610,18 @@ static void step_block(const Bytes &b)
     compare("tx0");
 }
 
+static void step_advance(uint64_t dt)
+{
+    guard_packets(0);
+    T += dt;
+    char h[64];
+    std::snprintf(h, sizeof h, "T=%" PRIu64 " time +%" PRIu64, T, dt);
+    note(h);
+    xref_tick(T);
+    settle();
+    compare("time");
+}
+
 static void step_time()
 {
     const unsigned k = rng() % 100;
@@ -577,13 +630,7 @@ static void step_time()
     else if (k < 75) dt = urand(0, 1000000);
     else if (k < 97) dt = urand(0, 20000000);
     else dt = urand(0, 300000000);
-    T += dt;
-    char h[64];
-    std::snprintf(h, sizeof h, "T=%" PRIu64 " time +%" PRIu64, T, dt);
-    note(h);
-    xref_tick(T);
-    settle();
-    compare("time");
+    step_advance(dt);
 }
 
 // Scenarios that random requests rarely reach: a full hold queue (error 3 and its policy), a
@@ -633,6 +680,34 @@ static void scenario_full_tables()
     stats_scen[1]++;
 }
 
+// Receive packets: a transmit burst whose few blocks come back split at a length set just before,
+// under the step's back-pressure.
+static void scenario_packets()
+{
+    static const uint32_t lens[] = {17, 32, 64, 100, 128, 255};
+    const uint32_t id = scen_id++;
+    step_command(XREF_OP_SILENCE, Packer().u8(0).b);
+    step_command(XREF_OP_CREATE, Packer().u32(id).u8(0).u8(1).u8(2).u64(T + props.min_lead_time_ns + 2000000).u64(0)
+                                     .u32(0).u16(65535).b);
+    if (last_create_status != 0) return;
+    known.push_back(Known{id, 0, 0, 0});
+    step_command(XREF_OP_PKT_LEN, Packer().u32(lens[rng() % 6]).b);
+    const unsigned n = (unsigned)urand(1, 4);
+    for (unsigned j = 0; j < n && failures == 0; j++) {
+        Bytes b = gen_block();
+        const uint16_t count = chance(70) ? 256 : (uint16_t)urand(1, 256);
+        b[0] = 0;
+        for (int i = 0; i < 4; i++) b[2 + i] = (uint8_t)(id >> (8 * i));
+        for (int i = 0; i < 4; i++) b[6 + i] = (uint8_t)(j >> (8 * i));
+        for (int i = 0; i < 8; i++) b[10 + i] = (uint8_t)(((uint64_t)j * 256u) >> (8 * i));
+        b[26] = (uint8_t)count;
+        b[27] = (uint8_t)(count >> 8);
+        step_block(b);
+    }
+    step_advance(urand(5000000, 40000000));
+    stats_scen[2]++;
+}
+
 static void differential(unsigned steps, unsigned config)
 {
     choose_props(config);
@@ -657,11 +732,14 @@ static void differential(unsigned steps, unsigned config)
         else if (k < 36) step_command(XREF_OP_RESET, gen_reset());
         else if (k < 37) step_command(XREF_OP_SILENCE, gen_silence());
         else if (k < 38) {
-            if (chance(50)) scenario_flood();
-            else scenario_full_tables();
+            const unsigned which = rng() % 3;
+            if (which == 0) scenario_flood();
+            else if (which == 1) scenario_full_tables();
+            else scenario_packets();
         }
         else if (k < 41) step_command(XREF_OP_STROBE, gen_strobe());
-        else if (k < 44) step_command(XREF_OP_TIME, gen_time());
+        else if (k < 43) step_command(XREF_OP_TIME, gen_time());
+        else if (k < 45) step_command(XREF_OP_PKT_LEN, gen_set_length());
         else if (k < 70) step_block(gen_block());
         else if (k < 74) {   // a run of blocks: fills the hold queue
             const unsigned n = (unsigned)urand(4, 40);
@@ -675,6 +753,7 @@ static void expect_counts(const char *what, size_t replies, size_t errors, size_
 {
     size_t rep = 0, oth = 0;
     for (unsigned s = XREF_CREATE_REPLY; s <= XREF_TIME_REPLY; s++) rep += rtl_out[s].size();
+    rep += rtl_out[XREF_PKT_LEN_REPLY].size();
     oth = rtl_out[XREF_RX0].size() + rtl_out[XREF_EVENTS].size() + rtl_out[XREF_GAIN].size();
     if (rep != replies || rtl_out[XREF_ERRORS].size() != errors || oth != others) {
         char m[200];
@@ -686,6 +765,12 @@ static void expect_counts(const char *what, size_t replies, size_t errors, size_
 
 static uint16_t err_code(const Bytes &b) { return (uint16_t)(b[0] | b[1] << 8); }
 static uint32_t err_detail(const Bytes &b) { return b[15] | b[16] << 8 | b[17] << 16 | (uint32_t)b[18] << 24; }
+static uint64_t u64_of(const Bytes &b, size_t at)
+{
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; i--) v = v << 8 | b[at + i];
+    return v;
+}
 static int32_t st_of(const std::vector<uint8_t> &b, size_t at) { return (int32_t)(b[at] | b[at + 1] << 8 | b[at + 2] << 16 | (uint32_t)b[at + 3] << 24); }
 
 static void directed()
@@ -695,9 +780,9 @@ static void directed()
     reset_both();
     ready_pct = 100;
     uint32_t bad = 0;
-    // commands of the wrong length: error 8 with the length as detail; create, stop, tune and the
-    // time query are still answered (status -1, valid false)
-    for (unsigned op = 0; op < 8; op++) {
+    // commands of the wrong length: error 8 with the length as detail; create, stop, tune, the
+    // time query and set_length are still answered (status -1, valid false)
+    for (unsigned op = 0; op < XREF_OPS; op++) {
         std::vector<size_t> lens = {0, kReqBytes[op] + 1, 36};
         if (kReqBytes[op] > 1) lens.push_back(kReqBytes[op] - 1);
         for (size_t li = 0; li < lens.size(); li++) {
@@ -705,7 +790,7 @@ static void directed()
             rtl_command(op, b, (int)lens[li]);
             settle();
             bad++;
-            const bool answered = op == 0 || op == 1 || op == 2 || op == 7;
+            const bool answered = op == 0 || op == 1 || op == 2 || op == 7 || op == XREF_OP_PKT_LEN;
             char what[64];
             std::snprintf(what, sizeof what, "%s with %zu bytes", kOpName[op], lens[li]);
             expect_counts(what, answered ? 1 : 0, 1, 0);
@@ -720,12 +805,15 @@ static void directed()
                 fail("bad length: tune ack status");
             if (op == 7 && !rtl_out[XREF_TIME_REPLY].empty() && rtl_out[XREF_TIME_REPLY].back()[13] != 0)
                 fail("bad length: time reply valid");
+            if (op == XREF_OP_PKT_LEN && !rtl_out[XREF_PKT_LEN_REPLY].empty() &&
+                (st_of(rtl_out[XREF_PKT_LEN_REPLY].back(), 0) != -1 || st_of(rtl_out[XREF_PKT_LEN_REPLY].back(), 4) != 256))
+                fail("bad length: set_length ack (status -1, the length in force)");
             for (auto &q : rtl_out) q.clear();
             if ((top->status >> 16) != bad) fail("bad command count in status[31:16]");
         }
     }
     // unknown ops: counted, nothing answered, nothing reported
-    for (unsigned op : {8u, 9u, 77u, 255u}) {
+    for (unsigned op : {9u, 10u, 77u, 255u}) {
         rtl_command(op, Bytes(4, 1));
         settle();
         bad++;
@@ -739,7 +827,8 @@ static void directed()
     for (auto &q : rtl_out) q.clear();
 
     // transmit packets of the wrong length: discarded as bad blocks (error 8)
-    Bytes create = Packer().u32(7).u8(0).u8(1).u8(2).u64(T + 50000000).u64(0).u32(0).u16(65535).b;
+    const uint64_t start7 = T + 50000000;
+    Bytes create = Packer().u32(7).u8(0).u8(1).u8(2).u64(start7).u64(0).u32(0).u16(65535).b;
     rtl_command(XREF_OP_CREATE, create);
     settle();
     if (rtl_out[XREF_CREATE_REPLY].size() != 1 || st_of(rtl_out[XREF_CREATE_REPLY][0], 4) != 0) fail("create for the packet checks");
@@ -774,6 +863,71 @@ static void directed()
             if ((r[1] & 4) == 0) fail("loopback flag 4");
         }
         for (auto &q : rtl_out) q.clear();
+    }
+    // receive packets, worked out here: the default rate is 1 MHz (1000 ns a sample) and the
+    // default loopback delay 20 us, so a sample's stamp is start + 1000 * index + 20000
+    {
+        auto set_len = [&](uint32_t len, int32_t want_status, uint32_t want_len, bool want_error) {
+            rtl_command(XREF_OP_PKT_LEN, Packer().u32(len).b);
+            settle();
+            char what[64];
+            std::snprintf(what, sizeof what, "set_length %u", len);
+            expect_counts(what, 1, want_error ? 1 : 0, 0);
+            if (!rtl_out[XREF_PKT_LEN_REPLY].empty()) {
+                const Bytes &a = rtl_out[XREF_PKT_LEN_REPLY][0];
+                if (st_of(a, 0) != want_status || (uint32_t)st_of(a, 4) != want_len) fail(what);
+            }
+            if (want_error && !rtl_out[XREF_ERRORS].empty()) {
+                const Bytes &e = rtl_out[XREF_ERRORS][0];
+                // error 8, no channel, no burst, detail 0
+                if (err_code(e) != 8 || e[2] != 0 || st_of(e, 3) != 0 || err_detail(e) != 0) fail(what);
+            }
+            if (top->prop_rx_packet_length != want_len) fail("rx_packet_length after set_length");
+            for (auto &q : rtl_out) q.clear();
+        };
+        // one block of `count` samples from sample `first` comes back as packets of `len`
+        auto packets = [&](uint32_t len, uint32_t first, uint16_t count) {
+            set_len(len, 0, len, false);
+            Packer p;
+            p.u8(0).u8(0).u32(7).u32(first / 256).u64(first).u64(0).u16(count);
+            for (int i = 0; i < 512; i++) p.u16((uint16_t)(i < 2 * count ? 1 + i * 7 : 0x7777));
+            rtl_packet(p.b);
+            settle();
+            const uint32_t rx_blocks = top->prop_rx_blocks;
+            T = start7 + 1000ull * (first + count) + 1000000;
+            settle();
+            const size_t n = (count + len - 1) / len;
+            char what[96];
+            std::snprintf(what, sizeof what, "packets of %u from a block of %u", len, count);
+            if (rtl_out[XREF_RX0].size() != n || top->prop_rx_blocks != rx_blocks + 1) {
+                fail(what);
+            } else {
+                for (size_t k = 0; k < n; k++) {
+                    const Bytes &r = rtl_out[XREF_RX0][k];
+                    const uint32_t off = (uint32_t)k * len, cnt = std::min<uint32_t>(len, count - off);
+                    const uint8_t flags = (uint8_t)(4 | (k + 1 == n ? 8 : 0));   // not a burst's first or last block
+                    bool ok = r[1] == flags && u64_of(r, 10) == first + off && (uint32_t)(r[26] | r[27] << 8) == cnt &&
+                              u64_of(r, 18) == start7 + 1000ull * (first + off) + 20000 &&
+                              std::memcmp(r.data() + 28, p.b.data() + 28 + 4 * off, 4 * cnt) == 0;
+                    for (size_t i = 28 + 4 * cnt; i < r.size(); i++) ok = ok && r[i] == 0;   // zero after count
+                    if (!ok) {
+                        char m[160];
+                        std::snprintf(m, sizeof m, "%s: packet %zu (flags %02x count %u)", what, k, r[1], r[26] | r[27] << 8);
+                        fail(m);
+                    }
+                }
+            }
+            for (auto &q : rtl_out) q.clear();
+        };
+        packets(100, 20000, 256);   // 100 + 100 + 56
+        packets(1, 30000, 3);       // one sample each
+        packets(256, 40000, 200);   // one short packet
+        packets(64, 50000, 256);    // four whole packets
+        // refused: the length in force stays, error 8
+        set_len(0, -1, 64, true);
+        set_len(257, -1, 64, true);
+        set_len(0xFFFFFFFFu, -1, 64, true);
+        set_len(256, 0, 256, false);
     }
     // enable low: no command is taken and time does not move the engine
     top->enable = 0;
@@ -821,7 +975,8 @@ int main(int argc, char **argv)
                 " gain=%" PRIu64 " failures=%" PRIu64 "\n",
                 failures ? "FAIL" : "PASS", seed, config, stats_steps, cycles, stats_stalls, stats_resets,
                 compared[XREF_RX0],
-                compared[XREF_CREATE_REPLY] + compared[XREF_STOP_REPLY] + compared[XREF_TUNE_REPLY] + compared[XREF_TIME_REPLY],
+                compared[XREF_CREATE_REPLY] + compared[XREF_STOP_REPLY] + compared[XREF_TUNE_REPLY] + compared[XREF_TIME_REPLY] +
+                    compared[XREF_PKT_LEN_REPLY],
                 compared[XREF_EVENTS], compared[XREF_ERRORS], compared[XREF_GAIN], failures);
     if (verbose) {
         std::printf("  error codes:");
@@ -830,7 +985,11 @@ int main(int argc, char **argv)
         for (int i = 1; i < 16; i++) std::printf(" %d:%" PRIu64, i, ev_hist[i]);
         std::printf("\n  create status (negated):");
         for (int i = 0; i < 16; i++) std::printf(" %d:%" PRIu64, i, ack_hist[i]);
-        std::printf("\n  scenarios: flood %" PRIu64 " full tables %" PRIu64 "\n", stats_scen[0], stats_scen[1]);
+        std::printf("\n  scenarios: flood %" PRIu64 " full tables %" PRIu64 " packets %" PRIu64 "\n", stats_scen[0],
+                    stats_scen[1], stats_scen[2]);
+        std::printf("  set_length: refused %" PRIu64 " 1..63 %" PRIu64 " 64..255 %" PRIu64 " 256 %" PRIu64 "\n",
+                    len_hist[0], len_hist[1], len_hist[2], len_hist[3]);
+        std::printf("  rx0 packets: last %" PRIu64 " earlier %" PRIu64 "\n", rx0_hist[0], rx0_hist[1]);
     }
     delete top;
     return failures ? 1 : 0;

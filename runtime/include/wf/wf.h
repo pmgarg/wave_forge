@@ -541,6 +541,10 @@ typedef struct {
     /* FIX-SCA S-08 (appended; zero = no table): the ports of this process's components */
     const wf_port_entry *ports;
     uint32_t port_count;
+    /* SCA-LAST (appended; zero = no table): the execution contexts of this process's components,
+     * each named "<instance>.<context>" (wf_context_config.name); see wf_app_set_exec_options */
+    wf_context *const *contexts;
+    uint32_t context_count;
 } wf_app;
 
 wf_status wf_app_initialize(wf_app *app);  /* initialize all; on failure release what was initialized, in reverse */
@@ -757,6 +761,33 @@ wf_status wf_app_deallocate_capacity(wf_app *app, const char *identifier, const 
 /* SCA-FINAL: the total of an allocation property (or of WF_USERS_CAPACITY_ID) as allocate counts it.
  * WF_INVALID: unknown component or property, or not an integer allocation property. */
 wf_status wf_app_capacity_total(wf_app *app, const char *identifier, const char *prop, uint64_t *total);
+/* SCA-LAST: the amount allocated now of the same capacity (what allocate has handed out and
+ * deallocate not yet taken back). Same WF_INVALID cases as wf_app_capacity_total. */
+wf_status wf_app_capacity_used(wf_app *app, const char *identifier, const char *prop, uint64_t *used);
+
+/* ---- SCA-LAST: execute options of a component instance ---------------------- */
+/* STACK_SIZE and PRIORITY for every context of `identifier` (wf_app.contexts whose name starts with
+ * "<identifier>."), before the threads start. The SPD gives one stacksize (the largest stack of the
+ * instance's contexts) and one priority (the highest), so the options move those and the other
+ * contexts keep their relation: with PRIORITY p each context's priority moves by p - highest; with
+ * STACK_SIZE s each context's stack is scaled by s / largest (the largest becomes s). All contexts or
+ * none are changed.
+ *   WF_OK          applied (what was asked, read back with wf_context_get_sched).
+ *   WF_INVALID     unknown instance, a value outside the model limits (WF_CONTEXT_*), or a context
+ *                  that would leave them (a priority below 0, a stack below WF_CONTEXT_STACK_MIN).
+ *   WF_UNAVAILABLE the instance has no execution context in this process (nothing to apply to).
+ *   WF_STATE       a context of the instance has been started: the image runs, nothing changed.
+ *   WF_TOO_SMALL   a context's static stack storage is smaller than its new stack. */
+typedef struct {
+    bool set_stack;
+    uint32_t stack_bytes;   /* STACK_SIZE */
+    bool set_priority;
+    uint32_t priority;      /* PRIORITY */
+} wf_exec_options;
+wf_status wf_app_set_exec_options(wf_app *app, const char *identifier, const wf_exec_options *options);
+/* The largest stack and the highest priority of the instance's contexts as they stand (requested):
+ * the values an SPD stacksize / priority describes. WF_INVALID / WF_UNAVAILABLE as above. */
+wf_status wf_app_exec_options(wf_app *app, const char *identifier, wf_exec_options *out);
 /* IDLE: nothing allocated. BUSY: something allocated and no allocation property has
  * capacity left. ACTIVE: otherwise. IDLE for an unknown component. */
 wf_usage_state wf_app_usage_state(wf_app *app, const char *identifier);
@@ -800,6 +831,8 @@ typedef struct {
     uint32_t requested_cpus;          /* wf_context_config.affinity_count; 0 = no affinity asked */
     uint32_t effective_cpus;          /* CPUs the context may run on; 0 = unknown */
     wf_sched_result affinity_result;
+    uint32_t requested_stack_bytes;   /* SCA-LAST (appended): wf_context_config.stack_bytes, or the
+                                       * value wf_context_set_exec set */
 } wf_context_sched;
 wf_status wf_context_get_sched(const wf_context *ctx, wf_context_sched *out);
 /* One line for a run report, without a newline, e.g.
@@ -808,6 +841,22 @@ wf_status wf_context_get_sched(const wf_context *ctx, wf_context_sched *out);
 size_t wf_context_sched_str(const wf_context *ctx, char *buf, size_t cap);
 const char *wf_sched_policy_str(wf_sched_policy policy);   /* "OTHER", "FIFO", "RR", "RTOS" */
 const char *wf_sched_result_str(wf_sched_result result);   /* "applied", "not enabled", ... */
+
+/* ---- contexts: stack size and priority as execute options (SCA-LAST) -------- */
+/* SCA 4.1 STACK_SIZE and PRIORITY (3.1.3.4.1.6.3.6 / .7; SCA75, SCA224, SCA226) take effect on a
+ * context before its thread starts. The limits are the model's (schemas/model.schema.json). */
+#define WF_CONTEXT_STACK_MIN 1024u
+#define WF_CONTEXT_STACK_MAX 16777216u
+#define WF_CONTEXT_PRIORITY_MAX 99u
+/* Sets the stack size and the priority the thread will be created with.
+ *   WF_OK       set; wf_context_get_sched reports them as requested.
+ *   WF_INVALID  bad context, priority above 99, or stack_bytes outside the model limits.
+ *   WF_STATE    the context has been started: its thread exists, nothing changed.
+ *   WF_TOO_SMALL the context runs on static stack storage (RTOS) smaller than stack_bytes.
+ * Bare metal: contexts share the main stack, so stack_bytes is recorded only (as the model's). */
+wf_status wf_context_set_exec(wf_context *ctx, uint32_t stack_bytes, uint32_t priority);
+/* The context's name (wf_context_config.name); NULL for an invalid context. */
+const char *wf_context_name(const wf_context *ctx);
 
 /* ==== WINNF-TIME: time service (WInnForum TS-3004-aligned), ABI 1 ======== */
 /* Begin of the WINNF-TIME section. Only declarations are appended here; nothing above

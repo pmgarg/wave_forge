@@ -20,18 +20,26 @@ The full-suite result on the frozen commit is in `docs/plan/freeze-verification.
 
 ## 2. Review findings not fixed
 
-From `docs/review/responses.md` (128 of 141 findings fixed at the freeze).
+From `docs/review/responses.md`: 131 of 141 findings are fixed at the freeze; none is partly fixed.
 
 | Finding | Status | Why / what remains |
 |---|---|---|
 | B2 | OPEN until the tag | The freeze is the tag `showcase-final`, verified in `docs/plan/freeze-verification.md` |
 | M8 | OPEN | Nothing runs on the Zynq: no board attached. Needs hardware |
 | M9 | OWNER DECISION | The licence is the owner's choice; no licence file is added until it is named |
-| R15 | see responses.md | REMOTE connections no longer hold the short lock across encode and send (new `wf_osal_mutex`); the console log formatting is the remaining part |
-| S-06 | PARTLY FIXED | `domainmanager/@type="in_process"` kept (no registration mechanism in the static facade); `wf.instance` stays only for a device without an integer allocation property |
-| S-10 | PARTLY FIXED | `AggregateDeviceAttributes` not generated; the Appendix C declarations that are not generated are not listed in the generated tree |
-| n2 | see responses.md | GitHub Actions workflow added (`.github/workflows/tests.yml`); fixed once a run on the frozen commit is green |
-| n3, n7, n8, n9, G6 | WONT FIX | Design notes: Linux host only; no performance numbers claimed; IRSA not started; plan tracking; reviewer-confirmed behaviour |
+| n2 | see responses.md | A GitHub Actions workflow now runs the whole suite on every push (`.github/workflows/tests.yml`); the result on the frozen commit is in `docs/plan/freeze-verification.md` |
+| n3, n7, n8, n9, G6 | WONT FIX | Design notes: Linux hosts only; no performance numbers claimed; IRSA not started; plan tracking; reviewer-confirmed behaviour |
+
+## 2a. Started after the reviews and not finished (backed out or not started at the freeze)
+
+| Item | State | Detail |
+|---|---|---|
+| SCA stack size and priority as deployment options (SCA75, SCA224, SCA226, SCA287, SCA288) | Not started | `docs/review/wp/SCA-FINAL.md` |
+| Struct and sequence factory parameters, u64/i64 qualifiers | Not started | `docs/review/wp/SCA-FINAL.md`, `SCA-REST.md` |
+| `wf.users` capacity returned by `query` | Not done | Allocatable, not queryable (`SCA-FINAL.md`) |
+| `sca_split_demo` registration through the DCD | Not done | It calls `registerComponent` directly |
+| Fixture and example verdicts | Partly | The relay test fixtures and XcvrLoopbackApp still return their run verdict from `on_stop` instead of `report_result` (`docs/review/wp/STOP-BUG.md`); harmless for the tests, not the documented contract |
+| `--cycle-component mac` on the reference waveform | By design of the example | The component cycles correctly; the run then fails through AppSource's verdict, because AppSource does not resend PDUs dropped while `mac` was stopped |
 
 ## 3. Shown in host simulation only (needs hardware)
 
@@ -73,6 +81,16 @@ guide and the status.
   proposals; there is no separate release-approval role (WF-SEC-06 PARTIAL).
 - **Platforms**: Linux hosts only (POSIX threads and shared memory, GNU `--wrap` for the heap
   guard). No Windows or macOS build.
+- **Run-time SCA connections between processes, remote ports**: see `docs/review/wp/WP-F.md` for the support table.
+- **Transceiver receive packets** (TS-0008 RxPacketsLengthControl, done in `docs/review/wp/XCVR-LAST.md`):
+  a new length applies from the next released block, where TS-0008 §3.1.10 applies it to Rx bursts
+  created afterwards; one length serves every receive channel; the maximum is the block size (256
+  samples), fixed by the message range rather than by a capability property.
+- **Transceiver events through an SCA event channel** (the example's `c_events`): the facade makes
+  and breaks the channel connection read from the SAD and DCD, and a push through the channel
+  reaches the application's consumer. The transceiver's `XcvrEvent` messages still travel on the
+  generated `c_events` transport (local queue, shared memory or AXI-Stream), not through the
+  channel.
 - **Schema version**: the bare-metal target kind was added under schema 0.2.0. Whether this needs
   a schema version bump is for the owner to decide (RTM WF-MODEL-12 PARTIAL).
 

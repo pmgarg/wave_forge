@@ -461,8 +461,45 @@ wf_status configureProperty(wf_app &app, const wf_component &component, const ch
     return WF_INVALID;   // a struct or sequence value must have exactly the storage size
 }
 
+// SCA-LAST: the runtime's built-in capacity WF_USERS_CAPACITY_ID of a device without an integer
+// allocation property of its own: its total and the amount allocated now, read-only properties of the
+// device (PRF kinds allocation and configure, mode readonly: query only, D-1.8.1.1.6). ULONG values.
+constexpr const char *k_users_allocated = "wf.users.allocated";
+
+bool usersCapacity(wf_app &app, const wf_component &component) noexcept {
+    std::uint64_t total = 0;
+    return findProperty(component, WF_USERS_CAPACITY_ID) == nullptr
+        && wf_app_capacity_total(&app, component.identifier, WF_USERS_CAPACITY_ID, &total) == WF_OK;
+}
+
+// WF_UNAVAILABLE: `prop` is not one of the two, or the component has no built-in users capacity.
+wf_status queryUsersCapacity(wf_app &app, const wf_component &component, const char *prop,
+                             CF::DataType &entry) noexcept {
+    const bool total = same(prop, WF_USERS_CAPACITY_ID);
+    if ((!total && !same(prop, k_users_allocated)) || findProperty(component, prop) != nullptr
+        || !usersCapacity(app, component)) {
+        return WF_UNAVAILABLE;
+    }
+    std::uint64_t value = 0;
+    const wf_status st = total ? wf_app_capacity_total(&app, component.identifier, WF_USERS_CAPACITY_ID, &value)
+                               : wf_app_capacity_used(&app, component.identifier, WF_USERS_CAPACITY_ID, &value);
+    if (st != WF_OK) {
+        return st;
+    }
+    entry.type = CF::PropertyType::ULONG;
+    std::memset(&entry.value, 0, sizeof(entry.value));
+    entry.value.ulong_value = value > UINT32_MAX ? UINT32_MAX : static_cast<std::uint32_t>(value);
+    return WF_OK;
+}
+
 wf_status queryProperty(wf_app &app, const wf_component &component, const char *prop,
                         CF::DataType &entry) noexcept {
+    {   // SCA-LAST hook: the built-in users capacity
+        const wf_status users = queryUsersCapacity(app, component, prop, entry);
+        if (users != WF_UNAVAILABLE) {
+            return users;
+        }
+    }
 #ifdef WF_LOGSVC_CAPACITY
     {   // WP-B hook: PRODUCER_LOG_LEVEL through the log service
         const wf_status log_level = producerLogLevel(component, prop, entry, false);
@@ -962,6 +999,17 @@ CF::Status Resource::query(CF::Properties &configProperties) noexcept {
             }
             configProperties.items[count].id = desc.id;
             ++count;
+        }
+        if (detail::usersCapacity(*app_, *component_)) {   // SCA-LAST hook: the built-in users capacity
+            const char *const builtin[] = {WF_USERS_CAPACITY_ID, detail::k_users_allocated};
+            for (const char *id : builtin) {
+                if (count == configProperties.capacity) {
+                    last_status_ = WF_TOO_SMALL;
+                    return CF::Status::INSUFFICIENT_CAPACITY;
+                }
+                configProperties.items[count].id = id;
+                ++count;
+            }
         }
         configProperties.length = count;
     }
@@ -1694,7 +1742,8 @@ public:
     CF::Status unload(const char *fileName) noexcept override;
 
     // CF::ExecutableInterface: not supported on this static target.
-    //   execute    EXECUTE_FAIL, lastErrorNumber() == CF::CF_ENOTSUP (INVALID_FILE_NAME for a null or empty name)
+    //   execute    EXECUTE_FAIL, lastErrorNumber() == CF::CF_ENOTSUP (INVALID_FILE_NAME for a null or empty name,
+    //              INVALID_OPTIONS with CF_EINVAL for options that do not comply, SCA287; SCA-LAST)
     //   terminate  INVALID_PROCESS: nothing was ever executed
     CF::Status execute(const char *filename, const CF::Properties &options, const CF::Properties &parameters,
                        CF::ExecutableInterface::ExecutionID_Type &executionId) noexcept override;
@@ -1990,14 +2039,17 @@ CF::Status Device::unload(const char *fileName) noexcept {
 // ---- CF::ExecutableInterface (not supported on this static target) -----------
 CF::Status Device::execute(const char *filename, const CF::Properties &options, const CF::Properties &parameters,
                            CF::ExecutableInterface::ExecutionID_Type &executionId) noexcept {
-    (void)options;
     (void)parameters;
     executionId = CF::ExecutableInterface::ExecutionID_Type{0, 0, nullptr, nullptr, 0};
     if (emptyName(filename)) {
         last_errno_ = CF::CF_EINVAL;
         return CF::Status::INVALID_FILE_NAME;
     }
-    last_errno_ = CF::CF_ENOTSUP;
+    if (!CF::ExecutableInterface::optionsComply(options)) {   // SCA-LAST: SCA287
+        last_errno_ = CF::CF_EINVAL;
+        return CF::Status::INVALID_OPTIONS;
+    }
+    last_errno_ = CF::CF_ENOTSUP;   // SCA288: a static image has no execute function
     return CF::Status::EXECUTE_FAIL;
 }
 

@@ -68,8 +68,9 @@ The library and example are now unchanged:
 
 ## Known issues / future work
 
-1. **T3: receive packet length (TS-0008 §3.1.10, §3.3.1.2, §3.1.8.1.8, §2.3.2.1.3).** Not
-   implemented. The C model part was written and then backed out, because the RTL core and the
+1. **T3: receive packet length (TS-0008 §3.1.10, §3.3.1.2, §3.1.8.1.8, §2.3.2.1.3).** Done
+   later, following the design below, by XCVR-LAST (`docs/review/wp/XCVR-LAST.md`). At the time of
+   this package it was not implemented. The C model part was written and then backed out, because the RTL core and the
    differential testbench were not changed to match, and the tests did not run. The design worked
    out, for whoever picks it up:
    - **Interface.** A new interface `XcvrRxPacketControl`, operation `set_length`:

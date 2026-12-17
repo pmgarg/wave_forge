@@ -55,6 +55,7 @@ extern "C" {
 #include "wf_sca/PlatformDeployment.hpp"   // SCA-REST hook: platform devices and their exec params
 #include "wf_sca/PlatformComponentFactory.hpp"   // SCA-REST hook: the platform component factory
 #include "wf_sca/DomainRegistration.hpp"   // SCA-FINAL hook (S-06): the DCD's domainmanager
+#include "wf_sca/ExecOptions.hpp"          // SCA-LAST hook: STACK_SIZE / PRIORITY (SCA75, SCA226)
 #include "wf_sca_platform.hpp"           // WP-C hook: board aggregate and executable devices (gen/sca/platform)
 #include "@PROCESS@_sca.hpp"
 
@@ -96,7 +97,8 @@ bool step(bool ok, const char *fmt, ...) {
     (void)std::vsnprintf(g_title, sizeof g_title, fmt, args);
     va_end(args);
     g_steps++;
-    wf_log("[%2u] %-74s %s", g_steps, g_title, ok ? "OK" : "FAILED");
+    // DEMO-AUDIT: three digits, so steps 1 to 999 keep one column (sca_demo has more than 100 steps).
+    wf_log("[%3u] %-74s %s", g_steps, g_title, ok ? "OK" : "FAILED");
     if (!ok) {
         if (g_failed == 0) {
             // The operation name: the title up to its first '(' or ':'.
@@ -805,6 +807,8 @@ void adapter_phase(const fw::Deployment &d) {
 #include "sca_demo_tests.inc"
 // SCA-FINAL hook (S-06): the DeviceManagers find the DomainManager through their DCD's domainmanager.
 #include "sca_demo_domain.inc"
+// SCA-LAST hook: stack size and priority as deployment options, the users capacity through query.
+#include "sca_demo_scalast.inc"
 
 // ---- the sequence ------------------------------------------------------------------------
 // Steps that tear the domain down again; also run after a failed create().
@@ -1049,6 +1053,7 @@ int run(const Options &opt) {
             wf_log("       capacity %s.%s: %llu allocated, usage %s", d.capacities[i].device, d.capacities[i].property,
                    static_cast<unsigned long long>(d.capacities[i].amount), fw::to_string(attributes.usageState));
         }
+        scalast_after_create(d);   // SCA-LAST hook: STACK_SIZE / PRIORITY in effect (SCA75, SCA226), wf.users query
     }
 
     // -- the freeze point ----------------------------------------------------------------------
@@ -1059,6 +1064,7 @@ int run(const Options &opt) {
     wpb_state_events();             // WP-B hook: StateChangeEventType on IDM_Channel
     wpb_log_level(*application);    // WP-B hook: PRODUCER_LOG_LEVEL
     tsf_steps();                    // WINNF-TIME2 hook: TimeService queries (TS-3004-aligned)
+    scalast_after_freeze();         // SCA-LAST hook: execute options refused once running (SCA287, SCA288)
 
     // -- configure --------------------------------------------------------------------------
     {
@@ -1178,8 +1184,10 @@ int run(const Options &opt) {
         // -- the run verdict the components reported (wf_app_report_result) -------------------
         char reason[WF_RESULT_REASON_MAX] = "";
         const wf_run_result verdict = wf_app_result(&wf_assembly_app, reason, sizeof reason);
+        // DEMO-AUDIT: "none" alone reads like a missing answer; say what it means.
         step(verdict != WF_RESULT_FAILED, "run verdict of the application: %s%s%s", verdict_name(verdict),
-             reason[0] != '\0' ? ": " : "", reason);
+             reason[0] != '\0' ? ": " : "",
+             reason[0] != '\0' ? reason : (verdict == WF_RESULT_NONE ? " (no component reports one)" : ""));
     }
 
     // -- releaseObject --------------------------------------------------------------------------

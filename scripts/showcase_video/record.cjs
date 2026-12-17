@@ -198,7 +198,7 @@ async function s02_idea(browser) {
       <div class="card"><h3>Linux <span class="tag t-linux">LINUX</span></h3><p>threads, POSIX, the control plane</p></div>
       <div class="card"><h3>RTOS <span class="tag t-rtos">RTOS</span></h3><p>FreeRTOS tasks, the timing-critical parts</p></div>
       <div class="card"><h3>FPGA <span class="tag t-fpga">FPGA</span></h3><p>RTL with AXI4-Stream and AXI4-Lite</p></div>
-      <div class="card"><h3>Bare metal <span class="tag t-plan">PLANNED</span></h3><p>not implemented yet</p></div>
+      <div class="card"><h3>Bare metal <span class="tag t-plan">HOST SIM</span></h3><p>a superloop executive, run in host simulation</p></div>
     </div>
     <div class="flow fade" id="r1b"><span class="box">component</span><span class="arrow">&rarr;</span><span class="box">link: queue, shared-memory ring, AXI stream</span><span class="arrow">&rarr;</span><span class="box">component</span>
       <span style="color:#8a93a8;margin-left:16px">interfaces: push &middot; request/reply &middot; operations</span></div>
@@ -431,7 +431,20 @@ async function s08_sca(browser) {
   await show("out/showcase/gen/sca/Modem.prf.xml", "prf", "xml");
   await s.beat("a2", async () => { await sleep(700); await focus("<struct id=\"framing\"", "</simplesequence>"); });
   await term(p, "~/demo — bash");
-  await s.beat("a3", async () => { await run(p, "scademo", { outMs: 4500 }); });
+  // DEMO-AUDIT: the sca_demo transcript told in four beats: platform, install and create, the
+  // component interfaces, then start to shut-down. Each beat prints its part of the real output.
+  const demo = E("scademo");
+  const all = demo.output.split("\n");
+  const cut = [/DomainManager\.installApplication\(/, /_ScaAssembly: \d+ adapter/, /ApplicationManager\.start -> /]
+    .map((re) => all.findIndex((l) => re.test(l)));
+  const marks = [0, ...cut.map((c) => (c > 0 ? c : all.length)), all.length];
+  for (let i = 1; i < marks.length; i++) if (marks[i] < marks[i - 1]) marks[i] = marks[i - 1];
+  const part = (i) => Object.assign({}, demo, { output: all.slice(marks[i], marks[i + 1]).join("\n"), rc: i === 3 ? demo.rc : 0 });
+  if (cut.some((c) => c <= 0)) log("WARNING: sca_demo transcript not split as expected", JSON.stringify(cut));
+  await s.beat("a3", () => p.evaluate(([e, o]) => window.stage.termRun(e, o), [part(0), { outMs: 2600 }]));
+  await s.beat("a3b", () => p.evaluate(([e, o]) => window.stage.termRun(e, o), [part(1), { outMs: 2600, outputOnly: true }]));
+  await s.beat("a3c", () => p.evaluate(([e, o]) => window.stage.termRun(e, o), [part(2), { outMs: 2600, outputOnly: true }]));
+  await s.beat("a3d", () => p.evaluate(([e, o]) => window.stage.termRun(e, o), [part(3), { outMs: 2600, outputOnly: true }]));
   await clear(p);
   await s.beat("a4", async () => {
     await run(p, "corba_cfg", { outMs: 400, typeMs: 12 });
@@ -452,6 +465,12 @@ async function s09_rtos(browser) {
   await term(p, "~/demo — bash");
   await s.beat("m1", async () => { await run(p, "split_gen", { outMs: 400 }); });
   await s.beat("m2", async () => { await run(p, "split_test", { outMs: 1500 }); });
+  await clear(p);
+  // DEMO-AUDIT: the same split under one core framework (two CPU domains, host simulation).
+  await s.beat("m2b", async () => {
+    await run(p, "split_rpu", { typeMs: 14 });
+    await run(p, "split_sca", { outMs: 2600, typeMs: 14 });
+  });
   await clear(p);
   await s.beat("m3", async () => {
     await run(p, "full_gen", { outMs: 400, typeMs: 18 });
@@ -496,20 +515,27 @@ async function s11_claims(browser) {
   const runs = [["host_linux", "test"], ["host_split (FreeRTOS)", "split_test"], ["host_full (Verilator RTL)", "full_test"]];
   const passed = runs.filter(([, k]) => /RESULT: PASS/.test(E(k).output)).map(([n]) => n);
   const heapZero = runs.every(([, k]) => /heap violations\s+0\b/.test(E(k).output)) && /"heap_violations": 0/.test(E("scademo").output);
-  await p.evaluate(([tests, descr, heapZero, passed]) => window.stage.slide(`
+  // DEMO-AUDIT: the step counts and the DTD set as the captured runs print them.
+  const demoResult = (k, tag) => { try { return JSON.parse((E(k).output.match(new RegExp(tag + " (\\{.*\\})")) || [])[1]); } catch (_) { return null; } };
+  const sd = demoResult("scademo", "SCA_DEMO_RESULT");
+  const ssd = cap.entries.split_sca ? demoResult("split_sca", "SCA_SPLIT_DEMO_RESULT") : null;
+  const steps = [sd ? `sca_demo ${sd.steps} steps, ${sd.failed} failed` : "", ssd ? `sca_split_demo (two CPU domains) ${ssd.steps} steps, ${ssd.failed} failed` : ""].filter(Boolean).join("; ");
+  const dtds = /official \(third_party\/sca41-official/.test(E("descriptors").output) ? "the SCA 4.1 DTDs rebuilt from the official release" : "a third-party copy of the SCA 4.1 DTDs";
+  await p.evaluate(([tests, descr, heapZero, passed, steps, dtds]) => window.stage.slide(`
     <h2>What is verified, and what is not claimed</h2>
     <div class="split">
       <div class="col"><div class="gen"><b class="ok">Verified (shown in this video, run live)</b>
         <ul class="claims"><li>${tests} tests in the suite (collected live); per-package results in docs/status.md</li>
-        <li>${descr} descriptor tests passed: every generated descriptor against a third-party copy of the SCA 4.1 DTDs</li>
+        <li>${descr} descriptor tests passed: every generated descriptor against ${dtds}</li>
+        ${steps ? `<li>${steps}</li>` : ""}
         <li>heap guard: ${heapZero ? "0 violations in every strict run shown" : "see the runs: not every one reported 0 violations"}</li>
         <li>RESULT PASS: ${passed.join(", ") || "none"}</li></ul></div></div>
       <div class="col"><div class="user"><b class="no">Not claimed</b>
         <ul class="claims"><li>SCA compliance or certification: the output is SCA 4.1-aligned only</li>
         <li>hardware runs: board packs are illustrative, nothing ran on a board</li>
-        <li>bare metal targets: planned</li>
-        <li>PMR and IRSA: planned</li></ul></div></div>
-    </div>`), [tests, descr, heapZero, passed]);
+        <li>bare metal and C++ PMR components: host simulation only, not run on a core</li>
+        <li>IRSA: not started</li></ul></div></div>
+    </div>`), [tests, descr, heapZero, passed, steps, dtds]);
   await s.beat("v2");
   await p.evaluate(() => window.stage.slide(`<h1><span class="w">Wave</span>Forge</h1>
     <div class="sub" style="margin-top:30px;font-size:28px;color:#8a93a8">From a block diagram to a running SCA 4.1-aligned waveform</div>`, "closing"));

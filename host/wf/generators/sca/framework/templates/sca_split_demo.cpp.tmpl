@@ -15,7 +15,8 @@
 // each remote process opens (an RPMsg-style request/reply link, simulated with two shm_ring
 // transports) and the remote agent registers its process, domain and components
 // (attachRemoteProcesses: one RemoteResource proxy per remote component), one DeviceManager per
-// CPU domain registers with the DomainManager (SCA216), the application is installed and created
+// CPU domain registers with the DomainManager (SCA216) that it finds through its DCD's domainmanager
+// (bound as an initial reference under the domain's name), the application is installed and created
 // through the facade (create() initializes and configures the remote components through their
 // proxies and connects the connections at every end; the heap is frozen after that), the proxy of
 // @REMOTE_COMPONENT@ is queried and configured, a connection between the processes is switched
@@ -43,6 +44,7 @@ extern "C" {
 #include "wf_sca/RemoteResource.hpp"
 #include "wf_sca/PlatformDeployment.hpp"         // SCA-REST hook: platform devices of the DCDs (SCA442, SCA438)
 #include "wf_sca/PlatformComponentFactory.hpp"   // SCA-REST hook
+#include "wf_sca/DomainRegistration.hpp"        // SCA-LAST hook: the DCD's domainmanager (D-1 1.11.1.6)
 
 namespace fw = wf_sca::framework;
 
@@ -472,6 +474,17 @@ int wf_main(int argc, char **argv) {
                   link.remoteProcess(), link.remoteDomain(), listed);
     }
 
+    if (up) {   // SCA-LAST hook: the DomainManager as an initial reference, under its name (the DMD's name);
+                // every DeviceManager finds it through its DCD's domainmanager, as sca_demo and sca_main do
+        const CF::FrameworkStatus bound = fw::bindDomainManager(g_domain);
+        up = step(bound == CF::FrameworkStatus::OK && fw::InitialReferences::resolve(g_domain.name()) == &g_domain,
+                  "InitialReferences.bind(%s, DomainManager) -> %s", g_domain.name(), CF::to_string(bound));
+        if (!up) {
+            wf_log("       reason: %s", fw::domainRegistrationError().message != nullptr
+                                            ? fw::domainRegistrationError().message : "?");
+        }
+    }
+
     // One DeviceManager per CPU domain registers with the one DomainManager (SCA216). The
     // manager of a remote domain registers once the agent of that domain has answered.
     for (std::size_t m = 0; up && m < d.deviceManagerCount && m < WF_SCA_FW_MAX_MANAGERS; m++) {
@@ -517,9 +530,18 @@ int wf_main(int argc, char **argv) {
                 devices += manager->registerDevice(c.identifier) == CF::FrameworkStatus::OK ? 1u : 0u;
             }
         }
-        const CF::FrameworkStatus status = g_domain.registerComponent(manager->componentType());
-        step(status == CF::FrameworkStatus::OK, "DomainManager.registerComponent(DeviceManager %s, domain %s, %s) -> %s",
-             manager->label(), entryOf.domain, local ? "this process" : "over the control link", CF::to_string(status));
+        // SCA-LAST hook: registerComponent through the DCD's domainmanager (type resolve_initial_reference)
+        const fw::DomainManagerReference *reference = fw::domainManagerReference(manager->identifier());
+        const CF::FrameworkStatus status = fw::registerWithDomainManager(*manager);
+        if (!step(status == CF::FrameworkStatus::OK && reference != nullptr,
+                  "DomainManager.registerComponent(DeviceManager %s, domain %s, %s) -> %s, found through its DCD's "
+                  "domainmanager (%s %s)", manager->label(), entryOf.domain,
+                  local ? "this process" : "over the control link", CF::to_string(status),
+                  reference != nullptr ? reference->type : "none", reference != nullptr ? reference->name : "none")) {
+            const fw::ErrorInfo &error = fw::domainRegistrationError();
+            wf_log("       reason: %s %s: %s", error.operation != nullptr ? error.operation : "?",
+                   error.subject != nullptr ? error.subject : "?", error.message != nullptr ? error.message : "?");
+        }
         if (devices != 0) {
             wf_log("       %u device(s) of %s registered with %s", devices, local ? "this process" : "the remote process",
                    manager->label());

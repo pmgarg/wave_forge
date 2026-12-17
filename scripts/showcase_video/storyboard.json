@@ -8,8 +8,8 @@
     "say": "We will design the waveform in the Studio, generate it, read the code, build and test it, look at the S C A layer, move part of it to the R T O S, and finish with what is verified and what is not claimed."}
   ]},
   {"id": "s02_idea", "title": "The problem and the idea", "beats": [
-   {"id": "i1", "caption": "A waveform is components on Linux, an RTOS and an FPGA, joined by links through typed interfaces.",
-    "say": "A waveform is a set of components. Some run on Linux, some on a real-time operating system, some in F P G A logic, and bare metal is planned. They talk over links, through typed interfaces."},
+   {"id": "i1", "caption": "A waveform is components on Linux, an RTOS, bare metal and an FPGA, joined by links through typed interfaces.",
+    "say": "A waveform is a set of components. Some run on Linux, some on a real-time operating system, some on a bare metal core, and some in F P G A logic. They talk over links, through typed interfaces."},
    {"id": "i2", "caption": "WaveForge generates the APIs, plumbing, threads, timers and static memory. You write only the core logic.",
     "say": "Writing the plumbing between them by hand is where most of the effort, and most of the bugs, go. WaveForge generates the A P I's, the plumbing, the threads, the timers, and all of the memory, statically. You write only the core logic of each component."},
    {"id": "i3", "caption": "One JSON model is the single source of truth: Studio edits it, the wf compiler turns it into code.",
@@ -72,8 +72,14 @@
     "say": "The S C A backend writes the descriptors. The software assembly descriptor lists the instances, the connections, and the assembly controller."},
    {"id": "a2", "caption": "Each component also gets an SPD and a PRF; the PRF carries kinds, struct and sequence.",
     "say": "Each component also gets a software package and a properties descriptor. The properties descriptor carries the kinds, the struct and the sequence, straight from the model."},
-   {"id": "a3", "caption": "sca_demo: 45 steps through the SCA core-framework facade, from create to release.",
-    "say": "S C A demo runs the S C A sequence inside the running program. The device manager registers the radio, the application factory creates the application, it is configured and started, every adapter is called through its interfaces, a connection is disconnected and reconnected, and the application is stopped and released. All forty five steps pass."},
+   {"id": "a3", "caption": "sca_demo, platform: the device manager deploys the board and the radio, registers with the domain manager and mounts its file system.",
+    "say": "S C A demo runs the S C A sequence inside the running program, one numbered step at a time. First the platform: the device manager deploys the board and the radio device, finds the domain manager through its profile, registers, and mounts its file system. Load and execute are refused, as expected: every component is linked in."},
+   {"id": "a3b", "caption": "Install and create: capacity and affinity checks, events and log records, file services, the time service.",
+    "say": "Then the application is installed and created. Create checks device capacity and affinity before it allocates anything. Each change publishes an event and writes a log record, the file manager reads the assembly descriptor back, and the time service answers with its uncertainty."},
+   {"id": "a3c", "caption": "Every component through its SCA interfaces, a connection made at run time, and a test the model declares.",
+    "say": "Next, every component is called through its S C A interfaces: identifier, query, configure and run test. A new connection is made at run time and taken down again, and the controller's own declared test, tune in band, runs and passes."},
+   {"id": "a3d", "caption": "Start, traffic, stop, release and shut-down: well over 100 steps, every one OK, 0 heap violations.",
+    "say": "Finally the application starts and carries traffic, then it is stopped and released, and the platform shuts down. Every step, well over a hundred of them, passes, with zero heap violations."},
    {"id": "a4", "caption": "The same adapters over CORBA: build the generated omniORB server and client.",
     "say": "The same adapters are also exposed over Corba. We build the generated server and client with omni O R B."},
    {"id": "a5", "caption": "sca_corba_client drives the life cycle over IIOP and reaches RESULT ok.",
@@ -84,6 +90,8 @@
     "say": "Now we move the modem to the R T O S. We generate the host split deployment, from the same model, and the same user code."},
    {"id": "m2", "caption": "The modem runs as FreeRTOS tasks in a second process. wf test --strict: PASS.",
     "say": "The modem now runs as Free R T O S tasks in a second process, linked by shared memory rings. The same tests pass, again with four hundred frames and zero heap violations."},
+   {"id": "m2b", "caption": "One core framework over two CPU domains: sca_split_demo drives the RTOS process over an RPMsg-style control link (host simulation).",
+    "say": "The split also runs under one core framework. The R T O S process waits on a control link, in the style of R P Msg. Two device managers register, and the modem is created, configured, connected, started and stopped through a proxy in the other domain. On the host, this is a simulation."},
    {"id": "m3", "caption": "Reference waveform, host_full: the PHY runs as generated RTL in Verilator. PASS.",
     "say": "For the F P G A, the reference waveform's host full deployment runs its physical layer as generated R T L in Verilator, in a third process. It passes too."}
   ]},
@@ -96,10 +104,10 @@
     "say": "The shared state analyser, rule A code eleven, finds the state fields that this handler shares with the timer. Applying the proposal is refused, unless a person explicitly accepts that risk."}
   ]},
   {"id": "s11_claims", "title": "Verified, and not claimed", "beats": [
-   {"id": "v1", "caption": "Verified live: the test-suite count, and the descriptors against a third-party SCA 4.1 DTD copy.",
-    "say": "What is verified? The test suite, collected here live, and the descriptor tests, which validate every generated descriptor against a third party copy of the S C A four point one D T D's."},
-   {"id": "v2", "caption": "Not claimed: compliance or certification, hardware runs, bare metal, PMR and IRSA (planned).",
-    "say": "The heap guard result is part of every run. What is not claimed: S C A compliance, or certification. The board packs are illustrative, and nothing here ran on hardware. Bare metal, P M R and I R S A are planned."},
+   {"id": "v1", "caption": "Verified live: the test-suite count, and every generated descriptor against the SCA 4.1 DTDs.",
+    "say": "What is verified? The test suite, collected here live, and the descriptor tests, which validate every generated descriptor against the S C A four point one D T D's."},
+   {"id": "v2", "caption": "Not claimed: compliance or certification, or hardware runs. Bare metal and C++ PMR run in host simulation; IRSA is not started.",
+    "say": "The heap guard result is part of every run. What is not claimed: S C A compliance, or certification. The board packs are illustrative, and nothing here ran on hardware. Bare metal, and C plus plus components on P M R memory, run in host simulation only. I R S A is not started."},
    {"id": "v3", "caption": "WaveForge: from a block diagram to a running SCA 4.1-aligned waveform.",
     "say": "That was WaveForge. Thank you for watching."}
   ]}

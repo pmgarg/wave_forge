@@ -114,6 +114,8 @@ struct wf_conn_impl;
  * lock, so it may be called with another short lock held. */
 wf_status wf_context_post_nowake_(wf_context *ctx, const wf_event *event, bool *wake);
 void wf_context_wake_(wf_context *ctx);
+/* SCA-LAST: what wf_context_set_exec would return, without changing anything. */
+wf_status wf_context_exec_check_(const wf_context *ctx, uint32_t stack_bytes, uint32_t priority);
 /* The flush list of the context the caller runs in, or NULL when the caller is
  * not a context thread. Only that thread may touch the list. */
 struct wf_conn_impl **wf_context_current_flush_list_(void);

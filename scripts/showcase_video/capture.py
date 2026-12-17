@@ -30,7 +30,7 @@ def main() -> int:
         link = work / name
         if not link.exists():
             link.symlink_to(repo / name)
-    for stale in ("my_radio", "out", "agent_demo", "showcase.ior", "server.log", "proposal.json"):
+    for stale in ("my_radio", "out", "agent_demo", "showcase.ior", "server.log", "proposal.json", "rpu.log"):
         p = work / stale
         if p.is_dir() and not p.is_symlink():
             shutil.rmtree(p)
@@ -106,6 +106,19 @@ def main() -> int:
     # ---- scene 9: the modem on the RTOS, and the reference waveform with its PHY in RTL
     run("split_gen", f"wf generate {model} --deployment host_split --out out/split")
     run("split_test", "wf test out/split --strict")
+    # DEMO-AUDIT: the same split under one core framework: the RTOS process waits for the framework on
+    # its control link, sca_split_demo drives both domains (host simulation of RPMsg).
+    rpu_cmd = "WF_RUN_ID=demo out/split/build/wf_rpu_main --control > rpu.log 2>&1 &"
+    t = time.monotonic()
+    rpu = subprocess.Popen(["bash", "-c", rpu_cmd.rstrip(" &")], cwd=work,
+                           env=dict(env, WF_RUN_ID="demo"))
+    time.sleep(0.3)
+    record("split_rpu", rpu_cmd, "", 0, time.monotonic() - t, "~/demo")
+    run("split_sca", "WF_RUN_ID=demo out/split/build/sca/framework/sca_split_demo", timeout=120)
+    try:
+        rpu.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        rpu.terminate()
     run("full_gen", "wf generate examples/ref_waveform/model.json --deployment host_full --out out/full")
     run("full_test", "wf test out/full --strict")
 

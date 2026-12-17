@@ -15,8 +15,13 @@
  *      reset (the channels must pass through the resetting state, seen as state change
  *      events), and read the start time of the last burst;
  *   6. a strobed transmit burst: created first, then started by an application strobe; it
- *      must start exactly at the strobe time plus its delay. The run ends when that burst has
- *      ended (its stop event), so every channel is idle when the run stops.
+ *      must start exactly at the strobe time plus its delay;
+ *   7. receive packets (XCVR-LAST, TS-0008 RxPacketsLengthControl): once the strobed burst has
+ *      ended, set the receive packet length to 100 samples, check that a length of 0 is refused
+ *      (status -1 with the length in force, and error 8), then send a burst of two blocks: each
+ *      must come back as packets of 100, 100 and 56 samples, each stamped at its own first
+ *      sample, flag 8 on the last packet of each block. The run ends when that burst has ended
+ *      (its stop event) and all its packets are back, so every channel is idle when it stops.
  * The delay from a receive stamp to its delivery depends on host scheduling: it is reported
  * (max_rx_lag_us) but not judged.
  */
@@ -37,13 +42,17 @@
 #define STROBE_DELAY_NS 2000000u
 #define RELATIVE_DELAY_NS 1000000u
 #define PHASE_TIMEOUT_NS 5000000000ull
+#define PACKET_ID 800u
+#define PACKET_LEN 100u             /* receive packets of the packet phase */
+#define PACKET_LEAD_NS 20000000u    /* the packet burst starts 20 ms after its request */
+#define FLAG_LAST_PACKET 0x08u
 
-enum { KIND_ABS = 1, KIND_REL, KIND_LATE, KIND_PROBE, KIND_RX, KIND_SILENCED, KIND_STROBED };
+enum { KIND_ABS = 1, KIND_REL, KIND_LATE, KIND_PROBE, KIND_RX, KIND_SILENCED, KIND_STROBED, KIND_PACKETS };
 
 enum {
     PH_TUNE, PH_WAIT_TUNE, PH_WAIT_PROBE, PH_WAIT_T0, PH_SCHEDULE, PH_RUN, PH_WAIT_SIL_ON, PH_WAIT_SILENCED,
     PH_WAIT_SIL_OFF, PH_WAIT_STOP, PH_WAIT_RESET, PH_WAIT_T1, PH_WAIT_STROBED_ACK, PH_WAIT_STROBED_START,
-    PH_WAIT_STROBED_END, PH_DONE
+    PH_WAIT_STROBED_END, PH_WAIT_PKT_LEN, PH_WAIT_PKT_REFUSED, PH_WAIT_PKT_ACK, PH_WAIT_PKT_DATA, PH_DONE
 };
 
 static uint64_t now_ns(void)
@@ -102,6 +111,7 @@ static app_burst *add_burst(XcvrLoopbackApp_state *s, uint32_t id, uint8_t kind,
             b->length = length;
             b->blocks_total = (length + BLOCK_SAMPLES - 1u) / BLOCK_SAMPLES;
             b->expect_data = expect_data;
+            b->packet_len = BLOCK_SAMPLES;   /* one packet per block: the transceiver's default */
             return b;
         }
     }
@@ -170,7 +180,8 @@ static void pump(XcvrLoopbackApp *self)
     XcvrLoopbackApp_state *s = XcvrLoopbackApp_state_of(self);
     for (uint32_t i = 0; i < APP_MAX_BURSTS; i++) {
         app_burst *b = &s->bursts[i];
-        if (b->used && b->acked && b->status == 0 && (b->kind == KIND_ABS || b->kind == KIND_REL)) {
+        if (b->used && b->acked && b->status == 0 &&
+            (b->kind == KIND_ABS || b->kind == KIND_REL || b->kind == KIND_PACKETS)) {
             pump_burst(self, b, b->blocks_total);
         } else if (b->used && b->acked && b->status == 0 && b->kind == KIND_PROBE) {
             pump_burst(self, b, s->probe_second_sent ? 2u : 1u);
@@ -184,6 +195,8 @@ static void publish(XcvrLoopbackApp *self)
     XcvrLoopbackApp_set_accepted(self, s->accepted);
     XcvrLoopbackApp_set_refused_late(self, s->refused_late);
     XcvrLoopbackApp_set_rx_blocks(self, s->rx_blocks);
+    XcvrLoopbackApp_set_rx_packets(self, s->rx_packets);
+    XcvrLoopbackApp_set_packets_ok(self, s->packets_ok);
     XcvrLoopbackApp_set_stamp_errors(self, s->stamp_errors);
     XcvrLoopbackApp_set_underflows_seen(self, s->underflows);
     XcvrLoopbackApp_set_events_seen(self, s->events);
@@ -210,18 +223,45 @@ static void finish(XcvrLoopbackApp *self)
     if (!s->gain_locked_seen) fail(self, "no gain report with the gain locked");
     if (!s->resetting_seen) fail(self, "the reset did not pass through the resetting state");
     if (!s->strobed_ok) fail(self, "the strobed burst did not start at the strobe time plus its delay");
+    if (!s->packets_ok) fail(self, "the packet phase did not pass (receive packet length set at run time)");
     publish(self);
     XcvrLoopbackApp_set_done(self, true);
-    wf_log("%s: %lu bursts accepted, %lu refused late, %lu underflow(s), %lu rx blocks, %lu stamp errors, "
-           "%lu events, max rx lag %lu us (host timing, informational): %s",
+    wf_log("%s: %lu bursts accepted, %lu refused late, %lu underflow(s), %lu rx blocks in %lu packets, "
+           "%lu stamp errors, %lu events, max rx lag %lu us (host timing, informational): %s",
            XcvrLoopbackApp_instance_id(self), (unsigned long)s->accepted, (unsigned long)s->refused_late,
-           (unsigned long)s->underflows, (unsigned long)s->rx_blocks, (unsigned long)s->stamp_errors,
+           (unsigned long)s->underflows, (unsigned long)s->rx_blocks, (unsigned long)s->rx_packets,
+           (unsigned long)s->stamp_errors,
            (unsigned long)s->events, (unsigned long)(s->max_lag_ns / 1000u),
            s->unexpected == 0u ? "all checks passed" : s->why);
     XcvrLoopbackApp_report_result(self, s->unexpected == 0u, s->unexpected == 0u ? NULL : s->why);
     s->finished = true;
     go(self, PH_DONE);
     XcvrLoopbackApp_request_stop(self);
+}
+
+/* ---- the packet phase (XCVR-LAST) ------------------------------------------------------ */
+static void send_packet_length(XcvrLoopbackApp *self, uint32_t length)
+{
+    XcvrRxPacketLength req;
+    memset(&req, 0, sizeof req);
+    req.length = length;
+    if (XcvrLoopbackApp_rx_packets_set_length_send(self, &req) != WF_OK) {
+        fail(self, "a packet length request could not be sent");
+    }
+}
+
+/* The packet phase is over when the packet burst has ended and both its blocks are back. */
+static void packets_check_done(XcvrLoopbackApp *self)
+{
+    XcvrLoopbackApp_state *s = XcvrLoopbackApp_state_of(self);
+    const app_burst *b = burst_of(s, PACKET_ID);
+    if (s->phase != PH_WAIT_PKT_DATA || b == NULL || !s->pkt_stop_seen || b->blocks_rx < b->blocks_total) {
+        return;
+    }
+    /* 2 blocks of 256 samples at 100 samples per packet: 3 packets each */
+    s->packets_ok = s->pkt_len_set && s->pkt_refused_ack && s->pkt_refused_error && b->blocks_rx == 2u &&
+                    b->packets_rx == 6u && s->stamp_errors == 0u;
+    finish(self);
 }
 
 /* ---- lifecycle ------------------------------------------------------------------------- */
@@ -330,6 +370,9 @@ void XcvrLoopbackApp_on_timer_step(XcvrLoopbackApp *self, uint64_t now_us)
             }
         }
     }
+    if (s->phase == PH_WAIT_PKT_DATA) {
+        pump(self);   /* the blocks of the packet burst, if the queue was full at its ack */
+    }
     if (s->phase != PH_DONE && now > s->phase_since_ns && now - s->phase_since_ns > PHASE_TIMEOUT_NS) {
         char why[96];
         snprintf(why, sizeof why, "phase %lu did not complete within 5 s", (unsigned long)s->phase);
@@ -431,6 +474,13 @@ void XcvrLoopbackApp_on_burst_create_reply(XcvrLoopbackApp *self, const XcvrBurs
         go(self, PH_WAIT_STROBED_START);
         break;
     }
+    case KIND_PACKETS:
+        if (msg->status != 0 || msg->planned_start_ns != b->planned_start_ns) {
+            fail(self, "the packet burst was refused or moved");
+        }
+        pump(self);
+        go(self, PH_WAIT_PKT_DATA);
+        break;
     case KIND_SILENCED: {
         XcvrSilence off;
         if (msg->status != -4) {
@@ -489,6 +539,34 @@ void XcvrLoopbackApp_on_time_call_reply(XcvrLoopbackApp *self, const XcvrTimeRep
     }
 }
 
+void XcvrLoopbackApp_on_rx_packets_set_length_reply(XcvrLoopbackApp *self, const XcvrRxPacketAck *msg)
+{
+    XcvrLoopbackApp_state *s = XcvrLoopbackApp_state_of(self);
+    if (s->phase == PH_WAIT_PKT_LEN) {
+        if (msg->status != 0 || msg->length != PACKET_LEN) {
+            fail(self, "the receive packet length was not accepted");
+        }
+        s->pkt_len_set = msg->status == 0 && msg->length == PACKET_LEN;
+        send_packet_length(self, 0u);   /* outside 1..256: must be refused */
+        go(self, PH_WAIT_PKT_REFUSED);
+    } else if (s->phase == PH_WAIT_PKT_REFUSED) {
+        if (msg->status != -1 || msg->length != PACKET_LEN) {
+            fail(self, "a receive packet length of 0 was not refused with the length in force");
+        }
+        s->pkt_refused_ack = msg->status == -1 && msg->length == PACKET_LEN;
+        app_burst *b = add_burst(s, PACKET_ID, KIND_PACKETS, BURST_SAMPLES, true);
+        if (b != NULL) {
+            b->packet_len = PACKET_LEN;
+            b->planned_start_ns = xcvr_time_est(s) + PACKET_LEAD_NS;
+            send_create(self, PACKET_ID, 0u, 2u, b->planned_start_ns, 0u, BURST_SAMPLES);
+        }
+        go(self, PH_WAIT_PKT_ACK);
+    } else {
+        fail(self, "unexpected packet length reply");
+    }
+    publish(self);
+}
+
 /* ---- data and notifications ----------------------------------------------------------- */
 void XcvrLoopbackApp_on_rx0(XcvrLoopbackApp *self, const XcvrSampleBlock *msg)
 {
@@ -496,17 +574,30 @@ void XcvrLoopbackApp_on_rx0(XcvrLoopbackApp *self, const XcvrSampleBlock *msg)
     const uint64_t now = xcvr_time_est(s);
     app_burst *b = burst_of(s, msg->burst_id);
 
-    s->rx_blocks++;
+    s->rx_packets++;
+    if ((msg->flags & FLAG_LAST_PACKET) != 0u) {
+        s->rx_blocks++;
+    }
     if (b == NULL || !b->acked) {
         fail(self, "a received block of an unknown burst");
         return;
     }
-    b->blocks_rx++;
+    /* A block comes back as packets of the burst's packet length, the last one shorter
+     * (XCVR-LAST): each is stamped at its own first sample, flag 8 on the last of the block. */
+    b->packets_rx++;
+    if ((msg->flags & FLAG_LAST_PACKET) != 0u) {
+        b->blocks_rx++;
+    }
+    const uint32_t offset = (uint32_t)(msg->first_sample % BLOCK_SAMPLES);   /* within its block */
+    const uint32_t rest = BLOCK_SAMPLES - offset;
+    const uint32_t count = rest < b->packet_len ? rest : b->packet_len;
     const uint64_t want = b->planned_start_ns + samples_ns(msg->first_sample, s->rate_hz) +
                           XcvrLoopbackApp_get_expect_delay_ns(self);
-    bool ok = (msg->flags & 0x04u) != 0u && msg->time_ns == want && msg->count == BLOCK_SAMPLES;
+    bool ok = (msg->flags & 0x04u) != 0u && msg->time_ns == want && offset % b->packet_len == 0u &&
+              msg->count == count && ((msg->flags & FLAG_LAST_PACKET) != 0u) == (offset + count == BLOCK_SAMPLES);
     ok = ok && msg->iq[0] == pattern(b->id, msg->first_sample) &&
-         msg->iq[2u * BLOCK_SAMPLES - 1u] == (int16_t)-pattern(b->id, msg->first_sample + BLOCK_SAMPLES - 1u);
+         msg->iq[2u * count - 1u] == (int16_t)-pattern(b->id, msg->first_sample + count - 1u);
+    ok = ok && (count == BLOCK_SAMPLES || (msg->iq[2u * count] == 0 && msg->iq[2u * BLOCK_SAMPLES - 1u] == 0));
     if (!ok) {
         s->stamp_errors++;
         fail(self, "a received block has a wrong stamp or content");
@@ -515,6 +606,9 @@ void XcvrLoopbackApp_on_rx0(XcvrLoopbackApp *self, const XcvrSampleBlock *msg)
         s->max_lag_ns = now - msg->time_ns;
     }
     publish(self);
+    if (b->kind == KIND_PACKETS) {
+        packets_check_done(self);
+    }
 }
 
 /* A block with a field outside the ranges declared in the model (channel, count): the generated
@@ -537,6 +631,9 @@ void XcvrLoopbackApp_on_errors(XcvrLoopbackApp *self, const XcvrError *msg)
         s->underflows++;
     } else if (msg->code == 9u && msg->burst_id == SILENCED_ID) {
         s->silenced_error_seen = true;
+    } else if (msg->code == 8u && msg->burst_id == 0u && msg->detail == 0u && !s->pkt_refused_error &&
+               (s->phase == PH_WAIT_PKT_REFUSED || s->phase == PH_WAIT_PKT_ACK || s->phase == PH_WAIT_PKT_DATA)) {
+        s->pkt_refused_error = true;   /* the refused packet length (XCVR-LAST) */
     } else {
         char why[96];
         snprintf(why, sizeof why, "unexpected transceiver error %u on burst %lu", (unsigned)msg->code,
@@ -560,11 +657,16 @@ void XcvrLoopbackApp_on_events(XcvrLoopbackApp *self, const XcvrEvent *msg)
         break;
     case 2u:
         s->ev_tx_stopped++;
-        /* XCVR3: finish once the strobed burst has ended, not when it starts: stopping the run
+        /* XCVR3: go on once the strobed burst has ended, not when it starts: stopping the run
          * while it is still on air left the transmit channel PROCESSING at the end (a flaky
-         * "all idle at the end" check under load). The phase timeout bounds the wait. */
+         * "all idle at the end" check under load). The phase timeout bounds the wait. The
+         * packet phase (XCVR-LAST) comes next and ends the same way, on its burst's stop event. */
         if (msg->burst_id == STROBED_ID && s->phase == PH_WAIT_STROBED_END) {
-            finish(self);
+            send_packet_length(self, PACKET_LEN);   /* XCVR-LAST: the packet phase */
+            go(self, PH_WAIT_PKT_LEN);
+        } else if (msg->burst_id == PACKET_ID && s->phase == PH_WAIT_PKT_DATA) {
+            s->pkt_stop_seen = true;
+            packets_check_done(self);
         }
         break;
     case 3u: s->ev_rx_started++; break;

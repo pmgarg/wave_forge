@@ -435,7 +435,8 @@ also builds `wf_<process>_sca`. It runs the process only through the facade:
 4. at the end, stop, `releaseObject`, uninstall and shut down.
 
 `wf run <out> --sca` runs it in place of `wf_<process>`. Its `WF_RESULT` line then carries the
-adapter call counts of each component. The plain `wf_<process>` and `wf run` start the runtime
+adapter call counts of each component, and the text report shows them under the process
+(`under SCA: framework facade, application ScaShowcase_1; ...`). The plain `wf_<process>` and `wf run` start the runtime
 directly, without SCA. A deployment that also has an RTOS-simulator process runs under SCA in the
 same way; see "Two CPU domains under one core framework" below.
 
@@ -836,6 +837,15 @@ Instance properties of the Transceiver:
   strobe plus its delay; the strobe comes from `mgmt.strobe` or from this period.
 
 Channel state changes arrive as `XcvrEvent` kind 9.
+
+<!-- XCVR-LAST -->
+Receive packets: `rx_packets.set_length` (1 to 256 samples, default 256) sets how a received
+block is cut on `rx0`, from the next block on. A block of 256 samples at length 100 comes back as
+packets of 100, 100 and 56 samples. Each packet has its own `first_sample` and `time_ns`; flag 8
+marks the last packet of a block, and I/Q pairs after `count` are zero. Other lengths are refused
+(status -1, error 8) and the length in force stays; the readonly `rx_packet_length` shows it. In
+the example, `c_events` names the SCA event channel `XcvrEventChannel`. The SCA facade makes and
+breaks that channel connection, and the events still travel on the `c_events` transport.
 
 It has Linux, RTOS and FPGA implementations. All of them are digital loopbacks for host runs, and
 drive no RF hardware:

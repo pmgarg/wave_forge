@@ -709,7 +709,8 @@ void wpc_platform() {
     const CF::Status executed = exe->execute("wf_component", none, none, id);
     step(loaded == CF::Status::LOAD_FAIL && executed == CF::Status::EXECUTE_FAIL &&
              exe->lastErrorNumber() == CF::CF_ENOTSUP,
-         "ExecutableDevice(%s).load / execute -> %s / %s (CF_ENOTSUP): every component is linked in",
+         // DEMO-AUDIT: the refusal is the expected answer of a static image; say so in the step.
+         "ExecutableDevice(%s).load / execute -> %s / %s (CF_ENOTSUP), as expected: every component is linked in",
          exe->identifier(), CF::to_string(loaded), CF::to_string(executed));
 }
 

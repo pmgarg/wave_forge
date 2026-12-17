@@ -301,7 +301,9 @@ void scafinal_domain_probes() {
     const CF::FrameworkStatus twice = fw::registerWithDomainManager(manager);
     step(by_ior == CF::FrameworkStatus::NOT_SUPPORTED && by_unbound == CF::FrameworkStatus::INVALID_OBJECT_REFERENCE &&
              twice == CF::FrameworkStatus::REGISTER_ERROR,
-         "registerWithDomainManager(%s): type ior_string -> %s, unbound name -> %s, registered twice -> %s",
+         // DEMO-AUDIT: the three answers are the expected refusals; say so in the step.
+         "registerWithDomainManager(%s): type ior_string -> %s, unbound name -> %s, registered twice -> %s "
+         "(each refused, as expected)",
          manager.label(), CF::to_string(by_ior), CF::to_string(by_unbound), CF::to_string(twice));
 }
 """

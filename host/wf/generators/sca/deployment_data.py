@@ -38,11 +38,17 @@ def capacity_properties(component: dict) -> list[dict]:
 # an integer allocation property of its own: the distinct component instances connected to the device
 # instance. The PRF declares it so that usesdevice can name it; the runtime allocates it.
 USERS_CAPACITY_ID = "wf.users"
-USERS_CAPACITY = {"id": USERS_CAPACITY_ID, "type": "u32", "access": "readonly", "kinds": ["allocation"],
+USERS_CAPACITY = {"id": USERS_CAPACITY_ID, "type": "u32", "access": "readonly", "kinds": ["allocation", "query"],
                   "builtin": True,
                   "description": "Built-in capacity of the device (no integer allocation property of its own): "
                                  "the number of component instances the assembly connects to this device "
                                  "instance. Each connected application component instance asks one unit."}
+# SCA-LAST: the amount of the built-in users capacity allocated now. Both are query-only properties of the
+# device (readonly, kind configure): query returns the total (wf.users) and what is allocated.
+USERS_ALLOCATED = {"id": USERS_CAPACITY_ID + ".allocated", "type": "u32", "access": "readonly",
+                   "kinds": ["query"], "builtin": True,
+                   "description": "Units of the built-in capacity wf.users allocated now (allocateCapacity minus "
+                                  "deallocateCapacity); query only."}
 
 
 def device_capacities(component: dict) -> list[dict]:

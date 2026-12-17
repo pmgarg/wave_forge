@@ -289,9 +289,16 @@ def prf(view: View, comp: dict) -> Artifact | None:
         node = root.add("simple", [("id", users["id"]), ("type", PRF_SIMPLE_TYPES[users["type"]]), ("name", "users"),
                                    ("mode", "readonly")])
         node.add("description", text=users["description"] + " The device computes the total from the connections "
-                 "of its instance (WF_USERS_CAPACITY_ID, wf/wf.h); allocateCapacity and deallocateCapacity accept it.")
+                 "of its instance (WF_USERS_CAPACITY_ID, wf/wf.h); allocateCapacity and deallocateCapacity accept it, "
+                 "query returns the total (wf.users.allocated: what is allocated).")   # SCA-LAST
         node.add("kind", [("kindtype", "allocation")])
+        node.add("kind", [("kindtype", "configure")])   # SCA-LAST: readonly configure kind = query only (D-1.8.1.1.6)
         node.add("action", [("type", "external")])
+        allocated = deployment_data.USERS_ALLOCATED   # SCA-LAST: what is allocated of it, query only
+        node = root.add("simple", [("id", allocated["id"]), ("type", PRF_SIMPLE_TYPES[allocated["type"]]),
+                                   ("name", "users allocated"), ("mode", "readonly")])
+        node.add("description", text=allocated["description"])
+        node.add("kind", [("kindtype", "configure")])
     _tests(view, root, comp)
     return _art(view.prf_name(comp["id"]), root, _header(view, f"Properties Descriptor of {comp['id']}"),
                 f"component:{comp['id']}")
@@ -418,7 +425,9 @@ def _implementation(view: View, comp: dict, rec: dict, parent: Element) -> None:
                              for cid, stack, prio, cores in exe_data["contexts"])
         code.comment(f"Execution contexts of the model ({ctx_text}). stacksize is the largest stack and priority "
                      "the highest priority of them; the runtime creates each context with its own values "
-                     "before the freeze point.")
+                     "before the freeze point; ApplicationFactory create (SCA75) or the DeviceManager's "
+                     "createComponent (SCA226) passes these two as STACK_SIZE and PRIORITY before the "
+                     "threads start.")   # SCA-LAST
         code.add("stacksize", text=str(exe_data["stacksize"]))
         code.add("priority", text=str(exe_data["priority"]))
     toolchain = (dom or {}).get("toolchain", {})

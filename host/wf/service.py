@@ -873,7 +873,12 @@ class StudioService:
         state["generated_model_digest"] = manifest.get("model_digest")
         model, _diags, _sha = self._read_model_file()
         if model is not None:
-            state["model_digest"] = model_digest(model)
+            # DEMO-AUDIT: the manifest holds the digest of the model the compiler worked on, which is
+            # lowered (wf.model.load_model: request/reply, operations, stream and time properties).
+            # Compare like with like, or a model with such interfaces always reads as stale.
+            from .lower import lower_model
+            lowered = lower_model(copy.deepcopy(model), Diagnostics())
+            state["model_digest"] = model_digest(lowered if lowered is not None else model)
             state["stale"] = state["model_digest"] != manifest.get("model_digest")
         return state
 

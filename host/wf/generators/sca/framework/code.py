@@ -230,6 +230,7 @@ def cmakelists(fw: FwView) -> str:
         *__import__("wf.generators.sca.framework.platform_deploy", fromlist=["x"]).library_sources(fw),   # SCA-REST
         *__import__("wf.generators.sca.framework.platform_factory", fromlist=["x"]).library_sources(fw),   # SCA-REST
         *__import__("wf.generators.sca.framework.domain_registration", fromlist=["x"]).library_sources(fw),   # SCA-FINAL
+        *__import__("wf.generators.sca.framework.exec_options", fromlist=["x"]).library_sources(fw),   # SCA-LAST
         ")",
         "target_include_directories(wf_sca_framework PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)",
         "target_link_libraries(wf_sca_framework PUBLIC wf_sca_adapters wf_runtime)",

@@ -153,24 +153,30 @@ window.stage = {
   async termRun(e, opt) {
     opt = Object.assign({ typeMs: 26, outMs: 1800 }, opt || {});
     const scr = $("screen");
-    const line = document.createElement("div");
-    line.innerHTML = `<span class="p">${esc(e.prompt)}$ </span><span class="c"></span><span class="cur"> </span>`;
-    scr.appendChild(line);
-    const c = line.querySelector(".c");
-    const cmd = e.cmd;
-    for (let i = 0; i < cmd.length; i++) {
-      c.textContent += cmd[i];
-      scr.scrollTop = scr.scrollHeight;
-      await sleep(cmd[i] === " " ? opt.typeMs * 1.6 : opt.typeMs);
+    // DEMO-AUDIT: outputOnly continues the output of the command already shown (one long transcript
+    // told over several beats); nothing is typed.
+    if (!opt.outputOnly) {
+      const line = document.createElement("div");
+      line.innerHTML = `<span class="p">${esc(e.prompt)}$ </span><span class="c"></span><span class="cur"> </span>`;
+      scr.appendChild(line);
+      const c = line.querySelector(".c");
+      const cmd = e.cmd;
+      for (let i = 0; i < cmd.length; i++) {
+        c.textContent += cmd[i];
+        scr.scrollTop = scr.scrollHeight;
+        await sleep(cmd[i] === " " ? opt.typeMs * 1.6 : opt.typeMs);
+      }
+      await sleep(350);
+      line.querySelector(".cur").remove();
     }
-    await sleep(350);
-    line.querySelector(".cur").remove();
     const lines = e.output === "" ? [] : e.output.split("\n");
     const per = lines.length ? Math.max(8, Math.min(60, opt.outMs / lines.length)) : 0;
     for (const l of lines) {
       const d = document.createElement("div");
       d.className = "o" + (/RESULT: PASS|RESULT ok|"status": "ok"|\bpassed\b.*\b0 failed|^\d+ passed|: valid against/.test(l) ? " pass"
-        : /FAIL|error:/.test(l) ? " fail" : /WARNING/.test(l) ? " warn" : "");
+        // DEMO-AUDIT: FAIL or FAILED as a word only; LOAD_FAIL, CREATE_COMPONENT_FAILURE or FAILURE_ALARM
+        // are expected SCA answers and log levels in a passing step, not failures.
+        : /\bFAIL(ED)?\b|\berror:/.test(l) ? " fail" : /WARNING/.test(l) ? " warn" : "");
       d.textContent = l === "" ? " " : l;
       scr.appendChild(d);
       scr.scrollTop = scr.scrollHeight;
