@@ -791,10 +791,11 @@ def dcd(view: View, domain: str) -> Artifact:
         platform_factory.dcd_hook(view, domain, root)
     _connections(view, root, domain)
     if has_framework(view):
+        # SCA-FINAL (S-06): a mechanism of D-1 1.11.1.6 that the facade implements (wf_sca/DomainRegistration.hpp)
         root.comment("The domain manager of the generated domain manager configuration descriptor "
-                     f"({view.model}.dmd.xml). The facade is in the same process; 'type' is not a naming "
-                     "service or object reference lookup.")
-        root.add("domainmanager", [("name", f"{view.model}_{view.deployment}"), ("type", "in_process")])
+                     f"({view.model}.dmd.xml), obtained as the initial reference of that name: the program "
+                     "binds it, the DeviceManager resolves it and registers (wf_sca/DomainRegistration.hpp).")
+        root.add("domainmanager", [("name", f"{view.model}_{view.deployment}"), ("type", "resolve_initial_reference")])
         if d.get("os") == "linux":   # WP-E hook: the file system the facade's DeviceManager creates (SCA217, SCA218)
             from wf.generators.sca.framework.model import executable_device_id
             root.comment("The OS file system of this domain: a directory chosen at start-up "
@@ -802,8 +803,10 @@ def dcd(view: View, domain: str) -> Artifact:
             root.add("filesystemnames").add("filesystemname", [("mountname", f"/{view.board}_{domain}"),
                                                                 ("deviceid", executable_device_id(domain))])
     else:
-        root.comment("The domain manager belongs to an external core framework. The name below is a placeholder.")
-        root.add("domainmanager", [("name", EXTERNAL_DOMAIN_MANAGER_NAME), ("type", "external")])
+        # SCA-FINAL (S-06): a mechanism of D-1 1.11.1.6 instead of the former "external"
+        root.comment("The domain manager belongs to an external core framework. The name below is a placeholder "
+                     "for the initial reference under which that framework's ORB knows it.")
+        root.add("domainmanager", [("name", EXTERNAL_DOMAIN_MANAGER_NAME), ("type", "resolve_initial_reference")])
     return _art(view.dcd_name(domain), root,
                 _header(view, f"Device Configuration Descriptor of {view.board} domain {domain}"),
                 f"domain:{domain}")

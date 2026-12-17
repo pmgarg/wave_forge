@@ -70,3 +70,48 @@ both the `from_app` handler and the `slot` timer, which will now run concurrentl
 --approve` then refused it with `needs_acknowledgement`, naming field `tx` and the two callbacks
 and contexts; nothing was applied. The race of the earlier run is now reported before the model
 is changed, not found by a failed run afterwards.
+
+## Prompt caching and the new HTTP client (M13), 16 Dec 2026, 22:45 to 23:05 UTC
+
+Same set-up (OpenRouter, key put in by the network proxy, the request carried `Authorization:
+Bearer proxy-injected`), now with the standard-library client of `host/wf/agent/http_client.py`
+going through the environment's `HTTPS_PROXY` with TLS verified against `SSL_CERT_FILE`, and with
+cache breakpoints for Anthropic-family models. All runs on scratch copies of the reference
+waveform. Cost as reported by OpenRouter (`usage.cost`); no response carried `cache_discount`.
+
+| # | What | Model | Input tokens (read from cache / written) | Output | Cost |
+|---|---|---|---|---|---|
+| 1 | Two identical requests, real system prompt and tool list, `max_tokens` 8, breakpoints on | `anthropic/claude-haiku-5.5` | 13096 (0 / 13092), then 13096 (13092 / 0) | 4, 4 | 0.0016389, 0.0001333 |
+| 2 | The same with `WF_AGENT_PROMPT_CACHE=off` (no breakpoints: the state before this change) | `anthropic/claude-haiku-5.5` | 13096 (0 / 0), twice | 4, 4 | 0.0013116, 0.0013116 |
+| 3 | The same, automatic caching, no breakpoints sent | `openai/gpt-5-nano` | 6658 (0 / 0), then 6658 (6528 / 0) | 0, 0 | 0.0003329, 0.0000718 |
+| 4 | The opt-in test `WF_LIVE_LLM=1 pytest tests/agent/test_agent_prompt_cache.py -k live` (as row 1) | `anthropic/claude-haiku-5.5` | 13096 (0 / 13092), then 13096 (13092 / 0) | 4, 4 | 0.0016389, 0.0001333 |
+| 5 | `wf agent ask MODEL "Which connections cross a process boundary on this deployment, and how are they bound?" --deployment host_split`: correct (four `shm_ring` connections), 2 steps | `anthropic/claude-haiku-4.5` | 21475 (10170 / 11297) | 499 | 0.0176413 |
+| 6 | Run 5 repeated at once: same answer | `anthropic/claude-haiku-4.5` | 21475 (21467 / 0) | 499 | 0.0046497 |
+| 7 | `wf agent ask MODEL "What deadline does the c_mac_phy connection have, and which queue depth?" --deployment host_split`: correct (2000 microseconds, depth 32), 2 steps | `anthropic/claude-haiku-4.5` | 20565 (19995 / 562) | 119 | 0.0033050 |
+| 8 | `wf agent draft "A traffic generator feeding a MAC scheduler and a statistics sink, all in one Linux process."`: 0 errors after 1 repair round, 3 steps | `anthropic/claude-haiku-5.5` | 8825 (2979 / 5834) | 1437 | 0.0014787 |
+| 9 | `wf agent draft "A traffic generator feeding a MAC scheduler with a loopback PHY, in one Linux process."`: 0 errors after 1 repair round, 3 steps | `anthropic/claude-haiku-5.5` | 8907 (6556 / 2339) | 2116 | 0.0014171 |
+| 10 | Row 4 repeated at 23:04 on the final code: both requests read the prefix written less than five minutes before | `anthropic/claude-haiku-5.5` | 13096 (13092 / 0), twice | 4, 4 | 0.0001333, 0.0001333 |
+
+Total reported for these calls: about 0.035 US dollars.
+
+What this shows:
+
+- Prompt caching works through OpenRouter for Anthropic-family models once breakpoints are sent
+  (rows 1, 4 to 9), and did not without them (row 2: 0 cached tokens on an identical request).
+  An OpenAI-family model caches the same prefix on its own (row 3).
+- Within one `ask`, the second step reads the first step's prefix (row 5: 10170 tokens). Across
+  runs within about five minutes the system prompt and tool list are read from the cache whatever
+  the question (row 7), so a follow-up question costs about a fifth of a cold one with this model
+  (0.0033 against 0.0176). The first request of a cold run costs more than without caching (cache
+  writes are billed at 1.25 times the input price), so a single cold two-step question costs about
+  the same as before (0.0176 against 0.0180 for run 1 of the first session).
+- The second draft read the catalogue listing written by the first (row 9: 6556 tokens). With
+  `anthropic/claude-haiku-4.5` that would not happen: its minimum cacheable prompt is 4,096 tokens
+  and the draft's selection prefix is about 1,300.
+- The `wf agent` usage line and the audit log now carry the cache reads and writes, the
+  `prompt_cache` mode, the cost and the upstream providers (rows 8 and 9 were served by two
+  different upstream providers across their steps, which the steps' different system prompts allow).
+
+What it does not show: the Anthropic provider (`WF_AGENT_PROVIDER=anthropic`) is still not run
+against a live endpoint; retries were not provoked live (no 429 or 5xx occurred); one router, a
+handful of runs.

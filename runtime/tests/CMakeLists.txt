@@ -38,8 +38,10 @@ list(APPEND WF_PORTABLE_TESTS test_ctl)   # WP-F: control-message codec, agent, 
 list(APPEND WF_PORTABLE_TESTS test_loan_tag)   # FIX-RT R14: stale loan handles are refused
 list(APPEND WF_PORTABLE_TESTS test_component_stop)   # STOP-BUG: failed stops, release after one (was never built)
 list(APPEND WF_PORTABLE_TESTS test_conn_retarget)   # FIX-SCA S-08: connections made at run time
+list(APPEND WF_PORTABLE_TESTS test_remote_lock)   # FIX-RT R15: REMOTE encode and send outside the short lock
 set(WF_TIMING_TESTS test_context test_conn)
 list(APPEND WF_TIMING_TESTS test_time)   # WINNF-TIME
+list(APPEND WF_TIMING_TESTS test_remote_lock)   # FIX-RT R15: measures lock hold times
 # WINNF-TIME2: nanosecond send stamps (frame header flag, wf_time_msg_stamp); timing-sensitive.
 list(APPEND WF_PORTABLE_TESTS test_time_stamps)
 list(APPEND WF_TIMING_TESTS test_time_stamps)
@@ -138,6 +140,7 @@ if(WF_SANITIZE STREQUAL "" AND TARGET wf_platform_baremetal_sim)
                                     test_time test_events test_ctl test_loan_tag
                                     test_time_stamps   # WINNF-TIME2
                                     test_conn_retarget)   # FIX-SCA S-08
+    list(APPEND WF_BAREMETAL_PORTABLE_TESTS test_remote_lock)   # FIX-RT R15
     foreach(t IN LISTS WF_BAREMETAL_PORTABLE_TESTS)
         if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${t}.c)
             wf_test_target(${t}_baremetal ${t}.c wf_platform_baremetal_sim)
@@ -150,4 +153,13 @@ if(WF_SANITIZE STREQUAL "" AND TARGET wf_platform_baremetal_sim)
         wf_test_target(wf_test_signal_baremetal test_signal.c wf_platform_baremetal_sim)
         wf_register_test(test_signal_baremetal test_signal $<TARGET_FILE:wf_test_signal_baremetal>)
     endif()
+endif()
+
+# FIX-RT R15: test_remote_lock checks the platform's lock behaviour, so it is told which one it
+# runs on (bare metal: cooperative tasks, and it reads wf_bm_stats from wf_bm_port.h).
+if(TARGET test_remote_lock_freertos)
+    target_compile_definitions(test_remote_lock_freertos PRIVATE WF_TEST_FREERTOS)
+endif()
+if(TARGET test_remote_lock_baremetal)
+    target_compile_definitions(test_remote_lock_baremetal PRIVATE WF_TEST_BAREMETAL)
 endif()

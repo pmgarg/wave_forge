@@ -36,8 +36,8 @@ that its cache is warm. WF_AGENT_PROMPT_CACHE=off sends no breakpoint and no ses
 The Anthropic provider has NOT been exercised against a live endpoint in this repository's tests
 (no key was available); its request and response shapes follow the published Messages API and are
 covered by unit tests. The OpenAI-compatible provider has been run against OpenRouter by hand
-(docs/plan/live-assistant-test.md) and has an opt-in live test (tests/agent/test_agent_http.py,
-WF_LIVE_LLM=1).
+(docs/plan/live-assistant-test.md) and has an opt-in live test of prompt caching
+(tests/agent/test_agent_prompt_cache.py, WF_LIVE_LLM=1).
 """
 from __future__ import annotations
 
@@ -57,8 +57,6 @@ ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # Models for which the server-side refusal fallback is enabled when WF_AGENT_FALLBACKS=auto.
 ANTHROPIC_FALLBACK_MODELS = ("claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2",
                              "claude-fable-5-1")
-MAX_RESPONSE_BYTES = 4 * 1024 * 1024        # the same limit is applied by http_client
-RETRY_STATUS = (408, 409, 429, 500, 502, 503, 504, 529)
 PROMPT_CACHE_MODES = ("auto", "on", "off")
 CACHE_MARKER = {"type": "ephemeral"}
 DEFAULT_HTTP_RETRIES = 3

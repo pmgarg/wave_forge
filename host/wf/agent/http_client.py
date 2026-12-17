@@ -30,8 +30,9 @@ assistant sends one JSON POST per step. What a robust client needs for that is w
   to ``retries`` times with exponential backoff and jitter. ``Retry-After`` (seconds or an HTTP date)
   and ``retry-after-ms`` replace the computed wait; ``x-should-retry: true|false`` overrides the status
   rule. A wait that would end past the deadline, or a ``Retry-After`` over ``MAX_RETRY_AFTER_S``, is not
-  started: the error says what the provider asked for. A timeout while waiting for the answer is not
-  retried (the request may have been processed and billed).
+  started: the error says what the provider asked for. A timeout while waiting for the answer, and a
+  connection that breaks once the answer has started, are not retried (the request may have been
+  processed and billed).
 - **Reads** are bounded: at most ``MAX_RESPONSE_BYTES`` of answer, read piece by piece (chunked
   transfer encoding is handled), and an event stream is refused (the providers never ask for one).
 """
@@ -266,6 +267,10 @@ class _Deadline(Exception):
     """The time budget ran out."""
 
 
+class _AnswerCut(Exception):
+    """The connection broke while the answer was being read: the request was processed, so it is not sent again."""
+
+
 @dataclass
 class _Target:
     scheme: str
@@ -331,6 +336,8 @@ def _exchange(target: _Target, data: bytes, headers: dict, deadline: float) -> t
             sock.settimeout(left)
             piece = response.read1(READ_PIECE)
             if not piece:
+                if response.length:            # Content-Length promised more than arrived
+                    raise ConnectionAbortedError(f"the answer ended {response.length} bytes early")
                 break
             total += len(piece)
             if total > limit:
@@ -344,6 +351,14 @@ def _exchange(target: _Target, data: bytes, headers: dict, deadline: float) -> t
             conn.close()
         if reused and not answered:
             raise _StaleConnection() from exc
+        if answered:
+            raise _AnswerCut(str(exc) or type(exc).__name__) from exc
+        raise
+    except (OSError, http.client.HTTPException) as exc:
+        if conn is not None:
+            conn.close()
+        if answered and not isinstance(exc, TimeoutError):
+            raise _AnswerCut(str(exc) or type(exc).__name__) from exc
         raise
     except BaseException:
         if conn is not None:
@@ -448,6 +463,9 @@ def post_json(url: str, headers: dict, body: dict, timeout_s: float, retries: in
             raise ProviderError("cannot reach the provider: the connection was closed before an answer arrived") from None
         except _Deadline:
             raise ProviderError(f"no complete answer from the provider within the time budget of {budget:.0f} s") from None
+        except _AnswerCut as exc:
+            raise ProviderError(f"the connection broke while the answer was being read ({exc}); not sent again, "
+                                "because the provider has already processed the request") from None
         except ssl.SSLCertVerificationError as exc:
             raise ProviderError(
                 f"TLS certificate verification failed for {target.host}: {exc.verify_message or exc}. The system "

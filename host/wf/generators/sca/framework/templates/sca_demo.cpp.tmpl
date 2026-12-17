@@ -802,6 +802,8 @@ void adapter_phase(const fw::Deployment &d) {
 #include "sca_demo_ports.inc"
 // FIX-SCA S-09 hook: runTest of the tests the model declares (SCA19-SCA25).
 #include "sca_demo_tests.inc"
+// SCA-FINAL hook (S-06): the DeviceManagers find the DomainManager through their DCD's domainmanager.
+#include "sca_demo_domain.inc"
 
 // ---- the sequence ------------------------------------------------------------------------
 // Steps that tear the domain down again; also run after a failed create().
@@ -917,6 +919,7 @@ int run(const Options &opt) {
     wpb_setup();   // WP-B hook: consumers on IDM_Channel and ODM_Channel
 
     // -- DeviceManager registers the devices and services ---------------------------------
+    scafinal_bind_domain();   // SCA-FINAL hook (S-06): the DomainManager as an initial reference
     for (std::size_t m = 0; m < d.deviceManagerCount && m < WF_SCA_FW_MAX_MANAGERS; m++) {
         fw::DeviceManager *manager = new (g_manager_storage + m * sizeof(fw::DeviceManager))
             fw::DeviceManager(g_node, d.deviceManagers[m]);
@@ -941,13 +944,9 @@ int run(const Options &opt) {
                    fw::to_string(attributes.adminState), entry.local ? "" : " (not in this process)");
         }
         wpe_create_file_system(*manager);   // WP-E hook: its file system, mounted when it registers
-        const CF::FrameworkStatus status = g_domain.registerComponent(manager->componentType());
-        if (!step(status == CF::FrameworkStatus::OK,
-                  "DomainManager.registerComponent(DeviceManager %s) -> %s", manager->label(),
-                  CF::to_string(status))) {
-            why(g_domain.lastError());
-        }
+        scafinal_register(*manager);   // SCA-FINAL hook (S-06): registerComponent through the DCD's domainmanager
     }
+    scafinal_domain_probes();   // SCA-FINAL hook (S-06): other mechanisms, unbound names, a second registration
     step(g_domain.managers().length == d.deviceManagerCount,
          "DomainManager: managers=%u, registered components=%u", static_cast<unsigned>(g_domain.managers().length),
          static_cast<unsigned>(g_domain.registeredComponents().length));

@@ -84,13 +84,15 @@ def test_the_types_the_servants_exchange_have_the_shape_of_the_reference_copy(bo
     Properties, the exceptions outside interfaces, ErrorNumberType, ...) is in the reference
     copy with the same shape, except the differences listed here and in the README."""
     extra = both["ours"] - both["reference"]
-    known = {line for line in extra
-             if line == "forward CF::FileSystem"                       # defined in the copy, declared here
-             or line.startswith("interface CF::DeviceComponent : ")    # no AggregateDeviceAttributes here
-             or line.startswith("interface CF::ExecutableDeviceComponent : ")}
+    known = {line for line in extra if line == "forward CF::FileSystem"}   # defined in the copy, declared here
     assert extra - known == set(), sorted(extra - known)
-    device = [line for line in both["reference"] if line.startswith("interface CF::DeviceComponent : ")]
-    assert device and "CF::AggregateDeviceAttributes" in device[0]
+    # SCA-FINAL (S-10): since WP-C the generated DeviceComponent inherits AggregateDeviceAttributes, as the
+    # copy's does, so the two composites are identical to the copy's too.
+    for name in ("CF::DeviceComponent", "CF::ExecutableDeviceComponent"):
+        mine = [line for line in both["ours"] if line.startswith(f"interface {name} : ")]
+        assert mine and mine[0] in both["reference"], name
+    device = [line for line in both["ours"] if line.startswith("interface CF::DeviceComponent : ")]
+    assert "CF::AggregateDeviceAttributes" in device[0]
 
 
 def test_placeholder_stands_for_an_interface_of_the_reference_copy(both):

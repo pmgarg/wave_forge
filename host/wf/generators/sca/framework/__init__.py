@@ -110,6 +110,8 @@ def plan(view: View, backend_artifacts: list[Artifact]) -> list[Artifact]:
     out += runtime_ports.plan(fw, has_code, lambda path, text, origin: _art(path, text, origin))
     from wf.generators.sca.framework import model_tests   # FIX-SCA S-09 hook: the model's declared tests
     out += model_tests.plan(fw, has_code, lambda path, text, origin: _art(path, text, origin))
+    from wf.generators.sca.framework import domain_registration   # SCA-FINAL hook (S-06): the DCD's domainmanager
+    out += domain_registration.plan(fw, has_code, by_path, lambda path, text, origin: _art(path, text, origin))
     out.append(_art("framework/README.md", readme.readme(fw, [a.path for a in out], skipped, REFERENCE), model))
     return out
 

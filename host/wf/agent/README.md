@@ -31,6 +31,13 @@ that is not on this machine, and then only this:
 - Redirects are never followed. A 3xx answer from the provider is an error, so the API key and the
   request body are not re-sent to another address. Requests to a loopback address bypass any
   proxy configured in the environment.
+- TLS is always verified (system CA store, plus the bundle named by `SSL_CERT_FILE` or
+  `REQUESTS_CA_BUNDLE`); there is no setting that turns verification off. An `HTTPS_PROXY` is used
+  through a CONNECT tunnel, so the proxy sees the host name but not the key or the request.
+- On `openrouter.ai` the request carries a `session_id`: a digest of the model id, the system prompt
+  and the tool list, the same for every user of this WaveForge version. It keeps the steps of a run
+  on one upstream provider (prompt caching, see "Cost"); it holds nothing about you or the project.
+  `WF_AGENT_PROMPT_CACHE=off` leaves it out.
 - An MCP client (Part 3) is a program you start yourself: what its model sees is governed by that
   client, not by the settings above. `wf mcp --read-only` and your client's own settings apply.
 
@@ -410,6 +417,8 @@ Off unless configured through the environment:
 | `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), `OPENAI_API_KEY` | the provider's usual key variable. For `openai_compatible` the value is sent as `Authorization: Bearer <value>` exactly as given, so a placeholder works where a proxy on the way puts in the real key; without the variable no such header is sent |
 | `WF_AGENT_EFFORT` | Anthropic output effort: `low`, `medium` (default), `high`, `xhigh`, `max`, or `off` to omit the field for models that reject it |
 | `WF_AGENT_FALLBACKS` | Anthropic server-side refusal fallback: `auto` (default), `on`, `off` |
+| `WF_AGENT_PROMPT_CACHE` | `auto` (default), `on` or `off`. `auto`: cache breakpoints for the `anthropic` provider and for Anthropic-family model ids (`anthropic/...`, `claude...`) on `openai_compatible`; other models get the plain request and rely on the provider's automatic prefix caching. `on`: breakpoints for every model (for example Gemini or Qwen through OpenRouter). `off`: no breakpoints and no `session_id`. See "Cost" |
+| `WF_AGENT_HTTP_RETRIES` | how often a failed request is sent again: 0 to 8, default 3. See "Provider HTTP client" |
 | `WF_AGENT_MOCK_SCRIPT` | JSON file of scripted steps for the `mock` provider |
 
 ```
@@ -463,39 +472,101 @@ registered is refused and recorded, and every call is validated and audited.
 
 **Token usage.** Every provider run reports what it used, and no price is computed here:
 
-- `wf agent ask` prints one line on stderr after the answer (stdout stays the answer alone). With
-  invented figures, to show the form: `[openai_compatible/vendor/model at openrouter.ai: 3 step(s), 30052 input tokens (24000
-  read from cache), 410 output tokens, as reported by the provider; stopped: end_turn]`.
-  `wf agent draft` prints the same figures as a `usage:` line, and on stderr when the draft fails
-  after a request was sent.
+- `wf agent ask` prints one line on stderr after the answer (stdout stays the answer alone). From a
+  live run (16 Dec 2026): `[openai_compatible/anthropic/claude-haiku-4.5 at openrouter.ai: 2 step(s),
+  20565 input tokens (19995 read from cache, 562 written to cache), 119 output tokens, as reported by
+  the provider; prompt cache: explicit breakpoints; cost as reported by the provider: 0.003305 (its
+  unit, not checked); stopped: end_turn]`. `wf agent draft` prints the same figures as a `usage:`
+  line, and on stderr when the draft fails after a request was sent.
 - `--json` holds them under `usage`: `steps`, `input_tokens` (cache reads and writes included),
-  `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `per_step`, and
-  `token_source`: `provider` when every step's figures came from the provider response,
-  `estimate` when the provider reported none and sizes were estimated locally, `mixed` otherwise.
-  An estimate is good enough to stop a run; do not compute a bill from it.
+  `output_tokens`, `cache_read_input_tokens` (tokens read from the provider's prompt cache),
+  `cache_creation_input_tokens` (tokens written to it), `prompt_cache` (what was asked of the
+  cache: `explicit` breakpoints, `automatic` (none sent; the provider caches on its own, or not),
+  `off`, or `none` for the mock), `per_step` (the same counts per request, with `cost`,
+  `cache_discount` and `served_provider` when reported), and `token_source`: `provider` when every
+  step's figures came from the provider response, `estimate` when the provider reported none and
+  sizes were estimated locally, `mixed` otherwise. An estimate is good enough to stop a run; do not
+  compute a bill from it.
+- Cached-token counts are read from `usage.prompt_tokens_details.cached_tokens` and
+  `cache_write_tokens` (OpenAI, OpenRouter), `cache_read_input_tokens` and
+  `cache_creation_input_tokens` (Anthropic, and gateways that pass those names through), or
+  `prompt_cache_hit_tokens` (DeepSeek's own API).
 - If the provider response carries its own cost figure (some routers send `usage.cost`), it is
-  summed and passed on as `provider_reported_cost`, in the provider's unit and unchecked.
+  summed and passed on as `provider_reported_cost`, in the provider's unit and unchecked. A
+  `cache_discount` (what caching saved; negative when a cache write cost more than it saved) is
+  summed into `provider_reported_cache_discount` when a response carries it; OpenRouter documents
+  it on its generation records and did not send it in chat responses in the live runs. A router's
+  upstream provider (OpenRouter's `provider` field) is listed in `served_providers`: a cache lives
+  with one provider, so a change of provider explains a miss.
 - One line per run goes to the audit log (`<project>/.wf/audit.jsonl`, for `draft` next to the
   output file): `tool: assistant.ask` or `assistant.draft`, provider, model, host, steps, token
-  counts, `token_source`, the stop reason. It holds counts and names only: no question, no
-  description, no reply text, no key. `usage.recorded` says whether the line was written.
+  counts including the cache reads and writes, `prompt_cache`, `token_source`, the reported cost and
+  cache discount, the served models and providers, the stop reason. It holds counts and names only:
+  no question, no description, no reply text, no key. `usage.recorded` says whether the line was
+  written.
 
-**Cost.** The system prompt and the tool list are byte-stable (no timestamps, sorted tools) and are
-marked cacheable for the Anthropic provider, with a second moving cache point on the newest
-message, so each step re-reads the prefix at the cached rate. The deterministic router answers the
-common questions with no tokens at all. The only measured figures are those of the one live session
-recorded in `docs/plan/live-assistant-test.md` (one hosted model, five runs, cost as reported by
-the router): a two-step question used about 16,000 input tokens, and a five-step run that searched
-for a tool that did not exist used about 48,000. They are not a price list; measure your own
-provider and model with the usage line above. The edit-scope statement and the ready proposals in
-findings exist to keep a run from spending steps on such a search.
+**Cost and prompt caching.** Every request starts with the same bytes: the system prompt (no
+timestamps, no per-run values), then the tool list (sorted), then the conversation, whose variable
+parts (the question, the tool results; in a draft, the description after the catalogue) come last.
+Earlier messages are never rewritten, so each step extends the previous request.
+
+- Providers with automatic prefix caching (OpenAI-family models, DeepSeek, Gemini, Grok, a local
+  vLLM with prefix caching) need nothing more.
+- Anthropic-family models cache only at explicit `cache_control` breakpoints. The `anthropic`
+  provider always sends them, and so does `openai_compatible` when the model id names such a model
+  (`anthropic/...`, `~anthropic/...`, an id containing `claude`) or `WF_AGENT_PROMPT_CACHE=on`. The
+  breakpoints are: the system block (it covers the tool list, which these models read first), the
+  draft's catalogue block, and a moving one on the last block of the newest message; at most three
+  of the four the API allows. The stored conversation is not changed by them.
+- On OpenRouter a `session_id` keeps the requests on the upstream provider that holds the cache
+  (see "What leaves your machine").
+- A provider caches only prompts above its minimum length (OpenRouter lists 4,096 tokens for
+  `anthropic/claude-haiku-4.5`, 512 for `anthropic/claude-haiku-5.5`, 1,024 for OpenAI models), and
+  a cache entry lives about five minutes after its last use. The ask prefix (system prompt and
+  tools) is about 10,000 to 13,000 tokens, so it qualifies everywhere; the draft's catalogue prefix
+  (about 1,300 tokens) does not reach a 4,096-token minimum.
+- Measured live on 16 Dec 2026 (`docs/plan/live-assistant-test.md`, cost as reported by OpenRouter):
+  with `anthropic/claude-haiku-4.5`, a two-step question cost 0.0176 US dollars cold (the first step
+  writes the cache at 1.25 times the input price; the second step already read 10,170 tokens from
+  it), 0.0046 when repeated, and 0.0033 for a different question within five minutes, against
+  0.0180 for the same kind of question without caching before this change. Without breakpoints the
+  same model reported 0 cached tokens on two identical requests.
+
+The deterministic router answers the common questions with no tokens at all. The edit-scope
+statement and the ready proposals in findings exist to keep a run from spending steps on searching
+for a tool that does not exist (one such run used about 48,000 input tokens). These figures are not
+a price list; measure your own provider and model with the usage line above.
+
+**Provider HTTP client** (`http_client.py`, standard library only; review finding m13 asked about
+`urllib`). WaveForge has no HTTP library among its dependencies (`httpx` and `requests` are not
+installed with it), so the client is written on `http.client` and `ssl`:
+
+- TLS verified as above; TLS 1.2 at least; host names checked, through a proxy too.
+- `HTTPS_PROXY` / `https_proxy` (else `ALL_PROXY`) with `NO_PROXY` (names, `.suffix`, `*`, IP
+  addresses, CIDR ranges); `user:password@` in the proxy URL becomes `Proxy-Authorization`; only
+  `http://` proxies (CONNECT). A proxy that refuses the tunnel is reported, not retried.
+- Kept-alive connections are reused across the steps of a run (one TLS handshake per run, not per
+  step). A connection the server has closed is detected before use; a request that fails on a
+  reused connection before any answer is sent again at once on a new one.
+- The run's remaining wall time bounds each request, waits included; connecting is bounded by 15 s
+  as well, and each read by the time left, so a server that trickles bytes cannot hold a run.
+- HTTP 408, 409, 429, 500, 502, 503, 504 and 529 and connection failures are retried up to
+  `WF_AGENT_HTTP_RETRIES` times (default 3) with exponential backoff and jitter (about 1, 2, 4 s ...,
+  at most 16 s). `Retry-After` (seconds or a date) and `retry-after-ms` set the wait instead;
+  `x-should-retry` overrides the status rule. A wait longer than 60 s, or one that would pass the
+  run's time budget, is not started: the error says what the provider asked for. A timeout while
+  waiting for the answer, and a connection that breaks once the answer has started, are not retried,
+  because the provider may already have processed and billed the request.
+- At most 4 MiB of answer, read piece by piece; chunked encoding is handled; an event stream and an
+  answer cut short are errors.
 
 **Provider status.**
 
 - `mock`: scripted responses; this is what the tests use.
-- `anthropic`: Messages API over the standard library (`urllib`), because the official SDK is not
+- `anthropic`: Messages API over the standard-library client above, because the official SDK is not
   installed in this environment. **Not exercised against a live endpoint.** Only the request builder
-  and the response parser are unit-tested. Requests send no sampling parameters and no `thinking`
+  and the response parser are unit-tested (the same Claude models were run through OpenRouter with
+  `openai_compatible`, see below). Requests send no sampling parameters and no `thinking`
   field (current models think adaptively), `tool_choice` is left at `auto`, and `stop_reason` is
   checked before content is read. For `claude-opus-5-5`, `claude-opus-5`, `claude-sonnet-5-5`,
   `claude-fable-5-2` and `claude-fable-5-1` the server-side refusal fallback is enabled by default
@@ -503,17 +574,21 @@ findings exist to keep a run from spending steps on such a search.
   safety classifiers decline is re-run on Anthropic's recommended fallback model. Set
   `WF_AGENT_FALLBACKS=off` to disable it. If the official SDK becomes a dependency, replace
   `AnthropicProvider` with a thin wrapper over it.
-- `openai_compatible`: Chat Completions over `urllib` for a local or self-hosted server such as
-  vLLM, or a hosted endpoint that speaks the same protocol (for example
+- `openai_compatible`: Chat Completions over the standard-library client above for a local or
+  self-hosted server such as vLLM, or a hosted endpoint that speaks the same protocol (for example
   `WF_AGENT_BASE_URL=https://openrouter.ai/api/v1` with the router's model id in `WF_AGENT_MODEL`).
-  Exercised against a live endpoint once, by the project coordinator and not by the tests: one
-  session of five runs through a hosted router with one model, recorded in
-  `docs/plan/live-assistant-test.md`. That is evidence that the request and response handling
-  works there, and no statement about other endpoints, other models or reliability. The tests
-  check the request builder, the response parser, the usage fields and a whole run against that
-  request and response shape over a local stand-in; no test contacts a hosted address. The request
-  holds the model id, `max_tokens`, `temperature: 0`,
-  the messages and the tool list, and no header or field that identifies you or the project. If the
+  Exercised against OpenRouter by hand, recorded in `docs/plan/live-assistant-test.md`: two
+  Anthropic-family models with explicit breakpoints, and an OpenAI-family model with automatic
+  caching. That is
+  evidence that the request and response handling works there, and no statement about other
+  endpoints, other models or reliability. The offline tests check the request builder, the response
+  parser, the usage fields and whole runs over local servers (plain HTTP, TLS with a test
+  certificate, and a CONNECT proxy). One opt-in test (`WF_LIVE_LLM=1`,
+  `tests/agent/test_agent_prompt_cache.py`) sends two identical short requests to OpenRouter and
+  checks that the second reads from the cache; no other test contacts a hosted address. The request
+  holds the model id, `max_tokens`, `temperature: 0`, the messages and the tool list (and on
+  OpenRouter the `session_id` described above), and no header or field that identifies you or the
+  project. If the
   endpoint refuses `response_format` (HTTP 400, 404 or 422 during `draft`), the request is sent once
   more without it and later requests leave it out; the reply is checked against the schema on this
   side either way.
@@ -537,6 +612,7 @@ assistant at a provider that must not see your model file.
 | `audit.py` | hash-chained, scrubbed audit log and its verifier (WF-SEC-05) |
 | `runner.py`, `_sandbox_exec.py` | isolated tool runner and its launcher (WF-SEC-02) |
 | `mcp_server.py` | MCP front end |
-| `providers.py`, `assistant.py` | providers, router, tool-use loop, draft flow |
+| `providers.py`, `assistant.py` | providers (request shapes, cache breakpoints, usage parsing), router, tool-use loop, draft flow |
+| `http_client.py` | the providers' HTTPS client: TLS, proxy, connection reuse, timeouts, retries (standard library) |
 
 Tests: `python3 -m pytest tests/agent -q`.

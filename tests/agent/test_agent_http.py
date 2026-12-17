@@ -40,7 +40,8 @@ class ScriptedServer:
     """Answers each request with the next scripted step; records requests and the client port they came from.
 
     A step: {"status", "headers", "body" (dict or bytes), "delay_s", "trickle_s" (seconds between body bytes),
-    "chunked", "close" (close the connection after answering, without saying so)}.
+    "chunked", "close" (close the connection after answering, without saying so), "cut" (promise more body
+    than is sent, then close)}.
     """
 
     def __init__(self, steps: list[dict], tls: ssl.SSLContext | None = None) -> None:
@@ -82,7 +83,17 @@ class ScriptedServer:
                     for i in range(0, len(data), 7):
                         piece = data[i:i + 7]
                         self.wfile.write(f"{len(piece):x}\r\n".encode() + piece + b"\r\n")
+                    if step.get("cut"):
+                        self.close_connection = True
+                        return
                     self.wfile.write(b"0\r\n\r\n")
+                elif step.get("cut"):
+                    self.send_header("Content-Length", str(len(data) + 100))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
                 else:
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
@@ -175,6 +186,15 @@ def test_a_stale_pooled_connection_is_retried_at_once_on_a_new_one(monkeypatch) 
         time.sleep(0.2)
         assert post(server.url(), retries=0, sleep=sleeps) == {"n": 2}, "not counted as a retry"
     assert sleeps == [] and len(server.requests) == 2
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_an_answer_cut_short_is_reported_and_not_sent_again(chunked: bool) -> None:
+    with ScriptedServer([{"body": {"n": 1}, "cut": True, "chunked": chunked}]) as server:
+        sleeps = Sleeps()
+        with pytest.raises(ProviderError, match="broke while the answer was being read.*not sent again"):
+            post(server.url(), sleep=sleeps)
+    assert len(server.requests) == 1 and sleeps == [], "the provider processed it: a retry could bill it twice"
 
 
 def test_response_size_is_bounded_and_event_streams_are_refused(monkeypatch) -> None:
@@ -301,11 +321,11 @@ def test_retry_count_comes_from_the_environment(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 def test_a_slow_answer_ends_at_the_deadline_and_is_not_sent_again() -> None:
-    with ScriptedServer([{"delay_s": 4}]) as server:
+    with ScriptedServer([{"delay_s": 8}]) as server:
         started = time.monotonic()
         with pytest.raises(ProviderError, match="within the time budget of 2 s"):
             post(server.url(), timeout_s=2)
-        assert time.monotonic() - started < 3.5
+        assert time.monotonic() - started < 5
     assert len(server.requests) == 1, "a request that may have been processed is not repeated"
 
 
@@ -314,16 +334,16 @@ def test_a_trickling_answer_cannot_hold_the_call_past_its_deadline() -> None:
         started = time.monotonic()
         with pytest.raises(ProviderError, match="time budget"):
             post(server.url(), timeout_s=1.5)
-        assert time.monotonic() - started < 3.0
+        assert time.monotonic() - started < 5, "the whole answer would take more than 10 s"
 
 
 def test_the_provider_passes_its_time_budget_to_the_client() -> None:
-    with ScriptedServer([{"delay_s": 3}]) as server:
+    with ScriptedServer([{"delay_s": 7}]) as server:
         p = OpenAICompatibleProvider("m", server.url("/v1"), http_retries=0)
         started = time.monotonic()
         with pytest.raises(ProviderError, match="time budget"):
             p.complete("s", [], [p.user_message("hi")], 10, timeout_s=1.2)
-        assert time.monotonic() - started < 2.5
+        assert time.monotonic() - started < 5
 
 
 # ---------------------------------------------------------------------------
