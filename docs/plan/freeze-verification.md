@@ -1,8 +1,7 @@
 # Freeze verification: `showcase-final`
 
 The showcase freeze is the git tag `showcase-final` on commit **3972e70** (17 December 2026),
-on branch `claude/clever-heisenberg-72ubqw`. The tag is a local tag of the integrator's checkout;
-the commit is on the branch.
+on `main` (first developed on branch `claude/clever-heisenberg-72ubqw`). The tag is on GitHub.
 
 3972e70 is 23b82ae plus one change to `.github/workflows/tests.yml` (a Maven cache for CI); no
 source, test or generator file differs between the two.
