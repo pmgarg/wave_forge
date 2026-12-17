@@ -15,6 +15,7 @@ Time needed: about 10 minutes for the SCA part (steps 1 to 6), 15 minutes for ev
 # once: the system packages the demo needs (Ubuntu/Debian names)
 sudo apt-get install -y build-essential cmake ninja-build pkg-config \
     omniidl omniorb omniorb-nameserver libomniorb4-dev libomnithread4-dev
+sudo apt-get install -y verilator iverilog yosys    # only for step 7 (RTL in the loop)
 git clone -b claude/clever-heisenberg-72ubqw https://github.com/pmgarg/wave_forge.git ~/wave_forge
 cd ~/wave_forge && git pull                        # if already cloned: be on the branch head
 python3 -m venv ~/wf-venv && . ~/wf-venv/bin/activate   # Python 3.11 or later; activate it in each new shell
