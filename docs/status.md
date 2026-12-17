@@ -128,9 +128,9 @@ it has run on hardware.
 | Agent-layer approvals, audit log, isolated runner (`AGENT-SEC.md`) | Package tests | Not repeated here, except `wf agent audit verify` on an empty project (log intact) |
 | SCA platform deployment, channels, factoryparam (`SCA-REST.md`) | The `sca_demo` steps of the 22:58 UTC run | OK. Object references are in-process strings, not CORBA IORs |
 
-The requirements matrix below was filled before these packages were finished, so its rows for
-bare metal (WF-RUN-04), C++ memory resources (WF-MEM-06) and the isolated tool runner (WF-SEC-02)
-still read FAIL. It has not been re-filled for this page.
+The requirements matrix was re-filled for these packages on 17 December 2026 at 02:06 UTC (see
+"Test runs" below): bare metal (WF-RUN-04) and the isolated tool runner (WF-SEC-02) are now PARTIAL,
+C++ memory resources (WF-MEM-06) PASS.
 
 ### Test runs
 
@@ -160,11 +160,14 @@ cppcheck, `lxml`, the FreeRTOS checkout). On a machine without those tools the s
 while testing less. `lxml` is declared as a test dependency in `pyproject.toml`. There is no CI
 configuration in the repository.
 
-The requirements matrix `baseline/WaveForge-v0.2/verification/rtm.csv` was filled at 18:27 UTC and updated at 19:40 UTC
-from these runs: 121 requirements, 83 PASS, 26 PARTIAL, 5 BLOCKED (they need hardware, an
-external core framework or an assessor's comparison with the official SCA requirements), 7 FAIL (not implemented and
-deferred to a later gate, for example bare metal, IRSA and the isolated tool runner). A row is
-PASS only when the tests it names passed in these runs. `check_package.py` passes.
+The requirements matrix `baseline/WaveForge-v0.2/verification/rtm.csv` was filled at 18:27 UTC, updated at 19:40 UTC,
+and re-filled on 17 December 2026 at 02:06 UTC from a run of every test package between 23:05 and 23:46 UTC on
+16 December (working tree, HEAD 0e5cb7b plus uncommitted changes) and a strict build of the SCA showcase from the
+committed tree 0e5cb7b at 02:03 UTC: 121 requirements, 87 PASS, 27 PARTIAL, 5 BLOCKED (they need hardware, an
+external core framework or an assessor's comparison with the official SCA requirements), 2 FAIL (not implemented:
+IRSA, deployment to hardware). Rows with a hardware part are PARTIAL with the missing evidence named; bare metal and
+C++ on the Cortex-R5 are compile checks. A row is PASS only when the tests it names passed in these runs.
+`check_package.py` passes.
 
 ## Limits of what is claimed
 

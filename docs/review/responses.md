@@ -39,12 +39,12 @@ Last update: 16 December 2026, 22:02 UTC (R11, R14, R25, F-27, n1, n4, n5, n6 an
 |---|---|---|---|---|---|---|
 | 01 | 39 | 0 | 0 | 1 | 0 | 40 |
 | 02 | 30 | 1 | 0 | 1 | 0 | 32 |
-| 04 (blockers and majors) | 8 | 1 | 2 | 0 | 1 | 12 |
+| 04 (blockers and majors) | 9 | 0 | 2 | 0 | 1 | 12 |
 | 04 (minors) | 13 | 0 | 0 | 0 | 0 | 13 |
 | 04 (notes) | 4 | 0 | 0 | 5 | 0 | 9 |
 | 05 (sca) | 20 | 2 | 0 | 0 | 0 | 22 |
 | 05 (fpga) | 13 | 0 | 0 | 0 | 0 | 13 |
-| all | 127 | 4 | 2 | 7 | 1 | 141 |
+| all | 128 | 3 | 2 | 7 | 1 | 141 |
 <!-- /summary -->
 
 ## Review 01: new user walkthrough
@@ -148,7 +148,7 @@ REV-S1 and SCA-05 were run the same way at the same time: DONE.
 | B2 | OPEN | The freeze is the tag `showcase-final`, verified on a clean checkout by the integrator in `docs/plan/freeze-verification.md`. The fallback state `4fa8028` is verified in `docs/plan/fallback-verification.md` (DEL-08 DONE) | REV-04-B2: `git tag -l showcase-final` and `docs/plan/freeze-verification.md`; both absent at the time of this update |
 | M1 | FIXED | Run in the studio has a duration; a timeout says why; templates and library components carry working logic (`library/templates/**/*.c`) | REV-04-M1 DONE; tests/studio duration and template tests |
 | M2 | FIXED | The empty-folder path opens the template gallery and is documented in the guide | REV-04-M2 DONE (`template gallery` in `docs/user-guide.md`); tests/studio |
-| M3 | PARTLY FIXED | `verification/rtm.csv` is filled (no NOT_RUN row; DEL-04 DONE at 18:27 UTC): 121 rows, 83 PASS, 26 PARTIAL, 5 BLOCKED, 7 FAIL (not implemented, deferred), each with evidence; `check_package.py` PASS. The zip and the baseline `STATUS.md` are rebuilt by the integrator from the frozen tag | DEL-04; DEL-05 (`baseline/WaveForge_Engineering_Baseline_v0.2.zip` newer than `docs/status.md`) |
+| M3 | FIXED | `verification/rtm.csv` is filled and re-filled on 17 Dec 2026 at 02:06 UTC from a run of every test package (16 Dec 23:05 to 23:46 UTC) and a strict build of the SCA showcase from the committed tree 0e5cb7b: 121 rows, 87 PASS, 27 PARTIAL, 5 BLOCKED (hardware, an external core framework, an assessor), 2 FAIL (not implemented: IRSA WF-SCA-09, deployment to hardware WF-BUILD-05), each with evidence (test file::test name, command, result, UTC time). Rows with a hardware part are PARTIAL with the missing tier named. `check_package.py` PASS | DEL-04; DEL-05; `baseline/WaveForge-v0.2/verification/package-check.txt` |
 | M4 | FIXED | `wf run` prints "heap guard off: heap use not measured" without `--strict`; `docs/status.md` states that the `--wrap` guard does not see calls made inside shared libraries | REV-04-M4 DONE; `test_tooling_run.py::test_heap_is_not_reported_when_it_was_not_measured` |
 | M5 | FIXED | Studio label says "C++", not "C++ (pmr)"; `docs/status.md` says PMR is not provided | REV-04-M5 DONE |
 | M6 | FIXED | Bare-metal target kind: `target_kind` `baremetal` (os `none`), a run-to-completion superloop runtime with a static task table (no threads, no heap), compiler rules E-BM-01 to E-BM-04, board packs `host_sim_baremetal` and `zcu102_baremetal`, the reference waveform's `baremetal` deployments, Studio support. Host simulation runs; the Cortex-R5 build is compile- and link-checked only (tick timer, GIC, start-up code need the board) | `tests/baremetal/` (rules, end to end), `tests/studio/test_studio_baremetal.py`, runtime `test_baremetal` (327 checks); `docs/review/wp/BAREMETAL.md` |

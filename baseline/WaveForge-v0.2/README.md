@@ -103,8 +103,9 @@ At the time of writing the foundations exist: the model and board-pack schemas, 
 interface header and the implementation contracts. Seven work packages (runtime, native generator, FPGA backend,
 SCA and document backends, editor, agent tools, pack SDK) are being implemented against them.
 
-Nothing else is stated in this package as built or run. Every row of `verification/rtm.csv` is `NOT_RUN` and every
-row of `verification/sca-matrix.csv` is undetermined. The delivery status, with what was actually built and run,
+Nothing else is stated in this package as built or run. `verification/rtm.csv` carries the status and evidence of each
+requirement from the runs recorded in `docs/status.md` (17 December 2026: 87 PASS, 27 PARTIAL, 5 BLOCKED, 2 FAIL);
+every row of `verification/sca-matrix.csv` is undetermined and not run. The delivery status, with what was actually built and run,
 is in `docs/status.md` at the repository root; the trace matrix is updated from it.
 
 Nothing has run on hardware. The `zcu102` board pack is illustrative. The official SCA 4.1 descriptor definitions
