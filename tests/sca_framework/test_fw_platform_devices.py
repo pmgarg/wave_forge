@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from fw_support import CASES, CASE_IDS, REF_MODEL, SHOWCASE_MODEL, build_demo, dtd_dir, load_ir, plan_files, run_demo, \
+from fw_support import CASES, CASE_IDS, REF_MODEL, SHOWCASE_MODEL, build_demo, dtd_dir, dtd_text, load_ir, plan_files, run_demo, \
     steps
 
 OS_NAME = "DCE:80BF17F0-6C7F-11d4-A226-0050DA314CD6"
@@ -105,7 +105,7 @@ def test_platform_descriptors_validate_against_the_dtds(case):
         if not (name.startswith("platform/") and name.endswith(".xml")) and not name.endswith(".dcd.xml"):
             continue
         root = etree.fromstring(text.encode())
-        dtd = etree.DTD(io.StringIO((directory / dtds[root.tag]).read_text(encoding="utf-8", errors="replace")))
+        dtd = etree.DTD(io.StringIO(dtd_text(directory / dtds[root.tag])))
         assert dtd.validate(root), f"{name}: {[str(e) for e in dtd.error_log][:5]}"
         checked += 1
     assert checked >= 3

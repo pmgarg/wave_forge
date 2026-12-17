@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from fw_support import (CASE_IDS, CASES, SHOWCASE_MODEL, build_demo, dtd_dir, load_ir, plan_files, run_demo,
+from fw_support import (CASE_IDS, CASES, SHOWCASE_MODEL, build_demo, dtd_dir, dtd_text, load_ir, plan_files, run_demo,
                         steps)
 
 FACTORY_SPD = "framework/ComponentFactory.spd.xml"
@@ -85,7 +85,7 @@ def test_sad_with_component_factories_is_valid_against_the_official_dtd(case):
         pytest.skip("no copy of the SCA 4.1 DTD files on this machine")
     name, _sad = sad_of(case)
     import io
-    dtd = etree.DTD(io.StringIO((directory / "softwareassembly.4.1.dtd").read_text(encoding="utf-8", errors="replace")))
+    dtd = etree.DTD(io.StringIO(dtd_text(directory / "softwareassembly.4.1.dtd")))
     document = etree.fromstring(case["files"][name].encode("utf-8"))
     assert document.find(".//componentfactoryref") is not None
     assert dtd.validate(document), "; ".join(str(e) for e in dtd.error_log.filter_from_errors())

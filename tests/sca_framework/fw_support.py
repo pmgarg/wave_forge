@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -161,6 +162,17 @@ def write_tree(files: dict[str, str], root: Path) -> Path:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
     return root
+
+
+def dtd_text(path: Path) -> str:
+    """A DTD file as text, without the page header and footer lines that the third-party copy
+    carries (they are not DTD syntax); the official text has none. Same rule as tests/sca."""
+    keep = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if re.match(r"\s*\S+\.4\.1\.dtd\s+UNCLASSIFIED", line) or re.match(r"\s*(Distribution Statement|UNCLASSIFIED)", line):
+            continue
+        keep.append(line)
+    return "\n".join(keep) + "\n"
 
 
 def dtd_dir() -> Path | None:

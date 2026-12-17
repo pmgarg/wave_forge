@@ -44,7 +44,8 @@ jobs:
             build-essential clang lld cmake ninja-build pkg-config cppcheck \
             verilator iverilog yosys \
             omniidl omniorb omniorb-nameserver libomniorb4-dev libomnithread4-dev \
-            gcc-arm-none-eabi libnewlib-arm-none-eabi gcc-aarch64-linux-gnu qemu-user \
+            gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib libstdc++-arm-none-eabi-dev \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user qemu-user-binfmt \
             libxml2-utils poppler-utils \
             default-jdk-headless maven
 
@@ -71,6 +72,16 @@ jobs:
         run: |
           third_party/fetch_freertos.sh
           third_party/fetch_sca41_reference.sh
+
+      # The agent's tool runner isolates each job in new user and network namespaces
+      # (host/wf/agent, AGENT-SEC). Ubuntu 24.04 restricts unprivileged user namespaces
+      # through AppArmor by default; the runner VM is ours for this job, so lift it here.
+      - name: Allow unprivileged user namespaces (agent tool-runner isolation)
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          unshare --user --map-root-user --net true && echo "user and network namespaces: available"
 
       - name: Tool versions
         run: |

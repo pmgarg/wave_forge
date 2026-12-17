@@ -286,6 +286,29 @@ static void sender_handler(void *instance, void *msg, uint64_t arg)
     }
 }
 
+/* A marker posted behind everything already queued in a context: once it has run, a message
+ * that was taken off the queue before the switch has been handled too, so the old sink's count
+ * is final. Without this the count could still move for a message delivered before the switch
+ * (handler running when the switch happened), which is correct delivery, not a leak. */
+static _Atomic uint32_t g_marker_runs;
+
+static void marker_handler(void *instance, void *msg, uint64_t arg)
+{
+    (void)instance; (void)msg; (void)arg;
+    atomic_fetch_add(&g_marker_runs, 1u);
+}
+
+static void drain_context(wf_context *ctx)
+{
+    const uint32_t before = atomic_load(&g_marker_runs);
+    wf_event marker = { .fn = marker_handler, .instance = NULL, .arg = 0u };
+    const uint64_t until = wf_now_us() + 10000000u;
+    while (wf_context_post(ctx, &marker) != WF_OK && wf_now_us() < until) {
+        wf_sleep_us(250u);   /* queue full: wait for room */
+    }
+    WAIT_FOR(atomic_load(&g_marker_runs) != before, 10000);
+}
+
 /* Retries while messages are still queued; a deadline, not a count, so that a loaded machine
  * (sanitizers, parallel builds) does not turn a slow drain into a failure. */
 static wf_status retarget_wait(const wf_port_entry *dst)
@@ -335,7 +358,9 @@ static void test_retarget_while_sending(void)
         }
         switched++;
         /* The previous destination has everything it will get: nothing more may arrive there
-         * (a and b share no counter only when the destination changes instance). */
+         * (a and b share no counter only when the destination changes instance). Let it finish a
+         * message it took off its queue before the switch first. */
+        drain_context(old_sink == &g_a ? &g_ctx_a : &g_ctx_b);
         uint32_t old_seen = atomic_load(&old_sink->seen);
         sink *new_sink = (next == NULL) ? &g_a : &g_b;
         uint32_t new_seen = atomic_load(&new_sink->seen);
