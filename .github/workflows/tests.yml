@@ -90,6 +90,16 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[test,agent]" "cocotb==2.1.0"
 
+      # The JacORB interop test builds a Java client with Maven. Its dependencies are cached, so a
+      # slow Maven Central (one 15-minute download hang on 17 Dec) cannot fail a run; with the
+      # cache filled the test runs Maven offline.
+      - name: Cache the Maven repository (JacORB interop test)
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ runner.os }}-${{ hashFiles('tests/sca_corba/jacorb_client/pom.xml') }}
+          restore-keys: maven-${{ runner.os }}-
+
       - name: Install Playwright and Chromium (Studio browser tests)
         if: matrix.browser
         run: |
