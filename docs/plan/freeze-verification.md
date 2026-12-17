@@ -33,6 +33,7 @@ skip reasons are printed at the end of every run (`-rs`).
 | CI, runtime shard (f5adff3) | `test_ctl` liveness under ThreadSanitizer: timed from the wrong moment | Test fixed (f31bd8e); 88 TSan runs, 0 failures |
 | Clean clone of f31bd8e | CORBA domain client counted 3 of 4 events: the last one was still in flight | Client waits for each event in the step that causes it (23b82ae) |
 | CI, CORBA shard (23b82ae) | `test_jacorb_interop`: Maven hung downloading from Maven Central until the 15-minute timeout | Maven repository cached in CI (3972e70); the same test passed in the clean clone |
+| CI, runtime shard (90d353b, after the tag) | `test_log_lock_freertos`: one 20-line timing check failed when more than two lines were preempted inside the console write | Test compares median times (test-only change, product code unchanged); 380 local runs, 200 with every CPU busy, 0 failures |
 
 None of the three was a fault of the generated code or the runtime. They are also listed as KB-02
 in `docs/known-issues.md`.

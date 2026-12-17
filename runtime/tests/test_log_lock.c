@@ -88,6 +88,25 @@ static void log_long_line(uint32_t i)
 #undef F10
 }
 
+/* The median of LINES values (the lower middle one): robust against a few preempted lines. */
+#ifndef WF_TEST_BAREMETAL
+static uint64_t median_ns(const uint64_t *values)
+{
+    uint64_t v[LINES];
+    memcpy(v, values, sizeof v);
+    for (uint32_t i = 1; i < LINES; i++) {   /* insertion sort: 20 values */
+        const uint64_t x = v[i];
+        uint32_t j = i;
+        while (j > 0 && v[j - 1] > x) {
+            v[j] = v[j - 1];
+            j--;
+        }
+        v[j] = x;
+    }
+    return v[(LINES - 1u) / 2u];
+}
+#endif
+
 static void test_long_line_holds_the_lock_for_the_write_only(void)
 {
     uint64_t format_ns[LINES], held_ns[LINES];
@@ -109,13 +128,15 @@ static void test_long_line_holds_the_lock_for_the_write_only(void)
             max_held = held_ns[i];
         }
     }
-    /* formatting the line is outside the lock: the write alone is several times shorter (a
-     * line where the thread was preempted inside the write may be an exception, so the sums
-     * are only reported). Bare metal
-     * has no console critical section to bound (its console lock is empty), and its clock is
-     * the 100 us tick, too coarse for one line. */
+    /* formatting the line is outside the lock: the write alone is several times shorter. A line
+     * whose thread was preempted inside the write is an exception (on a loaded machine, and on
+     * the FreeRTOS simulator whose tick signals interrupt writes, several can be), so the check
+     * is on the medians, which hold with up to LINES/2 - 1 such lines, plus a majority of lines.
+     * Bare metal has no console critical section to bound (its console lock is empty), and its
+     * clock is the 100 us tick, too coarse for one line. */
 #ifndef WF_TEST_BAREMETAL
-    CHECK(shorter >= LINES - 2u);
+    CHECK(median_ns(held_ns) * 4u < median_ns(format_ns));
+    CHECK(shorter > LINES / 2u);
 #endif
     /* every line arrived whole: "long <i>: " ... "end\n" */
     uint32_t found = 0;
