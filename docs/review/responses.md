@@ -41,10 +41,10 @@ Last update: 16 December 2026, 22:02 UTC (R11, R14, R25, F-27, n1, n4, n5, n6 an
 | 02 | 31 | 0 | 0 | 1 | 0 | 32 |
 | 04 (blockers and majors) | 9 | 0 | 2 | 0 | 1 | 12 |
 | 04 (minors) | 13 | 0 | 0 | 0 | 0 | 13 |
-| 04 (notes) | 4 | 0 | 0 | 5 | 0 | 9 |
+| 04 (notes) | 5 | 0 | 0 | 4 | 0 | 9 |
 | 05 (sca) | 22 | 0 | 0 | 0 | 0 | 22 |
 | 05 (fpga) | 13 | 0 | 0 | 0 | 0 | 13 |
-| all | 131 | 0 | 2 | 7 | 1 | 141 |
+| all | 132 | 0 | 2 | 6 | 1 | 141 |
 <!-- /summary -->
 
 ## Review 01: new user walkthrough
@@ -180,7 +180,7 @@ REV-S1 and SCA-05 were run the same way at the same time: DONE.
 | id | status | what changed | evidence |
 |---|---|---|---|
 | n1 | FIXED | `wf migrate` converts a schema 0.1 model to 0.2 (WF-MODEL-07); `wf validate` on a 0.1 model gives one E-SCHEMA-01 with a migrate hint | `tests/compiler/test_migrate.py` (37 tests), fixture `tests/compiler/fixtures/v01_loopback.model.json` |
-| n2 | WONT FIX | No CI configuration in the repository; stated in `docs/status.md` | `docs/status.md` "Test runs" |
+| n2 | FIXED | GitHub Actions runs the whole suite on every push, in 8 parallel shards defined in `scripts/ci_shards.py` (a test directory left out of every shard fails the run); the single status is the `tests` job. First fully green run: commit 4b83dcc, all 8 shards passed, 7.5 minutes | `.github/workflows/tests.yml`, `scripts/ci_shards.py`, workflow run 49963109192 |
 | n3 | WONT FIX | Linux only in practice (POSIX threads, POSIX shared memory, GNU `--wrap`); no Windows or macOS support planned for v0.2 | review 04, n3 |
 | n4 | FIXED | User guide "Debugging your logic": `RelWithDebInfo` builds, gdb commands for a component hook, checked on a generated process | `docs/user-guide.md` section 4; `docs/review/wp/FIX-RT.md` n4 |
 | n5 | FIXED | Console log lines carry a time stamp and a level; `--log-level` and `WF_LOG_LEVEL` filter them; the record is kept in the log service | `runtime/tests/test_log_console.c`; `tests/native/test_fix_rt.py::test_n5_log_level_option_and_environment` |
