@@ -1,7 +1,7 @@
 # WaveForge live demo: run sheet (SCA first)
 
 These are the commands the showcase video runs, in the same order, so a live demo shows exactly
-what was recorded and tested at the `showcase-final` commit (3972e70, tag `showcase-final`; `main`
+what was recorded and tested at the `showcase-final` commit (3972e70, tag `showcase-final` once it is published; `main`
 adds only docs and one test fix, and passes CI). Each step lists what to say and the line
 to point at. All of it is host simulation on one Linux machine; nothing runs on a board.
 
