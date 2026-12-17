@@ -7,6 +7,11 @@
 # SCA 4.1 reference copy, and runs the whole pytest suite. Skipped tests are listed with their
 # reason at the end of the log (-rs), so a missing tool is visible rather than silent.
 #
+# The suite runs in parallel shards (about 3-5 minutes of tests each, instead of 32 minutes in
+# one job). The shards are defined in scripts/ci_shards.py, which the first job asks for the
+# matrix; it also fails the run if a test directory is left out of every shard. The last job,
+# "tests", passes only when every shard passed: it is the one status to look at.
+#
 # The official SCA 4.1 release is not used here: it cannot be stored in the repository, so the
 # descriptors are validated against the third-party copy (see docs/user-guide.md, section 6).
 
@@ -28,9 +33,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  suite:
+  shards:
+    name: plan the shards
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the shards cover every test, and print them
+        run: |
+          python3 scripts/ci_shards.py --check
+          python3 scripts/ci_shards.py --list
+      - id: matrix
+        name: Job matrix
+        run: echo "matrix=$(python3 scripts/ci_shards.py)" >> "$GITHUB_OUTPUT"
+
+  suite:
+    name: test (${{ matrix.name }})
+    needs: shards
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.shards.outputs.matrix) }}
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: "4"
       PYTHONUNBUFFERED: "1"
@@ -52,6 +78,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
       - uses: actions/setup-node@v4
         with:
@@ -63,6 +91,7 @@ jobs:
           python -m pip install -e ".[test,agent]" "cocotb==2.1.0"
 
       - name: Install Playwright and Chromium (Studio browser tests)
+        if: matrix.browser
         run: |
           npm install -g playwright@1.63.0
           echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
@@ -89,21 +118,37 @@ jobs:
           verilator --version; omniidl -V 2>&1 | head -1 || true
           arm-none-eabi-gcc --version | head -1; java -version 2>&1 | head -1; node --version
 
-      - name: Test suite
-        run: python -m pytest tests -q -rfEs -p no:cacheprovider --junitxml=test-results.xml
+      - name: Test shard ${{ matrix.name }}
+        run: python -m pytest ${{ matrix.args }} -q -rfEs -p no:cacheprovider --durations=15 --junitxml=test-results-${{ matrix.name }}.xml
 
       - name: Keep the test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results
-          path: test-results.xml
+          name: test-results-${{ matrix.name }}
+          path: test-results-${{ matrix.name }}.xml
           if-no-files-found: ignore
           retention-days: 14
 
       # Informational: items such as the video or the frozen-tag check stay OPEN between releases,
       # and the slow checks only run with --full, so this step never fails the workflow.
       - name: Plan tracker (quick checks, informational)
-        if: always()
+        if: always() && matrix.plan_tracker
         continue-on-error: true
         run: python scripts/verify_plan.py --no-write
+
+  # The single status for the run: green only when the shard plan and every shard passed.
+  tests:
+    name: tests
+    needs: [shards, suite]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: All shards passed
+        env:
+          SHARDS_RESULT: ${{ needs.shards.result }}
+          SUITE_RESULT: ${{ needs.suite.result }}
+        run: |
+          echo "shard plan: $SHARDS_RESULT; shards: $SUITE_RESULT"
+          test "$SHARDS_RESULT" = success && test "$SUITE_RESULT" = success
